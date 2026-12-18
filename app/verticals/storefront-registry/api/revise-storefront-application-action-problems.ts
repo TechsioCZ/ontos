@@ -28,7 +28,12 @@ type ProblemOf<Tag extends ReviseStorefrontApplicationActionProblem['_tag']> = E
 >;
 type DomainProblemIdentity =
   | {
-      readonly code: 'application_already_registered' | 'retired_lifecycle_terminal' | 'revision_conflict';
+      readonly code:
+        | 'application_already_registered'
+        | 'retired_lifecycle_terminal'
+        | 'revision_conflict'
+        | 'routing_address_conflict'
+        | 'routing_host_not_current';
       readonly kind: 'conflict';
     }
   | { readonly code: 'application_not_found'; readonly kind: 'notFound' }
@@ -53,6 +58,8 @@ const storefrontApplicationCommandRejectedProblemByCode = {
   application_not_found: { code: 'application_not_found', kind: 'notFound' },
   retired_lifecycle_terminal: { code: 'retired_lifecycle_terminal', kind: 'conflict' },
   revision_conflict: { code: 'revision_conflict', kind: 'conflict' },
+  routing_address_conflict: { code: 'routing_address_conflict', kind: 'conflict' },
+  routing_host_not_current: { code: 'routing_host_not_current', kind: 'conflict' },
 } as const satisfies Record<
   Extract<DomainError, { readonly _tag: 'StorefrontApplicationCommandRejected' }>['code'],
   DomainProblemIdentity

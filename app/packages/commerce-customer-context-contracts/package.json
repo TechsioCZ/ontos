@@ -7,6 +7,11 @@
   "exports": {
     "./assortment-retail-profile-current": "./src/apis/assortment-retail-profile-current.ts",
     "./assortment-retail-profile-current/client": "./src/api/assortment-retail-profile-current-client.ts",
+    "./b2b-discovery-counterparties": "./src/apis/b2b-discovery-counterparties.ts",
+    "./b2b-discovery-counterparties/client": "./src/api/b2b-discovery-counterparties-client.ts",
+    "./b2b-discovery-basis": "./src/domain/b2b-discovery-basis.ts",
+    "./b2b-discovery-slice-basis": "./src/apis/b2b-discovery-slice-basis.ts",
+    "./b2b-discovery-slice-basis/client": "./src/api/b2b-discovery-slice-basis-client.ts",
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-access-invitation-acceptance": "./src/counterparty-access-invitation-acceptance.ts",
     "./counterparty-access-invitations": "./src/counterparty-access-invitations.ts",
@@ -62,6 +67,8 @@
     "appId": "commerce-customer-context",
     "moduleApis": [
       "assortment-retail-profile-current",
+      "b2b-discovery-counterparties",
+      "b2b-discovery-slice-basis",
       "guest-discovery-slice-basis",
       "guest-storefront-discovery-context",
       "issue-storefront-discovery-proof",

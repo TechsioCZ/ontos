@@ -1,12 +1,11 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { DateTime, Duration, Effect, Match, Result, Schema } from 'effect';
 
-import { AccessReleaseStore } from '../access/changes/persistence/release-store.ts';
 import { AccessProjectionWriter } from '../access/intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../access/intent/projection-writer.ts';
 import type { AccessProjectionWriteError } from '../access/intent/projection-write-error.ts';
-import { RELEASE_ACTOR_DISPLAY_NAME, releaseActorId } from '../access/release/activation.ts';
 import { tenantServesPeople } from '../auth/module-credentials.ts';
+import { ensureReleaseActor, releaseActorId } from './release-full-access.ts';
 import { SystemPrincipalContextResolverFromCoreDatabase } from '../auth/system-principal-context.ts';
 import { registerSystemWorkload } from '../auth/system-workload-registration.ts';
 import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
@@ -364,14 +363,9 @@ const installOne = Effect.fn('ReleaseTenantModules.installOne')(
       ),
     );
     // The release actor is the audited author of the install, so it exists before the install transaction starts.
-    const releases = yield* AccessReleaseStore;
-    yield* releases
-      .ensureReleaseActor({
-        displayName: RELEASE_ACTOR_DISPLAY_NAME,
-        principalId: releaseActorId(entry.tenantId),
-        tenantId: entry.tenantId,
-      })
-      .pipe(Effect.mapError((cause) => refusal(`${cause.code}: ${cause.reason}`, cause)));
+    yield* ensureReleaseActor(entry.tenantId).pipe(
+      Effect.mapError((cause) => refusal(`the release actor could not be ensured: ${cause._tag}`, cause)),
+    );
     const installed = yield* executor
       .transaction((transaction) => installUnderLock(transaction, entry, dependencies, runReference, companions))
       .pipe(
@@ -392,11 +386,10 @@ const releaseScopeOf = Effect.fn('ReleaseTenantModules.releaseScope')(function* 
   tenantId: string,
   runReference: string,
 ) {
-  const releases = yield* AccessReleaseStore;
   const resolver = yield* SystemPrincipalContextResolverFromCoreDatabase;
-  yield* releases
-    .ensureReleaseActor({ displayName: RELEASE_ACTOR_DISPLAY_NAME, principalId: releaseActorId(tenantId), tenantId })
-    .pipe(Effect.mapError((cause) => refusal(`${cause.code}: ${cause.reason}`, cause)));
+  yield* ensureReleaseActor(tenantId).pipe(
+    Effect.mapError((cause) => refusal(`the release actor could not be ensured: ${cause._tag}`, cause)),
+  );
   const resolved = yield* resolver
     .resolve({
       principalId: releaseActorId(tenantId),
@@ -525,10 +518,9 @@ export const deriveReleaseTenantModules = Effect.fn('ReleaseTenantModules.derive
  * Installs every declared module that a Tenant still lacks, then reconciles each Tenant whose declared module is
  * active, newly installed or already there. A second run installs nothing; its reconcile writes nothing when the
  * projection is current, and repairs it when an earlier run installed the module but its reconcile failed. That repair
- * cannot be left to the access catalog activation: the migrator runs it before this step in the same boot, so it
- * would reach the Tenant only at the next deploy.
+ * is not left to the access catalog publication: the delivery runs that separately, once every instance serves this
+ * build (#2249), and the migrator before this step only checks it.
  */
-
 export const installReleaseTenantModules = Effect.fn('ReleaseTenantModules.install')(
   function* installReleaseModules(input: {
     readonly catalog: InstalledModuleCatalog;

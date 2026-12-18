@@ -48,6 +48,7 @@ const withAdapters: CommerceSearchCapabilityStates = {
   'catalog.search-source': { adapterRevision: 'catalog-search-source.v1', kind: 'installed' },
   'content.publication': { kind: 'not_installed' },
   'morphology.cs': { adapterRevision: 'cs-inflection-lexicon.v1', data: seedLexicon, kind: 'installed' },
+  'pricing.listing-price': { kind: 'not_installed' },
 };
 
 const contentGroup: CapabilityRequirement = {
@@ -157,6 +158,22 @@ describe('capability registry', () => {
       );
       expect(capabilities.revision).not.toBe(commerceSearchCapabilitiesRevision);
     }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters))),
+  );
+
+  it.effect(
+    'the live host reports signed-in Retail and business-buyer discovery installed, named by their owner reads',
+    () =>
+      Effect.gen(function* reportsCustomerDiscovery() {
+        const states = yield* (yield* CommerceSearchCapabilities).read;
+        expect(states['customer.retail-discovery']).toEqual({
+          adapterRevision: 'commerce.customer-context.api.signed-in-storefront-discovery-context.v1',
+          kind: 'installed',
+        });
+        expect(states['customer.b2b-discovery']).toEqual({
+          adapterRevision: 'commerce.customer-context.api.b2b-discovery-slice-basis.v1',
+          kind: 'installed',
+        });
+      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
   it.effect('reports a distinct registry revision on a keyed HTTP host without changing worker capabilities', () =>

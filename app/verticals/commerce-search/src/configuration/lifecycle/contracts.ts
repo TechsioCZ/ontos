@@ -51,6 +51,5 @@ export const ReadinessBasisSchema = Schema.Struct({
 export type ReadinessBasis = typeof ReadinessBasisSchema.Type;
 
 export const ReadinessProblemCodeSchema = ValidationProblemCodeSchema;
-export { ValidationWarningCodeSchema as ReadinessWarningCodeSchema } from '../../../shared/configuration/validation-codes.ts';
 export type ReadinessProblemCode = typeof ReadinessProblemCodeSchema.Type;
 export type ReadinessWarningCode = typeof ValidationWarningCodeSchema.Type;

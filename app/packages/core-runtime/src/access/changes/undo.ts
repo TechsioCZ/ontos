@@ -1,6 +1,6 @@
 import { Match, Predicate, Result, Schema } from 'effect';
 
-import { CapabilityKeySchema, RoleIdSchema } from '../ids.ts';
+import { AccessChangeDecisionIdSchema, CapabilityKeySchema, RoleIdSchema } from '../ids.ts';
 import type { CapabilityKey, PrincipalId, RoleId } from '../ids.ts';
 import type {
   AccessChangeDecision,
@@ -18,7 +18,13 @@ import {
   cellSlotKey,
 } from '../model.ts';
 import type { AccessConfigureBasis, GrantedCell, GrantorMembership } from './authority.ts';
-import { configureAuthorityIssue, coveringGrantorAssignments, deciderIssue, GrantorCoverSchema } from './authority.ts';
+import {
+  configureAuthorityIssue,
+  coveringGrantorAssignments,
+  deciderIssue,
+  AccessConfigureBasisSchema,
+  GrantorCoverSchema,
+} from './authority.ts';
 import { withOptional } from '../decision/optional.ts';
 import { compareText } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
@@ -36,12 +42,14 @@ import {
 } from './preview.ts';
 import type { RoleCellEditDraft, RoleWithRevision } from './role-edits.ts';
 import { cellContentKey, findRole, planRoleCellEdit, RoleCellEditSchema } from './role-edits.ts';
+import { undeclaredCellIssue } from './targets.ts';
 
 export const UndoSkipReasonSchema = Schema.Literals([
   'already_present',
   'already_removed',
   'capability_not_published',
   'cell_revoked_later',
+  'declaration_unsupported',
   'role_missing',
 ]);
 export type UndoSkipReason = typeof UndoSkipReasonSchema.Type;
@@ -57,6 +65,8 @@ export type UndoSkip = typeof UndoSkipSchema.Type;
 
 /** A revocation recorded after an adoption; undo never restores one (D7d). */
 export const CellRevocationSchema = Schema.Struct({
+  /** Derived from revision order, which remains reliable across clock skew. */
+  afterDecisionId: Schema.optionalKey(AccessChangeDecisionIdSchema),
   revokedAt: Schema.Date,
   roleId: RoleIdSchema,
   /** The grant slot removed, explicit targets included: a revoked target slot stays revoked too. */
@@ -71,9 +81,10 @@ export const UndoSelectionSchema = Schema.Struct({
 export type UndoSelection = typeof UndoSelectionSchema.Type;
 
 export const UndoPlanSchema = Schema.Struct({
+  authority: AccessConfigureBasisSchema,
   /** Present when a delegation authorized the plan: the grantor assignments covering its cells. */
   grantorCover: Schema.optionalKey(GrantorCoverSchema),
-  /** Present when a delegation authorized the plan: the holders its envelope checked, per edited role. */
+  /** The previewed holders, checked again under the write lock for every edited Role. */
   checkedHolders: Schema.optionalKey(CheckedHoldersSchema),
   decisions: Schema.Array(AccessChangeDecisionSchema),
   items: Schema.Array(AccessChangeItemSchema),
@@ -84,6 +95,7 @@ export const UndoPlanSchema = Schema.Struct({
 export type UndoPlan = typeof UndoPlanSchema.Type;
 
 export interface UndoRequest {
+  readonly acceptedSlots?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   readonly actor: Holder;
   readonly assignments: readonly Assignment[];
   readonly authority: AccessConfigureBasis;
@@ -173,6 +185,7 @@ const predecessorOf = (revisions: readonly RoleRevision[], after: RoleRevision):
 const roleDeltasOf = (
   revisions: readonly RoleRevision[],
   selection: UndoSelection,
+  acceptedSlots?: ReadonlyMap<string, ReadonlySet<string>>,
 ): Result.Result<readonly RoleDelta[], AccessChangesError> => {
   const keys = new Set<CapabilityKey>([selection.item.capabilityKey, ...selection.item.lineageFrom]);
   const byId = new Map(revisions.map((revision) => [revision.id, revision]));
@@ -199,12 +212,32 @@ const roleDeltasOf = (
     // Compared by full content, so a cell whose ceiling or exact records the adoption replaced in
     // place is both an addition (the new content) and a removal (the content it replaced).
     const beforeCells = predecessor?.cells ?? [];
+    const renew = (cell: Cell) =>
+      acceptedSlots === undefined
+        ? selection.item.kind === 'declaration_changed'
+        : acceptedSlots.get(revisionId)?.has(slotOf(cell)) === true;
     const beforeContents = new Set(beforeCells.map(cellContentKey));
     const afterContents = new Set(after.cells.map(cellContentKey));
+    const added = after.cells.filter(
+      (cell) => keys.has(cell.capabilityKey) && (renew(cell) || !beforeContents.has(cellContentKey(cell))),
+    );
+    const superseded = revisions.some(
+      (revision) =>
+        revision.roleId === after.roleId &&
+        revision.revision > after.revision &&
+        added.some((cell) => acceptedSlots?.get(revision.id)?.has(slotOf(cell)) === true),
+    );
+    if (superseded) {
+      return Result.fail(
+        accessChangesError('access_changes_undo_conflict', 'A newer acceptance now governs this slot'),
+      );
+    }
     deltas.push({
-      added: after.cells.filter((cell) => keys.has(cell.capabilityKey) && !beforeContents.has(cellContentKey(cell))),
+      added,
       afterRevision: after,
-      removed: beforeCells.filter((cell) => keys.has(cell.capabilityKey) && !afterContents.has(cellContentKey(cell))),
+      removed: beforeCells.filter(
+        (cell) => keys.has(cell.capabilityKey) && (renew(cell) || !afterContents.has(cellContentKey(cell))),
+      ),
       roleId: after.roleId,
     });
   }
@@ -219,7 +252,11 @@ const revokedLater = (
 ): boolean =>
   revocations.some(
     (revocation) =>
-      revocation.roleId === roleId && revocation.slot === slotOf(cell) && adoption.decidedAt < revocation.revokedAt,
+      revocation.roleId === roleId &&
+      revocation.slot === slotOf(cell) &&
+      (revocation.afterDecisionId === undefined
+        ? adoption.decidedAt < revocation.revokedAt
+        : revocation.afterDecisionId === adoption.id),
   );
 
 /**
@@ -252,7 +289,12 @@ export const laterRevocationsOf = (
         const kept = new Set(next.cells.map(slotOf));
         for (const cell of held.cells) {
           if (keys.has(cell.capabilityKey) && !kept.has(slotOf(cell))) {
-            revocations.push({ revokedAt: next.createdAt, roleId: adopted.roleId, slot: slotOf(cell) });
+            revocations.push({
+              afterDecisionId: adoption.id,
+              revokedAt: next.createdAt,
+              roleId: adopted.roleId,
+              slot: slotOf(cell),
+            });
           }
         }
       }
@@ -278,7 +320,7 @@ const roleOperation = (
   request: UndoRequest,
   selection: UndoSelection,
   delta: RoleDelta,
-  publishedKeys: ReadonlySet<string>,
+  published: ReadonlyMap<string, CatalogSnapshotEntry>,
 ): UndoOperation => {
   const role = findRole(request.roles, delta.roleId);
   if (role === undefined) {
@@ -291,7 +333,10 @@ const roleOperation = (
   const skips: UndoSkip[] = [];
   // Only the exact content the adoption wrote is taken back; a slot changed since then is left alone.
   for (const cell of delta.added) {
-    if (present.has(cellContentKey(cell))) {
+    if (
+      present.has(cellContentKey(cell)) &&
+      !revokedLater(request.revocations, selection.adoption, delta.roleId, cell)
+    ) {
       remove.push(cell);
     } else {
       skips.push(skipped(cell, delta.roleId, 'already_removed'));
@@ -302,12 +347,22 @@ const roleOperation = (
     // A slot still held by content this undo does not take back already holds a newer grant.
     if (occupied.has(slotOf(cell)) && !vacated.has(slotOf(cell))) {
       skips.push(skipped(cell, delta.roleId, 'already_present'));
-    } else if (!publishedKeys.has(cell.capabilityKey)) {
+      continue;
+    }
+    const entry = published.get(cell.capabilityKey);
+    if (entry === undefined) {
       skips.push(skipped(cell, delta.roleId, 'capability_not_published'));
     } else if (revokedLater(request.revocations, selection.adoption, delta.roleId, cell)) {
       skips.push(skipped(cell, delta.roleId, 'cell_revoked_later'));
-    } else {
+    } else if (selection.item.kind === 'removed') {
+      // Publication ended this grant's continuity. A new appearance requires its own
+      // named adoption even when the new declaration still accepts this mode and selector.
+      skips.push(skipped(cell, delta.roleId, 'declaration_unsupported'));
+    } else if (undeclaredCellIssue(entry, cell) === null) {
       restore.push(cell);
+    } else {
+      // A later release narrowed the capability's modes or record scopes; the old cell would exceed it.
+      skips.push(skipped(cell, delta.roleId, 'declaration_unsupported'));
     }
   }
   return { itemId: selection.item.id, remove, restore, roleId: delta.roleId, skips };
@@ -363,7 +418,7 @@ const planEdits = (
       if (targetRevisionId === undefined) {
         return Result.fail(identityMissing(`no successor revision was provided for role ${roleId}`));
       }
-      const edit = planRoleCellEdit(role, additions, removals, targetRevisionId);
+      const edit = planRoleCellEdit(role, additions, removals, targetRevisionId, true);
       if (edit !== undefined) {
         edits.push(edit);
       }
@@ -387,18 +442,21 @@ const grantedCells = (request: UndoRequest, operations: readonly UndoOperation[]
   return granted;
 };
 
-const touchedRoles = (request: UndoRequest, operations: readonly UndoOperation[]): readonly Role[] => {
-  const roles: Role[] = [];
-  const seen = new Set<RoleId>();
-  for (const { remove, restore, roleId } of operations) {
-    const touched = remove.length > 0 || restore.length > 0;
+/**
+ * Undo checks the roles the accepted decision actually wrote. A legacy acknowledgement without
+ * any revisions still needs authority over its original suggested roles.
+ */
+const answerableRoles = (request: UndoRequest, operations: readonly UndoOperation[]): readonly Role[] => {
+  const roleIds = new Set<RoleId>([
+    ...operations.map(({ roleId }) => roleId),
+    ...request.selections.flatMap(({ adoption, item }) =>
+      adoption.roleRevisionIds.length === 0 ? item.suggestedRoleIds : [],
+    ),
+  ]);
+  return [...roleIds].toSorted(compareText).flatMap((roleId) => {
     const role = findRole(request.roles, roleId);
-    if (touched && role !== undefined && !seen.has(roleId)) {
-      seen.add(roleId);
-      roles.push(role.role);
-    }
-  }
-  return roles;
+    return role === undefined ? [] : [role.role];
+  });
 };
 
 const revisionIdsForItem = (
@@ -455,19 +513,19 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
   if (request.selections.length === 0) {
     return Result.fail(itemUnavailable('no item was selected'));
   }
-  const publishedKeys = new Set<string>(request.entries.map(({ key }) => key));
+  const published = new Map<string, CatalogSnapshotEntry>(request.entries.map((entry) => [entry.key, entry]));
   const operations: UndoOperation[] = [];
   for (const selection of request.selections) {
     const selectionProblem = undoableSelectionIssue(request, selection);
     if (selectionProblem !== null) {
       return Result.fail(selectionProblem);
     }
-    const deltas = roleDeltasOf(request.revisions, selection);
+    const deltas = roleDeltasOf(request.revisions, selection, request.acceptedSlots);
     if (Result.isFailure(deltas)) {
       return Result.fail(deltas.failure);
     }
     for (const delta of deltas.success) {
-      operations.push(roleOperation(request, selection, delta, publishedKeys));
+      operations.push(roleOperation(request, selection, delta, published));
     }
   }
   const ordered = operations.toSorted(compareOperations);
@@ -498,14 +556,19 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
     affectedHolderPrincipals: previewPrincipals(preview),
     at: request.decidedAt,
     authority: request.authority,
-    capabilityKeys: uniqueCells(ordered.flatMap(({ restore }) => restore)).map(({ capabilityKey }) => capabilityKey),
+    capabilityKeys: [
+      ...new Set<CapabilityKey>([
+        ...request.selections.map(({ item }) => item.capabilityKey),
+        ...uniqueCells(ordered.flatMap(({ restore }) => restore)).map(({ capabilityKey }) => capabilityKey),
+      ]),
+    ],
     grantedCells: grantedCells(request, ordered),
     grantorIntent: {
       assignments: request.assignments,
       membership: request.membership,
       revisions: request.roles.map(({ revision }) => revision),
     },
-    roles: touchedRoles(request, ordered),
+    roles: answerableRoles(request, ordered),
     tenantId: request.tenantId,
   });
   if (authorityProblem !== undefined) {
@@ -537,23 +600,19 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
   return Result.mapError(
     decodeUndoPlan(
       withOptional(
-        withOptional(
-          {
-            decisions,
-            items: request.selections.map(({ item }) => ({ ...item, status: 'undone' })),
-            preview,
-            roleEdits: edits.success,
-            skipped: ordered.flatMap(({ skips }) => skips),
-          },
-          'checkedHolders',
-          Predicate.isTagged(request.authority, 'DelegatedManager')
-            ? checkedHoldersOf(
-                request.assignments,
-                edits.success.map(({ roleId }) => roleId),
-                request.decidedAt,
-              )
-            : undefined,
-        ),
+        {
+          authority: request.authority,
+          checkedHolders: checkedHoldersOf(
+            request.assignments,
+            edits.success.map(({ roleId }) => roleId),
+            request.decidedAt,
+          ),
+          decisions,
+          items: request.selections.map(({ item }) => ({ ...item, status: 'undone' })),
+          preview,
+          roleEdits: edits.success,
+          skipped: ordered.flatMap(({ skips }) => skips),
+        },
         'grantorCover',
         Predicate.isTagged(request.authority, 'DelegatedManager')
           ? coveringGrantorAssignments(

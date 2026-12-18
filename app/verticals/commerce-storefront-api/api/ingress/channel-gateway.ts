@@ -1,3 +1,8 @@
+import {
+  ownerResponseTransport,
+  ownerResponseLimits,
+  STOREFRONT_RESPONSE_BYTES,
+} from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
 import { makeStorefrontProblem, StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChannel,
@@ -74,12 +79,14 @@ import {
 import { storefrontCorsHeaders } from './channel-cors.ts';
 import {
   AdmittedRouteDeadline,
+  requestOwnerAttempts,
   channelRouteBody,
   channelRouteLimits,
   channelRouteKeys,
   channelRoutes,
   isChangeForm,
 } from './channel-routes.ts';
+import { ChannelRelayTransport } from './channel-relay-transport.ts';
 import type {
   ChangeRouteKey,
   ChannelRouteForm,
@@ -87,8 +94,8 @@ import type {
   QuestionRouteKey,
   ReadRouteKey,
 } from './channel-routes.ts';
-import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
-import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
+import { answeredOutcome, ownerFactsOf, ownerFailureOf, recordChannelRequest } from './channel-telemetry.ts';
+import type { ChannelRequestRecord, OwnerTrail, StorefrontConfigurationReason } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
@@ -103,10 +110,12 @@ import type { OwnerCause } from './owner-outcome-mapping.ts';
 import {
   ChannelRequestIdentity,
   annotateWithRequestIdentity,
+  asOwnWork,
   channelHeaderRedaction,
   channelTracePropagation,
   resolveChannelRequestIdentity,
 } from './request-identity-seam.ts';
+import type { OwnWork } from './request-identity-seam.ts';
 
 const AUDIENCE = 'commerce-storefront-api' as const;
 const principalVerifier = bindGatewayPrincipalVerifier(AUDIENCE, ultramodernApiMarker);
@@ -183,29 +192,28 @@ export const timeGuestSearch = Effect.fnUntraced(function* timeGuestSearch<A, E,
 });
 
 const noteOwnerCalled = (owners: Ref.Ref<OwnerTrail>, owner: string) =>
-  Ref.update(owners, (trail) =>
-    trail.called.includes(owner) ? trail : { ...trail, called: [...trail.called, owner] },
-  );
+  Ref.update(owners, (trail) => ({ ...trail, called: [...trail.called, owner] }));
 
 /** The owner of the latest call is the one that ended the request, whatever the edge made of its answer. */
-const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProblemCause) =>
-  Ref.update(owners, (trail) => {
-    const owner = trail.called.at(-1);
-    return owner === undefined ? trail : { ...trail, failed: { code, owner } };
-  });
+const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProblemCause, capability?: string) =>
+  Ref.update(owners, (trail) => ownerFailureOf(trail, code, capability));
 
 /** The delay an owner stated for the limit or outage it answered, kept for the response header. */
 const noteOwnerDelay = (retryAfter: Ref.Ref<number | null> | undefined, { retryAfterSeconds }: OwnerCause) =>
   retryAfter === undefined || retryAfterSeconds === undefined ? Effect.void : Ref.set(retryAfter, retryAfterSeconds);
 
 /** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
-export const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: OwnerCause) =>
+export const refuseOwnerFailure = (
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  cause: OwnerCause,
+  capability?: string,
+) =>
   Effect.serviceOption(ChannelRequestState).pipe(
     Effect.flatMap(
       Option.match({
         onNone: () => Effect.void,
         onSome: ({ owners, retryAfter }) =>
-          noteOwnerFailed(owners, cause).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
+          noteOwnerFailed(owners, cause, capability).pipe(Effect.andThen(noteOwnerDelay(retryAfter, cause))),
       }),
     ),
     Effect.andThen(channel.refuse(cause)),
@@ -330,6 +338,16 @@ export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit
 /** The edge calls the Shell as this module, with the credential its host handed over (never an environment key). */
 const STOREFRONT_API_APP_ID = 'commerce-storefront-api';
 
+/** Capture the request's host context at the HTTP-to-transport adapter seam. */
+export const boundedOwnerFetch = Effect.fn('Storefront.boundOwnerResponses')(function* boundedOwnerFetch(
+  fetch: typeof globalThis.fetch,
+  limits: { readonly perResponse: number; readonly total: number } = ownerResponseLimits,
+  deadlineMillis?: number,
+) {
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  return ownerResponseTransport(run, fetch, limits, deadlineMillis ?? 60_000);
+});
+
 /** A refusal decided by the edge, as the declared public problem of this request. */
 type Refuse = (cause: StorefrontProblemCause) => Effect.Effect<never, StorefrontProblem>;
 
@@ -432,27 +450,41 @@ const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
 
 interface DelegationInput {
   readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
-  /** Only Guest discovery may share a binding read or a storefront search read assertion across requests. */
-  readonly discovery: 'guest' | 'retail' | undefined;
+  /**
+   * Only Guest discovery may share a binding read or a storefront search read assertion across requests. Retail and a
+   * business buyer (`b2b`) are customers: each request asks every owner itself, under the customer's own session.
+   */
+  readonly discovery: 'guest' | 'retail' | 'b2b' | undefined;
   readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
+  /** Runs the renewal of a shared search answer as work of its own, never under this request's identity. */
+  readonly renewal: OwnWork;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
   readonly token: VerifiedToken;
 }
 
 /**
- * Decide whether sharing is allowed before even the module-state lookup. Inspect only the presence of the selector
- * in the bounded body, after token and client admission. HttpApi still decodes the whole question strictly from
- * those same buffered bytes. A header alone never selects a customer (ADR-0034).
+ * Decide whether sharing is allowed before even the module-state lookup. The B2B Channel searches only for a
+ * company: its request is a customer's from the Channel header alone, so it neither uses nor fills a Guest share
+ * whatever its body says, and that header is admitted strictly with the others. On B2C only a listing inspects the
+ * presence of the Retail selector in the bounded body, after token and client admission; Full Search and suggestions
+ * read no body here, so a Guest's refusals keep their order. HttpApi still decodes the whole question strictly from
+ * those same buffered bytes. A header alone never selects a customer (ADR-0034): a B2B question names its company.
  */
 const discoveryOf = (
   routeKey: ChannelRouteKey,
   request: HttpServerRequest.HttpServerRequest,
   refuse: Refuse,
 ): Effect.Effect<DelegationInput['discovery'], StorefrontProblem> => {
+  if (routeKey !== 'search.list' && routeKey !== 'search.full' && routeKey !== 'search.suggestions') {
+    return Effect.undefined;
+  }
+  if (request.headers['ontos-channel'] === 'B2B') {
+    return Effect.succeed('b2b');
+  }
   if (routeKey !== 'search.list') {
-    return Effect.succeed(routeKey === 'search.full' || routeKey === 'search.suggestions' ? 'guest' : undefined);
+    return Effect.succeed('guest');
   }
   return request.json.pipe(
     Effect.map((body) =>
@@ -469,8 +501,10 @@ const discoveryOf = (
  * client maps it. Keep the enclosing verification/delegation span and the request trace, not that raw client span.
  */
 const discoveryCredentialTransport = Context.add(channelOutboundTransport, HttpClient.TracerDisabledWhen, () => true);
+/** A customer's discovery: a Retail shopper or a business buyer, proven by Customer Context under its own session. */
+const isCustomerDiscovery = (discovery: DelegationInput['discovery']) => discovery === 'retail' || discovery === 'b2b';
 const credentialTransport = ({ discovery }: DelegationInput) =>
-  discovery === 'retail' ? discoveryCredentialTransport : channelOutboundTransport;
+  isCustomerDiscovery(discovery) ? discoveryCredentialTransport : channelOutboundTransport;
 
 /** The owner a storefront search read assertion is for. */
 const SEARCH_AUDIENCE = 'commerce-search';
@@ -506,7 +540,7 @@ const ownerDelegation = (
   input: DelegationInput,
 ): Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem> => {
   // The customer proof and its use by Search must both name the release admitted by the storefront token.
-  if (input.discovery === 'retail' && issued.compositionRevision !== input.token.compositionRevision) {
+  if (isCustomerDiscovery(input.discovery) && issued.compositionRevision !== input.token.compositionRevision) {
     return refuseUnreachableOwner(input, authorizationUnavailable);
   }
   return Effect.succeed({
@@ -517,12 +551,28 @@ const ownerDelegation = (
 };
 
 /**
+ * The delegation input of the renewal of a shared search answer, which runs in the background and may outlive the
+ * request that started it: one owner attempt of its own and a record of its own, so nothing of it is charged to or
+ * stated in the answer of that request. It runs as `renewal`, so nothing of it is named on that request either.
+ */
+const detachedFrom = Effect.fnUntraced(function* detachedFrom(input: DelegationInput) {
+  const detached: DelegationInput = {
+    ...input,
+    claimAttempt: yield* makeAttemptBudget(1, input.refuse),
+    owners: yield* Ref.make<OwnerTrail>({ called: [] }),
+    retryAfter: yield* Ref.make<number | null>(null),
+  };
+  return detached;
+});
+
+/**
  * The delegated credential of the storefront workload: this deployment's module credential and the access token as
  * the subject. Every owner attempt takes its own single-use assertion, within the route's attempt budget.
  */
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
-  const { correlationId } = yield* ChannelRequestIdentity;
+  // This request's identity, for its own exchanges; a renewal it starts exchanges under one of its own (`renewal`).
+  const identity = Context.make(ChannelRequestIdentity, yield* ChannelRequestIdentity);
   const shares = yield* SearchReadShares;
   // Names this storefront request to Shell, which shares the client's binding read between its exchanges. Generated
   // here, so no client can make two of its requests share one (the correlation may be the client's own).
@@ -531,13 +581,14 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
   ) {
-    const { claimAttempt, owners, refuse, token } = input;
+    const { claimAttempt, owners, token } = input;
     const searchRead = input.discovery === 'guest';
     yield* claimAttempt;
     yield* noteOwnerCalled(owners, audience);
-    const decline = (error: { readonly _tag: string }) => refuseExchange(input, error);
-    const issue = Effect.gen(function* issueDelegation() {
+    const issue = Effect.fnUntraced(function* issueDelegation(issuing: DelegationInput, shellRequest: string) {
+      const { correlationId } = yield* ChannelRequestIdentity;
       const exchangeId = yield* crypto.uuidV4();
+      const decline = (error: { readonly _tag: string }) => refuseExchange(issuing, error);
       const [issued, baseUrl] = yield* withOwnModuleCredential(
         { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: correlationId },
         (transport) =>
@@ -549,23 +600,32 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
               legalEntityScope,
               subject: { _tag: 'Assertion', sourceAssertion: token.token },
             },
-            { ...transport, storefrontRequest, storefrontSearchRead: searchRead },
+            { ...transport, storefrontRequest: shellRequest, storefrontSearchRead: searchRead },
           ).pipe(Effect.catch(decline), Effect.zip(Effect.succeed(transport.baseUrl))),
       ).pipe(
-        Effect.provideContext(credentialTransport(input)),
-        Effect.catchTag('GatewayDelegationSourceError', () => refuse(configurationUnavailable)),
+        Effect.provideContext(credentialTransport(issuing)),
+        Effect.catchTag('GatewayDelegationSourceError', () => issuing.refuse(configurationUnavailable)),
       );
       return {
-        delegation: yield* ownerDelegation(issued, baseUrl, input),
+        delegation: yield* ownerDelegation(issued, baseUrl, issuing),
         expiresAtEpochSeconds: issued.expiresAt,
       };
     });
     // A Guest search route reads Commerce Search with the client's storefront search read assertion, which Shell mints for
-    // the client and selling company at most once per its short life in this process.
+    // the client and selling company at most once per its short life in this process, renewed off the request path.
     if (searchRead && audience === SEARCH_AUDIENCE && legalEntityScope === 'subject') {
-      return yield* shares.searchDelegation(searchDelegationKey(token), yield* Clock.currentTimeMillis, issue);
+      return yield* shares.searchDelegation(
+        searchDelegationKey(token),
+        yield* Clock.currentTimeMillis,
+        issue(input, storefrontRequest).pipe(Effect.provideContext(identity)),
+        input.renewal(
+          Effect.gen(function* renewSearchDelegation() {
+            return yield* issue(yield* detachedFrom(input), yield* crypto.uuidV4());
+          }),
+        ),
+      );
     }
-    return (yield* issue).delegation;
+    return (yield* issue(input, storefrontRequest).pipe(Effect.provideContext(identity))).delegation;
   });
 });
 
@@ -639,10 +699,11 @@ export const callStorefrontOwner = Effect.fnUntraced(function* callOwner<Value, 
 export const callCustomerOwner = Effect.fnUntraced(function* callCustomer<Value, Failure, Requirements>(
   channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
   call: Effect.Effect<Value, Failure, Requirements>,
+  capability?: string,
 ) {
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerReadFailure(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerReadFailure(error), capability)),
   );
 });
 
@@ -664,13 +725,12 @@ export const forwardCustomerChange = Effect.fnUntraced(function* forwardChange<V
 
 const applicationAnswers = {
   CHANNEL_NOT_ALLOWED: { code: 'STOREFRONT_CHANNEL_FORBIDDEN' },
-  NOT_CURRENT: { code: 'STOREFRONT_NOT_CURRENT' },
   NOT_FOUND: { code: 'STOREFRONT_NOT_CURRENT' },
   STALE: authorizationUnavailable,
   UNAVAILABLE: authorizationUnavailable,
   UNVERIFIABLE: authorizationUnavailable,
 } as const satisfies Record<
-  Exclude<CurrentStorefrontApplicationResponse['outcome'], 'CURRENT'>,
+  Exclude<CurrentStorefrontApplicationResponse['outcome'], 'CURRENT' | 'NOT_CURRENT'>,
   StorefrontProblemCause
 >;
 
@@ -693,6 +753,9 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
       { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
     ),
   );
+  if (answer.outcome === 'NOT_CURRENT') {
+    return yield* channel.refuse({ code: 'STOREFRONT_NOT_CURRENT', storefrontLifecycle: answer.lifecycle });
+  }
   if (answer.outcome !== 'CURRENT') {
     return yield* channel.refuse(applicationAnswers[answer.outcome]);
   }
@@ -700,19 +763,45 @@ const askCurrentApplication = Effect.fn('ChannelGateway.askCurrentApplication')(
 });
 
 /**
+ * The Current application asked again for a Guest search's shared answer, in the background: with a credential, a
+ * record and an identity of its own (`detachedFrom`, `renewal`), so its owner calls, its correlation and any refusal
+ * stay off the request that started it.
+ */
+const renewCurrentApplication = (channel: StorefrontChannelRequestContext, delegation: DelegationInput) =>
+  delegation.renewal(
+    Effect.gen(function* renewApplication() {
+      const { correlationId } = yield* ChannelRequestIdentity;
+      const detached = yield* detachedFrom(delegation);
+      const state = {
+        answered: yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 }),
+        owners: detached.owners,
+        retryAfter: detached.retryAfter,
+      };
+      return yield* askCurrentApplication({ ...channel, correlationId, delegate: yield* makeDelegate(detached) }).pipe(
+        Effect.provideContext(Context.make(ChannelRequestState, state)),
+      );
+    }),
+  );
+
+/**
  * Storefront Registry's Current registration and Channel, asked on every request; a Guest search route shares a
- * Current answer for at most five seconds (`SearchReadShares`).
+ * Current answer for at most five seconds (`SearchReadShares`), renewed off the request path while it is held.
  */
 const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')(function* currentApplication(
   channel: StorefrontChannelRequestContext,
-  searchRead: boolean,
+  searchDelegation: DelegationInput | undefined,
 ) {
   const ask = askCurrentApplication(channel);
-  if (!searchRead) {
+  if (searchDelegation === undefined) {
     return yield* ask;
   }
   const shares = yield* SearchReadShares;
-  return yield* shares.currentApplication(channel, yield* Clock.currentTimeMillis, ask);
+  return yield* shares.currentApplication(
+    channel,
+    yield* Clock.currentTimeMillis,
+    ask,
+    renewCurrentApplication(channel, searchDelegation),
+  );
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
@@ -829,6 +918,24 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
+/** A known response-budget exhaustion is an operational failure, never an internal defect. */
+export const oversizedResponseCause = (routeKey: ChannelRouteKey): StorefrontProblemCause => {
+  const { form } = channelRoutes[routeKey];
+  if (isChangeForm(form)) {
+    return { code: 'ACTION_COMMIT_UNCONFIRMED' };
+  }
+  if (routeKey.startsWith('products.')) {
+    return { code: 'PRODUCT_DATA_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('contents.')) {
+    return { code: 'CONTENT_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('search.')) {
+    return { code: 'SEARCH_UNAVAILABLE' };
+  }
+  return { code: form === 'customerRead' ? 'CUSTOMER_DATA_UNAVAILABLE' : 'AUTHORIZATION_UNAVAILABLE' };
+};
+
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
@@ -858,6 +965,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   // record below names the route key instead.
   yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
+  // The host's transport, before this request's trace is put on it: a renewal it starts traces on its own.
+  const renewal = asOwnWork(yield* FetchHttpClient.Fetch, yield* SecureRandom.SecureRandom);
   const question = isQuestionRoute(routeKey)
     ? { start: yield* Clock.monotonicTimeNanos, timings: yield* Ref.make<SearchTimings>({}) }
     : undefined;
@@ -873,6 +982,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
+  const configurationReason = yield* Ref.make<StorefrontConfigurationReason | null>(null);
   const state = { answered, owners, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
@@ -887,9 +997,16 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       return yield* fail({ code: 'INTERNAL_ERROR' });
     }
     const limits = yield* channelRouteLimits(routeKey).pipe(
-      Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
+      Effect.catchTag('ConfigError', () =>
+        Ref.set(configurationReason, 'route_limits').pipe(Effect.andThen(fail(configurationUnavailable))),
+      ),
     );
     const route = channelRoutes[routeKey];
+    const transport = yield* boundedOwnerFetch(
+      Context.get(propagation, FetchHttpClient.Fetch),
+      ownerResponseLimits,
+      limits.deadlineMillis,
+    );
     const sent = yield* Ref.make(false);
     const bodyLimit = channelBodyLimit(limits.maxBodyBytes);
 
@@ -908,8 +1025,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, discovery, owners, refuse: fail, retryAfter, token };
+      const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
+      const delegation = { claimAttempt, discovery, owners, refuse: fail, renewal, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -933,13 +1050,13 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { admittedHeaders, application, channel, delegation } = yield* search === undefined
         ? prepare
         : timeSearchPhase(search.timings, 'searchPreRegistryMillis', prepare, search.start);
-      const checkApplication = requireCurrentApplication(application, searchRead);
+      const checkApplication = requireCurrentApplication(application, searchRead ? delegation : undefined);
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
-      const guest = discovery !== 'retail' && (route.form === 'publicRead' || route.form === 'publicAction');
+      const guest = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
       // A visitor has no customer: a presented session is neither verified nor refused.
       const customer: CustomerContext = guest
         ? publicChangeOf(idempotencyKey, sent)
@@ -956,11 +1073,21 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       );
       const admittedContext = Context.add(bodyLimit, AdmittedRouteDeadline, {
         deadlineMillis: limits.deadlineMillis,
+        maxOwnerAttempts: limits.maxOwnerAttempts,
         routeKey,
       });
       return yield* operation.pipe(
         Effect.provideContext(
-          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
+          Context.make(
+            StorefrontChannelRequest,
+            StorefrontChannelRequest.of({
+              ...application,
+              ...customer,
+              ...('guestSessionRef' in admittedHeaders
+                ? { guestSessionRef: admittedHeaders.guestSessionRef }
+                : undefined),
+            }),
+          ),
         ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
@@ -1001,6 +1128,18 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     });
 
     return yield* run.pipe(
+      Effect.provideContext(
+        Context.add(
+          Context.make(FetchHttpClient.Fetch, transport),
+          ChannelRelayTransport,
+          ChannelRelayTransport.of({ fetch: Context.get(propagation, FetchHttpClient.Fetch) }),
+        ),
+      ),
+      Effect.flatMap((response) =>
+        Predicate.isTagged(response.body, 'Uint8Array') && response.body.body.byteLength > STOREFRONT_RESPONSE_BYTES
+          ? fail(oversizedResponseCause(routeKey))
+          : Effect.succeed(response),
+      ),
       Effect.catchTag('ChannelAdmissionRejected', ({ code }) => fail({ code })),
       Effect.timeoutOrElse({
         duration: Duration.millis(limits.deadlineMillis),
@@ -1016,8 +1155,10 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       question === undefined
         ? (yield* Clock.currentTimeMillis) - startedAt
         : elapsedMillis(question.start, yield* Clock.monotonicTimeNanos);
+    const reason = yield* Ref.get(configurationReason);
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
+      ...(reason === null ? undefined : { configurationReason: reason }),
       ...(question === undefined ? undefined : yield* Ref.get(question.timings)),
       ...outcome,
       ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),

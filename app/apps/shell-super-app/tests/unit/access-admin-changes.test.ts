@@ -14,12 +14,14 @@ import {
   accessChangesError,
 } from '@app/core-runtime/access/changes/commands';
 import {
+  AccessChangeBatchIdSchema,
   AccessChangeDecisionIdSchema,
   AccessChangeItemIdSchema,
   AssignmentIncarnationIdSchema,
   CapabilityKeySchema,
   CatalogDigestSchema,
   CatalogSnapshotIdSchema,
+  ModuleKeySchema,
   PrincipalIdSchema,
   RoleIdSchema,
   RoleRevisionIdSchema,
@@ -100,6 +102,7 @@ const itemView = (overrides: Partial<AccessChangesItemView> = {}): AccessChanges
   capabilityKey: CAPABILITY,
   catalogSnapshotId: CATALOG,
   createdAt: instant(3, 9),
+  declaration: {},
   holders: [
     {
       assignmentIncarnationId: INCARNATION,
@@ -116,6 +119,7 @@ const itemView = (overrides: Partial<AccessChangesItemView> = {}): AccessChanges
   risk: 'sensitive',
   status: 'pending',
   suggestedRoleIds: [ROLE],
+  unchangeableRoleIds: [],
   widens: true,
   ...overrides,
 });
@@ -621,6 +625,7 @@ it.effect('declines without a preview token, because declining never widens acce
       legalEntityId: null,
     });
     const [call] = commands.calls.decline;
+    expect(call?.catalogSnapshotId).toBe(CATALOG);
     expect(call?.idempotencyKey).toBe(IDEMPOTENCY_KEY);
     expect(call?.itemIds).toEqual([ITEM]);
     expect(commands.calls.adopt).toHaveLength(0);
@@ -742,5 +747,105 @@ it.effect('answers every Novinky read with the published contract, field for fie
     const [item] = answer.items;
     expect(item?.id).toBe(ITEM);
     expect(item?.status).toBe('pending');
+  }),
+);
+
+it.effect('forwards the exact scoped adoption and prior tenant decline to Core', () =>
+  Effect.gen(function* chosenScope() {
+    const commands = scriptedCommands({});
+    const bff = bffOf({ commands: commands.service });
+    const roleChoices = [
+      { itemId: ITEM, modes: ['run'], reconsiderDeclineId: DECISION, roleIds: [ROLE], selector: 'assigned' },
+    ] as const;
+    yield* bff.decide(headers(IDEMPOTENCY_KEY), decidePayload({ roleChoices }));
+    expect(commands.calls.adopt[0]?.roleChoices).toEqual(roleChoices);
+  }),
+);
+
+it.effect('lists actual role effects by historical revision independent of the current role head', () =>
+  Effect.gen(function* listHistory() {
+    const prior = decode(RoleRevisionIdSchema)('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc');
+    const commands = scriptedCommands({
+      read: view({
+        decisions: [
+          {
+            batchId: decode(AccessChangeBatchIdSchema)(DECISION),
+            decidedAt: instant(4, 9),
+            decidedBy: HUMAN,
+            decision: 'adopt',
+            id: DECISION,
+            itemId: ITEM,
+            roleRevisionIds: [prior],
+            tenantId: TENANT,
+          },
+        ],
+        items: [itemView({ status: 'adopted', suggestedRoleIds: [] })],
+        roleIdsByRevision: new Map([[prior, ROLE]]),
+      }),
+    });
+    const answer = yield* bffOf({ commands: commands.service }).list(headers(), listPayload);
+    expect(answer.items[0]?.history).toEqual([
+      { decision: 'adopt', id: DECISION, roles: [{ revisionId: prior, roleId: ROLE }] },
+    ]);
+  }),
+);
+
+it.effect('answers the selected Roles, the recovery limits and a superseded offer as Core states them', () =>
+  Effect.gen(function* answersCoreFacts() {
+    const selection = { acknowledgedRoleIds: [ROLE], roleIds: [ROLE] } as const;
+    const recovery = { recordedBy: 'previous_release', unproven: ['request_payload'] } as const;
+    const commands = scriptedCommands({
+      adopt: { ...receipt(), recovery, selections: [{ ...selection, itemId: ITEM }] },
+      preview: previewAnswer({ selections: [{ ...selection, itemId: ITEM }] }),
+      read: view({
+        decisions: [
+          {
+            batchId: decode(AccessChangeBatchIdSchema)(DECISION),
+            decidedAt: instant(4, 9),
+            decidedBy: HUMAN,
+            decision: 'adopt',
+            id: DECISION,
+            itemId: ITEM,
+            roleRevisionIds: [],
+            tenantId: TENANT,
+          },
+        ],
+        items: [itemView({ supersededByCatalogSnapshotId: OTHER_CATALOG })],
+        selectionsByDecision: new Map([[DECISION, selection]]),
+      }),
+    });
+    const bff = bffOf({ commands: commands.service });
+    const [item] = (yield* bff.list(headers(), listPayload)).items;
+    // An acknowledged Role wrote no revision, so only the recorded selection can name it.
+    expect(item?.history).toEqual([{ decision: 'adopt', id: DECISION, roles: [], selection }]);
+    expect(item?.supersededByCatalogSnapshotId).toBe(OTHER_CATALOG);
+    const previewed = yield* bff.preview(headers(), previewPayload);
+    expect(previewed.selections).toEqual([{ ...selection, itemId: ITEM }]);
+    const decided = yield* bff.decide(headers(IDEMPOTENCY_KEY), decidePayload());
+    expect(decided.recovery).toEqual(recovery);
+    expect(decided.selections).toEqual([{ ...selection, itemId: ITEM }]);
+  }),
+);
+
+it.effect('passes the recorded admin-surface admission of a declaration to the browser', () =>
+  Effect.gen(function* answersAdmission() {
+    const entry = {
+      admitsAdminSurface: false,
+      key: CAPABILITY,
+      kind: 'admin',
+      modes: ['run'],
+      moduleKey: decode(ModuleKeySchema)('party-registry'),
+      placement: { group: 'party', level: 'manage' },
+      risk: 'sensitive',
+      selectors: [],
+    } as const;
+    const commands = scriptedCommands({
+      read: view({
+        items: [itemView({ declaration: { after: { ...entry, admitsAdminSurface: true }, before: entry } })],
+      }),
+    });
+    const [item] = (yield* bffOf({ commands: commands.service }).list(headers(), listPayload)).items;
+    expect(item?.declaration.before?.admitsAdminSurface).toBe(false);
+    expect(item?.declaration.after?.admitsAdminSurface).toBe(true);
   }),
 );

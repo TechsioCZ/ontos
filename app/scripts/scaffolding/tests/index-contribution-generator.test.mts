@@ -1150,6 +1150,22 @@ describe('staff index contribution generator', () => {
     }),
   );
 
+  it.effect('keeps the governed path on each fact and gate while binding its unique leaf on the writer', () =>
+    Effect.gen(function* governedPaths() {
+      const fieldPath = 'address.origin.postalAddress';
+      const { mutations } = yield* plan({ repeated: [fieldPath], secondary: [fieldPath], title: 'address.label' });
+      const writer = written(mutations, contributionFile);
+      expect(writer).toContain("['address.label', staffIndexField(fields, 'label')]");
+      expect(writer).toContain(`['${fieldPath}', staffIndexField(fields, 'postalAddress')]`);
+      expect(writer).toContain('readonly postalAddress?: readonly PartyNicknamesStaffIndexOccurrence[]');
+      expect(written(mutations, registrationsFile)).toContain(`field: '${fieldPath}', gates: []`);
+      expect(yield* refusal({ secondary: [fieldPath, 'billing.postal-address'] })).toBe(true);
+      expect(yield* refusal({ title: 'address..label' })).toBe(true);
+      expect(yield* refusal({ title: 'address./label' })).toBe(true);
+      expect(yield* refusal({ title: 'address.src.label' })).toBe(true);
+    }),
+  );
+
   it.effect('refuses an undeclarable mapping', () =>
     Effect.gen(function* refuses() {
       expect(yield* refusal({ secondary: [TITLE_FIELD] })).toBe(true);
@@ -1568,7 +1584,10 @@ const ownerConfig = (owner: string, name: string) =>
         ? undefined
         : `./${path.posix.join(path.posix.dirname(STAFF_SEARCH_REGISTRATIONS_FILE), specifier)}`;
     const repeated = [fields.title, ...fields.secondary, ...fields.body].filter((field) =>
-      new RegExp(`readonly \\$?${toCamelCase(field)}\\??: readonly \\w+Occurrence\\[\\]`, 'u').test(writer),
+      new RegExp(
+        `readonly \\$?${toCamelCase(field.slice(field.lastIndexOf('.') + 1))}\\??: readonly \\w+Occurrence\\[\\]`,
+        'u',
+      ).test(writer),
     );
     const resolved: IndexContributionScaffoldConfig = {
       body: fields.body,

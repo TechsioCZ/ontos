@@ -697,7 +697,118 @@ describe('structured reads of the active generation', () => {
   );
 });
 
+/** Two group units beside the Products: other projections of the same slice, with the same profile. */
+const groupUnitOf = (projectionKey: string) => ({ ...unit, projection: { ...projection, projectionKey } });
+const categoriesUnit = groupUnitOf('test.categories');
+const contentUnit = groupUnitOf('test.content');
+const groupRegistrations = [
+  registration,
+  registrationOf({ projectionKey: categoriesUnit.projection.projectionKey }),
+  registrationOf({ projectionKey: contentUnit.projection.projectionKey }),
+];
+const groupOf = (target: typeof unit, query: string, options: LexicalOptions = {}, pageSize = 2) => ({
+  binding: 'configuration-1',
+  lexical: lexicalOf(query, options),
+  order: relevance,
+  pageSize,
+  profileFingerprint,
+  unit: target,
+});
+const groupIds = (page: CoreSearchStructuredPage) =>
+  (page.groups ?? []).map(({ hits }) => hits.map(({ ref }) => ref.resourceId));
+
+describe('group pages beside a page', () => {
+  it.effect('reads each group unit in the snapshot of the page, by its own vocabulary and page size', () =>
+    Effect.gen(function* groupPages() {
+      const search = yield* storesOf(groupRegistrations);
+      yield* rebuild(search, generationOne, catalog);
+      yield* rebuild(
+        search,
+        generationOne,
+        [product('c-phones', 'Telefony'), product('c-holders', 'Držáky na telefony'), product('c-cases', 'Pouzdra')],
+        '10',
+        initialFence,
+        categoriesUnit,
+      );
+      yield* rebuild(
+        search,
+        generationOne,
+        [product('a-guide', 'Jak vybrat telefon')],
+        '10',
+        initialFence,
+        contentUnit,
+      );
+      const request = requestOf({ lexical: lexicalOf('phone'), order: relevance });
+
+      const page = yield* search.structuredStore.queryPage(request, scope, undefined, [
+        groupOf(categoriesUnit, 'telefony'),
+        groupOf(contentUnit, 'telefony'),
+      ]);
+      expect(ids(page)).toEqual(['p-phone']);
+      // The exact title first, each group cut at its own page size; Content's "telefon" is not "telefony".
+      expect(groupIds(page)).toEqual([['c-phones', 'c-holders'], []]);
+      expect(page.groups?.[0]?.basis).toMatchObject({ activeRevision: '1', invalidationRevision: '0' });
+
+      // A typo finds a group through the group unit's own typo vocabulary, not the Products'.
+      const typo = yield* search.structuredStore.queryPage(request, scope, undefined, [
+        groupOf(categoriesUnit, 'pouzdar', { prefix: false, typo: true }),
+      ]);
+      expect(groupIds(typo)).toEqual([['c-cases']]);
+
+      // No group named, no groups answered.
+      expect((yield* search.structuredStore.queryPage(request, scope)).groups).toBeUndefined();
+    }),
+  );
+
+  it.effect('fails the whole read for a group unit that does not serve, and refuses a malformed group list', () =>
+    Effect.gen(function* groupGate() {
+      const search = yield* storesOf(groupRegistrations);
+      yield* rebuild(search, generationOne, catalog);
+      yield* rebuild(search, generationOne, [product('c-phones', 'Telefony')], '10', initialFence, categoriesUnit);
+      const request = requestOf({ lexical: lexicalOf('phone'), order: relevance });
+      const withGroups = (groups: readonly ReturnType<typeof groupOf>[]) =>
+        search.structuredStore.queryPage(request, scope, undefined, groups);
+
+      expect(
+        yield* failureTag(withGroups([groupOf(categoriesUnit, 'telefony'), groupOf(contentUnit, 'telefony')])),
+      ).toBe(UNAVAILABLE);
+      expect(
+        yield* failureTag(
+          withGroups([{ ...groupOf(categoriesUnit, 'telefony'), profileFingerprint: otherProfileFingerprint }]),
+        ),
+      ).toBe(UNAVAILABLE);
+      const group = groupOf(categoriesUnit, 'telefony');
+      expect(yield* failureTag(withGroups([group, group]))).toBe(INVALID);
+      expect(yield* failureTag(withGroups([group, groupOf(contentUnit, 'x'), groupOf(unit, 'x')]))).toBe(INVALID);
+      expect(yield* failureTag(withGroups([{ ...group, pageSize: 25 }]))).toBe(INVALID);
+    }),
+  );
+});
+
 describe('fences', () => {
+  it.effect('pages a pinned rebuild in staged order only for its registered worker', () =>
+    Effect.gen(function* readRebuildPages() {
+      const search = yield* stores();
+      yield* rebuild(search, generationOne, [shelf, { ...holder, sourceRevision: 'rev-2' }, phone]);
+      const page = { expectedActiveRevision: '1', expectedInvalidationRevision: '0', limit: 2, offset: 0, unit };
+      const context = worker();
+      const readPage = (overrides: Partial<typeof page>, reader = context) =>
+        search.projectionStore.readRebuildPageForWorker({ ...page, ...overrides }, reader);
+      expect(yield* readPage({})).toEqual([
+        { resourceId: 'p-shelf', sourceRevision: 'rev-1' },
+        { resourceId: 'p-holder', sourceRevision: 'rev-2' },
+      ]);
+      expect(yield* readPage({ offset: 2 })).toEqual([{ resourceId: 'p-phone', sourceRevision: 'rev-1' }]);
+      expect(yield* readPage({ offset: 3 })).toEqual([]);
+      for (const bounds of [{ limit: 201 }, { limit: 0 }, { offset: -1 }, { offset: 0.5 }, { offset: 2_147_483_648 }]) {
+        expect(yield* failureTag(readPage(bounds))).toBe(INVALID);
+      }
+      yield* Effect.flip(readPage({ expectedActiveRevision: '0' }));
+      yield* Effect.flip(readPage({ expectedInvalidationRevision: '1' }));
+      expect(yield* failureTag(readPage({}, worker({ workerKey: 'test.discovery.other' })))).toBe(INVALID);
+    }),
+  );
+
   it.effect('serves a staged generation only after activation and then only that generation', () =>
     Effect.gen(function* activation() {
       const search = yield* stores();

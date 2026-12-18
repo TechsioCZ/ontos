@@ -1,5 +1,8 @@
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { CatalogToStockBindingResolutionRequestSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
+import {
+  CatalogToStockBindingResolutionRequestSchema,
+  CatalogToStockBindingResolutionResponseSchema,
+} from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import type {
   CatalogToStockBindingResolutionRequest,
   CatalogToStockBindingResolutionResponse,
@@ -24,16 +27,14 @@ import type {
   StockSharingEligibilityResolutionRequest,
   StockSharingEligibilityResolutionResponse,
 } from '@app/inventory/api/stock-sharing-eligibility-resolution';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Predicate, Schema } from 'effect';
 
 import type { AvailabilityExactSelectionMeaning } from '../../shared/domain/availability-catalog-owner.ts';
-import {
-  AvailabilityOwnerEvidenceUnavailable,
-  AvailabilityOwnerEvidenceUnverifiable,
-} from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import type { AvailabilitySubject } from '../../shared/domain/availability-subject.ts';
 import type { AvailabilityUsablePosition } from '../domain/availability-reusable-quantity.ts';
+import { positionAuthorityFailure } from '../domain/availability-source-authority.ts';
+import { ownerFailures } from './availability-owner-failures.ts';
 
 type PositionSetResponse = (typeof currentRelevantStockPositionSetOperation)['response']['Type'];
 export type AvailabilityStockPositionSet = Extract<PositionSetResponse, { readonly outcome: 'COMPLETE' }>;
@@ -72,26 +73,18 @@ export interface AvailabilityInventorySnapshot {
 const MAXIMUM_POSITIONS = 12;
 const POSITION_CONCURRENCY = 4;
 
-const unavailable = (cause: unknown) => {
-  const failure = new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-const unverifiable = (cause: unknown) => {
-  const failure = new AvailabilityOwnerEvidenceUnverifiable({ owner: 'INVENTORY' });
-  Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
-  return failure;
-};
-
 /** A missing or refused record is never a stock fact: it leaves the evidence unverifiable, not zero. */
-const stockFact = <Value>(outcome: CallOutcome<Value>): Effect.Effect<Value, AvailabilityOwnerFailure> =>
-  Match.valueTags(outcome, {
-    Forbidden: (refusal) => Effect.fail(unavailable(refusal)),
-    NotFound: (absence) => Effect.fail(unverifiable(absence)),
-    Ok: ({ value }) => Effect.succeed(value),
-    Rejected: (rejection) => Effect.fail(unverifiable(rejection)),
-    Unavailable: (outage) => Effect.fail(unavailable(outage)),
-  });
+const { answerOf: stockFact, unverifiable } = ownerFailures('INVENTORY');
+
+const demandSchema = CatalogToStockBindingResolutionRequestSchema.fields.demand;
+const resolutionFields = CatalogToStockBindingResolutionResponseSchema.fields.resolution.fields;
+const sameDemand = Schema.toEquivalence(demandSchema);
+const sameMeaning = Schema.toEquivalence(demandSchema.fields.exactSelectionMeaning);
+const sameUnit = Schema.toEquivalence(demandSchema.fields.unitRef);
+const sameBindingRef = Schema.toEquivalence(resolutionFields.bindingRef);
+const sameStockItem = Schema.toEquivalence(resolutionFields.stockItem);
+const samePositionRef = Schema.toEquivalence(CurrentStockEvidenceForAvailabilityRequestSchema.fields.positionRef);
+
 /** An INDETERMINATE decision keeps its cause here only: the outcome's kind, never a fact or identifier. */
 const answered = <Value>(read: string) =>
   Effect.fnUntraced(function* answerOf(outcome: CallOutcome<Value>) {
@@ -148,13 +141,25 @@ const sharingContext = (subject: AvailabilitySubject, customerConfigurationId: s
 /** Only Inventory's own "no applicable relation" proves that a Position is not shared into this context. */
 const usabilityOf = (
   outcome: CallOutcome<StockSharingEligibilityResolutionResponse>,
-): AvailabilityUsablePosition['usability'] =>
+  positionRef: CurrentStockEvidenceForAvailabilityRequest['positionRef'],
+  context: ReturnType<typeof sharingContext>,
+): AvailabilityUsablePosition['usability'] | undefined =>
   Match.valueTags(outcome, {
     Forbidden: () => 'INDETERMINATE' as const,
     NotFound: () => 'INDETERMINATE' as const,
-    Ok: () => 'USABLE' as const,
-    Rejected: ({ code }) =>
-      code === 'NO_APPLICABLE_CURRENT_RELATION' ? ('UNUSABLE' as const) : ('INDETERMINATE' as const),
+    Ok: ({ value: { decision } }) =>
+      'evidenceRef' in context &&
+      decision.contextEvidenceRef === context.evidenceRef &&
+      samePositionRef(decision.positionRef, positionRef) &&
+      decision.applicableRelationRefs.every((ref) => ref.tenantId === positionRef.tenantId)
+        ? ('USABLE' as const)
+        : undefined,
+    Rejected: ({ code }) => {
+      if (code !== 'NO_APPLICABLE_CURRENT_RELATION') {
+        return 'INDETERMINATE' as const;
+      }
+      return 'evidenceRef' in context ? ('UNUSABLE' as const) : undefined;
+    },
     Unavailable: () => 'INDETERMINATE' as const,
   });
 
@@ -176,24 +181,41 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
     const { customerConfigurationId, demandOccurrenceId, exactSelectionMeaning, previousCompleteness, subject } =
       question;
     const { tenantId } = subject.selection.productRef;
-    const [{ configuration }, { resolution }] = yield* Effect.all(
+    const bindingRequest = yield* request(CatalogToStockBindingResolutionRequestSchema, {
+      customerConfigurationId,
+      demand: {
+        catalogSelection: subject.selection,
+        exactSelectionMeaning,
+        purchaseDemandOccurrenceId: demandOccurrenceId,
+        quantity: subject.quantity.amount,
+        unitRef: subject.quantity.unitRef,
+      },
+    });
+    const [{ configuration }, bindingAnswer] = yield* Effect.all(
       [
         request(InventoryBackendConfigurationCurrentRequestSchema, {
           customerConfigurationId,
         }).pipe(Effect.flatMap(reads.backendConfiguration), Effect.flatMap(answered('backend-configuration'))),
-        request(CatalogToStockBindingResolutionRequestSchema, {
-          customerConfigurationId,
-          demand: {
-            catalogSelection: subject.selection,
-            exactSelectionMeaning,
-            purchaseDemandOccurrenceId: demandOccurrenceId,
-            quantity: subject.quantity.amount,
-            unitRef: subject.quantity.unitRef,
-          },
-        }).pipe(Effect.flatMap(reads.binding), Effect.flatMap(answered('stock-binding'))),
+        reads.binding(bindingRequest).pipe(Effect.flatMap(answered('stock-binding'))),
       ] as const,
       { concurrency: 2 },
     );
+    const { demand } = bindingRequest;
+    const { resolution } = bindingAnswer;
+    const { stockItem } = resolution;
+    if (
+      configuration.customerConfigurationId !== customerConfigurationId ||
+      configuration.tenantId !== tenantId ||
+      bindingAnswer.customerConfigurationId !== customerConfigurationId ||
+      !sameDemand(demand, resolution) ||
+      resolution.bindingRef.tenantId !== tenantId ||
+      stockItem.lifecycle !== 'CURRENT' ||
+      stockItem.stockItemRef.tenantId !== tenantId ||
+      !sameUnit(stockItem.unitRef, demand.unitRef) ||
+      !sameMeaning(stockItem.exactSelectionMeaning, demand.exactSelectionMeaning)
+    ) {
+      return yield* unverifiable('Inventory did not resolve the requested demand in the selected configuration');
+    }
     const ownerConfigurationRef = {
       moduleId: 'commerce.inventory',
       resourceId: configuration.configurationId,
@@ -216,8 +238,17 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
     if (set.outcome !== 'COMPLETE') {
       return { configuration, positions: [] };
     }
+    if (set.completeness.scope.kind !== 'SAFELY_BROADER_SCOPE' || set.sharingEligibility !== 'NOT_EVALUATED') {
+      return yield* unverifiable('Inventory did not confirm the requested candidate scope');
+    }
     if (set.positionRefs.length > MAXIMUM_POSITIONS) {
       return yield* unverifiable('The candidate Stock Position set exceeds one decision');
+    }
+    if (
+      set.positionRefs.some((ref) => ref.tenantId !== tenantId) ||
+      new Set(set.positionRefs.map((ref) => ref.resourceId)).size !== set.positionRefs.length
+    ) {
+      return yield* unverifiable('Inventory did not identify distinct Stock Positions in the selected Tenant');
     }
     const positionRefs = set.positionRefs.toSorted((left, right) => left.resourceId.localeCompare(right.resourceId));
     const context = sharingContext(subject, customerConfigurationId);
@@ -237,7 +268,21 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
           ] as const,
           { concurrency: 2 },
         );
-        return { evidence, usability: usabilityOf(sharing) };
+        if (
+          !samePositionRef(evidence.position.ref, positionRef) ||
+          evidence.position.lifecycle !== 'CURRENT' ||
+          !Predicate.isTagged(evidence.stockLocation.lifecycle, 'ACTIVE') ||
+          !sameBindingRef(evidence.binding.bindingRef, resolution.bindingRef) ||
+          !sameStockItem(evidence.stockItem, stockItem) ||
+          positionAuthorityFailure(evidence, subject, configuration) !== undefined
+        ) {
+          return yield* unverifiable('Stock Position evidence does not match the resolved demand');
+        }
+        const usability = usabilityOf(sharing, positionRef, context);
+        if (usability === undefined) {
+          return yield* unverifiable('Inventory did not confirm sharing for the requested Position and context');
+        }
+        return { evidence, usability };
       }),
       { concurrency: POSITION_CONCURRENCY },
     );

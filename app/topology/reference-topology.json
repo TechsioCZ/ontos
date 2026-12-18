@@ -14046,6 +14046,29 @@
       "package": "@app/counterparty-invitation-contracts",
       "path": "packages/counterparty-invitation-contracts",
       "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
+    },
+    {
+      "id": "storefront-url-contracts",
+      "package": "@app/storefront-url-contracts",
+      "path": "packages/storefront-url-contracts",
+      "description": "Versioned storefront address, redirect and change contracts that storefront applications and their foundation share."
+    },
+    {
+      "id": "storefront-foundation",
+      "package": "@app/storefront-foundation",
+      "path": "packages/storefront-foundation",
+      "description": "Server-only foundation of storefront applications: host binding, routing, addresses, resolution, D24 consumer, BFF, rendering and change recovery."
+    }
+  ],
+  "storefrontApplications": [
+    {
+      "id": "storefront-reference",
+      "kind": "storefront-application",
+      "package": "@app/storefront-reference",
+      "path": "apps/storefront-reference",
+      "description": "Server-rendered reference Storefront Application, deployed once per Storefront with its own database.",
+      "portEnv": "STOREFRONT_PORT",
+      "developmentPort": 4180
     }
   ],
   "validation": {

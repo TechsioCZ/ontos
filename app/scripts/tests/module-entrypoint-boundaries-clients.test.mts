@@ -32,7 +32,6 @@ import {
   makeActualMarketClientFixture,
   makeActualPartyClientFixture,
   makeActualPrivacyClientFixture,
-  makeActualQuantityClientFixture,
   makeActualTaxClientFixture,
   makeFixture,
   readPricingSourceTree,
@@ -231,8 +230,9 @@ for (const throughSymlink of [false, true]) {
     `checks actual quantity governed client ${PRIVATE_COLOCATED_CALLABLE_CASE}${throughSymlink ? ' through workspace symlink' : ''}`,
     () =>
       Effect.gen(function* actualQuantityGovernedClient() {
-        const root = yield* makeActualQuantityClientFixture();
         const file = 'verticals/catalog/src/api/quantity-preparation-client.ts';
+        // Follow the generated client, its gateway and contract, not the unrelated server mounts in Catalog's API.
+        const root = yield* makeActualCatalogSelectionFixture(file);
         const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
         yield* write(root, file, `${original}\nexport const privateQuantityClientCallable = () => globalThis;\n`);
         const consumer = 'apps/shell-super-app/src/quantity-client-consumer.ts';

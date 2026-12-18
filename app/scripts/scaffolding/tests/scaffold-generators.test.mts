@@ -2377,7 +2377,7 @@ it.live(
         );
         yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
         const repairedManifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        expect(repairedManifest.split(/\r?\n/u).filter((line) => line === ownerImport).length).toBe(1);
+        expect(repairedManifest.split(/\r?\n/u).filter((line) => line === ownerImport)).toHaveLength(1);
 
         const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
         const entry = "'resource-detail': () => import('./src/api/resource-detail-client.ts'),";
@@ -3542,7 +3542,7 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
         const generatedBindingBody =
           yield* Schema.decodeUnknownEffect(GeneratedBindingResultSchema)(generatedBindingRawBody);
         expect(generatedBindingBody).toEqual({ accepted: true });
-        expect(harness.snapshot().invocations.length).toBe(1);
+        expect(harness.snapshot().invocations).toHaveLength(1);
         expect(harness.snapshot().transactionCount).toBe(1);
       }),
     );
@@ -4676,9 +4676,9 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
         expect(consumerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
         expect(consumerPackage.dependencies[PLATFORM_NODE_PACKAGE]).toBe(effectReleaseVersion);
         expect(consumerPackage.dependencies[inventoryPackageName]).toBe(workspaceVersion);
-        expect(consumerPackage.exports['./workers']).toBe(undefined);
+        expect(consumerPackage.exports['./workers']).toBeUndefined();
         expect(consumerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
-        expect(consumerPackage.scripts['dev:worker']).toBe(undefined);
+        expect(consumerPackage.scripts['dev:worker']).toBeUndefined();
         // The worker host imports the hosted entry from the workspace root, so the root depends on its owner.
         const rootPackage = Schema.decodeUnknownSync(
           Schema.Struct({ dependencies: StringRecordSchema, name: Schema.String }),
@@ -4800,10 +4800,10 @@ it.live(
         expect(yield* readFixtureFile(fixture.root, inventoryTsconfigFile)).toBe(tsconfigBefore);
         const ownerPackage = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
         expect(ownerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
-        expect(ownerPackage.dependencies[inventoryPackageName]).toBe(undefined);
+        expect(ownerPackage.dependencies[inventoryPackageName]).toBeUndefined();
         expect(ownerPackage.exports['./outbox/orders-created']).toBe(generatedOutboxContractPath);
         expect(ownerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
-        expect(ownerPackage.scripts['dev:worker']).toBe(undefined);
+        expect(ownerPackage.scripts['dev:worker']).toBeUndefined();
         expect(ownerPackage.scripts['worker:start']).toBe(workerStartScript);
         const hostMain = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/main.ts');
         expect(hostMain.includes('startOutboxWorkerHost({ entries: [outboxWorkerEntry], health: true });')).toBe(true);
@@ -6643,7 +6643,7 @@ it('generated fluent slots preserve multiline call entries', () => {
     GOVERNED_HTTP_API_ADDITION_SLOT_START,
     GOVERNED_HTTP_API_ADDITION_SLOT_END,
   );
-  expect(entries.length).toBe(3);
+  expect(entries).toHaveLength(3);
   expect(entries[0] ?? '').toMatch(/FirstApi/u);
 });
 
@@ -7529,48 +7529,48 @@ it.live(
   }),
 );
 
-it.live(
-  'scaffold executable preserves success and fails malformed requests and generator errors without writes',
-  Effect.fn(function* executableStatusControls() {
-    yield* withFixture(
-      Effect.fn(function* executableStatusFixture(fixture) {
-        yield* configureApiOnlyInventory(fixture);
-        const child = (args: readonly string[]) =>
-          spawnSync(process.execPath, [STRIP_TYPES_FLAG, path.join(appRoot, SCAFFOLD_CLI_PATH), ...args], {
-            cwd: fixture.root,
-            encoding: 'utf-8',
-            timeout: 20_000,
-          });
-        // Each refused argv is paired with the proof the refusal names its own cause where this
-        // generator owns the message, rather than the CLI framework's own argument reporting.
-        const failures: readonly (readonly [readonly string[], RegExp | null])[] = [
-          [[MODULE_CONTRACT_COMMAND, '--unknown-flag', 'x'], null],
-          [['unknown-command'], null],
-          [
-            [
-              'action',
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--action',
-              selectionActionName,
-              scaffoldFlag.accessRisk,
-              accessRiskFailure,
-            ],
-            null,
-          ],
-          [
-            [MODULE_CONTRACT_COMMAND, scaffoldFlag.vertical, MISSING_OWNER, scaffoldFlag.module, MISSING_MODULE],
-            /missing-owner/u,
-          ],
-          // Existing owner files make this a controlled generator overwrite failure.
-          [
-            [MODULE_CONTRACT_COMMAND, scaffoldFlag.vertical, inventorySlug, scaffoldFlag.module, 'inventory.stock'],
-            null,
-          ],
-        ];
-        for (const [args, named] of failures) {
+const runScaffoldCli = (fixture: Fixture, args: readonly string[]) =>
+  spawnSync(process.execPath, [STRIP_TYPES_FLAG, path.join(appRoot, SCAFFOLD_CLI_PATH), ...args], {
+    cwd: fixture.root,
+    encoding: 'utf-8',
+    timeout: 20_000,
+  });
+
+// Each refused argv is paired with the proof the refusal names its own cause where this
+// generator owns the message, rather than the CLI framework's own argument reporting.
+const refusedCommands: readonly (readonly [readonly string[], RegExp | null])[] = [
+  [[MODULE_CONTRACT_COMMAND, '--unknown-flag', 'x'], null],
+  [['unknown-command'], null],
+  [
+    [
+      'action',
+      scaffoldFlag.vertical,
+      inventorySlug,
+      '--action',
+      selectionActionName,
+      scaffoldFlag.accessRisk,
+      accessRiskFailure,
+    ],
+    null,
+  ],
+  [
+    [MODULE_CONTRACT_COMMAND, scaffoldFlag.vertical, MISSING_OWNER, scaffoldFlag.module, MISSING_MODULE],
+    /missing-owner/u,
+  ],
+  // Existing owner files make this a controlled generator overwrite failure.
+  [[MODULE_CONTRACT_COMMAND, scaffoldFlag.vertical, inventorySlug, scaffoldFlag.module, 'inventory.stock'], null],
+];
+
+// Each CLI invocation starts a real Node process; do not charge all seven starts to one test deadline.
+for (const [args, named] of refusedCommands) {
+  it.live(
+    `scaffold executable rejects ${args.join(' ')} without writes`,
+    Effect.fn(function* executableRefusal() {
+      yield* withFixture(
+        Effect.fn(function* refusalFixture(fixture) {
+          yield* configureApiOnlyInventory(fixture);
           const before = yield* snapshotTree(fixture.root);
-          const result = child(args);
+          const result = runScaffoldCli(fixture, args);
           const output = result.stderr + result.stdout;
           expect(result.error).toBeUndefined();
           expect(result.signal).toBeNull();
@@ -7580,14 +7580,44 @@ it.live(
             expect(output, args.join(' ')).toMatch(named);
           }
           expect(yield* snapshotTree(fixture.root)).toEqual(before);
-        }
+        }),
+      );
+    }),
+    { timeout: 30_000 },
+  );
+}
+
+it.live(
+  'scaffold executable prints resource help without writes',
+  Effect.fn(function* executableHelp() {
+    yield* withFixture(
+      Effect.fn(function* helpFixture(fixture) {
+        yield* configureApiOnlyInventory(fixture);
         const beforeHelp = yield* snapshotTree(fixture.root);
-        const help = child(['resource', '--help']);
+        const help = runScaffoldCli(fixture, ['resource', '--help']);
         expect(help.error).toBeUndefined();
         expect(help.status, help.stderr).toBe(0);
         expect(help.stdout).toContain('scaffold:resource');
         expect(yield* snapshotTree(fixture.root)).toEqual(beforeHelp);
-        const success = child(['resource', scaffoldFlag.vertical, inventorySlug, scaffoldFlag.resource, 'selection']);
+      }),
+    );
+  }),
+  { timeout: 30_000 },
+);
+
+it.live(
+  'scaffold executable creates a resource and a subsequent typed failure preserves it',
+  Effect.fn(function* executableStatusControls() {
+    yield* withFixture(
+      Effect.fn(function* executableStatusFixture(fixture) {
+        yield* configureApiOnlyInventory(fixture);
+        const success = runScaffoldCli(fixture, [
+          'resource',
+          scaffoldFlag.vertical,
+          inventorySlug,
+          scaffoldFlag.resource,
+          'selection',
+        ]);
         expect(success.error).toBeUndefined();
         expect(success.status, success.stderr).toBe(0);
         expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toContain('selection');

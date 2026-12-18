@@ -30,7 +30,7 @@ import type { SecureRandom } from 'effect/crypto';
 import type { HttpApi, HttpApiGroup } from 'effect/http-api';
 
 import type { CreateApplicabilityBindingPayload } from '../../shared/actions/policy-administration.ts';
-import { canonicalRetailBindingProfileId } from '../../shared/domain/canonical-references.ts';
+import { canonicalRetailBindingProfileId, provableBindingChannel } from '../../shared/domain/canonical-references.ts';
 import type { AssortmentPurchasingSubject, CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
 import { assortmentEvidenceCall } from '../declared-evidence-calls.ts';
 import type { ProposedCounterpartyCurrentness } from '../services/assortment-proposed-owner-currentness.ts';
@@ -59,25 +59,32 @@ const bindingRequirements = <Action extends string>(action: Action, prefix: stri
     },
   ] as const;
 const boundaryAction = 'commerce.assortment.create-closed-assortment-boundary';
+const bindingAction = 'commerce.assortment.create-applicability-binding';
+const replacementAction = 'commerce.assortment.replace-applicability-binding';
+/** Party Registry proves the company a Binding or Boundary names is a Current Counterparty of the selected seller. */
+const counterpartyOwner = (action: string, name: string) =>
+  ({
+    action,
+    capability: 'party.registry.counterparty-current.read',
+    name,
+    provider: counterpartyCurrentOperation.provider,
+    scope: 'subject',
+  }) as const;
 const ownerRequirements = [
   { action: 'commerce.assortment.create-rule', ...productOwner, name: 'rule-product' },
   { action: 'commerce.assortment.create-rule-revision', ...productOwner, name: 'rule-revision-product' },
-  ...bindingRequirements('commerce.assortment.create-applicability-binding', 'binding'),
+  ...bindingRequirements(bindingAction, 'binding'),
   {
-    action: 'commerce.assortment.create-applicability-binding',
+    action: bindingAction,
     capability: 'commerce.customer-context.assortment-retail-profile-current.read',
     name: 'binding-retail-profile',
     provider: assortmentRetailProfileCurrentOperation.provider,
     scope: 'subject',
   },
-  ...bindingRequirements('commerce.assortment.replace-applicability-binding', 'binding-replacement'),
-  {
-    action: boundaryAction,
-    capability: 'party.registry.counterparty-current.read',
-    name: 'boundary-counterparty',
-    provider: counterpartyCurrentOperation.provider,
-    scope: 'subject',
-  },
+  counterpartyOwner(bindingAction, 'binding-counterparty'),
+  ...bindingRequirements(replacementAction, 'binding-replacement'),
+  counterpartyOwner(replacementAction, 'binding-replacement-counterparty'),
+  counterpartyOwner(boundaryAction, 'boundary-counterparty'),
   { action: boundaryAction, ...productOwner, name: 'boundary-product' },
 ] as const;
 export const assortmentProposedOwnerRequirements = ownerRequirements.map(
@@ -218,7 +225,12 @@ interface Period {
 const includesAt = (period: Period, at: DateTime.Utc): boolean =>
   DateTime.Order(period.startsAt, at) <= 0 && (period.endsAt === undefined || DateTime.Order(at, period.endsAt) < 0);
 
-const matchesB2CScope = (binding: CreateApplicabilityBindingPayload, scope: OperationalScope): boolean => {
+/** The Binding names the selected company as seller, on the one Channel its audience can serve, all in this Tenant. */
+const matchesSellerScope = (
+  binding: CreateApplicabilityBindingPayload,
+  scope: OperationalScope,
+  channel: 'B2B' | 'B2C',
+): boolean => {
   const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
   return (
     scope.legalEntityId !== undefined &&
@@ -229,7 +241,7 @@ const matchesB2CScope = (binding: CreateApplicabilityBindingPayload, scope: Oper
         sellingLegalEntityRef.resourceType === 'party.registry.legal-entity')) &&
     channelRef.moduleId === 'commerce.channel' &&
     channelRef.resourceType === 'commerce.channel.channel' &&
-    channelRef.resourceId === 'B2C' &&
+    channelRef.resourceId === channel &&
     storefrontRef?.moduleId === 'commerce.storefront-registry' &&
     storefrontRef.resourceType === 'commerce.storefront-registry.storefront-application' &&
     [channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef].every(
@@ -248,12 +260,15 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
     const { at, binding, crypto, scope } = input;
     const { channelRef, commerceMarketRef, sellingLegalEntityRef, storefrontRef } = binding.commercialScope;
     const profileId = canonicalRetailBindingProfileId(binding.audience, scope.tenantId);
+    // SHARED on either Channel, a Retail profile on B2C, a company on B2B: the Market must sell on that Channel and
+    // associate this storefront on it, and Registry must hold the application Current for it.
+    const channel = provableBindingChannel(binding.audience, channelRef.resourceId, scope.tenantId);
     if (
-      (binding.audience.kind !== 'SHARED' && profileId === undefined) ||
+      channel === undefined ||
       commerceMarketRef === undefined ||
       storefrontRef === undefined ||
       scope.legalEntityId === undefined ||
-      !matchesB2CScope(binding, scope)
+      !matchesSellerScope(binding, scope, channel)
     ) {
       return false;
     }
@@ -278,7 +293,7 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
         sameRef(definition.marketRef, commerceMarketRef) &&
         sameRef(definition.sellingLegalEntityRef, sellingLegalEntityRef) &&
         definition.lifecycle === 'ACTIVE' &&
-        definition.channels.includes('B2C') &&
+        definition.channels.includes(channel) &&
         includesAt(definition.effectivePeriod, at),
     );
     const [definition] = definitions;
@@ -292,7 +307,7 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
         sameRef(association.marketRef, commerceMarketRef) &&
         sameRef(association.marketDefinitionRevisionRef, definition.definitionRevisionRef) &&
         sameRef(association.sellingLegalEntityRef, sellingLegalEntityRef) &&
-        association.channel === 'B2C' &&
+        association.channel === channel &&
         association.storefrontRef.tenantId === storefrontRef.tenantId &&
         includesAt(association.effectivePeriod, at),
     );

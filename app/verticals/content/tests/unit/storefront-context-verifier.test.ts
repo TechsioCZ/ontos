@@ -37,6 +37,7 @@ const context = { channel: 'B2C', storefrontAppId: 'shop-cz', tenantId } as cons
 const at = '2026-12-01T10:00:00.000Z';
 const earlier = '2026-11-01T00:00:00.000Z';
 const later = '2027-01-01T00:00:00.000Z';
+const registered = '55555555-5555-4555-8555-555555555555';
 
 type Stated = Record<string, Schema.Json>;
 
@@ -60,6 +61,7 @@ const current = {
   observedAt: earlier,
   outcome: 'CURRENT',
   ownerRevision: 'storefront-application:shop-cz:r1:g1',
+  storefrontApplicationId: registered,
 } satisfies Stated;
 
 const answered = (response: CurrentStorefrontApplicationResponse): CallOutcome<CurrentStorefrontApplicationResponse> =>
@@ -98,7 +100,10 @@ describe('Content Storefront verification', () => {
 
   it.effect('confirms a Current Storefront, with the boundary its owner states and none it does not', () =>
     Effect.gen(function* eligible() {
-      expect((yield* confirm(owner(current))).confirmation).toEqual({ verification: 'ELIGIBLE' });
+      expect((yield* confirm(owner(current))).confirmation).toEqual({
+        storefrontApplicationId: registered,
+        verification: 'ELIGIBLE',
+      });
       const bounded = owner({
         ...current,
         effectiveInterval: { effectiveFrom: earlier, effectiveTo: later },
@@ -106,6 +111,7 @@ describe('Content Storefront verification', () => {
       });
       expect((yield* confirm(bounded)).confirmation).toEqual({
         nextApplicabilityBoundary: later,
+        storefrontApplicationId: registered,
         verification: 'ELIGIBLE',
       });
     }),

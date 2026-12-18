@@ -37,14 +37,13 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredHit,
-  CoreSearchStructuredPageBasis,
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInScript } from '@app/core-runtime/testing/sdk';
-import { DateTime, Deferred, Effect, Exit, Fiber, Logger, Option, Redacted, Ref, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -62,6 +61,13 @@ import {
   SearchCostRecorder,
   recordSearchCost,
 } from '../../../../packages/core-runtime/tests/support/search-cost-recorder.ts';
+import { searchConsumerCredentialLayer } from '../../src/integrations/storefront-addresses/search-consumer-credential.ts';
+import {
+  StorefrontAddressesLookupService,
+  StorefrontAddressesLookupServiceLive,
+} from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import { registryNetwork } from '../support/fake-network.ts';
+import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
@@ -106,7 +112,7 @@ const storefrontApplicationId = id('0');
 const languageTag = 'en';
 const categoryKind = 'category';
 const encodeFacet = facetKeyOf({ kind: categoryKind });
-const admitScope = (trustedStorefrontId: string) =>
+const admitScope = (trustedStorefrontId: string, registration?: string) =>
   trustVerifiedGatewayPrincipalContext(
     {
       authBindingId: id('e'),
@@ -118,6 +124,7 @@ const admitScope = (trustedStorefrontId: string) =>
       principalId,
       tenantId,
       trustedStorefrontId,
+      ...(registration === undefined ? undefined : { trustedStorefrontResourceId: registration }),
     },
     'a'.repeat(64),
     undefined,
@@ -280,13 +287,15 @@ const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ ti
 
 interface CatalogState {
   catchUp: readonly string[] | undefined;
+  catchUpEpoch?: string;
   categories: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
   categoryDelayMs?: number;
   categoryReads: number;
+  content?: readonly (typeof CommerceSearchContentHitSchema.Type)[];
   contentReads: number;
   oldestImpactAt?: number;
   withdrawDuringGroupRead?: boolean;
-  withdrawDuringVerification?: boolean;
+  withdrawProductDuringVerification?: string;
 }
 
 const categoryHit = (digit: string) =>
@@ -687,17 +696,19 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
     return yield* memory.projectionStore.readGeneration(unit, scope);
   });
-  let liveCore = yield* publish('1', 0, '0', '0');
-  let publication = liveCore;
-  const moveCore = Effect.gen(function* moveCore() {
-    liveCore = yield* publish('2', 2, liveCore.activeRevision, liveCore.invalidationRevision);
-  });
-  const replaceGeneration = Effect.gen(function* replaceGeneration() {
-    yield* moveCore;
-    publication = liveCore;
+  let publication = yield* publish('1', 0, '0', '0');
+  let unsealedCore: typeof publication | undefined;
+  const moveCoreBeforeReseal = Effect.gen(function* moveCoreBeforeReseal() {
+    unsealedCore = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision).pipe(
+      Effect.orDie,
+    );
   });
   const generationPins: Parameters<StorefrontFenceReads['observe']>[3][] = [];
-  const pageBases: CoreSearchStructuredPageBasis[] = [];
+  const pageBases: unknown[] = [];
+  const coverageStatuses: string[] = [];
+  const replaceGeneration = Effect.gen(function* replaceGeneration() {
+    publication = yield* publish('2', 2, publication.activeRevision, publication.invalidationRevision);
+  });
   const requests: CoreSearchStructuredPageRequestInput[] = [];
   const localLaneReads: Parameters<SliceDirectory['lookup']>[0][] = [];
   const fencedLanes: { laneId: string; marketId: string }[] = [];
@@ -711,7 +722,8 @@ const fixture = Effect.fnUntraced(function* fixture({
         return Option.isSome(recorder) ? recorder.value.ownerCall(name)(run) : run;
       }),
     );
-  const generationNumber = Number(effectivePatch !== undefined);
+  /** The active configuration head; a test advances it to model an activation, which promotes the lane with it. */
+  const configuration = { generation: Number(effectivePatch !== undefined), sectionLoads: 0 };
   /** The fence statements of the fast path, with the Catalog arguments each named. */
   const fenceStatements: { readonly productIds: readonly string[]; readonly sourceEpoch: string }[] = [];
   /** The owner generations the fence observes; a test moves one to model an owner write between requests. */
@@ -725,7 +737,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   const nextGenerationRead: PauseGate & { delayMs: number; missing: boolean } = { delayMs: 0, missing: false };
   const laneEntry = () =>
     Option.some({
-      configurationGeneration: generationNumber,
+      configurationGeneration: configuration.generation,
       lane: {
         analyzerIdentity: 'none',
         attributeRoleBindings,
@@ -756,10 +768,12 @@ const fixture = Effect.fnUntraced(function* fixture({
     });
   // Catalog's public titles can change while the serving Product lane still contains the old Category facets.
   const catalogState: CatalogState = { catchUp, categories: [], categoryReads: 0, contentReads: 0 };
+  const observedSourceEpoch = () =>
+    catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : (catalogState.catchUpEpoch ?? '3');
   const applyWithdrawal = () => {
-    if (catalogState.withdrawDuringVerification === true) {
+    if (catalogState.withdrawProductDuringVerification !== undefined) {
       catalogState.categories = [];
-      catalogState.catchUp = [id('5')];
+      catalogState.catchUp = [catalogState.withdrawProductDuringVerification];
     }
   };
   const catchUpImpacts = (productIds: readonly string[]) => ({
@@ -811,17 +825,22 @@ const fixture = Effect.fnUntraced(function* fixture({
                 } as const;
               }
               const impacted = catalogState.catchUp;
-              return impacted === undefined
-                ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
-                : ({
-                    _tag: 'Ok',
-                    value: {
-                      rejectedProductRefs: input.productRefs.filter(({ resourceId }) => impacted.includes(resourceId)),
-                      status: 'CATCHING_UP',
-                      validFrom,
-                      validUntil,
-                    },
-                  } as const);
+              const answer =
+                impacted === undefined
+                  ? ({ _tag: 'Ok', value: { status: 'CURRENT', validFrom, validUntil } } as const)
+                  : ({
+                      _tag: 'Ok',
+                      value: {
+                        rejectedProductRefs: input.productRefs.filter(({ resourceId }) =>
+                          impacted.includes(resourceId),
+                        ),
+                        status: 'CATCHING_UP',
+                        validFrom,
+                        validUntil,
+                      },
+                    } as const);
+              coverageStatuses.push(answer.value.status);
+              return answer;
             }),
           ),
         ),
@@ -870,18 +889,22 @@ const fixture = Effect.fnUntraced(function* fixture({
     operationAt: now,
     services: () => ({
       configuration: {
-        loadActive: () => Effect.succeed(Option.some({ generation: generationNumber, revisionId: 'options' })),
-        loadHead: () => Effect.succeed({ activeGeneration: generationNumber }),
+        loadActive: () =>
+          Effect.sync(() => Option.some({ generation: configuration.generation, revisionId: 'options' })),
+        loadHead: () => Effect.sync(() => ({ activeGeneration: configuration.generation })),
         loadRetirements: () => Effect.succeed([]),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: () =>
-          Effect.succeed({
-            lexicon: emptySection,
-            merchandising: emptySection,
-            options:
-              effectivePatch === undefined
-                ? emptySection
-                : { layers: [{ kind: 'TENANT', options: effectivePatch }], schemaVersion: 1 },
+          Effect.sync(() => {
+            configuration.sectionLoads += 1;
+            return {
+              lexicon: emptySection,
+              merchandising: emptySection,
+              options:
+                effectivePatch === undefined
+                  ? emptySection
+                  : { layers: [{ kind: 'TENANT', options: effectivePatch }], schemaVersion: 1 },
+            };
           }),
       },
       directory: {
@@ -909,16 +932,11 @@ const fixture = Effect.fnUntraced(function* fixture({
         content: () =>
           Effect.sync(() => {
             catalogState.contentReads += 1;
-            return [];
+            return catalogState.content ?? [];
           }),
       },
       storefrontFence: {
-        catalogStamp: () =>
-          Effect.sync(() =>
-            Option.some(
-              `${catalogBasis.incarnation}:${catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3'}`,
-            ),
-          ),
+        catalogStamp: () => Effect.sync(() => Option.some(`${catalogBasis.incarnation}:${observedSourceEpoch()}`)),
         generations: () =>
           Effect.gen(function* readGenerations() {
             events.push('generations');
@@ -937,9 +955,10 @@ const fixture = Effect.fnUntraced(function* fixture({
         observe: (key, observedLaneId, catalog, pin) =>
           Effect.sync(() => {
             generationPins.push(pin);
+            const live = unsealedCore ?? publication;
             const current =
-              liveCore.activeRevision === pin.basis.activeRevision &&
-              liveCore.invalidationRevision === pin.basis.invalidationRevision;
+              live.activeRevision === pin.basis.activeRevision &&
+              live.invalidationRevision === pin.basis.invalidationRevision;
             events.push('fence');
             fencedLanes.push({ laneId: observedLaneId, marketId: key.marketId });
             if (policyEpoch === '1') {
@@ -953,7 +972,7 @@ const fixture = Effect.fnUntraced(function* fixture({
                 incarnation: catalogBasis.incarnation,
                 inventoryEpoch: catalogBasis.inventoryEpoch,
                 nextBoundary: null,
-                sourceEpoch: catalogState.catchUp === undefined ? catalogBasis.sourceEpoch : '3',
+                sourceEpoch: observedSourceEpoch(),
               },
               entry:
                 current && !serving.withdrawn && key.marketId === serving.marketId && observedLaneId === laneId
@@ -973,12 +992,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     }),
   };
   const standIn = makeExecutionStandIn(calls, script);
-  const capturePage = ({ basis }: { readonly basis: CoreSearchStructuredPageBasis }) => {
-    pageBases.push(basis);
-    return pageBases.length === moveCoreAfterPage
-      ? moveCore.pipe(Effect.orDie, Effect.tap(Effect.sync(() => events.push('core-moved'))))
-      : Effect.void;
-  };
+  const noteCoreMoved = Effect.sync(() => events.push('core-moved'));
   const store = CoreSearchStructuredStore.of({
     ...memory.structuredStore,
     queryPage: (request, readScope) =>
@@ -986,9 +1000,15 @@ const fixture = Effect.fnUntraced(function* fixture({
         requests.push(request);
         events.push('page');
         // Occurrence evidence is read for page rows only.
-        const result = memory.structuredStore
-          .queryPage(request, readScope)
-          .pipe(Effect.tap(reportEvidenceRows), Effect.tap(capturePage));
+        const result = memory.structuredStore.queryPage(request, readScope).pipe(
+          Effect.tap(reportEvidenceRows),
+          Effect.tap((page) => {
+            pageBases.push(page.basis);
+            return pageBases.length === moveCoreAfterPage
+              ? moveCoreBeforeReseal.pipe(Effect.tap(noteCoreMoved))
+              : Effect.void;
+          }),
+        );
         if (topK === undefined) {
           return result;
         }
@@ -1024,7 +1044,9 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
   return {
     catalogState,
+    configuration,
     context,
+    coverageStatuses,
     events,
     facetValues,
     fencedLanes,
@@ -1033,7 +1055,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     guestAnswer,
     listingOptions,
     localLaneReads,
-    moveCore,
+    moveCoreBeforeReseal,
     // Concurrent requests see the same owner facts, but Core governs their transactions independently.
     newRequest: () => {
       const { call, transaction } = makeExecutionStandIn(calls, script);
@@ -2417,6 +2439,69 @@ describe('commerce discovery groups', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('orders Full Search groups as configured, changing nothing else in the answer or its reads', () =>
+    Effect.gen(function* configuredOrder() {
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      };
+      const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+        identity: {
+          categoryRef: {
+            moduleId: 'commerce.catalog',
+            resourceId: id('2'),
+            resourceType: 'commerce.catalog.product-category',
+            tenantId,
+          },
+          kind: categoryKind,
+        },
+        title: 'Furniture',
+      });
+      // Content is empty and still has its configured place: the order never depends on what a group holds.
+      const readers = { categories: () => Effect.succeed([category]), content: () => Effect.succeed([]) };
+      const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'] as const;
+      const answer = Effect.fnUntraced(function* answer(patch?: { readonly groupOrder: typeof reordered }) {
+        const selected = yield* fixture(patch === undefined ? { states } : { patch, states });
+        const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
+        const suggestions = yield* selected.provide(runSuggestions(query, selected.options, selected.context, readers));
+        return { full, requests: selected.requests, suggestions };
+      });
+      const standard = yield* answer();
+      const configured = yield* answer({ groupOrder: reordered });
+      const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
+      expect(standard.full).toMatchObject({ groupOrder });
+      expect(configured.full).toMatchObject({ groupOrder: reordered });
+      // A default storefront answers exactly the keyed groups it answered before, plus the default order.
+      expect(Object.keys(standard.full).toSorted()).toEqual([
+        'categories',
+        'content',
+        'groupOrder',
+        'products',
+        'state',
+      ]);
+      expect(standard.full).toMatchObject({
+        categories: { hits: [category], state: 'ready' },
+        content: { hits: [], state: 'ready' },
+        state: 'results',
+      });
+      expect({ ...configured.full, groupOrder }).toEqual(standard.full);
+      // The same Core requests; only the configuration binding differs, as for any configuration change.
+      const unbound = (requests: typeof standard.requests) =>
+        requests.map(({ binding: _binding, ...request }) => request);
+      expect(unbound(configured.requests)).toEqual(unbound(standard.requests));
+      expect(configured.requests).toHaveLength(standard.requests.length);
+      // Suggestions keep following the same configured order, as their own ordered list.
+      expect(
+        standard.suggestions.state === 'suggestions' && standard.suggestions.groups.map(({ group }) => group),
+      ).toEqual(groupOrder);
+      expect(
+        configured.suggestions.state === 'suggestions' && configured.suggestions.groups.map(({ group }) => group),
+      ).toEqual(reordered);
+    }),
+  );
+
   it.effect('suppresses an explicitly disabled autocomplete operation and zero Product quota without Core', () =>
     Effect.gen(function* checkSuppression() {
       const off = yield* fixture({ patch: { autocompleteEnabled: false } });
@@ -3041,7 +3126,7 @@ describe('storefront fast path', () => {
   it.effect('hides a Product withdrawn by Catalog while live Assortment admits the entire page', () =>
     Effect.gen(function* withdrawDuringDecision() {
       const selected = yield* fixture({ liveDecision: 'admits-all', policyEpoch: '2' });
-      selected.catalogState.withdrawDuringVerification = true;
+      selected.catalogState.withdrawProductDuringVerification = id('5');
       const result = yield* yield* answer(
         selected,
         () => runProductListing({ ...listing, pageSize: 2 }, selected.listingOptions, selected.context),
@@ -3067,6 +3152,36 @@ describe('storefront fast path', () => {
     }).pipe(Effect.provide(keyring)),
   );
 
+  it.effect('drops the exact Variant suggestion when Catalog withdraws its Product during live admission', () =>
+    Effect.gen(function* withdrawExactVariant() {
+      const selected = yield* fixture({
+        liveDecision: 'admits-all',
+        patch: disabledOptions,
+        policyEpoch: '2',
+        withVariants: true,
+      });
+      const memo = yield* makeMemo;
+      const request = { languageTag, query: 'RED-01' };
+      const read = () => answer(selected, () => runSuggestions(request, selected.options, selected.context), memo);
+      const hit = {
+        exactTarget: publicRedTarget,
+        identity: { kind: 'product', productRef: catalogRef('product', '4') },
+        matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: publicRedTarget }],
+        title: 'Table 0',
+      };
+      const expected = { groups: [{ group: 'PRODUCTS', hits: [hit] }], state: 'suggestions' };
+      expect(yield* yield* read()).toEqual(expected);
+      // The withdrawal must remove a hit that also survives a warm read of this memo.
+      expect(yield* yield* read()).toEqual(expected);
+
+      const start = selected.events.length;
+      selected.catalogState.withdrawProductDuringVerification = id('4');
+      const result = yield* yield* read();
+      expect(selected.events.slice(start)).toContain('call:decideNow');
+      expect(result).toEqual({ groups: [{ group: 'PRODUCTS', hits: [] }], state: 'suggestions' });
+    }).pipe(Effect.provide(keyring)),
+  );
+
   it.effect.each(['fast', 'coverage', 'live'] as const)(
     'does not serve a Category withdrawn during Product verification (%s)',
     (path) =>
@@ -3075,7 +3190,7 @@ describe('storefront fast path', () => {
           const selected = yield* fixture({ policyEpoch: path === 'live' ? '2' : '1', states: groupStates });
           const { catalogState, context, options } = selected;
           catalogState.categories = [categoryHit('3')];
-          catalogState.withdrawDuringVerification = true;
+          catalogState.withdrawProductDuringVerification = id('5');
           const readers = storefrontGroupReaders(context);
           const memo = path === 'coverage' ? undefined : yield* makeMemo;
           if (kind === 'full') {
@@ -3391,6 +3506,218 @@ describe('storefront fast path', () => {
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
   );
+  it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
+    Effect.gen(function* withdrawDuringConfirmation() {
+      const selected = yield* fixture({
+        catchUp: [id('5')],
+        patch: { autocompleteLimits: { content: 0, products: 0 } },
+        states: groupStates,
+      });
+      const { catalogState, options } = selected;
+      const category = categoryHit('3');
+      const categoryId = category.identity.categoryRef.resourceId;
+      const reference = `category:${categoryId}`;
+      catalogState.categories = [category];
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const link = { state: 'available', url: 'https://shop.example.test/categories/table' } as const;
+      const confirmations: boolean[] = [];
+      const read = (withdraw: boolean) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.suggestions,
+            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+          memo,
+        ).pipe(
+          Effect.provideService(StorefrontAddressesLookupService, {
+            confirm: ({ targets }) =>
+              Effect.sync(() => {
+                expect(targets).toEqual([{ reference, target: { categoryId, kind: 'PRODUCT_CATEGORY' } }]);
+                selected.events.push('confirmed');
+                confirmations.push(withdraw);
+                if (withdraw) {
+                  catalogState.categories = [];
+                  // Both fences see the same Product impacts. Only the Catalog source epoch changes.
+                  catalogState.catchUpEpoch = '4';
+                }
+                return new Map([[reference, link]]);
+              }),
+          }),
+        );
+      yield* yield* read(false);
+      expect(yield* yield* read(false)).toMatchObject({
+        groups: [{ group: 'CATEGORIES', hits: [{ ...category, link }] }],
+        state: 'suggestions',
+      });
+      const start = selected.events.length;
+      const result = yield* read(true);
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(confirmations).toEqual([false, false, true]);
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('withholds warm Content-only suggestions when the publication changes during link confirmation', () =>
+    Effect.gen(function* republishDuringConfirmation() {
+      const selected = yield* fixture({
+        catchUp: [id('5')],
+        patch: { autocompleteLimits: { categories: 0, products: 0 } },
+        states: groupStates,
+      });
+      const { catalogState, events, options } = selected;
+      const contentId = id('3');
+      const publication = (publicationRevision: string) =>
+        Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+          identity: {
+            contentRef: {
+              moduleId: 'commerce.content',
+              resourceId: contentId,
+              resourceType: 'commerce.content.content',
+              tenantId,
+            },
+            kind: 'content',
+            language: languageTag,
+            pageUse: 'about',
+            publicationRevision,
+            publicationScope: 'TENANT',
+            representationId: 'page',
+          },
+          title: 'Table guide',
+        });
+      const hit = publication('1');
+      catalogState.content = [hit];
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      yield* yield* answer(
+        selected,
+        () => runSuggestions(query, options, context, storefrontGroupReaders(context)),
+        memo,
+      );
+      const reference = `content:${contentId}/about/tenant`;
+      const link = { state: 'available', url: 'https://shop.example.test/about' } as const;
+      const read = (republish: boolean) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.suggestions,
+            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+          memo,
+        ).pipe(
+          Effect.provideService(StorefrontAddressesLookupService, {
+            confirm: ({ targets }) =>
+              Effect.sync(() => {
+                expect(targets).toEqual([
+                  { reference, target: { contentId, kind: 'CONTENT', scope: { kind: 'TENANT' }, useKey: 'about' } },
+                ]);
+                events.push('confirmed');
+                if (republish) {
+                  catalogState.content = [publication('2')];
+                }
+                return new Map([[reference, link]]);
+              }),
+          }),
+        );
+      const start = events.length;
+      const reads = catalogState.contentReads;
+      expect(yield* yield* read(false)).toMatchObject({
+        groups: [{ group: 'CONTENT', hits: [{ ...hit, link }] }],
+        state: 'suggestions',
+      });
+      expect(events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(catalogState.contentReads - reads).toBe(2);
+      const next = events.length;
+      const result = yield* read(true);
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(events.slice(next)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(catalogState.contentReads - reads).toBe(4);
+      expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('keeps one warm fence only when the installed Registry consumer makes no contact', () =>
+    Effect.gen(function* warmLinkedListing() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const wire = registryNetwork([]);
+      const read = (keyTenant: string) =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.listing,
+            )((linked) => runProductListing(query, selected.listingOptions, linked)),
+          memo,
+        ).pipe(
+          Effect.provide(
+            StorefrontAddressesLookupServiceLive.pipe(
+              Layer.provide(
+                searchConsumerCredentialLayer({
+                  keys: [{ apiKey: Redacted.make('offline'), principalId, tenantId: keyTenant }],
+                  shellUrl: 'https://shell.example.test',
+                }),
+              ),
+            ),
+          ),
+          Effect.provide(wire.layer),
+        );
+      const foreign = id('9');
+      yield* yield* read(foreign);
+      const start = selected.events.length;
+      const hit = { link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } };
+      const expected = { products: { hits: [hit, hit] }, state: 'results' };
+      expect(yield* yield* read(foreign)).toMatchObject(expected);
+      expect(selected.events.slice(start)).toEqual(['page', 'fence']);
+      expect(wire.seen).toHaveLength(0);
+      const attempted = selected.events.length;
+      expect(yield* yield* read(tenantId)).toMatchObject(expected);
+      expect(wire.seen).toHaveLength(1);
+      expect(selected.events.slice(attempted)).toEqual(['page', 'fence', 'fence']);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('withholds the warm signed listing when Core moves during link confirmation before lane reseal', () =>
+    Effect.gen(function* moveDuringConfirmation() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
+      const read = () =>
+        answer(
+          selected,
+          () =>
+            withRelayedStorefrontLinks(
+              context,
+              languageTag,
+              LINK_DEADLINES.listing,
+            )((linked) => runProductListing(query, selected.listingOptions, linked)),
+          memo,
+        );
+      yield* yield* read();
+      const start = selected.events.length;
+      const result = yield* read().pipe(
+        Effect.provideService(StorefrontAddressesLookupService, {
+          confirm: () =>
+            Effect.gen(function* confirm() {
+              yield* selected.moveCoreBeforeReseal;
+              selected.events.push('confirmed');
+              return new Map();
+            }),
+        }),
+      );
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+      expect(selected.events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
+      const pin = { basis: selected.pageBases.at(-1), unit: selected.unit };
+      expect(selected.generationPins.slice(-2)).toEqual([pin, pin]);
+      expect(selected.serving.sealRevision).toBe(1n);
+    }).pipe(Effect.provide(keyring)),
+  );
   it.effect('withholds warm hits when Core moves after the page read but the original lane is still sealed', () =>
     Effect.gen(function* moveBeforeFence() {
       const selected = yield* fixture({ moveCoreAfterPage: 2 });
@@ -3404,6 +3731,46 @@ describe('storefront fast path', () => {
       expect(selected.events.slice(start, start + 3)).toEqual(['page', 'core-moved', 'fence']);
       expect(selected.generationPins[1]).toEqual({ basis: selected.pageBases[1], unit: selected.unit });
       expect(selected.serving.sealRevision).toBe(1n);
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  for (const [status, scenario] of Object.entries({ CATCHING_UP: scenarios.catchingUp, CURRENT: scenarios.current })) {
+    it.effect(`admits the signed registration with one ${status} coverage call and no Guest call`, () =>
+      Effect.gen(function* admitRegistration() {
+        const selected = yield* fixture(scenario);
+        const result = yield* yield* answer(selected, () =>
+          runProductListing(query, selected.listingOptions, {
+            ...selected.context,
+            scope: admitScope(storefrontAppId, storefrontApplicationId),
+          }),
+        );
+        expect(result).toMatchObject({ state: 'results' });
+        expect(selected.coverageStatuses).toEqual([status]);
+        expect(selected.events.filter((event) => event.startsWith('call:'))).toEqual(['call:coverage']);
+      }).pipe(Effect.provide(keyring)),
+    );
+  }
+
+  it.effect('never reuses a warm Guest admission across registrations of the same storefront', () =>
+    Effect.gen(function* isolateRegistrations() {
+      const selected = yield* fixture();
+      const memo = yield* makeMemo;
+      const read = (registration: string) =>
+        answer(
+          selected,
+          () =>
+            runProductListing(query, selected.listingOptions, {
+              ...selected.context,
+              scope: admitScope(storefrontAppId, registration),
+            }),
+          memo,
+        );
+      yield* yield* read(storefrontApplicationId);
+      yield* yield* read(storefrontApplicationId);
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(1);
+      const other = yield* read(id('9'));
+      expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(other)));
+      expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -3539,7 +3906,7 @@ describe('storefront fast path', () => {
       const memo = yield* makeMemo;
       const read = () => answer(selected, operations.listing, memo);
       yield* yield* read();
-      yield* selected.moveCore;
+      yield* selected.moveCoreBeforeReseal;
       const start = selected.events.length;
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(yield* read())));
       expect(selected.events.slice(start)).toEqual([
@@ -3612,6 +3979,98 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
   }
+  // The owner writes that end a warm Guest admission: Storefront Registry's for a revoked client binding or a retired
+  // application, Market Catalog's for a retired Market or an ended storefront association. Each advances its owner's
+  // generation in the write's own transaction; the fence reads it in the statement that releases the page.
+  for (const [change, owner] of [
+    ['a revoked client binding or a retired application', 'registry'],
+    ['a retired Market or an ended storefront association', 'markets'],
+  ] as const) {
+    it.effect.each(['listing', 'full', 'suggestions'] as const)(
+      `refuses the next warm Guest %s after ${change}`,
+      (operation) =>
+        Effect.gen(function* refuseAfterOwnerChange() {
+          const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+          const memo = yield* makeMemo;
+          const read = () => answer(selected, operations[operation], memo);
+          yield* yield* read();
+          // Customer Context would refuse the Guest now, yet nothing asks it while the generations stand: the owner's
+          // generation is the only signal that ends a warm admission.
+          selected.guestAnswer.denied = true;
+          yield* yield* read();
+          selected.ownerGenerations[owner] = '2';
+          const start = selected.events.length;
+          const refused = yield* read();
+          expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
+          expect(selected.events.slice(start)).toContain('call:guest');
+        }).pipe(Effect.provide(keyring)),
+    );
+    // Answers no fence statement decides: a blank question, suggestions switched off or limited to nothing.
+    const blank = { ...query, query: ' ' };
+    const blankListing = { ...listing, query: ' ' };
+    const memoOnly = {
+      'blank full search': [
+        disabledOptions,
+        (selected: Selected) => runFullSearch(blank, selected.options, selected.context),
+      ],
+      'blank suggestions': [
+        disabledOptions,
+        (selected: Selected) => runSuggestions(blank, selected.options, selected.context),
+      ],
+      'listing with a blank query and no filter': [
+        disabledOptions,
+        (selected: Selected) => runProductListing(blankListing, selected.listingOptions, selected.context),
+      ],
+      'suggestions limited to nothing': [
+        { autocompleteLimits: { categories: 0, content: 0, products: 0 } },
+        (selected: Selected) => runSuggestions(query, selected.options, selected.context),
+      ],
+      'suggestions switched off': [
+        { autocompleteEnabled: false },
+        (selected: Selected) => runSuggestions(query, selected.options, selected.context),
+      ],
+    } as const;
+    for (const [variant, [patch, operation]] of Object.entries(memoOnly)) {
+      it.effect(`refuses the next warm Guest ${variant} after ${change}`, () =>
+        Effect.gen(function* refuseMemoOnlyAnswer() {
+          const selected = yield* fixture({ patch, states: groupStates });
+          const memo = yield* makeMemo;
+          const read = () => answer(selected, operation, memo);
+          const first = yield* yield* read();
+          const warm = selected.events.length;
+          // Warm and unchanged: answered from the memo with one generation read, no owner asked.
+          expect(yield* yield* read()).toEqual(first);
+          expect(selected.events.slice(warm)).toEqual(['generations']);
+          selected.guestAnswer.denied = true;
+          selected.ownerGenerations[owner] = '2';
+          const refused = yield* read();
+          expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
+        }).pipe(Effect.provide(keyring)),
+      );
+    }
+  }
+  it.effect.each(['listing', 'full', 'suggestions'] as const)(
+    'answers the next warm Guest %s under the configuration activated since its memo',
+    (operation) =>
+      Effect.gen(function* answerUnderActivation() {
+        const selected = yield* fixture({ patch: disabledOptions, states: groupStates });
+        const memo = yield* makeMemo;
+        const read = () => answer(selected, operations[operation], memo);
+        const first = yield* yield* read();
+        const loaded = selected.configuration.sectionLoads;
+        // A warm read reuses the configuration its lane memo was made with.
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBe(loaded);
+        // The activation moves the head and promotes the lane in one transaction; the next read's fence sees it,
+        // drops the memo and answers under the configuration read at the new generation.
+        selected.configuration.generation += 1;
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBeGreaterThan(loaded);
+        const reloaded = selected.configuration.sectionLoads;
+        expect(yield* yield* read()).toEqual(first);
+        expect(selected.configuration.sectionLoads).toBe(reloaded);
+      }).pipe(Effect.provide(keyring)),
+  );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
       const selected = yield* fixture();

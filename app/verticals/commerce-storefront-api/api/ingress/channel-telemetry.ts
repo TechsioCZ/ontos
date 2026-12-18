@@ -108,11 +108,20 @@ const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ max
  * body, address or query value, and any other property is dropped. It is a diagnostic, never proof
  * of a commit and never an authorization.
  */
+/** The edge configurations a request can find missing or too small, named for the operator who sets them. */
+export const StorefrontConfigurationReasonSchema = Schema.Literals(['route_limits']);
+export type StorefrontConfigurationReason = typeof StorefrontConfigurationReasonSchema.Type;
+
 const ChannelRequestRecordSchema = Schema.Struct({
   actorKind: Schema.Literals(['application', 'b2b', 'guest', 'retail']),
   channel: Schema.optionalKey(StorefrontChannelSchema),
   clientPrincipalId: omittedWhenUnusable(clientPrincipalId),
   compositionRevision: omittedWhenUnusable(identifier),
+  /**
+   * Which edge configuration a `STOREFRONT_CONFIGURATION_UNAVAILABLE` answer lacked, for the operator: the route's
+   * limit entry, or an owner attempt budget too small for a business buyer's question. Never customer data.
+   */
+  configurationReason: Schema.optionalKey(StorefrontConfigurationReasonSchema),
   correlationId: StorefrontCorrelationIdSchema,
   /** The owner whose answer ended the request as it did: a delegation audience, never a customer value. */
   failedOwner: omittedWhenUnusable(identifier),
@@ -153,13 +162,17 @@ const ownerCapabilityPrefixes = {
   'work-tasks': 'work.tasks.',
 } as const;
 
-/**
- * The declared capability of one owner on a route, when the route declares exactly one for it. An owner a route reads
- * through several capabilities is named by its audience alone: the request does not say which of them failed.
- */
-export const ownerCapabilityOf = (declared: readonly string[], owner: string): string | undefined => {
+/** Only a declared capability of this owner can disambiguate a failure. */
+export const ownerCapabilityOf = (
+  declared: readonly string[],
+  owner: string,
+  explicit?: string,
+): string | undefined => {
   const prefix = Object.entries(ownerCapabilityPrefixes).find(([audience]) => audience === owner)?.[1];
   const own = prefix === undefined ? [] : declared.filter((capability) => capability.startsWith(prefix));
+  if (explicit !== undefined) {
+    return own.find((capability) => capability === explicit);
+  }
   return own.length === 1 ? own[0] : undefined;
 };
 
@@ -173,8 +186,15 @@ export const isNamedOwnerCapability = (capability: string): boolean =>
  */
 export interface OwnerTrail {
   readonly called: readonly string[];
-  readonly failed?: { readonly code: string; readonly owner: string };
+  readonly failed?: { readonly capability?: string; readonly code: string; readonly owner: string };
 }
+
+export const ownerFailureOf = (trail: OwnerTrail, code: string, capability?: string): OwnerTrail => {
+  const owner = trail.called.at(-1);
+  return owner === undefined
+    ? trail
+    : { ...trail, failed: { code, owner, ...(capability === undefined ? undefined : { capability }) } };
+};
 
 type OwnerFacts = Pick<ChannelRequestRecord, 'failedOwner' | 'ownerCapability' | 'ownersCalled'>;
 
@@ -185,12 +205,12 @@ export const ownerFactsOf = (
 ): OwnerFacts => {
   const facts: { -readonly [Key in keyof OwnerFacts]: OwnerFacts[Key] } = {};
   if (trail.called.length > 0) {
-    facts.ownersCalled = trail.called;
+    facts.ownersCalled = [...new Set(trail.called)];
   }
   if (trail.failed?.code === outcomeCode) {
     facts.failedOwner = trail.failed.owner;
     const declared = routeKey === 'unmatched' ? [] : channelRoutes[routeKey].ownerCalls;
-    const capability = ownerCapabilityOf(declared, trail.failed.owner);
+    const capability = ownerCapabilityOf(declared, trail.failed.owner, trail.failed.capability);
     if (capability !== undefined) {
       facts.ownerCapability = capability;
     }

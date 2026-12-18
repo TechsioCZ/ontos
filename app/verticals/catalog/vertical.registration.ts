@@ -54,6 +54,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'correct-gtin-recovery': () => import('./src/api/correct-gtin-recovery-client.ts'),
       'correct-product-recovery': () => import('./src/api/correct-product-recovery-client.ts'),
       'correct-sku-recovery': () => import('./src/api/correct-sku-recovery-client.ts'),
+      'counterparty-classification-fence': () =>
+        import('@app/catalog-selection-contracts/counterparty-classification-fence/client'),
       'create-attribute-definition-recovery': () => import('./src/api/create-attribute-definition-recovery-client.ts'),
       'create-brand-recovery': () => import('./src/api/create-brand-recovery-client.ts'),
       'create-configuration-unit-recovery': () => import('./src/api/create-configuration-unit-recovery-client.ts'),
@@ -160,6 +162,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'revise-product-unit-recovery': () => import('./src/api/revise-product-unit-recovery-client.ts'),
       'revise-set-composition-recovery': () => import('./src/api/revise-set-composition-recovery-client.ts'),
       'selection-evidence': () => import('./src/api/selection-evidence-client.ts'),
+      'selection-stock-meaning': () => import('@app/catalog-customer-product-contracts/selection-stock-meaning/client'),
       'set-composition-current': () => import('./src/api/set-composition-current-client.ts'),
       'set-composition-history': () => import('./src/api/set-composition-history-client.ts'),
       'set-product-attribute-values-recovery': () =>

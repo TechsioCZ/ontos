@@ -1,0 +1,70 @@
+{
+  "page": {
+    "homeLabel": "Home",
+    "homeTitle": "Reference storefront",
+    "breadcrumb": "Breadcrumb"
+  },
+  "content": {
+    "author": "Author",
+    "authorExperience": "Author's experience",
+    "comparisonRows": "Item",
+    "conditions": "Conditions",
+    "factualUpdatedOn": "Facts checked on",
+    "findings": "Findings",
+    "legalContext": "Context",
+    "legalPurpose": "Purpose",
+    "mediaUnavailable": "The file of this image or video is not available.",
+    "method": "Method",
+    "otherPhrasings": "Also asked as",
+    "reviewer": "Reviewed by",
+    "sources": "Sources",
+    "testedOn": "Tested on"
+  },
+  "product": {
+    "availability": {
+      "AVAILABLE": "Available",
+      "INDETERMINATE": "Availability is not certain",
+      "UNAVAILABLE": "Not available",
+      "informational": "For information only; nothing is reserved.",
+      "notRead": {
+        "OUTAGE": "Availability could not be loaded.",
+        "RATE_LIMITED": "Too many requests. Availability could not be loaded.",
+        "REFUSED": "Availability is not shown in this view.",
+        "SESSION_REFUSED": "Availability could not be shown."
+      }
+    },
+    "cannotBeAsked": "The price and availability of this variant cannot be shown.",
+    "choose": "Choose a variant to see its price and availability.",
+    "noVariants": "This product has no variants to choose from.",
+    "quantity": {
+      "label": "Quantity",
+      "fewer": "Decrease quantity",
+      "more": "Increase quantity"
+    },
+    "pending": "Loading price and availability",
+    "unavailable": "The price and availability could not be loaded. Choose the variant again to retry.",
+    "variants": "Variant",
+    "price": {
+      "totalBeforeTax": "Total before tax",
+      "forQuantity": "for {quantity} {unit}",
+      "forQuantityOnly": "for quantity {quantity}",
+      "outcome": {
+        "NO_PRICE": "No price is stated for this variant.",
+        "INDETERMINATE": "The price cannot be confirmed right now.",
+        "STALE": "The price on record is not current, so none is shown.",
+        "CONFIGURATION_ERROR": "The price is not set up for this variant.",
+        "CONFLICT": "The price of this variant is not clear, so none is shown."
+      },
+      "notRead": {
+        "OUTAGE": "The price could not be loaded. Choose the variant again to retry.",
+        "RATE_LIMITED": "Too many requests. Try again in a moment.",
+        "REFUSED": "The price is not shown in this view.",
+        "SESSION_REFUSED": "The price for your account cannot be shown."
+      }
+    }
+  },
+  "market": {
+    "title": "Choose where you are shopping",
+    "legend": "Market"
+  }
+}

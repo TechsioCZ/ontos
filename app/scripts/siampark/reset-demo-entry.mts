@@ -15,7 +15,7 @@ import {
 import type { DemoResetChildEnvironment } from './reset-configuration.mts';
 
 const workspaceRoot = path.resolve(import.meta.dirname, '../..');
-const ResetStepSchema = Schema.Literals(['migrate', 'scope', 'activate', 'reset', 'validate']);
+const ResetStepSchema = Schema.Literals(['migrate', 'scope', 'publish', 'reset', 'validate']);
 type ResetStep = typeof ResetStepSchema.Type;
 export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, step: ResetStep) => {
   const options = {
@@ -36,10 +36,16 @@ export const makeDemoResetCommand = (environment: DemoResetChildEnvironment, ste
       options,
     );
   }
-  if (step === 'activate') {
+  if (step === 'publish') {
+    // The local stack serves this build, so its access catalog is published (#2249) and untouched full-access roles
+    // follow it before the reset writes Roles against it.
     return ChildProcess.make(
       process.execPath,
-      [path.join(workspaceRoot, 'scripts/activate-access-catalog-release.mts')],
+      [
+        path.join(workspaceRoot, 'scripts/authorization-catalog-publish.mts'),
+        '--keep-superseded',
+        '--application-live',
+      ],
       options,
     );
   }
@@ -59,9 +65,9 @@ export const executeDemoReset = Effect.fn('NajemparkDemo.executeGuardedReset')(f
     return yield* execute('validate');
   }
   yield* execute('migrate');
-  // A demo tenant older than Authorization v2 has no access scope yet; activation refuses a tenant without one.
+  // A demo tenant older than Authorization v2 has no access scope yet; publication refuses a tenant without one.
   yield* execute('scope');
-  yield* execute('activate');
+  yield* execute('publish');
   return yield* execute('reset');
 });
 

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { NodeServices } from '@effect/platform-node';
 import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { Effect, Exit, FileSystem, ManagedRuntime, Option, Path, Predicate, Schema, Stream } from 'effect';
+import { accessCatalogOwnerPin } from '../packages/core-runtime/src/access/catalog/approval.ts';
 import { Command, Flag } from 'effect/cli';
 import { HttpApi } from 'effect/http-api';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -611,7 +612,11 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     if (owner.manifest.internalWorkloads !== undefined) {
       Object.assign(manifest, { internalWorkloads: owner.manifest.internalWorkloads });
     }
+    const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(workspaceRoot, owner.manifest.module.id).pipe(
+      Effect.mapError((cause) => failure('cannot pin the module access catalog', cause)),
+    );
     const contract = {
+      accessCatalogSha256,
       deployment: { appId, buildMarker: releaseIdentity.buildMarker },
       manifest,
       runtime: {

@@ -16,18 +16,20 @@ import { Result, Schema } from 'effect';
 // <generated-module-manifest-imports>
 import { acceptanceBundleResourceDescriptor } from './shared/resources/acceptance-bundle.ts';
 import { cancelOrderCommitmentAction } from './src/actions/cancel-order-commitment.action.ts';
+import { commerceOrderStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { commitmentAttemptResourceDescriptor } from './shared/resources/commitment-attempt.ts';
 import { commitOrderAction } from './src/actions/commit-order.action.ts';
 import { CommittedOrderApprovalEvidenceApi } from '@app/commerce-order-contracts/committed-order-approval-evidence';
 import { completeOrderApprovalConsumptionAction } from './src/actions/complete-order-approval-consumption.action.ts';
 import { completeOrderPreparationAction } from './src/actions/complete-order-preparation.action.ts';
 import { finalizationIntentResourceDescriptor } from './shared/resources/finalization-intent.ts';
+import { MarketAffectedUseApi } from '@app/commerce-order-contracts/market-affected-use';
+import { marketAffectedUseRead } from './src/api/market-affected-use.read.ts';
 import { OrderCommitmentStateApi } from './shared/apis/order-commitment-state.ts';
 import { OrderDetailApi } from './shared/apis/order-detail.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
 import { OrderFinalizationWorkApi } from './shared/apis/order-finalization-work.ts';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
-import { commerceOrderStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { PreparedOrderApprovalBindingApi } from '@app/commerce-order-contracts/prepared-order-approval-binding';
 import { PreparedOrderPricingBindingApi } from '@app/commerce-order-contracts/prepared-order-pricing-binding';
 import { prepareOrderCommitmentAction } from './src/actions/prepare-order-commitment.action.ts';
@@ -126,6 +128,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
     api: {
       // <generated-module-manifest-apis>
       'committed-order-approval-evidence': CommittedOrderApprovalEvidenceApi,
+      'market-affected-use': MarketAffectedUseApi,
       'order-commitment-state': OrderCommitmentStateApi,
       'order-detail': OrderDetailApi,
       'order-finalization-work': OrderFinalizationWorkApi,
@@ -146,6 +149,7 @@ export const commerceOrderManifest: OntosModuleManifestInput = defineOntosModule
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'market-affected-use', operationKey: 'marketAffectedUse.execute', registration: marketAffectedUseRead },
       { apiKey: 'order-detail', operationKey: 'orderDetail.execute', registration: orderDetailRead },
       // </generated-module-manifest-operation-contracts>
     ],

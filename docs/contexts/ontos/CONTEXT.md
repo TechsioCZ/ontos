@@ -523,13 +523,24 @@ new Assignment, so approvals and history tied to the old one never come back.
 permissions, people, company and duration. A delegate can never escalate, self-assign, delegate
 further or gain the module's future permissions automatically.
 
-**Access change** — An item in Novinky v oprávněních describing what a module release added,
-changed, renamed or split, with suggested Roles and affected people. It makes the change
-configurable and visible, never usable.
+**Authorization Catalog Release** — An immutable snapshot of the capability declarations of the
+approved Application Composition, including retained artifacts. Publication makes one release
+current for an environment. It grants no permissions. A Tenant can still be waiting for its own
+Access changes after publication.
 
-**Adoption** — An explicit decision that adds a new or changed permission to a Role. Routine items
-may be adopted in one batch per release; sensitive and critical items are adopted one by one with a
-named effect. Only Adoption plus an Assignment makes a permission usable.
+**Access change** — One Tenant’s item in Novinky v oprávněních for a change in a published release.
+Suggested Roles help the administrator choose. They confer no authority. The item is resolved once
+for the whole Tenant, even when the administrator selects only some Roles.
+
+**Adoption** — An explicit authorized decision for selected Roles within the permitted scope.
+Only the chosen Roles receive the reviewed effect. An authorized administrator can later add an
+unselected Role through the Role editor. History records the actual selection. Genuinely new routine
+permissions can be accepted in one batch per release. Material expansions, sensitive and critical
+permissions each require a named decision. Use also requires an active Assignment and current checks.
+
+**Decline** — An administrator with Tenant-wide authority can decline an Access change for the
+whole Tenant. This grants nothing. An authorized administrator can reconsider it manually in
+Novinky. The new decision preserves the earlier history and requires fresh authorization.
 
 **Principal and agent** — In the authorization graph a Principal is a verified person: only
 Principals of kind human become v2 `principal` subjects. AI agents are the separate `agent` subject

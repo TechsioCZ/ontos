@@ -1,0 +1,116 @@
+import { Effect, Fiber } from 'effect';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import {
+  observeDiscoveryRebuildRetry,
+  observeDiscoveryUnservedIdle,
+} from '../integration/support/commerce-search-discovery-runner-cycle.mts';
+
+const unserved = {
+  catalog_basis: null,
+  idle: true,
+  lease_delivery_id: 'holder',
+  lease_settlement: 'deferred',
+  lease_status: 'pending',
+  projection_revision: null,
+  rebuild_pending: false,
+  request_settlement: 'completed',
+  request_status: 'done',
+};
+
+const retry = {
+  ...unserved,
+  idle: false,
+  rebuild_pending: true,
+  request_settlement: 'deferred',
+  request_status: 'pending',
+};
+
+it.effect('requires a settled holder and both SQL lane fields null in the same observation', () =>
+  Effect.gen(function* observeUnserved() {
+    const observations = [
+      retry,
+      { ...unserved, idle: false },
+      { ...unserved, lease_delivery_id: null },
+      { ...unserved, catalog_basis: {} },
+      { ...unserved, projection_revision: '00000000-0000-4000-8000-000000000001:2:3:0' },
+      unserved,
+    ];
+    let reads = 0;
+    const read = Effect.sync(() => {
+      reads += 1;
+      return observations.slice(reads - 1, reads);
+    });
+    const cycle = yield* observeDiscoveryUnservedIdle(read, 600).pipe(Effect.forkChild);
+    yield* TestClock.adjust('500 millis');
+    expect(yield* Fiber.join(cycle)).toBeUndefined();
+    expect(reads).toBe(6);
+  }),
+);
+
+it.effect('rejects duplicate and terminal deliveries even when no lane serves', () =>
+  Effect.gen(function* rejectInvalid() {
+    const duplicate = yield* observeDiscoveryUnservedIdle(Effect.succeed([unserved, unserved]), 500).pipe(Effect.flip);
+    expect(duplicate.message).toContain('Discovery runner duplicate');
+    const terminal = yield* observeDiscoveryUnservedIdle(
+      Effect.succeed([{ ...unserved, request_status: 'dead' }]),
+      500,
+    ).pipe(Effect.flip);
+    expect(terminal.message).toContain('Discovery runner terminal');
+  }),
+);
+
+it.effect('waits for the same deferred holder, retained rebuild and absent lane in one non-idle observation', () =>
+  Effect.gen(function* observeRetry() {
+    const observations = [
+      { ...retry, idle: true },
+      { ...retry, lease_delivery_id: 'other' },
+      { ...retry, lease_delivery_id: null },
+      { ...retry, request_status: 'processing' },
+      { ...retry, lease_status: 'processing' },
+      { ...retry, request_settlement: 'completed' },
+      { ...retry, lease_settlement: 'unsettled' },
+      { ...retry, catalog_basis: {} },
+      { ...retry, projection_revision: '00000000-0000-4000-8000-000000000001:2:3:0' },
+      { ...retry, rebuild_pending: false },
+      retry,
+    ];
+    let reads = 0;
+    const read = Effect.sync(() => {
+      reads += 1;
+      return observations.slice(reads - 1, reads);
+    });
+    const cycle = yield* observeDiscoveryRebuildRetry(read, 1100, 'holder').pipe(Effect.forkChild);
+    yield* TestClock.adjust('1000 millis');
+    expect(yield* Fiber.join(cycle)).toBeUndefined();
+    expect(reads).toBe(observations.length);
+  }),
+);
+
+it.effect('rejects duplicate rebuild deliveries and terminal requests or holders immediately', () =>
+  Effect.gen(function* rejectRetry() {
+    const duplicate = yield* observeDiscoveryRebuildRetry(Effect.succeed([retry, retry]), 500, 'holder').pipe(
+      Effect.flip,
+    );
+    expect(duplicate.message).toContain('Discovery runner duplicate');
+    for (const row of [
+      { ...retry, request_status: 'dead' },
+      { ...retry, lease_status: 'released' },
+    ]) {
+      const terminal = yield* observeDiscoveryRebuildRetry(Effect.succeed([row]), 500, 'holder').pipe(Effect.flip);
+      expect(terminal.message).toContain('Discovery runner terminal');
+    }
+  }),
+);
+
+it.effect('bounds the retry wait when processing still shows the last deferred attempt', () =>
+  Effect.gen(function* retryDeadline() {
+    const read = Effect.succeed([{ ...retry, lease_status: 'processing' }]);
+    const cycle = yield* observeDiscoveryRebuildRetry(read, 250, 'holder').pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust('250 millis');
+    const failure = yield* Fiber.join(cycle);
+    expect(failure.message).toContain('Discovery runner deadline');
+    expect(failure.message).toContain('lease=processing/deferred');
+  }),
+);

@@ -87,6 +87,8 @@ export const StorefrontPurchasingContextViewRequestSchema = Schema.Struct({
   channel,
   /** Explicit Purchase Currency Choice. Absent: the one Current policy default. */
   currencyCode: Schema.optionalKey(currencyCode),
+  /** The owner's Guest session the visitor holds (`B2C` only). Absent: the display-only anonymous context. */
+  guestSessionRef: Schema.optionalKey(reference),
   /** Explicit Market selection. Absent: the sole eligible or the policy default Market. */
   marketId: Schema.optionalKey(marketId),
 });
@@ -102,7 +104,13 @@ export const StorefrontPurchasingContextViewSchema = Schema.Union([
     purchasingContext: Schema.optionalKey(IssuedPurchasingContextViewSchema),
   }),
   Schema.Struct({
-    outcome: Schema.Literals(['MARKET_SELECTION_REQUIRED', 'MARKET_UNAVAILABLE_FOR_SELECTION', 'CURRENCY_UNAVAILABLE']),
+    outcome: Schema.Literals([
+      'MARKET_SELECTION_REQUIRED',
+      'MARKET_UNAVAILABLE_FOR_SELECTION',
+      'CURRENCY_UNAVAILABLE',
+      /** The presented Guest session is unknown, of another Storefront or company, expired or revoked. */
+      'GUEST_SESSION_NOT_CURRENT',
+    ]),
   }),
 ]);
 export type StorefrontPurchasingContextView = typeof StorefrontPurchasingContextViewSchema.Type;

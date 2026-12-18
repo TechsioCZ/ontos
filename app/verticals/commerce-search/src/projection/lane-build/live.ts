@@ -2,7 +2,6 @@ import {
   GuestCoverageBuildIdSchema,
   GuestCoverageBuildResponseSchema,
   GuestCoverageSealSchema,
-  GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
@@ -20,6 +19,9 @@ import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
+import type { CounterpartyDiscoverySources } from '../owner-sources/counterparty.ts';
+import { DiscoveryCoverageSliceSchema, audienceCoverage } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
 import { resumeDiscoveryRun } from '../run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryPublication, DiscoveryRebuildPorts } from '../run/rebuild.ts';
 import {
@@ -67,7 +69,7 @@ const BaseRecordSchema = Schema.Struct({
     sellingLegalEntityId: Schema.String.pipe(Schema.brand('DiscoverySellingLegalEntityId')),
     tenantId: CoreSearchProjectionUnitSchema.fields.tenantId,
   }),
-  slice: GuestCoverageSliceSchema,
+  slice: DiscoveryCoverageSliceSchema,
   stage: Schema.Struct({
     acknowledgedFingerprint: Schema.String,
     expectedDocumentCount: Schema.Int,
@@ -207,6 +209,8 @@ const publicationOf = (
 /** The verified delivery and the services one lane-building turn works with. */
 export interface DeliveryLanes {
   readonly capabilities: CommerceSearchCapabilities['Service'];
+  /** The company owner reads; a company lane builds and verifies only through its own Counterparty coverage. */
+  readonly companies: CounterpartyDiscoverySources;
   readonly context: OutboxWorkerHandlerContext;
   readonly leaseDurationMs: number;
   readonly owners: Owners;
@@ -354,15 +358,22 @@ const bindActivation =
   (current: Context.Context<never>) =>
     Context.add(current, CurrentLaneActivation, Option.some({ evidence, identity }));
 
+/** The Catalog read and the coverage build of exactly one lane's audience. */
+const laneOwners = (delivery: Pick<DeliveryLanes, 'companies' | 'owners'>, slice: DiscoveryCoverageSlice) => ({
+  catalog: delivery.owners.catalog,
+  coverage: audienceCoverage({ counterparty: delivery.companies.coverage, guest: delivery.owners.coverage }, slice),
+});
+
 /** The rebuild ports of one claimed lane, every durable step in its own leased transaction. */
 const rebuildPorts = (
   delivery: DeliveryLanes,
   lease: Lease,
   core: DiscoveryRebuildPorts['core'],
+  slice: DiscoveryCoverageSlice,
 ): DiscoveryRebuildPorts => ({
   core,
   isLaneSealed: (seal) => readWork(lease).pipe(Effect.map((work) => sealMatches(findLane(work, seal.laneId), seal))),
-  owners: delivery.owners,
+  owners: laneOwners(delivery, slice),
   pinBase: (run, evidence) =>
     encodeBase(evidence).pipe(
       Effect.mapError((cause) => laneUnavailable('Discovery base cannot be encoded', cause)),
@@ -413,8 +424,13 @@ const activeRunEvidence = (context: OutboxWorkerHandlerContext, [identity, curre
   );
 
 /** The activation evidence of one claimed lane, read back only inside its own activation call. */
-const activationEvidence = (delivery: DeliveryLanes, claim: ClaimedLane): DiscoveryActivationEvidence => {
-  const { context, owners } = delivery;
+const activationEvidence = (
+  delivery: DeliveryLanes,
+  claim: ClaimedLane,
+  slice: DiscoveryCoverageSlice,
+): DiscoveryActivationEvidence => {
+  const { context } = delivery;
+  const owners = laneOwners(delivery, slice);
   const laneId: string = claim.lane.laneId;
   const owningSlice = Option.some({ laneId, sliceId: claim.sliceId, state: claim.sliceState });
   return {
@@ -444,7 +460,7 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     return yield* laneUnavailable('The discovery lane has no structured binding');
   }
   const core = yield* delivery.stores.forRegistration(
-    discoveryProjectionRegistration(structured, activationEvidence(delivery, claim)),
+    discoveryProjectionRegistration(structured, activationEvidence(delivery, claim, descriptor.slice)),
   );
   const run: ClaimedDiscoveryRun = {
     analyzerIdentity: descriptor.analyzerIdentity,
@@ -461,7 +477,7 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     shouldDefer: Clock.currentTimeMillis.pipe(Effect.map((now) => now >= turn.deadlineMs)),
     slice: descriptor.slice,
   };
-  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core)).pipe(
+  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor.slice)).pipe(
     Effect.mapError(asUnavailable('Discovery lane build failed')),
   );
 });

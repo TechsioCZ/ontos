@@ -6,7 +6,7 @@
  * imports forms only from here; `ontos-form/one-form-model` fails any other form state, form
  * library or kit form control.
  */
-export { useAtomSet, useAtomSubscribe, useAtomValue } from '@effect/atom-react';
+export { useAtomSet, useAtomSubscribe, useAtomSuspense, useAtomValue } from '@effect/atom-react';
 export { Field, FormBuilder, FormReact } from '@lucas-barake/effect-form-react';
 // The form state atoms themselves, for helpers that drive a form outside React (admin-ui's explicit-save drafts).
 export { FormAtoms } from '@lucas-barake/effect-form';

@@ -1,4 +1,13 @@
-import { GuestCoverageSliceSchema } from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  GuestCoverageBuildResponseSchema,
+  GuestCoverageSliceSchema,
+} from '@app/assortment-contracts/guest-discovery-coverage';
+import {
+  CATALOG_SEARCH_REF_LIMIT,
+  catalogSearchBasisStamp,
+} from '@app/catalog-selection-contracts/catalog-search-basis';
+import { GuestDiscoverySliceBasisOutcomeSchema } from '@app/commerce-customer-context-contracts/guest-projection-basis';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { CatalogSearchSourceResponseSchema } from '@app/catalog-selection-contracts/catalog-search-source';
 import {
   CoreSearchProjectionUnavailable,
@@ -8,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Effect, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -27,7 +36,9 @@ import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
 import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { LaneDescriptor, LaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
-import { catchUpStep, recoverStep } from '../../src/projection/lane-build/maintenance.ts';
+import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
+import { catchUpStep, reconcileStep, recoverStep } from '../../src/projection/lane-build/maintenance.ts';
+import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { makeRunState } from '../../src/projection/run/run-state.ts';
 import type { RunnerRequest, RunnerStore } from '../../src/projection/runner/run.ts';
@@ -73,6 +84,8 @@ const workJson = (servingLane = lane()) => ({
   slices: [
     {
       ...tuple,
+      channel: 'B2C',
+      counterpartyId: null,
       lanes: [],
       servingLaneId: null,
       sliceId: plannedSliceId,
@@ -80,6 +93,8 @@ const workJson = (servingLane = lane()) => ({
     },
     {
       ...servingTuple,
+      channel: 'B2C',
+      counterpartyId: null,
       lanes: [servingLane],
       servingLaneId,
       sliceId: servingSliceId,
@@ -119,6 +134,13 @@ const fixtureSlices = (servingLane = lane()) =>
   );
 
 const plannedLaneId = '00000000-0000-4000-8000-0000000000a1';
+
+/** The Guest fixtures never reach a company owner. */
+const noCompanies: CounterpartyDiscoverySources = {
+  coverage: () => Effect.die('unused'),
+  enrolledCounterparties: () => Effect.die('unused'),
+  sliceBasis: () => Effect.die('unused'),
+};
 const requestedLane = fixtureSlices(lane({ laneId: plannedLaneId, sealRevision: '0', state: 'REQUESTED' })).pipe(
   Effect.flatMap(({ serving }) => {
     const [requested] = serving.lanes;
@@ -183,7 +205,7 @@ const fakePorts = (
   readWork: Effect.succeed(work),
 });
 
-const deadline = { deadlineMs: 60_000 };
+const deadline = { completeRebuild: () => Effect.void, deadlineMs: 60_000 };
 
 it.effect(
   'an enrolled slice without a lane is requested, built, sealed and promoted; a serving slice is left alone',
@@ -234,6 +256,78 @@ it.effect('a REBUILD builds a new generation of the serving lane and reseals it 
       ['claim', `${servingSliceId}:true`],
       ['build', servingSliceId],
     ]);
+  }),
+);
+
+it.effect('a serving REBUILD stays pending through abandonment and owner failure until redelivery succeeds', () =>
+  Effect.gen(function* retriesServingRebuild() {
+    const { serving, work } = yield* fixtureSlices();
+    const servingWork = { ...work, slices: [serving] };
+    const delivery = { ...deadline, requests: [request('REBUILD', servingTuple)] };
+    const calls: Call[] = [];
+    const attempt = [
+      ['describe', servingSliceId],
+      ['claim', `${servingSliceId}:true`],
+      ['build', servingSliceId],
+    ];
+    expect(yield* buildRequestedLanes(fakePorts(servingWork, { calls, outcome: 'ABANDONED' }), delivery)).toEqual({
+      pending: true,
+    });
+    expect(calls).toEqual(attempt);
+    expect(yield* buildRequestedLanes(fakePorts(servingWork, { calls, failSlice: servingSliceId }), delivery)).toEqual({
+      pending: true,
+    });
+    expect(yield* buildRequestedLanes(fakePorts(servingWork, { calls }), delivery)).toEqual({ pending: false });
+    expect(calls).toEqual([...attempt, ...attempt]);
+  }),
+);
+
+it.effect('finishes only the successful sibling of a failed requested rebuild', () =>
+  Effect.gen(function* partialRebuild() {
+    const { work } = yield* fixtureSlices();
+    const successful = request('REBUILD', servingTuple);
+    const failed = { ...request('REBUILD'), requestId: plannedSliceId };
+    const acknowledged: string[] = [];
+    const result = yield* buildRequestedLanes(fakePorts(work, { calls: [], failSlice: plannedSliceId }), {
+      ...deadline,
+      completeRebuild: (ids) =>
+        Effect.sync(() => {
+          acknowledged.push(...ids);
+        }),
+      requests: [failed, successful],
+    });
+    expect(result).toEqual({ pending: true });
+    expect(acknowledged).toEqual([successful.requestId]);
+  }),
+);
+
+it.effect('persists the first requested rebuild before the second build can exhaust the turn', () =>
+  Effect.gen(function* stalledSibling() {
+    const { work } = yield* fixtureSlices();
+    const ports = fakePorts(work, { calls: [] });
+    const stalled = yield* Deferred.make<boolean>();
+    const acknowledged: string[] = [];
+    const fiber = yield* buildRequestedLanes(
+      {
+        ...ports,
+        build: (claim, binding) =>
+          claim.sliceId === servingSliceId
+            ? Deferred.succeed(stalled, true).pipe(Effect.andThen(Effect.never))
+            : ports.build(claim, binding),
+      },
+      {
+        ...deadline,
+        completeRebuild: (ids) =>
+          Effect.sync(() => {
+            acknowledged.push(...ids);
+          }),
+        requests: [request('REBUILD'), { ...request('REBUILD', servingTuple), requestId: servingSliceId }],
+      },
+    ).pipe(Effect.forkChild);
+    yield* TestClock.withLive(Deferred.await(stalled).pipe(Effect.timeout(2000)));
+    expect(acknowledged).toEqual([requestId]);
+    yield* Fiber.interrupt(fiber);
+    expect(acknowledged).toEqual([requestId]);
   }),
 );
 
@@ -331,9 +425,10 @@ const catalogBasis = {
 const servingLaneRow = {
   ...servingTuple,
   catalogBasis,
+  counterpartyId: null,
   coverageDigest: `v1-${'a'.repeat(64)}`,
   coverageSetId: '99999999-9999-4999-8999-999999999999',
-  evidenceKey: '1:1:0',
+  evidenceKey: '7:3:2',
   laneId: servingLaneId,
   releaseDeadlineMs: null,
   sliceBasisKey: `v1:${'a'.repeat(64)}`,
@@ -384,6 +479,12 @@ const sqlFixture = (verified?: { current: boolean; readonly lane: ReturnType<typ
     }
     if (name === runRoutines.readReconcileLanes.name) {
       return [servingLaneRow];
+    }
+    if (name === runRoutines.readReconcileSchedule.name) {
+      return [{ dueAtMs: null, noticeGeneration: '0', pass: null }];
+    }
+    if (name === runRoutines.writeReconcilePass.name) {
+      return [{ dueAtMs: params[4], noticeGeneration: '0' }];
     }
     if (name === runRoutines.requestLaneRebuild.name) {
       return [{ requested: true }];
@@ -446,6 +547,7 @@ it.effect('the idle layout check compares the active Core generation with the ef
       deliveryLaneBuildPorts(
         {
           capabilities,
+          companies: noCompanies,
           context,
           leaseDurationMs: 300_000,
           owners: {
@@ -489,6 +591,7 @@ const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
     const ports = deliveryLaneBuildPorts(
       {
         capabilities,
+        companies: noCompanies,
         context,
         leaseDurationMs: 300_000,
         owners: {
@@ -562,6 +665,7 @@ it.effect('a RECOVER installs the seller fence once per request and reports it c
     const recover = recoverStep({ forScope: makeRunState });
     const input = {
       completeEnrollment: () => Effect.die('unused'),
+      completeRebuild: () => Effect.die('unused'),
       deadlineMs: 60_000,
       runnerId: 'runner',
       withLease,
@@ -583,6 +687,7 @@ const catalogAt = (sourceEpoch: string) => ({
 });
 const turnOf = (withLease: ReturnType<typeof sqlFixture>['withLease']) => ({
   completeEnrollment: () => Effect.die('unused'),
+  completeRebuild: () => Effect.die('unused'),
   deadlineMs: 60_000,
   requests: [],
   runnerId: 'runner',
@@ -601,6 +706,152 @@ it.effect('every wake queues a rebuild of a serving lane whose Catalog basis mov
       runRoutines.readReconcileLanes.name,
       runRoutines.requestLaneRebuild.name,
     ]);
-    expect(moved.routines.at(-1)?.params.slice(2)).toEqual(['runner', servingLaneId, '1:1:0']);
+    expect(moved.routines.at(-1)?.params.slice(2)).toEqual(['runner', servingLaneId, '7:3:2']);
   }),
+);
+
+const servingSlice = { channel: 'B2C', ...servingTuple } as const;
+const productRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: requestId,
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+};
+const candidateHead = { _tag: 'CANDIDATE_PART', docDigest: 'b'.repeat(64), part: 0, parts: 2, productRef, text: '{' };
+
+const reconcileServing = Effect.fnUntraced(function* reconcileServing(
+  mode: 'empty' | 'drift' | 'unavailable' | 'matching' | 'changed',
+) {
+  const { routines, withLease } = sqlFixture();
+  const worker = attestOutboxWorkerHandlerContext({
+    ...context,
+    consumerModuleKey: 'commerce.search',
+    legalEntityScope: 'required',
+  });
+  const unit = yield* discoveryProjectionUnit({ laneId: servingLaneId, tenantId });
+  const published = mode === 'matching' || mode === 'changed';
+  const reads: string[] = [];
+  const reconcile = reconcileStep(
+    {
+      companies: noCompanies,
+      context: worker,
+      owners: {
+        catalog: (query) =>
+          Effect.sync(() => {
+            if (Predicate.isTagged(query, 'BY_REFS')) {
+              reads.push('refs');
+              expect(query.productRefs).toEqual([productRef]);
+              return Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+                _tag: 'REFS',
+                basis: catalogBasis,
+                rows: [candidateHead],
+              });
+            }
+            expect(Predicate.isTagged(query, 'ROOT')).toBe(true);
+            expect(query).toMatchObject({ limit: 1, locale: catalogBasis.locale });
+            return published
+              ? Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+                  _tag: 'PAGE',
+                  basis: catalogBasis,
+                  interval: { _tag: 'ROOT', throughProductId: productRef.resourceId },
+                  position: { _tag: 'SUFFIX_EXHAUSTED' },
+                  rows: [candidateHead],
+                })
+              : catalogPage('1');
+          }),
+        coverage: (query) =>
+          Effect.sync(() => {
+            const seal = { digest: servingLaneRow.coverageDigest, setId: servingLaneRow.coverageSetId };
+            expect(query).toEqual({ seal, slice: servingSlice, step: 'STATUS' });
+            return Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+              outcome: 'CURRENT',
+              seal: {
+                ...seal,
+                catalogBasis: catalogSearchBasisStamp(catalogBasis),
+                classificationBasis: 'classification-1',
+                policyEpoch: 'policy-1',
+                sliceBasisKey: servingLaneRow.sliceBasisKey,
+                validFrom: '1970-01-01T00:00:00.000Z',
+                validUntil: '2100-01-01T00:00:00.000Z',
+              },
+              step: 'STATUS',
+            });
+          }),
+        sliceBasis: (query) =>
+          Effect.sync(() => {
+            expect(query).toEqual(servingSlice);
+            return Schema.decodeUnknownSync(GuestDiscoverySliceBasisOutcomeSchema)({
+              basis: {
+                basisKey: servingLaneRow.sliceBasisKey,
+                interval: {},
+                revisions: {
+                  marketAssociationId: 'association',
+                  marketAssociationRevision: 1,
+                  marketDefinitionRevisionId: 'definition',
+                  registryOwnerRevision: 'registry',
+                },
+                storefrontApplicationId: plannedSliceId,
+                tuple: { ...servingSlice, sellingLegalEntityId: seller, tenantId },
+              },
+              outcome: 'ELIGIBLE_PROJECTION_BASIS',
+            });
+          }),
+      },
+      seller: { legalEntityId: seller, tenantId },
+      stores: {
+        forRegistration: (registration) =>
+          Effect.succeed({
+            ...makeInMemoryCoreSearchProjectionStore([registration]),
+            readRebuildPageForWorker: (page, verified) =>
+              Effect.gen(function* readPage() {
+                reads.push('core');
+                expect(verified).toBe(worker);
+                expect(page).toEqual({
+                  expectedActiveRevision: '3',
+                  expectedInvalidationRevision: '2',
+                  limit: CATALOG_SEARCH_REF_LIMIT,
+                  offset: 0,
+                  unit,
+                });
+                if (mode === 'unavailable') {
+                  return yield* new CoreSearchProjectionUnavailable({
+                    code: 'core_search_projection_unavailable',
+                    reason: 'Core offline',
+                  });
+                }
+                if (mode === 'drift') {
+                  return 'drift' as const;
+                }
+                return published
+                  ? [
+                      {
+                        resourceId: productRef.resourceId,
+                        sourceRevision: mode === 'matching' ? candidateHead.docDigest : 'c'.repeat(64),
+                      },
+                    ]
+                  : [];
+              }),
+          }),
+      },
+    },
+    () => Effect.void,
+  );
+  const result = yield* reconcile(turnOf(withLease));
+  expect(reads).toEqual(published ? ['core', 'refs'] : ['core']);
+  expect(result.pending).toBe(mode === 'unavailable');
+  const rebuilds = routines.filter(({ name }) => name === runRoutines.requestLaneRebuild.name);
+  expect(rebuilds.map(({ params }) => params.slice(2))).toEqual(
+    mode === 'drift' || mode === 'changed' ? [['runner', servingLaneId, servingLaneRow.evidenceKey]] : [],
+  );
+});
+
+it.effect('a verified empty Core publication needs no rebuild', () => reconcileServing('empty'));
+it.effect('missing Core entries queue one rebuild fenced by the serving lane evidence', () =>
+  reconcileServing('drift'),
+);
+it.effect('Core unavailability keeps the pass pending without requesting a rebuild', () =>
+  reconcileServing('unavailable'),
+);
+it.effect('reconciliation compares published revisions with Catalog BY_REFS even at stable epochs', () =>
+  Effect.forEach(['matching', 'changed'] as const, reconcileServing, { discard: true }),
 );

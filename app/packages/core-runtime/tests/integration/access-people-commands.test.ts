@@ -24,6 +24,7 @@ import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import {
   AssignmentIncarnationIdSchema,
   CapabilityKeySchema,
+  CurrencyCodeSchema,
   DelegationIdSchema,
   LegalEntityIdSchema,
   ModuleKeySchema,
@@ -219,6 +220,7 @@ interface Tenant {
   readonly peopleStore: (typeof AccessPeopleStore)['Service'];
   readonly projection: (typeof AccessProjectionWriter)['Service'];
   readonly release: CatalogSnapshot;
+  readonly runtime: PgClient.PgClient;
   readonly tenantId: TenantId;
 }
 
@@ -340,6 +342,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       peopleStore: Context.get(context, AccessPeopleStore),
       projection: Context.get(context, AccessProjectionWriter),
       release,
+      runtime,
       tenantId,
     });
   }).pipe(Effect.scoped);
@@ -665,6 +668,7 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
     withTenant((tenant) =>
       Effect.gen(function* newestReleaseIsReadAlone() {
         const companyScope = legalEntityScopeId(tenant.tenantId, company);
+        const role = yield* tenant.createRole(NOTE_READ);
         const next = yield* Effect.fromResult(
           buildAccessCatalogRelease({
             installedModuleKeys: [ModuleKeySchema.make(MODULE)],
@@ -687,7 +691,6 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
         const offered = yield* tenant.people.readCatalog(tenant.owner).pipe(Effect.orDie);
         expect(keysOf(offered)).toEqual([NOTE_ARCHIVE, NOTE_DELETE, NOTE_READ]);
 
-        const role = yield* tenant.createRole(NOTE_READ);
         const granted = yield* tenant.people
           .grantDelegation(tenant.owner, {
             capabilityKeys: [CapabilityKeySchema.make(NOTE_READ)],
@@ -880,6 +883,97 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
       }),
     ),
   );
+  suite.effect('waits for publication and refuses a delegated assignment incompatible with the new release', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* assignmentDuringPublication() {
+        const scopeId = legalEntityScopeId(tenant.tenantId, company);
+        const role = yield* tenant.createRole(NOTE_DELETE);
+        const delegationId = DelegationIdSchema.make(uid(56));
+        const amountCeiling = { currency: CurrencyCodeSchema.make('CZK'), limitMinor: 100_000 };
+        const until = DateTime.toDateUtc(DateTime.makeUnsafe('2031-01-01T00:00:00Z'));
+        const capabilityKey = CapabilityKeySchema.make(NOTE_DELETE);
+        yield* tenant.people
+          .grantDelegation(tenant.owner, {
+            amountCeiling,
+            capabilityKeys: [capabilityKey],
+            delegationId,
+            managerId: colleague,
+            people: [teammate],
+            roleIds: [role.roleId],
+            scopeId,
+            validUntil: until,
+          })
+          .pipe(Effect.orDie);
+        const manager = yield* scopeFor(tenant.tenantId, colleague);
+        const now = yield* DateTime.nowAsDate;
+        const assignment = AssignmentSchema.make({
+          assignedAt: now,
+          assignedBy: colleague,
+          delegated: { amountCeiling, capabilityKeys: [capabilityKey], delegationId, until },
+          holder: { _tag: 'Principal', principalId: teammate },
+          incarnationId: yield* tenant.newIncarnationId,
+          roleId: role.roleId,
+          roleRevisionId: role.roleRevisionId,
+          scopeId,
+          status: 'active',
+          tenantId: tenant.tenantId,
+          validFrom: now,
+          validUntil: until,
+        });
+        // The role's cells had no monetary meaning when the manager planned the assignment.
+        const next = yield* Effect.fromResult(
+          buildAccessCatalogRelease({
+            modules: [
+              {
+                descriptors: [
+                  { accessDeclaration: noteRead, entrypoint: noteReadEntrypoint },
+                  {
+                    accessDeclaration: { ...noteDelete, amountInput: 'payload.amountMinor' },
+                    entrypoint: noteDeleteEntrypoint,
+                  },
+                ],
+                moduleId: MODULE,
+              },
+            ],
+            publishedAt: nextReleaseAt,
+          }),
+        ).pipe(Effect.orDie);
+        const parked = yield* Deferred.make<null>();
+        const release = yield* Deferred.make<null>();
+        const publisher = yield* tenant.changes
+          .publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next })
+          .pipe(
+            Effect.andThen(Deferred.succeed(parked, null)),
+            Effect.andThen(Deferred.await(release)),
+            tenant.runtime.withTransaction,
+            Effect.orDie,
+            Effect.forkChild,
+          );
+        yield* Deferred.await(parked);
+        const done = yield* Deferred.make<null>();
+        const granting = yield* tenant.peopleStore
+          .applyPeopleChange(manager, { writes: [{ _tag: 'RecordAssignment', assignment }] })
+          .pipe(Effect.ensuring(Deferred.succeed(done, null)), Effect.forkChild);
+        yield* eventually(
+          Effect.zipWith(
+            blockedBackends(tenant),
+            Deferred.isDone(done),
+            (blocked, completed) => blocked === 1 || completed,
+          ),
+        );
+        const completedBeforePublication = yield* Deferred.isDone(done);
+        yield* Deferred.succeed(release, null);
+        yield* Fiber.join(publisher);
+        expect(completedBeforePublication).toBe(false);
+        const refused = yield* Effect.flip(Fiber.join(granting));
+        expect(refused.code).toBe('access_intent_record_conflict');
+        expect(yield* incarnationsOf(tenant, role.roleId)).toEqual([]);
+        const people = yield* tenant.peopleStore.loadTenantPeople(tenant.owner);
+        expect(people.assignments.some(({ incarnationId }) => incarnationId === assignment.incarnationId)).toBe(false);
+      }),
+    ),
+  );
+
   suite.effect('refuses a delegated assignment once the grantor assignment that covered it has ended', () =>
     withTenant((tenant) =>
       Effect.gen(function* grantorLostCover() {

@@ -26,7 +26,20 @@ const run = {
   startedAt: instant,
   status: 'ACTIVATED',
 };
+const groupUnit = {
+  coveredAt: instant,
+  groupKind: 'CATEGORIES',
+  languageTag: 'cs-CZ',
+  profileFingerprint: 'b'.repeat(64),
+  rebuilding: false,
+  skippedCount: 0,
+  state: 'SERVING',
+  storefrontAppId: 'shop-cz',
+  unitId: '44444444-4444-4444-8444-444444444444',
+};
 const slice = {
+  categoryUnitId: groupUnit.unitId,
+  contentUnitId: '55555555-5555-4555-8555-555555555555',
   freshness: 'READY',
   lanes: [lane],
   languageTag: 'cs-CZ',
@@ -39,6 +52,7 @@ const slice = {
   storefrontAppId: 'shop-cz',
 };
 const status = {
+  groupUnits: [groupUnit, { ...groupUnit, groupKind: 'CONTENT', unitId: '55555555-5555-4555-8555-555555555555' }],
   nextReconciliationAt: instant,
   reconciliationIntervalMs: 900_000,
   runnerHeartbeatAt: instant,
@@ -125,6 +139,7 @@ describe('D26 discovery diagnostics #1709', () => {
     expect(Object.keys(sliceFields).toSorted()).toEqual(Object.keys(slice).toSorted());
     expect(Object.keys(sliceFields.lanes.value.fields).toSorted()).toEqual(Object.keys(lane).toSorted());
     expect(Object.keys(sliceFields.runs.value.fields).toSorted()).toEqual(Object.keys(run).toSorted());
+    expect(Object.keys(fields.groupUnits.value.fields).toSorted()).toEqual(Object.keys(groupUnit).toSorted());
     const request = Schema.decodeUnknownOption(SearchProjectionStatusRequestSchema);
     expect(Option.isSome(request({}))).toBe(true);
     const decode = Schema.decodeUnknownOption(SearchProjectionStatusResponseSchema, CONFIGURATION_READ_PARSE_OPTIONS);

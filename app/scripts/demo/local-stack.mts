@@ -299,7 +299,13 @@ const up = Effect.gen(function* up() {
       yield* run('demo-seed-eshop', 'pnpm', ['demo:seed:eshop']);
       yield* run('demo-seed-akros', 'pnpm', ['demo:seed:akros']);
     }
-    yield* run('access-release', node, ['scripts/activate-access-catalog-release.mts']);
+    // Every unit of this stack serves the build now, so its access catalog is published (#2249): untouched full-access
+    // roles follow it and the demo permissions below are written against it.
+    yield* run('access-release', node, [
+      'scripts/authorization-catalog-publish.mts',
+      '--keep-superseded',
+      '--application-live',
+    ]);
     yield* run('db-verify', 'pnpm', ['db:verify']);
     yield* start('email-dispatcher', node, ['scripts/demo/email-dispatcher/main.mts'], false);
     yield* waitHttp(options.dispatcherPort, '/healthz', 'email-dispatcher', 60);

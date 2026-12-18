@@ -1,4 +1,5 @@
 import { Match, Option, Predicate, Schema } from 'effect';
+import { effectiveDeclaration } from '../catalog/compatibility.ts';
 
 import { AssignmentIncarnationIdSchema, LegalEntityIdSchema, RoleRevisionIdSchema } from '../ids.ts';
 import { earliestDeadline } from '../decision/contract.ts';
@@ -11,6 +12,7 @@ import type {
   AccessScope,
   AccessScopeRecord,
   Assignment,
+  CatalogSnapshot,
   Cell,
   Delegation,
   Holder,
@@ -253,17 +255,6 @@ export const configureBasisFor = (
   at: Date,
 ): AccessConfigureBasis | undefined => bases.find((basis) => basisCoversKey(basis, scope, capabilityKey, at));
 
-/** The delegation a basis relies on, or undefined when that delegation has lapsed (D10). */
-export const liveDelegation = (basis: AccessConfigureBasis, at: Date): Delegation | null =>
-  Match.value(basis).pipe(
-    Match.tags({
-      DelegatedManager: ({ delegation }) => (delegationIsLive(delegation, at) ? delegation : null),
-      Owner: () => null,
-      ScopeAdmin: () => null,
-    }),
-    Match.exhaustive,
-  );
-
 /** A role lives in exactly one context: tenant-wide, or one legal entity (O7). */
 export const roleInScope = (scope: AccessScope, role: Role): boolean =>
   Match.value(scope).pipe(
@@ -385,8 +376,42 @@ export interface GrantorMembershipPath {
  * projection intent carries exactly this shape, so a writer that loaded it passes it as it is.
  */
 export interface GrantorMembership extends GrantorMembershipPath {
+  readonly coversMeaning?: (revision: RoleRevision, cell: Cell) => boolean;
   readonly legalEntities: readonly (GrantorMembershipPath & { readonly legalEntityId: string })[];
 }
+
+/**
+ * A configured slot alone does not prove that the grantor holds the reviewed effect. Resolve
+ * the same continuous grant as enforcement and require every field in the current declaration.
+ * Only cells of the delegation's direct grantor need this history walk.
+ */
+export const withGrantorHistory = (
+  membership: GrantorMembership,
+  releaseForGrant: ((revision: RoleRevision, cell: Cell) => string | undefined) | undefined,
+  releases: readonly CatalogSnapshot[],
+  reviewed: string,
+): GrantorMembership => ({
+  ...membership,
+  coversMeaning: (revision, cell) => {
+    if (releases.at(-1)?.id !== reviewed || releaseForGrant === undefined) {
+      return false;
+    }
+    const pin = releaseForGrant(revision, cell);
+    const meaning = effectiveDeclaration(
+      releases.map((release) => ({
+        catalogSnapshotId: release.id,
+        entryJson: release.entries.find(({ key }) => key === cell.capabilityKey) ?? null,
+      })),
+      pin,
+      cell,
+    );
+    if (meaning === undefined) {
+      return false;
+    }
+    const fields = new Set(meaning.continuousFields);
+    return (meaning.current.fields ?? []).every((field) => fields.has(field));
+  },
+});
 
 /** The assignments, role revisions and memberships of the tenant a grantor's own grants are read from. */
 export interface GrantorIntent {
@@ -438,6 +463,8 @@ const grantorGrantsOf = (intent: GrantorIntent, delegation: Delegation, scope: A
   if (!grantorIsMember(intent.membership, scope, delegation.grantedBy, at)) {
     return [];
   }
+  const grants = (revision: RoleRevision | undefined) =>
+    revision?.cells.filter((cell) => intent.membership.coversMeaning?.(revision, cell) ?? true) ?? [];
   return intent.assignments.flatMap((assignment) =>
     assignment.scopeId === delegation.scopeId &&
     assignment.delegated === undefined &&
@@ -448,7 +475,7 @@ const grantorGrantsOf = (intent: GrantorIntent, delegation: Delegation, scope: A
     assignment.holder.principalId === delegation.grantedBy
       ? [
           {
-            cells: revisions.get(assignment.roleRevisionId)?.cells ?? [],
+            cells: grants(revisions.get(assignment.roleRevisionId)),
             incarnationId: assignment.incarnationId,
             roleRevisionId: assignment.roleRevisionId,
           },

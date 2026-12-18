@@ -2,12 +2,18 @@ import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessDecision } from '../../src/access/decision/contract.ts';
+import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
+import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
+import type {
+  ReleasedFieldEntry,
+  ReleasedFieldPathsService,
+} from '../../src/access/enforcement/released-field-paths.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { TestGateAnswer } from '../../src/access/enforcement/testing.ts';
-import { RecordKeySchema } from '../../src/access/ids.ts';
+import { CapabilityKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
 import {
   preserveSystemPrincipalContextTrust,
   trustVerifiedGatewayPrincipalContext,
@@ -175,6 +181,8 @@ const listRead = (input: {
 
 const personRead = (input: {
   readonly accessActor?: AccessActorInput;
+  /** The paths the deployed code lets the salary group govern (default: `salary`); `bonus` rides along in the result. */
+  readonly groupFields?: readonly string[];
   readonly onHandlerContext?: (context: ReadHandlerContext<unknown>) => void;
   readonly withFieldGroup?: boolean;
 }) =>
@@ -193,11 +201,17 @@ const personRead = (input: {
           permissionTarget: 'module' as const,
           policies: [],
           readKey: PERSON_KEY,
-          resultSchema: Schema.Struct({ name: Schema.String, salary: Schema.optionalKey(Schema.Number) }),
+          resultSchema: Schema.Struct({
+            bonus: Schema.optionalKey(Schema.Number),
+            name: Schema.String,
+            salary: Schema.optionalKey(Schema.Number),
+          }),
           schemaVersion: '1',
         },
         'accessFieldGroups',
-        input.withFieldGroup === true ? [salaryGroup()] : undefined,
+        input.withFieldGroup === true
+          ? [salaryGroup(input.groupFields === undefined ? {} : { fields: input.groupFields })]
+          : undefined,
       ),
       'accessActor',
       input.accessActor,
@@ -210,7 +224,10 @@ const personRead = (input: {
           resultFingerprintHash: COMPLETE_HASH,
           resultFingerprintSchema: 'core.shell.person.v1',
         },
-        result: { name: 'Ada', salary: 120_000 },
+        result:
+          input.groupFields === undefined
+            ? { name: 'Ada', salary: 120_000 }
+            : { bonus: 5000, name: 'Ada', salary: 120_000 },
       });
     },
     () => Effect.succeed(Object.freeze({})),
@@ -259,6 +276,7 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
   accessDecision: BoundAccessGate | undefined,
   evidence: { readonly parameterRows: unknown[][] },
   readScope: OperationalScope = scope,
+  releasedFieldPaths?: ReleasedFieldPathsService,
 ) {
   const database = {
     executor: yield* makeTestDatabase((text, values) => {
@@ -292,7 +310,7 @@ const makeRuntime = Effect.fn('ReadAccessGateSuite.makeRuntime')(function* makeR
       databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
       ownerAuthorizationOverlay: { authorize: () => Effect.succeed('allowed' as const) },
       ownerRegistration: shellOwner,
-      ...withOptional({}, 'accessDecision', accessDecision),
+      ...withOptional(withOptional({}, 'accessDecision', accessDecision), 'releasedFieldPaths', releasedFieldPaths),
     },
   );
 });
@@ -447,6 +465,140 @@ it.effect('projects out the fields of a field group the caller lacks, keeping th
 
     // Negative control: the same read without the field group returns the complete payload.
     expect(yield* runRead(redacted, personRead({}))).toEqual({ name: 'Ada', salary: 120_000 });
+  }),
+);
+
+/** One field group as the newest release holds it. */
+const releasedEntry = (
+  key: string,
+  parentKey: string,
+  fields: readonly string[],
+  kind: 'field_read' | 'field_write' = 'field_read',
+): ReleasedFieldEntry => {
+  const [first = '', ...rest] = fields;
+  return {
+    fieldClass: 'compensation',
+    fields: [first, ...rest],
+    key: CapabilityKeySchema.make(key),
+    kind,
+    modes: ['run'],
+    parentKey: CapabilityKeySchema.make(parentKey),
+    placement: { group: 'people', level: 'extended' },
+    risk: 'sensitive',
+  };
+};
+
+/** A published release that names these paths for the salary group, as the runtime reads it (T1-2). */
+const releaseNaming = (...paths: readonly string[]): ReleasedFieldPathsService => ({
+  governed: (parentKey, groups) =>
+    Effect.succeed(governedFieldGroups(parentKey, groups, [releasedEntry(SALARY_KEY, parentKey, paths)])),
+});
+
+it.effect(
+  'keeps projecting a path the deploy dropped from a group until a release without it is published (T1-2)',
+  () =>
+    Effect.gen(function* releasedFieldGovernance() {
+      const withoutGroup = liveGate({ cells: [cell({ capability: PERSON_KEY, selector: { _tag: 'all' } })] });
+      const evidence = evidenceCapture();
+      // The new build governs `salary` only; `bonus` was governed by the release the tenants hold.
+      const read = personRead({ groupFields: ['salary'], withFieldGroup: true });
+
+      // Before the release is published the code alone decides: the dropped path reaches a caller who lacks the group.
+      const beforePublication = yield* makeRuntime(withoutGroup, evidence);
+      expect(yield* runRead(beforePublication, read)).toEqual({ bonus: 5000, name: 'Ada' });
+
+      // The published release still governs `bonus`, so the deploy alone widens nothing.
+      const followingRelease = yield* makeRuntime(withoutGroup, evidence, scope, releaseNaming('salary', 'bonus'));
+      expect(yield* runRead(followingRelease, read)).toEqual({ name: 'Ada' });
+
+      // A caller who holds the group still reads both: the release narrows nobody who was granted it.
+      const holder = yield* makeRuntime(
+        liveGate({
+          cells: [
+            cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+            cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+          ],
+        }),
+        evidence,
+        scope,
+        releaseNaming('salary', 'bonus'),
+      );
+      expect(yield* runRead(holder, read)).toEqual({ bonus: 5000, name: 'Ada', salary: 120_000 });
+    }),
+);
+
+it.effect('withholds a path the deploy added to a group from its holders until a release names it (T1-2)', () =>
+  Effect.gen(function* addedFieldPath() {
+    const holderGate = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+      ],
+    });
+    // The new build governs `bonus` in the same group; the release the tenants hold names `salary` only.
+    const read = personRead({ groupFields: ['salary', 'bonus'], withFieldGroup: true });
+
+    // With no release at all the code alone decides: the holder of the group reads both.
+    const noRelease = yield* makeRuntime(holderGate, evidenceCapture());
+    expect(yield* runRead(noRelease, read)).toEqual({ bonus: 5000, name: 'Ada', salary: 120_000 });
+
+    // A release exists and does not name `bonus`: nobody reads it, the holder keeps `salary`.
+    const beforePublication = yield* makeRuntime(holderGate, evidenceCapture(), scope, releaseNaming('salary'));
+    expect(yield* runRead(beforePublication, read)).toEqual({ name: 'Ada', salary: 120_000 });
+
+    // Once a release names it, the holder reads it.
+    const afterPublication = yield* makeRuntime(holderGate, evidenceCapture(), scope, releaseNaming('salary', 'bonus'));
+    expect(yield* runRead(afterPublication, read)).toEqual({ bonus: 5000, name: 'Ada', salary: 120_000 });
+  }),
+);
+
+it.effect('keeps a group the deploy deleted dark until a release without it is published (T1-2)', () =>
+  Effect.gen(function* deletedFieldGroup() {
+    const holderGate = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+      ],
+    });
+    // The new build declares no field group at all; the release the tenants hold governs `salary`.
+    const read = personRead({});
+
+    const noRelease = yield* makeRuntime(holderGate, evidenceCapture());
+    expect(yield* runRead(noRelease, read)).toEqual({ name: 'Ada', salary: 120_000 });
+
+    const beforePublication = yield* makeRuntime(holderGate, evidenceCapture(), scope, releaseNaming('salary'));
+    expect(yield* runRead(beforePublication, read)).toEqual({ name: 'Ada' });
+  }),
+);
+
+it('keeps a retired group with a 200-character key dark without manufacturing a capability', () => {
+  const key = SALARY_KEY.padEnd(200, 'a');
+  const retired = governedFieldGroups(PERSON_KEY, [], [releasedEntry(key, PERSON_KEY, ['salary'])]);
+  expect(retired.map(isPendingFieldGroup)).toEqual([true]);
+  expect(retired.map((group) => group.key)).toEqual([key]);
+});
+
+it('governs a deleted write group under its own parent declaration only (T1-2)', () => {
+  const released = [
+    releasedEntry(SALARY_KEY, PERSON_KEY, ['salary'], 'field_write'),
+    releasedEntry('core.shell.invoice.write-total', 'core.shell.invoice.update', ['total'], 'field_write'),
+  ];
+  expect(governedFieldGroups(PERSON_KEY, [], released).map(({ fields, key, kind }) => ({ fields, key, kind }))).toEqual(
+    [{ fields: ['salary'], key: SALARY_KEY, kind: 'field_write' }],
+  );
+});
+
+it.effect('answers a retryable 503 when the published field groups cannot be read (T1-2)', () =>
+  Effect.gen(function* releasedFieldGovernanceUnavailable() {
+    const runtime = yield* makeRuntime(
+      liveGate({ cells: [cell({ capability: PERSON_KEY, selector: { _tag: 'all' } })] }),
+      evidenceCapture(),
+      scope,
+      { governed: () => Effect.fail(accessDecisionUnavailable('the release table is unreadable')) },
+    );
+    const exit = yield* Effect.exit(runRead(runtime, personRead({ withFieldGroup: true })));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(Exit.isFailure(exit) && Schema.is(ReadPermissionUnavailable)(Cause.squash(exit.cause))).toBe(true);
   }),
 );
 
@@ -685,3 +837,26 @@ it('refuses a record-scoped read that declares field groups without the record t
   // Negative control: a row-scoped read has no single record, and is accepted as declared.
   expect(() => listRead({})).not.toThrow();
 });
+
+it.effect('projects a newly published path out until the holder adopts its meaning, retaining the old path', () =>
+  Effect.gen(function* pinnedFieldChange() {
+    const field = (fields: readonly string[]) => ({
+      ...releasedEntry(SALARY_KEY, PERSON_KEY, fields),
+      fieldClass: 'salaries',
+      moduleKey: RECORD_MODULE,
+      selectors: [],
+    });
+    const holder = liveGate({
+      cells: [
+        cell({ capability: PERSON_KEY, selector: { _tag: 'all' } }),
+        {
+          ...cell({ capability: SALARY_KEY, selector: { _tag: 'all' } }),
+          meaning: { current: field(['salary', 'bonus']), pinned: field(['salary']) },
+        },
+      ],
+    });
+    const runtime = yield* makeRuntime(holder, evidenceCapture(), scope, releaseNaming('salary', 'bonus'));
+    const read = personRead({ groupFields: ['salary', 'bonus'], withFieldGroup: true });
+    expect(yield* runRead(runtime, read)).toEqual({ name: 'Ada', salary: 120_000 });
+  }),
+);

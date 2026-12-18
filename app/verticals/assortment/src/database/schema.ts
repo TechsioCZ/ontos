@@ -812,6 +812,8 @@ const guestCoverageSets = {
    * (`guest_coverage_builds_previous_seal_fk`, onto `guest_coverage_seals_scope_digest_uk`).
    * The build names the Storefront Application it was proven for twice: by its slug and by the Registry UUID
    * of the owner material. The UUID has no default and no foreign key: Registry owns it.
+   * The audience is the channel: a B2C build is the public Guest of the slice and names no Counterparty, a B2B build
+   * is the set of exactly one Party Registry Counterparty (no foreign key either: Party Registry owns it).
    */
   builds: assortmentSchema.table.withRLS(
     'guest_coverage_builds',
@@ -826,6 +828,7 @@ const guestCoverageSets = {
       marketId: text('market_id').notNull(),
       storefrontAppId: text('storefront_app_id').notNull(),
       storefrontApplicationId: uuid('storefront_application_id').notNull(),
+      counterpartyId: uuid('counterparty_id'),
       sliceBasisKey: text('slice_basis_key').notNull(),
       previousSetId: uuid('previous_set_id'),
       previousDigest: text('previous_digest'),
@@ -848,7 +851,10 @@ const guestCoverageSets = {
         sql`(${table.buildKind} = 'COVER' and ${table.previousSetId} is null and ${table.previousDigest} is null) or (${table.buildKind} = 'PATCH' and ${table.previousSetId} is not null and ${table.previousDigest} is not null and ${table.previousDigest} ~ '^v1-[0-9a-f]{64}$')`,
       ),
       coverageCount('guest_coverage_builds_version_ck', table.buildVersion),
-      check('guest_coverage_builds_channel_ck', sql`${table.channel} = 'B2C'`),
+      check(
+        'guest_coverage_builds_audience_ck',
+        sql`(${table.channel} = 'B2C' and ${table.counterpartyId} is null) or (${table.channel} = 'B2B' and ${table.counterpartyId} is not null)`,
+      ),
       trimmed('guest_coverage_builds_catalog_basis_ck', table.catalogBasis),
       trimmed('guest_coverage_builds_language_tag_ck', table.languageTag),
       trimmed('guest_coverage_builds_market_ck', table.marketId),

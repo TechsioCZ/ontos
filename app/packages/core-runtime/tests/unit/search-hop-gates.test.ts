@@ -465,13 +465,13 @@ const noHop = { causalDepth: 0, mints: 0, ownerCallTargets: [], redemptions: 0 }
 
 /*
  * The measured statements of each part: the module states are one statement; the staff page is
- * one REPEATABLE READ snapshot of eight statements (transaction mode, the enrolled scope install in two,
+ * one REPEATABLE READ snapshot, its mode in its BEGIN, of seven statements (the enrolled scope install in two,
  * the corpus scope, the units, the typo lookup, caller-visible frequencies, the page; full hits add a details statement); the
  * evidence settlement is one fenced transaction of six (transaction mode, the fence, the post-lock
  * authority, the scope install and its read-back with the trusted time, one insert of every row).
  */
 const MODULE_STATE_STATEMENTS = 1;
-const STAFF_PAGE_STATEMENTS = 9;
+const STAFF_PAGE_STATEMENTS = 8;
 const REFERENCE_PAGE_STATEMENTS = STAFF_PAGE_STATEMENTS - 1;
 const EVIDENCE_STATEMENTS = 6;
 /** A governed callee transaction: transaction mode, fence, authority, gateway install, read-back, one body statement. */
@@ -537,10 +537,13 @@ it.effect('an OntOS discovery costs two transactions, no owner call and one set-
   }),
 );
 
-/** The staff fast path's evidence transaction: the settlement's six statements and the fence statement. */
-const WARM_EVIDENCE_STATEMENTS = EVIDENCE_STATEMENTS + 1;
+/**
+ * The staff fast path's evidence transaction: the settlement's six statements, its transaction mode in its BEGIN and the
+ * fence statement in its place.
+ */
+const WARM_EVIDENCE_STATEMENTS = EVIDENCE_STATEMENTS;
 /** P-8 staff hop gate includes the saved session: Better Auth reads session and user, then Core resolves the principal. */
-const WARM_ROUND_TRIPS = 23;
+const WARM_ROUND_TRIPS = 21;
 const SESSION_ROUND_TRIPS = 3;
 
 it.effect('a warm OntOS discovery costs two transactions, one evidence row and no engine, owner or mint', () =>
@@ -561,11 +564,19 @@ it.effect('a warm OntOS discovery costs two transactions, one evidence row and n
 );
 
 const edgeTables = ['access_assignments', 'access_memberships', 'access_delegations', 'access_agent_connections'];
+/** Every staff transaction states its mode in BEGIN: no SET TRANSACTION round trip. */
+const expectModeInBegin = (backend: SearchGateBackend, begin: string) => {
+  expect(backend.cycles.filter((statement) => /^\s*begin\b/iu.test(statement))).toEqual([begin]);
+  expect(backend.cycles.some((statement) => /^\s*set\s+transaction\b/iu.test(statement))).toBe(false);
+};
+
 const staffFenceSql = (backend: SearchGateBackend) => {
   const statements = backend.cycles.filter((statement) => statement.includes('access_intent_generations'));
   expect(statements).toHaveLength(1);
   const sql = statements.join('');
   expect(backend.cycles.join(' ').match(/access_scope_fences/gu)).toHaveLength(1);
+  expect(sql).toContain('from core.access_catalog_snapshots');
+  expect(sql).toContain('from core.access_catalog_field_paths');
   expect(sql).toContain("coalesce(bool_and(f.state = 'Ready'), true) as ready");
   return sql;
 };
@@ -588,8 +599,21 @@ it.effect('cold staff admission reads the next access edge across all four time-
     );
     const client = yield* searchGateClient(backend);
     const executor = yield* makeTestDatabaseFromClient(client, coreRelations);
-    const fence = yield* readStaffAccessFence(executor, FIXTURE_DATABASE_IDENTITY_ENROLLMENT, searchGateScope);
+    const read = yield* recordSearchCost(
+      readStaffAccessFence(executor, FIXTURE_DATABASE_IDENTITY_ENROLLMENT, searchGateScope),
+    );
+    const fence = yield* read.exit;
     expect(fence.nextEdge).toEqual(Option.some(memoEnd));
+    // One read-only transaction: the enrolled scope install in two statements and the fence statement.
+    expectWithin(read.ledger, {
+      ...noHop,
+      commits: 1,
+      evidenceRows: 0,
+      roundTrips: 3 + CONTROLS_PER_TRANSACTION,
+      statements: 3,
+      transactions: 1,
+    });
+    expectModeInBegin(backend, 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY');
     const sql = staffFenceSql(backend);
     expect(sql).toContain('(select min(e.edge) from (');
     expect(sql).toContain(') e) as next_edge');
@@ -614,6 +638,7 @@ const settleAtBoundary = (endsAt: DateTime.Utc, digest = FENCE_DIGEST) =>
         row: evidenceRow(searchGateScope, 'core.shell.search', discoveryHits),
       }),
     );
+    expectModeInBegin(backend, 'BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE');
     const sql = staffFenceSql(backend);
     expect(sql).not.toContain('next_edge');
     for (const table of edgeTables) {
@@ -628,7 +653,7 @@ it.effect('warm settlement writes once one millisecond before expiry and never a
     const atEnd = yield* settleAtBoundary(DateTime.makeUnsafe(operationAt));
     const refusal = Option.getOrThrow(Exit.findErrorOption(atEnd.exit));
     expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
-    expect(refusal).toMatchObject({ reason: 'stale' });
+    expect(refusal).toMatchObject({ reason: 'ended' });
     expect(atEnd.writes).toHaveLength(0);
     expect(atEnd.ledger.commits).toBe(0);
     const beforeEnd = yield* settleAtBoundary(oneMillisecondLater);
@@ -643,7 +668,7 @@ it.effect('a warm discovery whose fence moved writes no evidence and releases no
     const settled = yield* settleAtBoundary(memoEnd, 'moved');
     const refusal = Option.getOrThrow(Exit.findErrorOption(settled.exit));
     expect(refusal).toBeInstanceOf(StaffAccessFenceRefused);
-    expect(refusal).toMatchObject({ reason: 'stale' });
+    expect(refusal).toMatchObject({ reason: 'moved' });
     expect(settled.writes).toHaveLength(0);
     expect(settled.ledger.commits).toBe(0);
   }),

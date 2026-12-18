@@ -45,6 +45,7 @@ const identity = {
 };
 const { legalEntityId: _companyId, legalName: _companyName, ...tenantIdentity } = identity;
 const compositionRevision = '1'.repeat(64);
+const unavailableDeployments = [{ appId: 'disabled-module', status: 'disabled' }] as const;
 const futureItem = {
   appId: 'future-generated',
   enabled: true,
@@ -90,7 +91,7 @@ const availableComposition = (overrides: AvailableCompositionFields = {}) =>
     integrationComponents: [],
     navigation,
     state: 'available',
-    unavailableDeployments: [],
+    unavailableDeployments,
     ...overrides,
   });
 const composition = availableComposition();
@@ -172,7 +173,7 @@ it.effect('resolves trusted context before returning one serializable compositio
         items: navigation,
         moduleIds: [...new Set(navigation.map(({ moduleId }) => moduleId))],
         state: 'available',
-        unavailableDeployments: [],
+        unavailableDeployments,
       },
       selectedLegalEntityId: legalEntityId,
       state: 'authenticated',
@@ -270,11 +271,13 @@ it.effect('does not invent a selected legal entity while a tenant session requir
   }),
 );
 
-it.effect('uses the configured HTTPS origin for the server-side session request', () =>
+it.effect('never uses the demo loopback gateway from a browser build', () =>
   Effect.gen(function* verifyCase4() {
     const bff = signedInBff({ currentSession: () => Effect.succeed(session({ state: 'anonymous' })) });
     yield* loadModel(bff, new Request('http://shell.stage.example.test/en'), {
       BETTER_AUTH_URL: 'https://shell.stage.example.test',
+      ONTOS_SHELL_GATEWAY_BASE_URL: 'http://127.0.0.1:3020/shell-super-app-api',
+      PORT: '3020',
     });
     expect(bff.requests.at(-1)?.url).toBe('https://shell.stage.example.test/shell-super-app-api/auth/session');
   }),
@@ -636,7 +639,7 @@ const hydratedDocumentModel = () => {
       items: composition.navigation,
       moduleIds: composition.navigation.map((item) => item.moduleId),
       state: 'available',
-      unavailableDeployments: [],
+      unavailableDeployments: composition.unavailableDeployments,
     },
     selectedLegalEntityId: signedIn.identity.legalEntityId,
     state: 'authenticated',

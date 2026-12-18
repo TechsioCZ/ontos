@@ -8,6 +8,7 @@ import { Data } from 'effect';
 export class AccessDecisionUnavailable extends Data.TaggedError('AccessDecisionUnavailable')<{
   readonly cause?: unknown;
   readonly reason: string;
+  readonly unknownFieldMapping?: true;
 }> {}
 
 export const accessDecisionUnavailable = (reason: string, cause?: unknown): AccessDecisionUnavailable =>

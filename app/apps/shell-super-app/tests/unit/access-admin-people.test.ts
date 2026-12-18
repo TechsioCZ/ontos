@@ -399,6 +399,8 @@ const commandsFor = (
           }),
         ]),
       ),
+    // No write of this suite's people records a provenance row.
+    readProvenance: () => Effect.succeed([]),
     reconcile: () =>
       Effect.suspend(() => {
         recorded.reconciles += 1;

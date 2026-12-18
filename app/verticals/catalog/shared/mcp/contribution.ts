@@ -629,6 +629,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
     // Owner-to-owner build/verifier read; never a general agent tool.
+    'counterparty-classification-fence': 'hidden',
     'discovery-classifications': OntosMcpHidden,
     'effective-attribute-values-current': {
       title: {
@@ -825,6 +826,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'revise-product-unit-recovery': 'hidden',
     'revise-set-composition-recovery': 'hidden',
     'selection-evidence': 'hidden',
+    'selection-stock-meaning': 'hidden',
     'set-composition-current': {
       title: {
         cs: 'Aktuální složení sady',

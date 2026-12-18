@@ -70,7 +70,6 @@ import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
 import { legalEntities, tenantModuleStates } from '../../../../packages/core-runtime/src/db/schema.ts';
-import { AccessReleaseStoreLive } from '../../../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessWorkloadBindingStoreLive } from '../../../../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { AccessWorkloadCompanyBindingStoreLive } from '../../../../packages/core-runtime/src/access/workloads/company-bindings.ts';
 import {
@@ -659,11 +658,9 @@ it.live(
             );
             const registrationRuntime = Layer.mergeAll(
               registrationDatabase,
-              Layer.mergeAll(
-                AccessReleaseStoreLive,
-                AccessWorkloadBindingStoreLive,
-                AccessWorkloadCompanyBindingStoreLive,
-              ).pipe(Layer.provide(registrationDatabase)),
+              Layer.mergeAll(AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(
+                Layer.provide(registrationDatabase),
+              ),
             );
             const registerRelease = (runReference: string) =>
               registerReleaseInternalWorkloads(

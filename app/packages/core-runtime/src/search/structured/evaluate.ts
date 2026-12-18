@@ -7,6 +7,7 @@ import {
   decideCoreSearchOccurrences,
 } from '../foundation/contracts.ts';
 import { CoreSearchProjectionInvalid } from '../projection.ts';
+import { structuredLeadingTitleHolds } from './build.ts';
 import { structuredCodeHasPrefix } from './code-prefix.ts';
 import {
   compareCoreSearchDecimal,
@@ -28,9 +29,11 @@ import type {
   CoreSearchStructuredPageRequest,
   CoreSearchStructuredSlotEvidence,
   CoreSearchTierMechanism,
+  LexicalTierMechanism,
 } from './contracts.ts';
 import {
   STRUCTURED_KEY_SEPARATOR,
+  STRUCTURED_LEADING_TITLE_SCORE,
   STRUCTURED_MAX_ADJUSTMENT,
   STRUCTURED_TIER_SCORE_STEP,
   STRUCTURED_UNPINNED_ORDER,
@@ -54,7 +57,7 @@ import type {
   TsQueryNode,
   WeightClass,
 } from './model.ts';
-import { evaluateNormalTsQuery, evaluateTsQuery } from './tsquery.ts';
+import { evaluateNormalTsQuery, evaluateTsQuery, withoutTsQueryPrefixes } from './tsquery.ts';
 
 /*
  * The executable specification of a structured page read. The SQL path must return exactly what
@@ -131,6 +134,7 @@ const DESC = 'desc';
 const PIN = 'pin';
 const BOOST = 'boost';
 const SYNONYM = 'synonym';
+const DIRECT: LexicalTierMechanism = 'direct';
 const EXACT_TITLE: CoreSearchTierMechanism = 'exact_title';
 const HISTORICAL_CODE: CoreSearchTierMechanism = 'historical_code';
 const KIND_LEAF = 'leaf';
@@ -775,6 +779,14 @@ const bestTier = (
 
 const negatedScore = (score: number): string => String(score === 0 ? 0 : -score);
 
+/** `STRUCTURED_LEADING_TITLE_SCORE` for a visible title that leads with the query, else 0. */
+const leadingScore = (compiled: CompiledStructuredQuery, document: StructuredIndexDocument): number =>
+  compiled.leadingTitle !== undefined &&
+  document.titleHidden !== true &&
+  structuredLeadingTitleHolds(document.titleKey, compiled.leadingTitle)
+    ? STRUCTURED_LEADING_TITLE_SCORE
+    : 0;
+
 const UUID_VARIANT = '8';
 const UUID_VERSION = '8';
 
@@ -820,7 +832,7 @@ const rank = (
     const score = fieldScore(order, compiled, document, textLevel);
     const tierBase =
       tier === undefined ? 0 : (LAST_TIER_POSITION - order.priorities.indexOf(tier)) * STRUCTURED_TIER_SCORE_STEP;
-    const ordinary = tierBase + score + rankAdjustment(order, result);
+    const ordinary = tierBase + leadingScore(compiled, document) + score + rankAdjustment(order, result);
     const pin = protectedTier ? STRUCTURED_UNPINNED_ORDER : pinOrder(order, result);
     return {
       ...base,
@@ -933,6 +945,28 @@ const slotOccurrences = (
   );
 };
 
+/**
+ * The evidence of a slot whose edge matched at `mechanism` on `roles`. A `direct` match of an
+ * original edge names the roles that need a word prefix: those absent from `wholeWordRoles`, the
+ * roles on which the edge's leaf without its prefix operands holds (asked only for such a match).
+ */
+export const structuredSlotEvidence = (
+  edge: StructuredCompiledEdge,
+  mechanism: LexicalTierMechanism,
+  roles: readonly string[],
+  wholeWordRoles: () => ReadonlySet<string>,
+): CoreSearchStructuredSlotEvidence => {
+  if (edge.synonym !== undefined) {
+    return { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  }
+  if (mechanism !== DIRECT) {
+    return { mechanism, roles };
+  }
+  const wholeWord = wholeWordRoles();
+  const prefixRoles = roles.filter((role) => !wholeWord.has(role));
+  return prefixRoles.length === 0 ? { mechanism, roles } : { mechanism, prefixRoles, roles };
+};
+
 const edgeEvidence = (
   snapshot: StructuredScopeSnapshot,
   compiled: CompiledStructuredQuery,
@@ -949,20 +983,23 @@ const edgeEvidence = (
     return undefined;
   }
   const { lexemes } = path.member;
-  const satisfied = new Set<string>();
-  for (const span of document.roleSpans) {
-    if (evaluateNormalTsQuery(leaf, withinSpan(document.full, span))) {
-      satisfied.add(span.role);
+  const satisfiedBy = (node: TsQueryNode): ReadonlySet<string> => {
+    const satisfied = new Set<string>();
+    for (const span of document.roleSpans) {
+      if (evaluateNormalTsQuery(node, withinSpan(document.full, span))) {
+        satisfied.add(span.role);
+      }
     }
-  }
-  for (const span of lexemes === null ? [] : path.member.roleSpans) {
-    if (lexemes !== null && evaluateNormalTsQuery(leaf, withinSpan(lexemes, span))) {
-      satisfied.add(span.role);
+    for (const span of lexemes === null ? [] : path.member.roleSpans) {
+      if (lexemes !== null && evaluateNormalTsQuery(node, withinSpan(lexemes, span))) {
+        satisfied.add(span.role);
+      }
     }
-  }
+    return satisfied;
+  };
+  const satisfied = satisfiedBy(leaf);
   const roles = snapshot.profile.roles.flatMap(({ key }) => (satisfied.has(key) ? [key] : []));
-  const evidence: CoreSearchStructuredSlotEvidence =
-    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const evidence = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
   return document.occurrences === undefined
     ? evidence
     : { ...evidence, occurrences: slotOccurrences(document, document.occurrences, ranked.matched, leaf, roles) };

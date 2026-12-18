@@ -66,6 +66,14 @@ whole:customer-readback)
 @@EXEC@@ ;;
 whole:customer-roundtrip)
 @@EXEC@@ ;;
+whole:storefront-acceptance)
+@@EXEC@@ ;;
+whole:storefront-price-markets)
+@@EXEC@@ ;;
+whole:storefront-price-availability)
+@@EXEC@@ ;;
+whole:storefront-price-outcomes)
+@@EXEC@@ ;;
 whole:pricing-routes)
 @@EXEC@@ ;;
 whole:migrator-owner-access)
@@ -140,7 +148,7 @@ lanes="${INTEGRATION_LANES:-4}"
 [[ "$lanes" == 2 || "$lanes" == 4 ]] || exit 2
 started=$SECONDS
 status=0
-exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 ./apps/shell-super-app#16/24)
+exclusive_tasks=(whole:storefront-acceptance whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 ./apps/shell-super-app#16/24)
 parallel_tasks=()
 for task in "${tasks[@]}"; do
 if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then

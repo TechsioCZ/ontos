@@ -371,7 +371,6 @@ export const grantTestTenantRoleAccess = Effect.fn('TestTenantAccess.roles')(
       { concurrency: 3 },
     );
     const release = yield* installation.catalog.ensureInitialRelease({
-      installedModuleKeys: modules.map(({ moduleId }) => moduleId),
       modules,
     });
     const { cells: releaseCells } = yield* Effect.fromResult(compileFullAccessRole(release));

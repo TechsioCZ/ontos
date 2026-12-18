@@ -238,7 +238,7 @@ import { AccessAdminClock } from './access-admin/clock.ts';
 import {
   AccessChangesBff,
   AccessChangesBffLive,
-  AccessChangesWritesClosedLive,
+  AccessChangesWritesProvenLive,
   accessChangesDeclarations,
 } from './access-admin/changes.ts';
 import {
@@ -361,6 +361,7 @@ import type {
   ShellDocumentContextRequest,
   ShellDocumentTarget,
   ModuleTargetSelector,
+  ResolvedModuleTarget,
   ResolveModuleTargetPayload,
   ResolveModuleTargetsPayload,
   ShellLengthRequiredProblem,
@@ -488,6 +489,7 @@ import {
   loadAgentQueue,
   submitAgentProposals,
 } from './agent-platform/service-queue.ts';
+import { loadOwnerPage } from './modules/module-document.ts';
 import { ShellInstalledModuleCatalog, ShellInstalledModuleCatalogLive } from './modules/installed-module-catalog.ts';
 import type {
   ShellInstalledCatalog,
@@ -1779,6 +1781,17 @@ const issueDocumentGatewayAssertions = Effect.fn('ShellGateway.issueDocumentAsse
 );
 
 /**
+ * The owner's server-rendered page of an admitted target: read after the governed read, from the owner the captured
+ * release approved, never from a caller-supplied address, never with Shell cookies and never across a redirect.
+ */
+const withOwnerPage = (catalog: ShellInstalledCatalog, target: ResolvedModuleTarget, language: 'cs' | 'en') =>
+  loadOwnerPage(catalog, target, language).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { credentials: 'omit', redirect: 'error' }),
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+    Effect.map((initialPage): ResolvedModuleTarget => ({ ...target, initialPage })),
+  );
+
+/**
  * The single-target resolution, exported so the runtime boundary is testable. A verified tenant session without a
  * selected company may open only an explicitly opted-in page; every other page keeps the existing company
  * requirement and is answered 409 `selection_required`. A company session always takes the company Read and module
@@ -1811,6 +1824,20 @@ export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveMo
           selector: payload,
         }),
       );
+    // A document request names its language: the owner's server-rendered page travels with the admitted target.
+    const answer = Effect.fnUntraced(function* answer(target: ResolvedModuleTarget) {
+      if (payload.documentLanguage === undefined) {
+        return yield* decodeResponse(ResolvedModuleTargetSchema, target, shellInternalProblem);
+      }
+      const paged = yield* withOwnerPage(catalog, target, payload.documentLanguage).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning('Owner document unavailable', error._tag).pipe(
+            Effect.andThen(failShellProblem(shellCapabilityUnavailableProblem())),
+          ),
+        ),
+      );
+      return yield* decodeResponse(ResolvedModuleTargetSchema, paged, shellInternalProblem);
+    });
     if (session.state === 'tenant_authenticated') {
       // The tenant-only registration admits the target only when this exact page opted in and a genuine tenant
       // module.access permission allowed it; a company module decision is never consulted.
@@ -1822,14 +1849,14 @@ export const resolveModuleTargetHandler = Effect.fn('shell.composition.resolveMo
       if (outcome.state === 'selection_required') {
         return yield* failShellProblem(shellSelectionRequiredProblem());
       }
-      return yield* decodeResponse(ResolvedModuleTargetSchema, outcome.target, shellInternalProblem);
+      return yield* answer(outcome.target);
     }
     const response = yield* governedReads.moduleTarget(selector).pipe(
       Effect.provideService(CapturedShellCompositionCatalog, catalog),
       Effect.tapError(logTargetFailure),
       Effect.catch((error) => pipe(error, shellReadProblem, failShellProblem)),
     );
-    return yield* decodeResponse(ResolvedModuleTargetSchema, response, shellInternalProblem);
+    return yield* answer(response);
   },
 );
 
@@ -1890,6 +1917,7 @@ const documentTarget = Effect.fn('shell.composition.documentTarget')(function* d
   principal: TrustedPrincipalContext,
   catalog: ShellInstalledCatalog,
   context: 'company' | 'tenant',
+  documentLanguage: ShellDocumentContextRequest['documentLanguage'],
 ) {
   const governedReads = yield* ShellGovernedReads;
   const input = {
@@ -1916,6 +1944,15 @@ const documentTarget = Effect.fn('shell.composition.documentTarget')(function* d
       ),
     ),
     Effect.catch((error) => Effect.succeed({ problem: shellReadProblem(error), state: 'failed' as const })),
+    // A server-rendered module page carries the owner's own markup for the admitted target, in the document's language.
+    Effect.flatMap((outcome): Effect.Effect<ShellDocumentTarget, never, HttpClient.HttpClient> =>
+      documentLanguage === undefined || outcome.state !== 'resolved'
+        ? Effect.succeed(outcome)
+        : withOwnerPage(catalog, outcome.target, documentLanguage).pipe(
+            Effect.map((target) => ({ state: 'resolved' as const, target })),
+            Effect.orElseSucceed(() => ({ problem: shellCapabilityUnavailableProblem(), state: 'failed' as const })),
+          ),
+    ),
     observeGatewayPhase('document-target'),
   );
 });
@@ -2023,9 +2060,10 @@ export const documentContextHandler = Effect.fn('shell.composition.documentConte
               payload.target === undefined
                 ? Option.none<Fiber.Fiber<ShellDocumentTarget>>()
                 : Option.some(
-                    yield* Effect.forkChild(documentTarget(request, payload.target, principal, catalog, 'company'), {
-                      startImmediately: true,
-                    }),
+                    yield* Effect.forkChild(
+                      documentTarget(request, payload.target, principal, catalog, 'company', payload.documentLanguage),
+                      { startImmediately: true },
+                    ),
                   );
             const governedReads = yield* ShellGovernedReads;
             const response = yield* governedReads
@@ -2107,7 +2145,14 @@ export const documentContextHandler = Effect.fn('shell.composition.documentConte
         // A page target counts only beside the release hint; without it the page shows "select a company".
         if (Option.isSome(tenantCatalog) && payload.target !== undefined) {
           tenantTarget = Option.some(
-            yield* documentTarget(request, payload.target, context.principal, tenantCatalog.value, 'tenant'),
+            yield* documentTarget(
+              request,
+              payload.target,
+              context.principal,
+              tenantCatalog.value,
+              'tenant',
+              payload.documentLanguage,
+            ),
           );
         }
       }
@@ -2150,7 +2195,7 @@ const documentContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'd
       ),
     ),
   ),
-).pipe(Layer.provide(TenantThemeKitLive));
+).pipe(Layer.provide(Layer.mergeAll(TenantThemeKitLive, FetchHttpClient.layer)));
 
 const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'composition', (handlers) =>
   handlers
@@ -2206,7 +2251,7 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
         ),
       ),
     ),
-);
+).pipe(Layer.provide(FetchHttpClient.layer));
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
 
@@ -5269,7 +5314,7 @@ const runtimeObservabilityLive = Layer.mergeAll(
   Layer.succeed(UrlParams.CurrentRedactedNames, authenticationQueryRedactions),
 );
 
-/** The scoped Fetch edge for the generated Storefront Registry client that resolves a client's binding. */
+/** The scoped Fetch edge for the generated Storefront Registry clients: the client's binding. */
 const storefrontRegistryReleaseFetchLive = Layer.effect(
   FetchHttpClient.Fetch,
   Effect.gen(function* storefrontRegistryReleaseFetchLayer() {
@@ -5771,7 +5816,7 @@ export const makeShellAuthenticationApiRuntime = (
         accessAdminCommandsLive,
         accessAdminPeopleCommandsLive,
         accessAdminApprovalsLive,
-        AccessChangesWritesClosedLive,
+        AccessChangesWritesProvenLive,
         AccessPeopleWritesProvenLive,
         accessAdminRequestSessionLive,
         accessAdminClockLive,

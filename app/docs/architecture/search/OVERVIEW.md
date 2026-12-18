@@ -6,7 +6,9 @@ Search engine serves two consumers:
 - **OntOS Search**: staff search across MicroVerticals, inside the Shell.
 - **Commerce Search**: storefront search for Guests, through the Commerce Storefront API.
 
-How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md).
+How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md). Which owner provides each
+fact Commerce Search shows or decides on, and through which contract, is in
+[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md).
 
 ## One engine
 
@@ -261,8 +263,9 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
 
 ### Slices, lanes and runs
 
-- A **slice** is one Guest discovery population. Its key is: tenant, selling legal entity, storefront application,
-  Market, exact language tag, channel `B2C`, subject class `GUEST`. Code: `src/projection/slice/identity.ts`.
+- A **slice** is one discovery population. Its key is: tenant, selling legal entity, storefront application, Market,
+  exact language tag, and either channel `B2C` with subject class `GUEST`, or channel `B2B` with subject class
+  `COUNTERPARTY` and the company's counterparty id. Code: `src/projection/slice/identity.ts`.
 - The **planner** (`src/projection/slice/planner.ts`) decides what each enrolled tuple means:
   - an eligible Customer Context build basis keeps a slice or plans a new one, even before anyone has searched;
   - `NOT_APPLICABLE` retires the slice;
@@ -341,7 +344,7 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
 `search-suggestions`) release a page from ONE snapshot taken after the page, not from owner calls
 (`src/query/fast-path.ts`):
 
-1. **Memo** (per Search process, per slice key): the Guest admission Customer Context answered, made after reading the
+1. **Memo** (per Search process, per slice key and signed storefront registration): the Guest admission Customer Context answered, made after reading the
    Storefront Registry, Market Catalog and Customer Context generations; and the serving lane with its effective
    configuration. A missing or expired entry is made first: one Search transaction for the generations, the `guest`
    call (the only owner hop), one Search transaction for the lane and configuration.
@@ -349,7 +352,8 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
    otherwise the lane moved.
 3. **One fence statement** in one governed Search transaction (owner-published SQL read functions, see
    [Database Trust Boundaries](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions)): the serving lane row
-   with its staged successor and the configuration head, `catalog.guest_search_fence_v2` for the page's Products,
+   with its staged successor and the configuration head, Core's live public generation and invalidation coverage
+   pinned to the original page basis, `catalog.guest_search_fence_v2` for the page's Products,
    `assortment.decision_set_generation()` and the three admission generations.
 4. **Verdict in process**, all at the fence instant:
    - the served lane (or the staged successor whose revisions the page carries) has the planned identity: lane, seal
@@ -368,9 +372,15 @@ Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`p
 
 A moved lane or admission drops that memo entry and runs the read again (at most twice, as below). A fence that
 cannot decide (policy epoch moved past the seal, Catalog stale without a keyed suffix, an owner function
-unavailable) runs the forward-proven protocol below for that request. A warm read is 1 hop (edge to Search), 0
-mints, 2 transactions (Core page, fence) and no evidence row. The forward-proven protocol stays for that fallback,
+unavailable) runs the forward-proven protocol below for that request. A warm page without further owner contact
+uses 1 hop (edge to Search), 0 mints, 2 transactions (Core page, fence) and no evidence row. The forward-proven protocol stays for that fallback,
 the internal complete listing and the preview; storefront Guest reads write no read evidence.
+
+**Storefront addresses.** Only verified, filtered hits can be sent for [Registry confirmation](../STOREFRONT_ADDRESS_CONSUMER_API.md).
+The live adapter skips contact when it has no supported target, valid request or unique credential for this tenant.
+Once it attempts confirmation, even a timeout or refusal requires a fresh governed release check after the call.
+Search checks the original page and deadlines, including any Retail pricing, and re-reads disclosed Content.
+If the checks fail, it withholds the whole response. An unavailable link is not proof that no request was sent.
 
 ### Release protocol (forward-proven read)
 
@@ -403,20 +413,101 @@ and the complete reader use this value. There is no second pipeline and no extra
 proposed revision to a verified lane of the same Guest admission and runs the same bound pipeline without a
 continuation.
 
+**Preview, compare and explain (Guest only).** A staff member with the preview grant
+(`commerce.search.preview.authorize`) receives a single-use receipt bound to the exact request; the storefront edge
+presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
+(Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
+`in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
+match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what
+Core probes codes with). Explain reads nothing beyond the two released pages,
+so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
+state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
+none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
+ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`).
+
 ### Groups and live policy decisions on the fast path
 
+- **Group order.** The effective `groupOrder` orders the suggestion groups and is stated as `groupOrder` on every
+  Full Search `results` answer, from the same configuration the answer was computed under; it adds no read. Only
+  `results` carries it: `empty_query`, `restart_required` and every refusal state no order.
 - **Category and Content groups** (Full Search and suggestions) are read through the owners' published SQL reads
   `catalog.public_category_search` and `content.published_content_search` (`storefrontGroupReaders`): no owner call.
   The owners keep the rules (current publication, exact scope and language, the owner's grants). On the fast path they
   run inside the one fence transaction; on the full path each enabled group reads in its own Search transaction before
   the coverage call. See
   [Database Trust Boundaries, Owner-published read functions](../DATABASE_TRUST_BOUNDARIES.md#owner-published-read-functions).
+- **Group pages from Core (not yet read by Search).** Core's structured store reads up to two group units beside the
+  Product page, in the page's own snapshot (`queryPage(request, scope, constraint, groups)`, `readGroupPages`): one
+  statement for both units' fences, lexical-scope pins and scope rows, one typo lookup across both scopes only when a
+  query token probes, and one statement of both pages, each with its own order and limit. A group has no cursor,
+  total, counts, filters, rank adjustments or details statement; a closed or missing group unit fails the whole read.
+  The Category and Content group units (`commerce_search.discovery_group_units`, one per seller, storefront,
+  language, group and group profile) are built and kept current by the seller's runner: in the rebuild slot after the
+  Product lane builds, from the owner position read first, the inventory paged (Catalog 500, Content 100 rows a read)
+  and staged at most 1,000 documents per Core page with a checkpoint after each, a bad row skipped alone; in the
+  catch-up slot after the Product lanes, with one change read per owner, one keyed read per language and one Core
+  covered change per unit, the covered position and instant stored per unit and the next Catalog edge as the runner's
+  wake. The runner reads the owners through their tenant-first scoped routines. No slice points at a unit yet; the
+  query path switches to them in step 8 (design `category-content-index`).
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
   and decides each Product with the same evaluator a coverage build seals by. A Product it does not admit is dropped;
   a decision at another generation than the one Search observed, or `UNVERIFIABLE`, sends the request to the full
   path. The release must end before the policy's next scheduled boundary.
+
+### What each public surface may show
+
+This is the one map of the storefront answers ([#1628](https://github.com/TechsioCZ/ontos/issues/1628)): every
+field of `product-searches`, `searches` and `search-suggestions` (schemas in
+`packages/commerce-storefront-api-contracts/src/search.ts`), the owner that decides it may be shown, and where
+Search enforces that. A field that is not in this map is not part of a public answer; a new one gets its row here
+first.
+
+Three rules hold for every row:
+
+1. **Filtering comes first.** A rebuild indexes only the Catalog candidates Assortment includes in the seal of the
+   slice's own audience: the Guest of one B2C storefront, or one company on B2B (`includedProductRefs` in
+   `projection/run/rebuild.ts`). Each indexed fact keeps only the uses Catalog granted it. Core matches, ranks,
+   counts, builds facets and pages over that corpus alone, so no hidden Product or ungranted value reaches a match,
+   an order, a total, a facet count or a cursor.
+2. **A Product dropped at release takes the aggregates with it.** When the fence drops page Products (a Catalog
+   catch-up suffix touches them, or Assortment's live decision no longer admits them), the remaining hits are
+   answered without `total`, `nextCursor` or counts, facets answer `unavailable`, and a continuation must restart
+   (`filterReleasedPage` in `query/discovery-pipeline.ts`).
+3. **What cannot be verified is withheld whole.** A failed fence, owner read or group read answers
+   `SEARCH_UNAVAILABLE` for the whole request, never an empty group or a partial page (`query/outcome.ts`).
+
+| Surface                                                 | What it may show                                                                                                                                                                                                                                                 | Who decides                                                                          | Where Search enforces it                                                                                      |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Product hit (`productId`)                               | A Product in the audience's current Assortment seal                                                                                                                                                                                                              | Assortment (Discovery Disclosure for the exact slice), Catalog (ACTIVE Product)      | Rebuild indexes seal members only; release fence (seal, policy epoch, Catalog fence) on every page            |
+| Product `name`                                          | Catalog's approved title in exactly the request language                                                                                                                                                                                                         | Catalog (`CatalogSearchCandidateSchema`)                                             | Indexed document title (`projection/document/build.ts`)                                                       |
+| Product `matches`                                       | Text: the public field and mechanism, never the attribute. Code: SKU or GTIN, `historical` for a former SKU. Filter: the filter's kind, never its value. A code a query only starts is never a reason                                                            | Catalog: MATCH and DISPLAY on every grant the source is read through                 | `publicReasons` in `query/listing.ts`, from the page's sealed evidence only                                   |
+| Product `exactTarget`                                   | One Variant, or one Variant's package, that a code matched. A required choice, never a URL or purchase grant                                                                                                                                                     | Catalog (the code target's DISPLAY bit)                                              | `assembleProducts` in `query/listing.ts`: omitted when any match is undisclosed or another member competes    |
+| `prices` (Product listing)                              | Pre-tax one-unit display prices, only for a signed-in B2C request with `retail.pricing: "one_unit"`, only for a complete answer of 1 to 24 Products. Never for a Guest, never on B2B                                                                             | Customer Context (the customer's profile), Pricing (alternatives)                    | Edge `answerSearchList`: the listing is observed again after pricing and must be unchanged                    |
+| `link`                                                  | An address the owning storefront's Registry confirmed for this answer, or `unavailable` with `NO_ROUTE` (Registry said so) or `TEMPORARILY_UNAVAILABLE` (not confirmed, past the deadline, or a package choice Registry cannot keep)                             | Storefront Registry                                                                  | `query/storefront-links.ts`: verified hits only; after a Registry call the release is checked again           |
+| Category hit (`categoryId`, `name`)                     | An ACTIVE Category whose APPROVED label in the request language answers the query. Nothing about its Products                                                                                                                                                    | Catalog: `CATEGORY_IDENTITY` DISPLAY and `CATEGORY_LABEL` DISPLAY and MATCH, now     | `catalog.public_category_search`: reads no Product. The same public Categories answer on B2B                  |
+| Content hit (`contentId`, `name`, `useKey`, `language`) | A page, article, service page or legal page whose tenant-wide use names a PUBLISHED Variant in exactly the request language; only the title of its published revision is matched and shown                                                                       | Content (publication and use selection)                                              | `content.published_content_search`: reads no body and no embedded Product. The same Content answers on B2B    |
+| Suggestions                                             | The same Product, Category and Content hits as above, deduplicated, without `total` or cursor. A group with limit 0 is omitted; suggestions turned off answer `disabled`                                                                                         | As the hits                                                                          | `query/suggestions.ts`: the Product suggestions go through the same release as a Full Search page             |
+| `facets` values                                         | Only FACET-granted values of indexed Products: categories (direct and ancestors), brand, attribute and axis values the storefront's facet selection enables                                                                                                      | Catalog (FACET grant; no label, code or identity grant stands in)                    | `mapAuthorizedFacetValues` in `facets/evidence.ts` builds the lane's facet dictionary                         |
+| `facets` counts and ranges                              | Exact counts over the complete authorized population, never narrowed by the cursor. `unavailable` when they cannot be exact (a dropped Product, a price range, more than 20 count targets, an ambiguous attribute role); an unknown count is never zero          | Follows from the rows above                                                          | `query/listing-facets.ts`, `filterReleasedPage`                                                               |
+| Filter on a value no visible Product carries            | A complete empty page, byte-identical for a value only hidden Products carry, a MATCH-only value and a value that does not exist                                                                                                                                 | Follows from the facet dictionary                                                    | `filtersOf` in `query/listing-facets.ts`                                                                      |
+| `total`                                                 | The exact number of authorized Products; present only when exact, so absent when page Products were dropped                                                                                                                                                      | Follows from rule 1                                                                  | `publicProductPage` in `query/listing.ts`, `filterReleasedPage`                                               |
+| Order (`sort`, rank)                                    | Relevance or title order over the authorized corpus; price order only with priced Retail                                                                                                                                                                         | Follows from rule 1; Pricing for price order                                         | Core page over the sealed lane                                                                                |
+| `nextCursor`                                            | An encrypted token bound to the lane, the audience (Tenant, seller, storefront, Market, channel, customer claims), the request digest and the owner stamps; at most 5 minutes old. None when page Products were dropped                                          | Search                                                                               | `query/cursor.ts`: malformed, foreign, stale and expired tokens all answer the same `SEARCH_RESTART_REQUIRED` |
+| `groupOrder`, `disabled`, `empty_query`                 | The configured group order, never derived from what a group holds. `disabled` only from an explicit Tenant or Storefront setting, never from readiness                                                                                                           | Search configuration                                                                 | `query/full-search.ts`, `query/outcome.ts`                                                                    |
+| Refusals                                                | A status and problem code only, never a reason: `SEARCH_UNAVAILABLE` (503), `SEARCH_RESTART_REQUIRED` (409), `PROFILE_ACCESS_DENIED` (a company selection refused or revoked; never a fallback to Guest), `REQUEST_TOO_LARGE` (a priced listing beyond one page) | Search, Customer Context                                                             | Edge `search-outcome-mapping.ts`                                                                              |
+| Preview and explain (staff only)                        | The live and proposed first pages; for one named Product `in_answer` with position, pin and public reasons, otherwise `not_in_answer` with the same statements for hidden, foreign, unknown and lower-ranked Products                                            | Search (`commerce.search.preview.authorize`)                                         | `query/preview.ts`: reads nothing beyond the two released pages                                               |
+| Images, media, snippets                                 | None. The public answer has no such field                                                                                                                                                                                                                        | Catalog Media Assignment and Core Media, or a published Content revision, when added | Not built                                                                                                     |
+
+**Evidence.** Unit tests in `verticals/commerce-search/tests/unit/`: `discovery-hidden-pair.test.ts` (hidden matches
+change no relevance, count, page boundary or error), `retail-listing.test.ts` (filters before paging, totals and
+facets; discards hits, totals, facets and the cursor on refusal or a policy change), `company-serving.test.ts` (drops
+the named Products and hides exact totals and facets while a company seal catches up), `module-foundation.test.ts`
+(hidden-only, MATCH-only and unknown filter values answer byte-identical empty pages), `facets.test.ts`,
+`query-groups.test.ts` and `foundation-contracts.test.ts`. PostgreSQL scenarios:
+`scripts/integration/commerce-search-discovery.test.mts` and `commerce-search-b2b-discovery.test.mts`.
+`scripts/search-dev-proof/leak.mts` checks the same surfaces end to end against DEV; it does not run in CI.
 
 ## Performance budgets
 
@@ -446,6 +537,9 @@ PR gates are deterministic and use no timing:
   Search), 0 mints, at most 18 statements in 2 transactions (Core page, fence) and writes no evidence row. Search's
   side (which calls and transactions a read opens, cold and warm) is gated in Commerce Search's
   `query-groups.test.ts`; the statements at the PostgreSQL wire in `search-hop-gates.test.ts`.
+  **Open gap:** the two-transaction gate does not prove a read with Registry contact. That path adds a Shell
+  assertion request, a Registry read with its own evidence and another Search fence. It exceeds P-8; the
+  no-contact count must not be reported as the cost of a linked read.
 - **Plan, row-work, heap-fetch and spill bounds** on real PostgreSQL, run as the runtime role. EXPLAIN ANALYZE
   timing is never a pass criterion.
 - **The worst-case fixture** (G-BOUND, `packages/core-runtime/tests/support/search-worst-case-fixture.ts`): one
@@ -453,6 +547,13 @@ PR gates are deterministic and use no timing:
   their own representation from it. Member-bitmap postings are built only if the row-work gate fails on this
   fixture.
 - **Differential equality**: the SQL path against the reference evaluator.
+
+For a verified Guest relay, the private `Commerce Search guest timing` log joins to the edge request by its
+canonical v4 correlation ID. It measures the query inside the handler, not HTTP admission, encoding or transport.
+`pageCalls` counts started Core pages; `pageMillis` and `releaseMillis` sum page and initial release work (including
+group reads) across attempts. `linksMillis` covers address confirmation and `recheckMillis` the subsequent release
+check, not the local guard. Only reached phases are recorded, including interrupted waits. These diagnostics do not
+change the wire response or metric labels. They are not a capacity result; do not subtract times across hosts.
 
 The p99 itself is proven only by the capacity job (G-CAPACITY) on DEV, against the exact integrated SHA:
 

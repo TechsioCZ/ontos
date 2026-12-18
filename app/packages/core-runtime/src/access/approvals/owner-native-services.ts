@@ -10,7 +10,7 @@ import type { VerticalRuntimeRegistration } from '../../modules/runtime-registra
 import { AccessEnforcementPortsLive } from '../../operations/access-gate.ts';
 import { makeAccessChangesDrizzleStore } from '../changes/persistence/drizzle-store.ts';
 import { callerTransactions, requestTransactions } from '../intent/persistence.ts';
-import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../intent/tenant-intent-loader.ts';
+import { joinedTenantIntentLoader, makeTenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { makeDrizzleApprovalStore, makeJoinedDrizzleApprovalStore } from './drizzle-store.ts';
 import { makeDrizzleFrozenCommandStore } from './frozen-command-drizzle-store.ts';
 import type { LiveApprovalServices } from './live-composition.ts';
@@ -38,7 +38,7 @@ export const makeOwnerActionApprovalNativeServices = Effect.fn('OwnerActionAppro
     const records = makeDrizzleApprovalStore({ ...native, frozenCommands }, crypto);
     const joined = (transaction: CoreTransaction): LiveApprovalServices => ({
       crypto,
-      intent: makeJoinedTenantIntentLoader(transaction, enrollment),
+      intent: joinedTenantIntentLoader(transaction, enrollment),
       join: joined,
       loadRelease: () => changes.loadPublishedCatalog(transaction),
       records: makeJoinedDrizzleApprovalStore({ enrollment, frozenCommands, transaction }, crypto),

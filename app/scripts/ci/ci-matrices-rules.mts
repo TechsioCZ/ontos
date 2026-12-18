@@ -9,12 +9,37 @@
 export const taskDirectory = (task: string) =>
   /^\.\/(?<directory>[a-z0-9-]+(?:\/[a-z0-9-]+)*)(?:#\d+\/\d+)?$/u.exec(task)?.groups?.['directory'];
 
+/** Each whole proof scripts/ci/run-integration-suites.sh knows, by its task name after `whole:`. */
+const WHOLE_TASKS = new Set([
+  'organization',
+  'organization-identity',
+  'customer-readback',
+  'customer-roundtrip',
+  'pricing-routes',
+  'privacy',
+  'privacy-recovery',
+  'pricing',
+  'shell-agent-entities-replay',
+  'storefront-acceptance',
+  'storefront-price-markets',
+  'storefront-price-availability',
+  'storefront-price-outcomes',
+  'migrations',
+  'party-worker',
+  'preproposal-basis',
+  'preproposal-approval',
+  'migrator-owner-access',
+  'stage-recovery',
+  'vat-deploy-sequence',
+  'core-runtime-migrations',
+  'customer-context-migrations',
+  'party-migrations',
+]);
+
 /** Every task form scripts/ci/run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>
   /^root:\d+\/\d+$/u.test(task) ||
-  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|shell-agent-entities-replay|migrations|party-worker|preproposal-basis|preproposal-approval|migrator-owner-access|stage-recovery|vat-deploy-sequence|core-runtime-migrations|customer-context-migrations|party-migrations)$/u.test(
-    task,
-  ) ||
+  (task.startsWith('whole:') && WHOLE_TASKS.has(task.slice('whole:'.length))) ||
   taskDirectory(task) !== undefined;
 
 /** A source or unit row: the commands one runner runs, from app/. */

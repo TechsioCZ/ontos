@@ -11,6 +11,7 @@ import {
   readSecretBundle,
   validateSecretBundle,
   mergeOwnerSecrets,
+  missingOwnerKeys,
 } from './secrets.mjs';
 
 const config = {
@@ -59,6 +60,13 @@ test('initialization creates fresh private credentials without overwriting an ex
     assert.equal(Buffer.from(owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY, 'base64').length, 32);
     assert.equal(Buffer.from(owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY, 'base64').length, 32);
     assert.notEqual(owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY, owners['commerce-customer-context'].ONTOS_PURCHASING_CONTEXT_KEY);
+    // The keyring Commerce Search accepts (verticals/commerce-search/api/preview-keys.ts): one canonical 32-byte key.
+    const [preview, ...more] = JSON.parse(owners['commerce-search'].COMMERCE_SEARCH_PREVIEW_KEYS);
+    assert.deepEqual(more, []);
+    assert.match(preview.id, /^[a-z0-9-]{1,64}$/u);
+    assert.match(preview.key, /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u);
+    assert.equal(Buffer.from(preview.key, 'base64url').length, 32);
+    assert.notEqual(preview.key, JSON.parse(JSON.parse(b.services.app.ONTOS_OWNER_SECRETS_JSON)['commerce-search'].COMMERCE_SEARCH_PREVIEW_KEYS)[0].key);
     assert.deepEqual(Object.keys(a.services).sort(), ['app', 'spicedb']);
     for (const key of ['PARTY_REGISTRY_DATABASE_PASSWORD', 'PARTY_REGISTRY_WORKER_DATABASE_PASSWORD', 'SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD']) {
       assert.ok(a.services.app[key].length >= 32, key);
@@ -171,6 +179,15 @@ test('adding per-tenant commerce credentials preserves generated authentication 
   assert.deepEqual(merged['shell-super-app'], JSON.parse(original)['shell-super-app']);
   assert.deepEqual(merged.pricing, JSON.parse(original).pricing);
   assert.equal(merged['commerce-customer-context'].COMMERCE_TENANT_CREDENTIALS, '{"tenant":{}}');
+});
+
+test('only generated owner keys an owner lacks are added; a stored one is never replaced', () => {
+  const generated = { 'commerce-search': { A: 'new-a', B: 'new-b' }, pricing: { C: 'new-c' } };
+  assert.deepEqual(missingOwnerKeys({ 'commerce-search': { A: 'stored-a' }, pricing: { C: 'stored-c' } }, generated), {
+    'commerce-search': { B: 'new-b' },
+  });
+  assert.deepEqual(missingOwnerKeys({}, generated), generated);
+  assert.deepEqual(missingOwnerKeys({ 'commerce-search': { A: 'a', B: 'b' }, pricing: { C: 'c' } }, generated), {});
 });
 
 const liveStore = (content, { failNew = false } = {}) => {

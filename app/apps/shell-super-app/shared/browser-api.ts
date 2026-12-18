@@ -1,3 +1,4 @@
+import { ModuleElementSchema } from './module-document.ts';
 import {
   RequestPeopleSearchRebuildHttpPayloadSchema,
   RequestPeopleSearchRebuildHttpResponseSchema,
@@ -763,8 +764,13 @@ export const ModuleTargetSelectorSchema = Schema.Struct(moduleTargetSelectorFiel
   Schema.makeFilter(selectsOneModuleTarget),
 );
 
+/** The languages an owner renders a module page document in. */
+const DocumentLanguageSchema = Schema.Literals(['cs', 'en']);
+
 export const ShellDocumentContextRequestSchema = Schema.Struct({
   ...ShellCompositionRequestSchema.fields,
+  /** A module page's document language: its resolved target carries the owner's server-rendered page in it. */
+  documentLanguage: Schema.optionalKey(DocumentLanguageSchema),
   /** Only Home documents need their first authorized component resolved. */
   home: Schema.optionalKey(Schema.Literal(true)),
   /** A module page's document resolves its page target in the same read, against the same captured release. */
@@ -776,6 +782,8 @@ export const ResolveModuleTargetPayloadSchema = Schema.Struct({
   ...moduleTargetSelectorFields,
   /** The document's pinned release; without it the current release answers and the caller compares its revision. */
   compositionRevision: Schema.optionalKey(moduleRevisionSchema),
+  /** A document request: the owner's server-rendered page travels with the target, in this language. */
+  documentLanguage: Schema.optionalKey(DocumentLanguageSchema),
 }).check(Schema.makeFilter(selectsOneModuleTarget));
 
 /** A menu holds far fewer destinations; this only bounds a pathological batch. */
@@ -796,6 +804,7 @@ export const ResolvedModuleTargetSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
   entrypointKey: EntrypointKeySchema,
   federation: ModuleFederationTargetSchema,
+  initialPage: Schema.optionalKey(ModuleElementSchema),
   moduleId: ModuleIdSchema,
   routeParameters: Schema.Record(Schema.String, Schema.String),
   writable: Schema.Boolean,

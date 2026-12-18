@@ -3,7 +3,7 @@ import type { StorefrontLiveChangesQuery } from '@app/commerce-storefront-api-co
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { withOwnModuleCredential } from '@app/shared-contracts/gateway-context-server';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Duration, Effect, Match, Redacted } from 'effect';
+import { Context, Duration, Effect, Match, Option, Redacted } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerResponse } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 
@@ -14,12 +14,14 @@ import {
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
 } from './channel-gateway.ts';
+import { ChannelRelayTransport } from './channel-relay-transport.ts';
 
 /*
  * Demo divergence (demo/sales-crm only), see the contract `storefront-live-changes.ts`: after the boundary admitted
  * the request (access token, module state, Channel, Current application, registered origin) the edge opens the Shell's
  * stream for the token's company and the named owners, with its own module credential and the storefront's access
- * token, and relays it frame by frame while it lasts.
+ * token, and relays it frame by frame while it lasts. The stream is opened over the request's relay transport
+ * (`ChannelRelayTransport`), never the owner response budget, which would cut a feed that lasts for hours.
  */
 
 export const storefrontLiveChangesChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -52,6 +54,10 @@ const liveChanges = Effect.fn('StorefrontLiveChangesIngress.changes')(function* 
   channel: StorefrontChannelRequestContext,
 ) {
   const accessToken = (request.headers['authorization'] ?? '').replace(/^Bearer /iu, '');
+  const relay = yield* Effect.serviceOption(ChannelRelayTransport);
+  if (Option.isNone(relay)) {
+    return yield* refuseOwnerFailure(channel, unavailable);
+  }
   const response = yield* withOwnModuleCredential(
     { callingAppId: STOREFRONT_API_APP_ID, requestCorrelation: channel.correlationId },
     (transport) =>
@@ -67,7 +73,7 @@ const liveChanges = Effect.fn('StorefrontLiveChangesIngress.changes')(function* 
         ),
       ).pipe(Effect.timeout(OPEN_TIMEOUT)),
   ).pipe(
-    Effect.provideContext(channelOutboundTransport),
+    Effect.provideContext(Context.add(channelOutboundTransport, FetchHttpClient.Fetch, relay.value.fetch)),
     Effect.catch((error) =>
       Effect.logWarning('Storefront live changes could not be opened', error).pipe(
         Effect.andThen(refuseOwnerFailure(channel, unavailable)),

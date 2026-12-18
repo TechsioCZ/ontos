@@ -45,7 +45,7 @@ import {
   TenantIdSchema,
 } from '../../src/access/ids.ts';
 import { callerTransactions, requestTransactions } from '../../src/access/intent/persistence.ts';
-import { makeJoinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
+import { joinedTenantIntentLoader, makeTenantIntentLoader } from '../../src/access/intent/tenant-intent-loader.ts';
 import type { AccessMode, AuthorityWitness, Holder } from '../../src/access/model.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import type { DatabaseConfigValue } from '../../src/db/config.ts';
@@ -56,6 +56,7 @@ import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 
@@ -312,6 +313,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
       ...migration.split('--> statement-breakpoint'),
       ...authorityV2Migration.split('--> statement-breakpoint'),
       retirementColumn,
+      ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select on all tables in schema core to ontos_runtime',
       // The writes the shipped proposal store performs; the trust grants migration owns them in a
@@ -385,7 +387,7 @@ const seedAccess = (admin: PgClient.PgClient, roleScope: 'company' | 'tenant') =
          values ('${CATALOG_SNAPSHOT}', '${'a'.repeat(64)}', now())`,
       `insert into core.access_catalog_entries (catalog_snapshot_id, capability_key, entry_json) values
          ('${CATALOG_SNAPSHOT}', '${VOID}', ${entryJson(VOID, ['all'])}),
-         ('${CATALOG_SNAPSHOT}', '${CREDIT}', ${entryJson(CREDIT, ['assigned'])})`,
+         ('${CATALOG_SNAPSHOT}', '${CREDIT}', ${entryJson(CREDIT, ['all', 'assigned'])})`,
       `insert into core.access_scopes (scope_id, tenant_id, tenant_context_id)
          values ('${TENANT_SCOPE}', '${TENANT}', '${TENANT}')`,
       `insert into core.access_scopes (scope_id, tenant_id, legal_entity_id)
@@ -512,7 +514,7 @@ const liveApprovals = Effect.fn('LiveApprovalsFixture.make')(function* liveAppro
    */
   const joinedServices = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+    intent: joinedTenantIntentLoader(transaction, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
     join: joinedServices,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
     records: makeJoinedDrizzleApprovalStore(

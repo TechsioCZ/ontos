@@ -22,7 +22,6 @@ import { Cause, Config, Console, Effect, Exit, FileSystem, Layer, Option, Predic
 import { Command, Flag } from 'effect/cli';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessWorkloadBindingStoreLive } from '../../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { AccessWorkloadCompanyBindingStoreLive } from '../../packages/core-runtime/src/access/workloads/company-bindings.ts';
 import { CoreDatabase, CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
@@ -97,11 +96,9 @@ const ReleaseRuntimeLive = Layer.unwrap(
     );
     return Layer.mergeAll(
       database,
-      Layer.mergeAll(
-        AccessReleaseStoreLive,
-        AccessWorkloadBindingStoreLive,
-        AccessWorkloadCompanyBindingStoreLive,
-      ).pipe(Layer.provide(database)),
+      Layer.mergeAll(AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(
+        Layer.provide(database),
+      ),
     );
   }),
 );

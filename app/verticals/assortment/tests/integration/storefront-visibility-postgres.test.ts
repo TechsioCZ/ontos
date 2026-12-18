@@ -18,7 +18,7 @@ import { expect, it } from 'effect-rstest';
 import { runStorefrontProductListing } from '../../src/api/storefront-product-listing.read.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
 import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
-import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-candidates.ts';
 import {
   makeTestDatabaseFromClient,
   makeTestPgClient,

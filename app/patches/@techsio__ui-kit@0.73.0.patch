@@ -1,0 +1,16 @@
+diff --git a/dist/internal/overlay-portal.js b/dist/internal/overlay-portal.js
+--- a/dist/internal/overlay-portal.js
++++ b/dist/internal/overlay-portal.js
+@@ -73,7 +73,11 @@
+     }), container?.current ?? doc.body);
+ }
++const subscribe = () => () => {};
++const client = () => true;
++const server = () => false;
+ function OverlayPortal({ children, ...props }) {
++    const hydrated = useSyncExternalStore(subscribe, client, server);
+     const container = useContext(OverlayContainerContext);
+-    if ("u" < typeof document || props.disabled) return /*#__PURE__*/ jsx(Fragment, {
++    if (!hydrated || props.disabled) return /*#__PURE__*/ jsx(Fragment, {
+         children: children
+     });

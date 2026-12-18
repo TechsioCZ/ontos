@@ -46,5 +46,8 @@ const proof = Schema.String.check(
 export const discoveryProof = proof.pipe(Schema.brand('StorefrontDiscoveryProof'), Schema.decodeTo(proof));
 export const retailProfileId = uuid.pipe(Schema.brand('SignedInDiscoveryProfileId'), Schema.decodeTo(uuid));
 export const discoveryTuple = { channel: Schema.Literal('B2C'), languageTag, marketId, storefrontAppId, tenantId };
+/** A business buyer discovers only on the B2B Channel, and only for one named Counterparty. */
+export const counterpartyDiscoveryTuple = { ...discoveryTuple, channel: Schema.Literal('B2B') };
+export const counterpartyId = uuid.pipe(Schema.brand('SignedInDiscoveryCounterpartyId'), Schema.decodeTo(uuid));
 export const denied = Schema.Struct({ outcome: Schema.Literal('DENIED') });
 export const unavailable = Schema.Struct({ outcome: Schema.Literal('UNAVAILABLE'), retryable: Schema.Literal(true) });

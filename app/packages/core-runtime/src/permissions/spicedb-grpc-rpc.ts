@@ -1,5 +1,5 @@
 import { deadlineInterceptor, v1 } from '@authzed/authzed-node';
-import { Clock, Duration, Effect, Option, Predicate, flow } from 'effect';
+import { Clock, Duration, Effect, Option, Predicate } from 'effect';
 
 import { SpiceDbConfigError } from './config-error.ts';
 import type { SpiceDbConfigValue } from './config.ts';
@@ -102,43 +102,28 @@ export const openSpiceDbGrpcRpc = (configuration: SpiceDbConfigValue, timeoutMil
     ...spiceDbGrpcCallOptions(timeoutMilliseconds),
   });
   const deadline = spiceDbDeadline(timeoutMilliseconds);
+  // One client span per call, named after its method only, so a request's engine calls can be counted and timed.
+  const call =
+    <Request, Response>(method: string, rpc: (request: Request) => Promise<Response>) =>
+    (request: Request): Effect.Effect<Response, SpiceDbRpcError> =>
+      Effect.tryPromise({
+        catch: rpcFailure,
+        // oxlint-disable-next-line typescript/promise-function-async -- Effect owns this foreign SDK Promise boundary.
+        try: () => rpc(request),
+      }).pipe(
+        Effect.timeoutOrElse(deadline),
+        observeFirstSpiceDbRpc(method),
+        Effect.withSpan(`SpiceDB.${method}`, { kind: 'client' }),
+      );
   const { promises } = client;
   return {
-    checkBulkPermissions: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.checkBulkPermissions.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('checkBulkPermissions')),
-    checkPermission: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.checkPermission.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('checkPermission')),
+    checkBulkPermissions: call('checkBulkPermissions', promises.checkBulkPermissions.bind(promises)),
+    checkPermission: call('checkPermission', promises.checkPermission.bind(promises)),
     close: () => client.close(),
-    diffSchema: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.diffSchema.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('diffSchema')),
-    readRelationships: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.readRelationships.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('readRelationships')),
-    readSchema: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.readSchema.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('readSchema')),
-    writeRelationships: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.writeRelationships.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('writeRelationships')),
-    writeSchema: (request) =>
-      Effect.tryPromise({
-        catch: rpcFailure,
-        try: flow(() => request, promises.writeSchema.bind(promises)),
-      }).pipe(Effect.timeoutOrElse(deadline), observeFirstSpiceDbRpc('writeSchema')),
+    diffSchema: call('diffSchema', promises.diffSchema.bind(promises)),
+    readRelationships: call('readRelationships', promises.readRelationships.bind(promises)),
+    readSchema: call('readSchema', promises.readSchema.bind(promises)),
+    writeRelationships: call('writeRelationships', promises.writeRelationships.bind(promises)),
+    writeSchema: call('writeSchema', promises.writeSchema.bind(promises)),
   };
 };

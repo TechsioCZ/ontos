@@ -18,7 +18,10 @@ export const AccessDelegationIdSchema = uuid.pipe(Schema.brand('AccessDelegation
 export const AccessChangeItemIdSchema = uuid.pipe(Schema.brand('AccessChangeItemId'));
 export const AccessChangeDecisionIdSchema = uuid.pipe(Schema.brand('AccessChangeDecisionId'));
 export const AccessProposalIdSchema = uuid.pipe(Schema.brand('AccessProposalId'));
+const actionInvocationRef = uuid.pipe(Schema.brand('ActionInvocationId'));
 export const AccessHumanIdSchema = uuid.pipe(Schema.brand('AccessHumanPrincipalId'));
+/** Any principal that ran a write: a person or a workload. */
+const AccessActorIdSchema = uuid.pipe(Schema.brand('AccessActorPrincipalId'));
 export const AccessCompanyIdSchema = uuid.pipe(Schema.brand('AccessLegalEntityId'));
 /** Explicit null selects tenant authority; a company id selects only that company's roles. */
 export const AccessCompanyTargetSchema = Schema.Union([Schema.Null, AccessCompanyIdSchema]);
@@ -42,6 +45,7 @@ export const AccessActionKeySchema = Schema.String.check(Schema.isMinLength(3), 
   Schema.brand('AccessActionKey'),
 );
 const accessMode = Schema.Literals(['run', 'propose', 'approve']);
+const recordScope = Schema.Literals(['all', 'assigned', 'entrusted', 'team']);
 const accessRisk = Schema.Literals(['routine', 'sensitive', 'critical']);
 const lifecycleStatus = Schema.Literals(['active', 'revoked', 'expired']);
 const changePreviewDecision = Schema.Literals(['adopt', 'undo']);
@@ -176,7 +180,23 @@ export const AccessCatalogEntrySchema = Schema.Struct({
   moduleKey: AccessModuleKeySchema,
   placement: Schema.Struct({ group: text, level: Schema.Literals(['basic', 'extended', 'manage']) }),
   risk: accessRisk,
-  selectors: Schema.Array(Schema.Literals(['all', 'assigned', 'entrusted', 'team'])),
+  selectors: Schema.Array(recordScope),
+});
+/** One declaration as a release published it: what an administrator compares before deciding. */
+export const AccessDeclarationFactsSchema = Schema.Struct({
+  /** Whether the admin page admits a company administrator to tenant administration; absent is unknown. */
+  admitsAdminSurface: Schema.optionalKey(Schema.Boolean),
+  amountInput: Schema.optionalKey(text),
+  capabilityKey: AccessCapabilityKeySchema,
+  ephemeral: Schema.optionalKey(Schema.Literal(true)),
+  fieldClass: Schema.optionalKey(text),
+  fields: Schema.optionalKey(Schema.Array(text)),
+  kind: AccessCatalogEntrySchema.fields.kind,
+  meaningVersion: Schema.optionalKey(text),
+  modes: Schema.NonEmptyArray(accessMode),
+  parentKey: Schema.optionalKey(AccessCapabilityKeySchema),
+  risk: accessRisk,
+  selectors: AccessCatalogEntrySchema.fields.selectors,
 });
 export const AccessRoleTemplateSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
@@ -290,11 +310,37 @@ export const AccessTeamIdSchema = uuid.pipe(Schema.brand('AccessTeamId'));
 export const AccessPeopleRevisionSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).pipe(
   Schema.brand('AccessPeopleRevision'),
 );
+const AccessChangeExecutorSchema = Schema.Union([
+  /** Core recorded nothing for this change, so who made it is not known. */
+  Schema.Struct({ state: Schema.Literal('unknown') }),
+  Schema.Struct({
+    authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+    /** `unknown` is an acting principal id that is not a principal of the tenant. */
+    executorKind: Schema.Literals(['human', 'service', 'integration', 'agent', 'system', 'unknown']),
+    executorPrincipalId: AccessActorIdSchema,
+    impersonatorPrincipalId: Schema.optionalKey(AccessActorIdSchema),
+    recordedAt: date,
+    /** Who asked for the change, when the write carried it: not the executor and not the subject. */
+    requesterPrincipalId: Schema.optionalKey(AccessActorIdSchema),
+    sourceModuleKey: AccessModuleKeySchema,
+    state: Schema.Literal('recorded'),
+  }),
+]);
+/**
+ * Who a row is attributed to and who really changed it: separate facts, and neither is an approval or a
+ * consent. Present only for a reader holding the authority-metadata capability in the row's scope.
+ */
+export const AccessProvenanceSchema = Schema.Struct({
+  attributedToPrincipalId: AccessHumanIdSchema,
+  created: AccessChangeExecutorSchema,
+  ended: Schema.optionalKey(AccessChangeExecutorSchema),
+});
 /** One access membership row; a write that admits names its rows by the idempotency key (people.ts). */
 export const AccessMembershipIdSchema = uuid.pipe(Schema.brand('AccessMembershipId'));
 export const AccessMembershipSchema = Schema.Struct({
   kind: Schema.Literals(['member', 'owner', 'access_admin']),
   membershipId: AccessMembershipIdSchema,
+  provenance: Schema.optionalKey(AccessProvenanceSchema),
   scope: AccessScopeTargetSchema,
   status: Schema.Literals(['active', 'suspended', 'revoked']),
   validFrom: date,
@@ -310,6 +356,7 @@ export const AccessAssignmentSchema = Schema.Struct({
   delegated: Schema.optionalKey(AccessDelegatedLimitsSchema),
   incarnationId: AccessAssignmentIdSchema,
   principalId: AccessHumanIdSchema,
+  provenance: Schema.optionalKey(AccessProvenanceSchema),
   roleId: AccessRoleIdSchema,
   roleName: text,
   scope: AccessScopeTargetSchema,
@@ -583,7 +630,16 @@ export const AccessChangeHolderSchema = Schema.Struct({
   roleId: AccessRoleIdSchema,
 });
 export const AccessCellChangeSchema = Schema.Struct({ cell: AccessCellSchema, roleId: AccessRoleIdSchema });
-/** batchEligible is server-computed from pending + routine + non-widening in the current release;
+/** The Roles a decision was taken for, apart from the revisions it wrote; an acknowledged one changed nothing. */
+const changeSelectionFields = {
+  acknowledgedRoleIds: Schema.Array(AccessRoleIdSchema),
+  roleIds: Schema.NonEmptyArray(AccessRoleIdSchema),
+};
+export const AccessChangeSelectionSchema = Schema.Struct({
+  ...changeSelectionFields,
+  itemId: AccessChangeItemIdSchema,
+});
+/** batchEligible is computed by Core from the current release and the exact effect;
  * requiresIndividualDecision only names the risk tier and is NEVER a safe batch criterion. */
 export const AccessChangeSchema = Schema.Struct({
   addedCells: Schema.Array(AccessCellChangeSchema),
@@ -592,10 +648,25 @@ export const AccessChangeSchema = Schema.Struct({
   batchEligible: Schema.Boolean,
   capabilityKey: AccessCapabilityKeySchema,
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
+  /** The item's release against its predecessor; `before` is absent when new, `after` when removed. */
+  declaration: Schema.Struct({
+    after: Schema.optionalKey(AccessDeclarationFactsSchema),
+    before: Schema.optionalKey(AccessDeclarationFactsSchema),
+  }),
   entry: Schema.optionalKey(AccessCatalogEntrySchema),
+  history: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        decision: Schema.Literals(['adopt', 'decline', 'undo']),
+        id: AccessChangeDecisionIdSchema,
+        roles: Schema.Array(Schema.Struct({ revisionId: AccessRoleRevisionIdSchema, roleId: AccessRoleIdSchema })),
+        selection: Schema.optionalKey(Schema.Struct(changeSelectionFields)),
+      }),
+    ),
+  ),
   holders: Schema.Array(AccessChangeHolderSchema),
   id: AccessChangeItemIdSchema,
-  kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']),
+  kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed']),
   lineageFrom: Schema.Array(AccessCapabilityKeySchema),
   namedEffect: Schema.optionalKey(namedEffect),
   removedCells: Schema.Array(AccessCellChangeSchema),
@@ -603,6 +674,9 @@ export const AccessChangeSchema = Schema.Struct({
   risk: accessRisk,
   status: Schema.Literals(['pending', 'adopted', 'declined', 'undone']),
   suggestedRoleIds: Schema.Array(AccessRoleIdSchema),
+  /** The later release that changed the offered effect; such an offer can no longer be adopted, only declined. */
+  supersededByCatalogSnapshotId: Schema.optionalKey(AccessCatalogSnapshotIdSchema),
+  unchangeableRoleIds: Schema.Array(AccessRoleIdSchema),
   widens: Schema.Boolean,
 });
 export const ListAccessChangesResponseSchema = Schema.Struct({
@@ -611,11 +685,20 @@ export const ListAccessChangesResponseSchema = Schema.Struct({
   roles: Schema.Array(AccessRoleSchema),
   writeAvailability: Schema.Struct({ available: Schema.Boolean, reason: Schema.String }),
 });
+/** A chosen Role effect, revalidated by Core at preview and commit. */
+export const AccessChangeRoleChoiceSchema = Schema.Struct({
+  itemId: AccessChangeItemIdSchema,
+  modes: Schema.optionalKey(Schema.NonEmptyArray(accessMode).check(Schema.isUnique())),
+  reconsiderDeclineId: Schema.optionalKey(AccessChangeDecisionIdSchema),
+  roleIds: Schema.NonEmptyArray(AccessRoleIdSchema).check(Schema.isUnique()),
+  selector: Schema.optionalKey(recordScope),
+});
 export const PreviewAccessChangesPayloadSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
   decision: changePreviewDecision,
   itemIds: Schema.NonEmptyArray(AccessChangeItemIdSchema),
   legalEntityId: AccessCompanyTargetSchema,
+  roleChoices: Schema.optionalKey(Schema.Array(AccessChangeRoleChoiceSchema)),
 });
 export const AccessChangeSkipSchema = Schema.Struct({
   capabilityKey: AccessCapabilityKeySchema,
@@ -624,6 +707,7 @@ export const AccessChangeSkipSchema = Schema.Struct({
     'already_removed',
     'capability_not_published',
     'cell_revoked_later',
+    'declaration_unsupported',
     'role_missing',
   ]),
   roleId: AccessRoleIdSchema,
@@ -645,6 +729,7 @@ export const PreviewAccessChangesResponseSchema = Schema.Struct({
       roleId: AccessRoleIdSchema,
     }),
   ),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const DecideAccessChangesPayloadSchema = Schema.Union([
@@ -655,6 +740,7 @@ export const DecideAccessChangesPayloadSchema = Schema.Union([
     legalEntityId: AccessCompanyTargetSchema,
     namedEffect: Schema.optionalKey(namedEffect),
     previewToken,
+    roleChoices: Schema.optionalKey(Schema.Array(AccessChangeRoleChoiceSchema)),
   }),
   Schema.Struct({
     catalogSnapshotId: AccessCatalogSnapshotIdSchema,
@@ -667,6 +753,14 @@ export const DecideAccessChangesResponseSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
   decisionIds: Schema.Array(AccessChangeDecisionIdSchema),
   legalEntityId: AccessCompanyTargetSchema,
+  /** Present only when a decision the previous release committed was read back instead of written. */
+  recovery: Schema.optionalKey(
+    Schema.Struct({
+      recordedBy: Schema.Literal('previous_release'),
+      unproven: Schema.Array(Schema.Literals(['catalog_release', 'request_payload', 'skipped_cells'])),
+    }),
+  ),
+  selections: Schema.optionalKey(Schema.Array(AccessChangeSelectionSchema)),
   skipped: Schema.Array(AccessChangeSkipSchema),
 });
 export const accessAdminChangesGroup = HttpApiGroup.make('accessAdminChanges')
@@ -747,6 +841,8 @@ export const AccessApprovalSchema = Schema.Struct({
     withdrawal: AccessApprovalEligibilitySchema,
   }),
   proposalId: AccessProposalIdSchema,
+  /** The one execution of this approval, as Core recorded it; a retry reads the same receipt. */
+  receipt: Schema.optionalKey(Schema.Struct({ actionInvocationId: actionInvocationRef, executedAt: date })),
   requester: AccessApprovalRequesterSchema,
   revision: text,
   risk: accessRisk,
@@ -850,6 +946,7 @@ export const ExplainAccessResponseSchema = Schema.Struct({
       capabilityKey: AccessCapabilityKeySchema,
       deadline: Schema.optionalKey(date),
       mode: accessMode,
+      provenance: Schema.optionalKey(AccessProvenanceSchema),
       roleId: AccessRoleIdSchema,
       roleName: Schema.optionalKey(text),
       selector: Schema.Literals(['all', 'assigned', 'entrusted', 'team', 'targets']),

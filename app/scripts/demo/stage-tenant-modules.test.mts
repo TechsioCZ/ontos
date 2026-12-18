@@ -151,16 +151,21 @@ it('reports every decision in one line and fails only on a module it could not i
   expect(failedLine).not.toContain('Outbox');
 });
 
-it('the access catalog activation runs inside the migrator, before the release step of the same boot', () => {
+it('the migrator only checks the access catalog publication, before the release step of the same boot', () => {
   const host = appHostSource();
   const migrator = readFileSync(new URL('../run-zerops-migrator.mjs', import.meta.url), 'utf-8');
-  // The migrator's last step is the activation: the same boot's activation can never heal the release step's work,
-  // which is why the step reconciles an already active module itself.
-  const phase = migrator.slice(migrator.indexOf('const verificationAndActivation = Effect.gen('));
+  // The migrator's last step is a read-only publication check (#2249): the delivery publishes once every instance
+  // serves the build, so nothing in the same boot heals the release step's work, which is why the step reconciles an
+  // already active module itself.
+  const phase = migrator.slice(migrator.indexOf('const verificationAndReleaseCheck = Effect.gen('));
   const verification = phase.indexOf("runAppScript('scripts/verify-application-db-schema.mts'");
   expect(verification).toBeGreaterThan(-1);
-  expect(phase.indexOf('activateAccessRelease')).toBeGreaterThan(verification);
-  expect(migrator).toContain('yield* Effect.andThen(migrations, verificationAndActivation)');
+  expect(phase.indexOf('return yield* checkAccessCatalogPublication;')).toBeGreaterThan(verification);
+  expect(migrator).toContain(
+    "runAppScript('scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded'])",
+  );
+  expect(migrator).not.toContain('activate-access-catalog-release');
+  expect(migrator).toContain('yield* Effect.andThen(migrations, verificationAndReleaseCheck)');
   const migrated = host.indexOf("runChild('migrator', node, ['scripts/run-zerops-migrator.mjs']");
   expect(migrated).toBeGreaterThan(0);
   expect(host.indexOf(RELEASE_STEP_MARKER)).toBeGreaterThan(migrated);

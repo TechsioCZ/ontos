@@ -1,12 +1,10 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 
-import { AccessReleaseStore } from '../access/changes/persistence/release-store.ts';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../access/ids.ts';
 import type { AccessIntentDatabase } from '../access/intent/persistence.ts';
 import { intentUnavailable } from '../access/intent/errors.ts';
 import { runScoped } from '../access/intent/persistence.ts';
-import { RELEASE_ACTOR_DISPLAY_NAME, releaseActorId } from '../access/release/activation.ts';
 import { writeWorkloadBindings } from '../access/workloads/binding-store.ts';
 import { writeWorkloadCompanyBindings } from '../access/workloads/company-bindings.ts';
 import {
@@ -24,6 +22,7 @@ import { SystemPrincipalContextResolverFromCoreDatabase } from '../auth/system-p
 import { registerSystemWorkload } from '../auth/system-workload-registration.ts';
 import { findPostgresFailure, PostgresDiagnosticSqlStateSchema } from '../database/postgres-failure.ts';
 import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
+import { ensureReleaseActor, releaseActorId } from './release-full-access.ts';
 import { CoreDatabase } from '../db/client.ts';
 import {
   accessWorkloadBindings,
@@ -64,8 +63,9 @@ import type {
  *   registration from before the marker existed (an operator removes it; ADR-0028 in docs/architecture/DEPLOYMENT.md).
  *   The name is never read for this: it is what a person reads, e.g. `CRM · zakládání klientů · Obchodní firma`, and
  *   follows a renamed company. A registration someone made by hand is neither adopted nor touched, and key provisioning keys none.
- * - Acts as the tenant's platform release actor (the system principal the access release activation uses), through
- *   Core's own writers, which take the tenant's workload fence; each tenant is read and written in its own scope.
+ * - Acts as the tenant's platform release actor (`install/release-full-access.ts`, the system principal that writes
+ *   the full-access follow of a published access release), through Core's own writers, which take the tenant's
+ *   workload fence; each tenant is read and written in its own scope.
  * - Each tenant is decided on its own, and each registration in it: one registration's failure stops no other, and
  *   retirements always run. A failure is reported by name and the next run heals from what is true.
  */
@@ -267,11 +267,10 @@ const releaseScopeOf = Effect.fn('ReleaseInternalWorkloads.releaseScope')(functi
   tenantId: string,
   runReference: string,
 ) {
-  const releases = yield* AccessReleaseStore;
   const resolver = yield* SystemPrincipalContextResolverFromCoreDatabase;
-  yield* releases
-    .ensureReleaseActor({ displayName: RELEASE_ACTOR_DISPLAY_NAME, principalId: releaseActorId(tenantId), tenantId })
-    .pipe(Effect.mapError((cause) => refusal(`the release actor could not be ensured: ${cause.reason}`, cause)));
+  yield* ensureReleaseActor(tenantId).pipe(
+    Effect.mapError((cause) => refusal(`the release actor could not be ensured: ${cause._tag}`, cause)),
+  );
   const resolved = yield* resolver
     .resolve({
       principalId: releaseActorId(tenantId),

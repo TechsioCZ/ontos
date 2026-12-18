@@ -102,9 +102,11 @@ import { catalogSearchPricingRead } from '../../src/api/catalog-search-pricing.r
 import { catalogSearchSelectionsRead } from '../../src/api/catalog-search-selections.read.ts';
 import { catalogSearchSourceRead } from '../../src/api/catalog-search-source.read.ts';
 import { discoveryClassificationsRead } from '../../src/api/discovery-classifications.read.ts';
+import { counterpartyClassificationFenceRead } from '../../src/api/counterparty-classification-fence.read.ts';
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { externalTargetResolutionRead } from '../../src/api/external-target-resolution.read.ts';
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
+import { selectionStockMeaningRead } from '../../src/api/selection-stock-meaning.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
@@ -251,9 +253,11 @@ const reads = [
   catalogSearchSelectionsRead,
   catalogSearchSourceRead,
   discoveryClassificationsRead,
+  counterpartyClassificationFenceRead,
   guestProductClassificationRead,
   externalTargetResolutionRead,
   selectionEvidenceRead,
+  selectionStockMeaningRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
   assortmentProductClassificationBatchV1Read,

@@ -155,6 +155,15 @@
       "tasks": [
         "./verticals/property-portfolio"
       ]
+    },
+    {
+      "suite": "integration",
+      "name": "Owner Integration (Storefront Acceptance)",
+      "native-composition": true,
+      "lanes": 2,
+      "tasks": [
+        "whole:storefront-acceptance"
+      ]
     }
   ],
   "source": [

@@ -28,7 +28,6 @@ const roleId = '50000000-0000-4000-8000-000000000001';
 const assignmentId = '60000000-0000-4000-8000-000000000001';
 const roleRevisionId = '50000000-0000-4000-8000-000000000002';
 const grantId = '60000000-0000-4000-8000-000000000002';
-const catalogSnapshotId = '70000000-0000-4000-8000-000000000001';
 const recordedAt = '2026-11-01T00:00:00.000Z';
 
 interface TaxProductionFixtureDatabase {
@@ -52,6 +51,7 @@ const projected = {
 
 export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTest.accessRows')(
   function* accessRows(input: {
+    readonly catalogSnapshotId: string;
     readonly fenceState: 'Ready' | 'Changing' | 'missing';
     readonly grantedSellers: readonly string[];
     readonly graphAnswer: 'has' | 'error';
@@ -61,7 +61,7 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
     readonly tenantId: string;
     readonly transactionOpen: () => boolean;
   }) {
-    const { principalId, sellerA, sellerB, tenantId } = input;
+    const { catalogSnapshotId, principalId, sellerA, sellerB, tenantId } = input;
     expect(input.grantedSellers.every((seller) => seller === sellerA)).toBe(true);
     const declaration = createTaxRuleAction.descriptor.accessDeclaration;
     if (declaration === undefined) {
@@ -172,8 +172,9 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
       }
       if (sql.includes('from "core"."access_role_revisions"')) {
         scoped();
-        // The cell read narrows the revision to the asked capability and mode (run or propose) in the statement.
-        expect([params[0], params.slice(-2)]).toEqual([capabilityKey, [tenantId, roleRevisionId]]);
+        // The cell read narrows the revision to the asked capability and mode (run or propose) in the statement,
+        // and filters the tenant's revisions by the role of the holder's assignment.
+        expect([capabilityKey, params[2], params[3]]).toEqual([capabilityKey, tenantId, roleId]);
         expect(['run', 'propose']).toContain(params[1]);
         return Option.some(
           Effect.succeed([

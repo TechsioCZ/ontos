@@ -423,9 +423,9 @@ export const readCandidate = (tag, repositoryRoot = REPOSITORY_ROOT) => {
 /**
  * The migrator's environment on the scratch cluster: scratch admin, throwaway passwords for every login role, the
  * portal realm in the shared database as on stable (app/zerops.yaml), ULTRAMODERN_DEPLOYMENT_ENVIRONMENT `stage` as
- * stable materializes it. SPICEDB_ENDPOINT and SPICEDB_PRESHARED_KEY are set empty so the access catalog activation
- * finds no engine (also not one from app/.env), fails its configuration and is reported by the migrator without
- * reaching SpiceDB: the rehearsal covers role bootstrap, every owner migration and schema verification.
+ * stable materializes it. SPICEDB_ENDPOINT and SPICEDB_PRESHARED_KEY are set empty so nothing the migrator runs finds
+ * an engine (also not one from app/.env) and reaches SpiceDB; its access catalog step is a read-only publication check
+ * that only logs its verdict: the rehearsal covers role bootstrap, every owner migration and schema verification.
  */
 const rehearsalEnvironment = (scratch, database, identities, passwords) => {
   const runtime = identities.find(({ urlKey }) => urlKey === 'DATABASE_URL');

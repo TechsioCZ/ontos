@@ -39,6 +39,11 @@ export const customerReadCodes = [
   'PROFILE_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+export {
+  STOREFRONT_PRODUCT_VISIBILITY as PRODUCT_VISIBILITY,
+  STOREFRONT_PURCHASING_CONTEXT,
+} from './request-headers.ts';
+
 /** The refusals of the anonymous Product endpoints. */
 export const anonymousProductCodes = [
   'ASSORTMENT_VERIFICATION_UNAVAILABLE',
@@ -115,20 +120,19 @@ const accessChangeCodes = [
 export const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 export const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
-export const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
-export const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
+export const PRICING_ALTERNATIVES = 'commerce.pricing.api.current-pricing-alternatives';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
 export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
 export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
 
 /** The storefront workload, delegated through the edge; no customer permission is involved. */
-const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
+export const STOREFRONT_WORKLOAD_PERMISSION = 'commerce.storefront-client workload admitted by each owner accessActor';
 
 /** The open owner issues an endpoint can wait on; each is read from GitHub, never decided here. */
 export const RETAIL_PORTAL_PROFILE_BINDING = 325;
@@ -152,12 +156,12 @@ export const composed = (name: string, ...rows: readonly string[]): StorefrontAc
   file: `apps/shell-super-app/tests/integration/commerce-storefront-${name}.test.ts`,
   rows,
 });
-/** One test of the edge itself, which drives its mounted routes against scripted owners; the path is from the app root. */
+export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
+/** One test of the edge itself with its owners answered by the test: it proves the edge's half of a route. */
 export const edgeTest = (name: string, ...rows: readonly string[]): StorefrontAcceptanceTest => ({
   file: `verticals/commerce-storefront-api/tests/unit/${name}.test.ts`,
   rows,
 });
-export const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
 export const counterpartyTest = (...rows: readonly string[]) => composed('counterparty', ...rows);
 export const PROFILE_READ_ROW = 'RD-06';
 
@@ -202,6 +206,7 @@ interface CustomerEndpoint {
 export const publicRead = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
+  /** Demo divergence: a demo route's refusals are proven by its own edge test, not the composed refusal suite. */
   readonly negative?: readonly StorefrontAcceptanceTest[];
   readonly ownerOperations: readonly string[];
   readonly permission?: string;
@@ -226,6 +231,7 @@ export const publicRead = (entry: {
 export const publicAction = (entry: {
   readonly audience: StorefrontAudienceFacts;
   readonly errorCodes: readonly StorefrontProblemCode[];
+  /** Demo divergence: a demo route's refusals are proven by its own edge test, not the composed refusal suite. */
   readonly negative?: readonly StorefrontAcceptanceTest[];
   readonly ownerOperations: readonly string[];
   readonly permission: string;
@@ -367,3 +373,5 @@ export const waitingProductComponents = {
   availability: { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
   price: { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
 } as const satisfies Record<StorefrontWaitingComponent['component'], StorefrontWaitingComponent>;
+
+export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';

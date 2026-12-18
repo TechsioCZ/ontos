@@ -448,6 +448,12 @@ const legalEntitiesWithoutSelection = (session: Exclude<CurrentSession, { readon
 
 const unavailableLegalEntities = { items: [] as const, state: 'unavailable' as const };
 
+/** The language segment of a Shell document's path (`/cs/...`, `/en/...`); none for any other path. */
+const documentLanguageOf = (request: Request): 'cs' | 'en' | undefined => {
+  const [, language] = new URL(request.url).pathname.split('/');
+  return language === 'cs' || language === 'en' ? language : undefined;
+};
+
 /**
  * Server rendering reads the whole document context in ONE request: the BFF resolves the session's context once and
  * answers session, legal entities, tenants, composition and the people-administration hint together. Separate reads
@@ -463,7 +469,15 @@ const readServerDocument = Effect.fn('HomePageModel.readServerDocument')(functio
   const requestedRevision = yield* requestedCompositionRevision(request);
   const compositionRequest = requestedRevision === undefined ? {} : { compositionRevision: requestedRevision };
   const pageRequest = isHomeRequest(request) ? { ...compositionRequest, home: true as const } : compositionRequest;
-  return yield* documentContext(target === undefined ? pageRequest : { ...pageRequest, target }, options);
+  if (target === undefined) {
+    return yield* documentContext(pageRequest, options);
+  }
+  // A module page's document renders the owner's own page for its target, in the document's language.
+  const documentLanguage = documentLanguageOf(request);
+  return yield* documentContext(
+    documentLanguage === undefined ? { ...pageRequest, target } : { ...pageRequest, documentLanguage, target },
+    options,
+  );
 });
 
 const serverHomePageModel = (context: ShellDocumentContext): HomePageModel => {

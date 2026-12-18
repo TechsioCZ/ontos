@@ -1,0 +1,38 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/packages__storefront-foundation",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/packages__storefront-foundation.tsbuildinfo",
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src",
+    "tests",
+    "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../catalog-selection-contracts"
+    },
+    {
+      "path": "../commerce-storefront-api-contracts"
+    },
+    {
+      "path": "../content-contracts"
+    },
+    {
+      "path": "../storefront-registry-contracts"
+    },
+    {
+      "path": "../storefront-url-contracts"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import {
   CATALOG_SEARCH_PARSE_OPTIONS,
+  CatalogSearchMeasurementEquivalentSchema,
   CatalogSearchPublicValueSchema,
 } from '@app/catalog-selection-contracts/catalog-search-member';
 import type {
@@ -27,6 +28,21 @@ import {
 } from '../../shared/domain/discovery-field-use.ts';
 import type { DiscoveryFieldTarget } from '../../shared/domain/discovery-field-use.ts';
 import type { ConfigurationUnitRevision } from '../../shared/domain/configuration-unit.ts';
+import type { DiscoveryMeasurement } from '../../shared/domain/discovery-measurement.ts';
+import { DiscoveryMeasurementSchema } from '../../shared/domain/discovery-measurement.ts';
+import type {
+  CurrentUnitRevision,
+  StandardSymbolConversion,
+  UnitRevisionFacts,
+} from '../../shared/domain/unit-conversion.ts';
+import {
+  consistentUnitIndex,
+  convertExactDecimal,
+  currentUnitFromHistory,
+  currentUnitIndex,
+  standardSymbolRatio,
+  unitEquivalents,
+} from '../../shared/domain/unit-conversion.ts';
 import { resolveEffectiveAttributeValues } from '../../shared/domain/effective-attribute-values.ts';
 import type { AttributeValueSetSnapshot } from '../../shared/domain/effective-attribute-values.ts';
 import {
@@ -47,6 +63,7 @@ import {
   productTypeRevisions,
   productTypes,
   productVariants,
+  standardSymbolConversions,
 } from '../database/schema.ts';
 import { DiscoveryFieldGrantedSchema, resolveDiscoveryFieldUse } from './discovery-field-authority.ts';
 import type { DiscoveryPublicProfile } from './discovery-field-authority.ts';
@@ -85,6 +102,10 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
   const admittedSet = sql`(p.variant_id is null or exists (select 1 from ${productVariants} v
     where (v.tenant_id, v.product_id, v.variant_id) = (p.tenant_id, p.product_id, p.variant_id)
       and v.lifecycle_state = ${active}))`;
+  // A Unit revision stays in force until a later revision of that Unit has started.
+  const inForce = sql`not exists (select 1 from ${configurationUnitRevisions} later
+    where (later.tenant_id, later.unit_id) = (u.tenant_id, u.unit_id) and later.revision > u.revision
+      and later.effective_from <= ${at}::timestamptz)`;
   const bounded = (query: SQL) => sql`
     select family.* from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
     cross join lateral (${query}) as family`;
@@ -152,10 +173,7 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
         to_char((u.effective_to + interval '999 microseconds') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "effectiveTo",
         (r.state = ${boundState} and u.lifecycle_state = ${active}
           and u.effective_from <= ${at}::timestamptz and (u.effective_to is null or ${at}::timestamptz < u.effective_to)
-          and not exists (select 1 from ${configurationUnitRevisions} competing
-            where (competing.tenant_id, competing.unit_id) = (u.tenant_id, u.unit_id)
-              and competing.revision <> u.revision and competing.effective_from <= ${at}::timestamptz
-              and (competing.effective_to is null or ${at}::timestamptz < competing.effective_to))) as eligible
+          and ${inForce}) as eligible
       from ${discoveryUnitBindings} b
       left join ${discoveryUnitBindingRevisions} r on (r.tenant_id, r.binding_id, r.revision) =
         (b.tenant_id, b.binding_id, b.current_revision)
@@ -172,6 +190,35 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
     variants: bounded(sql`
       select p.tenant_id as "tenantId", p.product_id as "productId", p.variant_id as "variantId"
       from ${productVariants} p where ${page} and p.lifecycle_state = ${active}`),
+    // Every started revision of the Tenant's measurement Units with its exact base conversion, and
+    // which one is Current: a conversion holds across revisions that did not change it.
+    conversions: sql`
+      select u.unit_id as "unitId", u.revision, u.dimension, u.base_unit_id as "baseUnitId",
+        u.base_unit_revision as "baseUnitRevision", u.base_numerator as "baseNumerator",
+        u.base_denominator as "baseDenominator",
+        (u.lifecycle_state = ${active} and (u.effective_to is null or ${at}::timestamptz < u.effective_to)
+          and ${inForce}) as current
+      from ${configurationUnitRevisions} u
+      where u.tenant_id = ${tenantId}::uuid and u.effective_from <= ${at}::timestamptz`,
+    // Every BOUND binding of the Tenant, on any attribute: which Unit revision each symbol names and
+    // whether that binding publishes. One fixed statement, never one per Product.
+    unitSymbols: sql`
+      select b.attribute_definition_id as "attributeDefinitionId", b.unit_symbol as "unitSymbol",
+        b.current_revision as revision, d.measured_quantity as "measuredQuantity", r.unit_id as "unitId",
+        r.unit_revision as "unitRevision", u.dimension,
+        (u.lifecycle_state = ${active} and u.effective_from <= ${at}::timestamptz
+          and (u.effective_to is null or ${at}::timestamptz < u.effective_to) and ${inForce}) as eligible
+      from ${discoveryUnitBindings} b
+      join ${discoveryUnitBindingRevisions} r on (r.tenant_id, r.binding_id, r.revision) =
+        (b.tenant_id, b.binding_id, b.current_revision)
+      join ${attributeDefinitions} d on (d.tenant_id, d.attribute_definition_id) = (b.tenant_id, b.attribute_definition_id)
+      join ${configurationUnitRevisions} u on (u.tenant_id, u.unit_id, u.revision) = (r.tenant_id, r.unit_id, r.unit_revision)
+      where b.tenant_id = ${tenantId}::uuid and r.state = ${boundState}`,
+    // Catalog's recorded standard symbol facts; global reference rows with no Tenant data.
+    standardConversions: sql`
+      select s.measured_quantity as "measuredQuantity", s.from_symbol as "fromSymbol", s.to_symbol as "toSymbol",
+        s.numerator, s.denominator
+      from ${standardSymbolConversions} s`,
   };
 };
 
@@ -243,10 +290,33 @@ interface UnitRow extends DefinitionKey, Subject {
   readonly unitSymbol: string;
   readonly verifiedBindingRevision: number | null;
 }
+interface ConversionRow {
+  readonly baseDenominator: string | null;
+  readonly baseNumerator: string | null;
+  readonly baseUnitId: string | null;
+  readonly baseUnitRevision: number | null;
+  readonly current: boolean;
+  readonly dimension: string;
+  readonly revision: number;
+  readonly unitId: string;
+}
+interface UnitSymbolRow {
+  readonly attributeDefinitionId: string;
+  readonly dimension: string;
+  readonly eligible: boolean;
+  readonly measuredQuantity: string | null;
+  readonly revision: number;
+  readonly unitId: string;
+  readonly unitRevision: number;
+  readonly unitSymbol: string;
+}
 export interface CatalogSearchValueRows {
+  readonly conversions: readonly ConversionRow[];
   readonly rules: readonly RuleRow[];
   readonly sets: readonly SetRow[];
+  readonly standardConversions: readonly StandardSymbolConversion[];
   readonly units: readonly UnitRow[];
+  readonly unitSymbols: readonly UnitSymbolRow[];
   readonly variants: readonly (Subject & { readonly variantId: string })[];
 }
 
@@ -314,6 +384,7 @@ const readDefinition = (row: RuleRow) => {
 };
 
 const readRevision = Schema.decodeUnknownOption(CatalogRevisionNumberSchema);
+const readEquivalent = Schema.decodeUnknownOption(CatalogSearchMeasurementEquivalentSchema);
 const agreesWithSnapshotAmount = ({ amount, snapshotAmount }: SetRow) => {
   if (amount === null || snapshotAmount === null) {
     return false;
@@ -382,7 +453,132 @@ const readSet = (rows: readonly SetRow[], rule: RuleRow): AttributeValueSetSnaps
     : undefined;
 };
 
-const readMeasurement = (rule: RuleRow, item: SetRow, unit: UnitRow | undefined, at: DateTime.Utc) => {
+type CurrentUnits = ReadonlyMap<string, CurrentUnitRevision>;
+
+/** What Catalog converts a published measurement with: its consistent Units, bindings and standard facts. */
+interface UnitFacts {
+  readonly bindings: ReadonlyMap<string, readonly UnitSymbolRow[]>;
+  readonly standard: readonly StandardSymbolConversion[];
+  readonly units: CurrentUnits;
+}
+
+const factsOf = ({
+  baseDenominator,
+  baseNumerator,
+  baseUnitId,
+  baseUnitRevision,
+  dimension,
+  revision,
+}: ConversionRow): UnitRevisionFacts =>
+  baseUnitId === null || baseUnitRevision === null || baseNumerator === null || baseDenominator === null
+    ? { dimension, revision }
+    : {
+        base: {
+          denominator: baseDenominator,
+          numerator: baseNumerator,
+          revision: baseUnitRevision,
+          unitId: baseUnitId,
+        },
+        dimension,
+        revision,
+      };
+
+const currentUnitsOf = (rows: readonly ConversionRow[]): CurrentUnits => {
+  const histories = Map.groupBy(rows, ({ unitId }) => unitId);
+  return currentUnitIndex(
+    rows.flatMap(({ current, revision, unitId }) => {
+      const unit = current
+        ? currentUnitFromHistory(unitId, (histories.get(unitId) ?? []).map(factsOf), revision)
+        : null;
+      return unit === null ? [] : [unit];
+    }),
+  );
+};
+
+const unitFactsOf = (rows: CatalogSearchValueRows): UnitFacts => ({
+  bindings: Map.groupBy(rows.unitSymbols, ({ attributeDefinitionId }) => attributeDefinitionId),
+  standard: rows.standardConversions,
+  units: consistentUnitIndex(
+    currentUnitsOf(rows.conversions),
+    rows.unitSymbols.map(({ measuredQuantity, unitId, unitSymbol }) => ({
+      quantity: measuredQuantity,
+      symbol: unitSymbol,
+      unitId,
+    })),
+    rows.standardConversions,
+  ),
+});
+
+/**
+ * The same quantity in the attribute's other published symbols by Catalog's standard facts: each
+ * eligible binding whose Unit measures the quantity, never composed with a merchant chain.
+ */
+const standardEquivalents = (value: DiscoveryMeasurement, rule: RuleRow, facts: UnitFacts) => {
+  const { canonicalUnit, measuredQuantity } = rule;
+  const canonicalId = value.unit.unitRef.resourceId;
+  if (canonicalUnit === null || measuredQuantity === null || !facts.units.has(canonicalId)) {
+    return [];
+  }
+  return (facts.bindings.get(rule.attributeDefinitionId) ?? []).flatMap((binding) => {
+    const unit = facts.units.get(binding.unitId);
+    const ratio = standardSymbolRatio(facts.standard, measuredQuantity, canonicalUnit, binding.unitSymbol);
+    const amount =
+      ratio === null ||
+      unit === undefined ||
+      !binding.eligible ||
+      binding.unitId === canonicalId ||
+      binding.dimension !== measuredQuantity ||
+      unit.revision !== binding.unitRevision
+        ? null
+        : convertExactDecimal(value.amount, ratio);
+    return amount === null || unit === undefined ? [] : [{ amount, unit }];
+  });
+};
+
+/** Catalog's own exact conversions of one published measurement into the Tenant's other Units. */
+const withEquivalents = (value: DiscoveryMeasurement, rule: RuleRow, facts: UnitFacts): DiscoveryMeasurement => {
+  const { tenantId } = value.unit.unitRef;
+  const fromChains = unitEquivalents(facts.units, {
+    revision: value.unit.revision,
+    unitId: value.unit.unitRef.resourceId,
+  }).flatMap(({ factor, unit }) => {
+    const amount = convertExactDecimal(value.amount, factor);
+    return amount === null ? [] : [{ amount, unit }];
+  });
+  // One entry per Unit; sources that would disagree about a Unit give it none rather than guess.
+  const equivalents = [
+    ...Map.groupBy([...fromChains, ...standardEquivalents(value, rule, facts)], ({ unit }) => unit.unitId).values(),
+  ]
+    .flatMap(([first, ...rest]) =>
+      first === undefined || rest.some(({ amount }) => amount !== first.amount)
+        ? []
+        : [
+            {
+              amount: first.amount,
+              dimension: first.unit.dimension,
+              unit: { revision: first.unit.revision, unitRef: ref(unitType, tenantId, first.unit.unitId) },
+            },
+          ],
+    )
+    .toSorted((left, right) => (left.unit.unitRef.resourceId < right.unit.unitRef.resourceId ? -1 : 1))
+    .slice(0, 32);
+  // An equivalent the contract cannot carry exactly is withheld, never rounded into one.
+  const exact = equivalents.filter((equivalent) => Option.isSome(readEquivalent(equivalent)));
+  return exact.length === 0
+    ? value
+    : Option.getOrElse(
+        Schema.decodeUnknownOption(DiscoveryMeasurementSchema)({ ...value, equivalents: exact }, strict),
+        () => value,
+      );
+};
+
+const readMeasurement = (
+  rule: RuleRow,
+  item: SetRow,
+  unit: UnitRow | undefined,
+  at: DateTime.Utc,
+  facts: UnitFacts,
+) => {
   if (
     unit?.eligible !== true ||
     item.amount === null ||
@@ -411,7 +607,7 @@ const readMeasurement = (rule: RuleRow, item: SetRow, unit: UnitRow | undefined,
     ref: unitRef,
     revision: revision.value,
   };
-  return resolveDiscoveryMeasurement(
+  const resolved = resolveDiscoveryMeasurement(
     rule,
     { amount: item.amount, unitSymbol: item.unit },
     {
@@ -428,6 +624,7 @@ const readMeasurement = (rule: RuleRow, item: SetRow, unit: UnitRow | undefined,
     },
     at,
   );
+  return resolved === null ? null : withEquivalents(resolved, rule, facts);
 };
 
 const publicValue = (
@@ -436,6 +633,7 @@ const publicValue = (
   rule: RuleRow,
   unit: UnitRow | undefined,
   at: DateTime.Utc,
+  facts: UnitFacts,
 ): CatalogSearchValue | null =>
   Match.value(value).pipe(
     Match.discriminatorsExhaustive('kind')({
@@ -449,7 +647,7 @@ const publicValue = (
             }
           : null;
       },
-      MEASUREMENT: () => (item === undefined ? null : readMeasurement(rule, item, unit, at)),
+      MEASUREMENT: () => (item === undefined ? null : readMeasurement(rule, item, unit, at, facts)),
       SPECIAL: (entry) => entry,
     }),
   );
@@ -629,7 +827,7 @@ interface MeasuredSource {
 }
 
 // Effective authority is independent of permission to publish a descriptive attribute.
-const measuredAxisReader = (sources: ReadonlyMap<string, MeasuredSource>, page: ValuePage) =>
+const measuredAxisReader = (sources: ReadonlyMap<string, MeasuredSource>, page: ValuePage, facts: UnitFacts) =>
   function readMeasuredAxis(member: Subject & { readonly variantId: string }, selection: CurrentVariantAxisValue) {
     const { attributeDefinitionId, items, sourceValueSetRef } = selection;
     const source = sources.get(setKey({ ...member, attributeDefinitionId }));
@@ -663,7 +861,7 @@ const measuredAxisReader = (sources: ReadonlyMap<string, MeasuredSource>, page: 
       ) {
         return null;
       }
-      return readMeasurement(source.rule, row, source.unit, page.asOf);
+      return readMeasurement(source.rule, row, source.unit, page.asOf, facts);
     });
     return values.every((value) => value !== null)
       ? {
@@ -697,6 +895,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     (row) => inPage(row) && (row.variantId === null || admittedVariants.get(row.variantId) === row.productId),
   );
   const rules = rows.rules.filter(inPage);
+  const unitFacts = unitFactsOf(rows);
   const canonicalUnits = new Map(rules.map((rule) => [ruleKey(rule), rule.canonicalUnit]));
   const unitKey = (row: DefinitionKey & Subject, symbol: string) => `${ruleKey(row)}/${symbol}`;
   const neededUnits = new Set(
@@ -782,7 +981,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
           return [];
         }
         const renderValue = (entry: (typeof nonlinguistic)[number]) => {
-          const value = publicValue(entry.value, items[entry.index], rule, unit, page.asOf);
+          const value = publicValue(entry.value, items[entry.index], rule, unit, page.asOf, unitFacts);
           if (value === null) {
             return Effect.succeed([]);
           }
@@ -883,7 +1082,7 @@ export const assembleCatalogSearchValues = Effect.fn('Catalog.assembleCatalogSea
     { concurrency: 1, discard: true },
   );
   return {
-    measuredAxis: measuredAxisReader(measuredSources, page),
+    measuredAxis: measuredAxisReader(measuredSources, page, unitFacts),
     productValues,
     variantValues: new Map([...variantValues].filter(([id]) => admittedVariants.has(id))),
   };

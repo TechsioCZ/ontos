@@ -1,14 +1,16 @@
+import {
+  isLocalizedResourceKey,
+  channelRouteKeys,
+  channelRouteOwnerAttempts,
+  routingOwnerAttempts,
+} from '@app/commerce-storefront-api-contracts/deployment';
 import { randomBytes } from 'node:crypto';
 
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES } from '../database/identity-enrollment.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
-import {
-  channelRouteKeys,
-  channelRouteOwnerAttempts,
-} from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
-import type { ChannelRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -74,7 +76,7 @@ const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 
@@ -86,6 +88,8 @@ const localStorefrontRouteLimits = () =>
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
+    // How long Customer Context keeps an issued Guest session Current. A local value, not a deployment's.
+    ONTOS_GUEST_SESSION_LIFETIME: '24 hours',
     // Customer Context authenticates its display purchasing context references with it (ADR-0036).
     ONTOS_PURCHASING_CONTEXT_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),

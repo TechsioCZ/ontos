@@ -1,4 +1,5 @@
 import { tenantRlsPolicies } from '@app/core-runtime';
+import type { StorefrontRouting } from '@app/storefront-registry-contracts/storefront-host';
 import { sql } from 'drizzle-orm';
 import {
   check,
@@ -17,10 +18,14 @@ import {
 export const STOREFRONT_REGISTRY_SCHEMA_NAME = 'storefront_registry';
 export const STOREFRONT_REGISTRY_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
+  'storefront_address_revisions',
   'storefront_applications',
   'storefront_application_revisions',
   'storefront_client_binding_revisions',
   'storefront_client_bindings',
+  'storefront_host_reservations',
+  'storefront_host_revisions',
+  'storefront_reader_revisions',
   'storefront_registry_generations',
 ] as const;
 
@@ -67,6 +72,10 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
     tenantId: uuid('tenant_id').notNull(),
     storefrontApplicationId: uuid('storefront_application_id').notNull(),
     revisionNumber: integer('revision_number').notNull(),
+    routing: jsonb('routing')
+      .$type<StorefrontRouting>()
+      .notNull()
+      .default(sql`'{"indexable":false,"languages":[]}'::jsonb`),
     allowedChannels: jsonb('allowed_channels').$type<readonly ('B2B' | 'B2C')[]>().notNull(),
     lifecycle: text('lifecycle').notNull(),
     effectiveFrom: timestamp('effective_from', { withTimezone: true }).notNull(),
@@ -210,11 +219,160 @@ export const storefrontRegistryGenerations = storefrontRegistrySchema.table.with
   ],
 );
 
+/**
+ * A host has one global reservation for its lifetime. Release preserves the holder.
+ * Only an explicit transfer within the Tenant may move a released, never-addressed
+ * host to another application. Owner routines enforce scope across the global key.
+ */
+export const storefrontHostReservations = storefrontRegistrySchema.table(
+  'storefront_host_reservations',
+  {
+    host: text('host').primaryKey(),
+    hostNormalizerVersion: integer('host_normalizer_version').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    state: text('state').notNull(),
+    currentRevision: integer('current_revision').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.tenantId, table.storefrontApplicationId],
+      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
+      name: 'storefront_registry_host_reservations_application_fk',
+    }).onDelete('restrict'),
+    index('storefront_registry_host_reservations_application_idx').on(table.tenantId, table.storefrontApplicationId),
+    check(
+      'storefront_registry_host_reservations_host_ck',
+      // The last label holds a letter and is no hexadecimal number (`0x`, `0xff`), as the one normalizer requires:
+      // `shop.1-2`, `1.2.3.4` and `shop.0x` are not hostnames. Whether a punycode label decodes only the URL parser knows.
+      sql`length(${table.host}) between 1 and 253 and ${table.host} ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*(?=[a-z0-9-]*[a-z])(?!0x[0-9a-f]*$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'`,
+    ),
+    check('storefront_registry_host_reservations_version_ck', sql`${table.hostNormalizerVersion} = 1`),
+    check('storefront_registry_host_reservations_state_ck', sql`${table.state} in ('CURRENT', 'RELEASED')`),
+    check('storefront_registry_host_reservations_revision_ck', sql`${table.currentRevision} > 0`),
+  ],
+);
+
+/** Every change of a host reservation, append-only: who held the host from when to when, and who decided it. */
+export const storefrontHostRevisions = storefrontRegistrySchema.table(
+  'storefront_host_revisions',
+  {
+    storefrontHostRevisionId: uuid('storefront_host_revision_id').defaultRandom().primaryKey(),
+    host: text('host').notNull(),
+    revisionNumber: integer('revision_number').notNull(),
+    state: text('state').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    reason: text('reason').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('storefront_registry_host_revisions_number_uk').on(table.host, table.revisionNumber),
+    unique('storefront_registry_host_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.host],
+      foreignColumns: [storefrontHostReservations.host],
+      name: 'storefront_registry_host_revisions_host_fk',
+    }).onDelete('restrict'),
+    check('storefront_registry_host_revisions_number_ck', sql`${table.revisionNumber} > 0`),
+    check('storefront_registry_host_revisions_state_ck', sql`${table.state} in ('CURRENT', 'RELEASED')`),
+    check(
+      'storefront_registry_host_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 500`,
+    ),
+  ],
+);
+
+// A move writes two rows at one revision. The latest row at each path is its disposition.
+// No revision is deleted, including a withdrawn alternative that was never canonical.
+export const storefrontAddressRevisions = storefrontRegistrySchema.table.withRLS(
+  'storefront_address_revisions',
+  {
+    addressRevisionId: uuid('address_revision_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    revision: integer('revision').notNull(),
+    host: text('host').notNull(),
+    path: text('path').notNull(),
+    language: text('language').notNull(),
+    target: jsonb('target').notNull(),
+    disposition: text('disposition').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    reason: text('reason').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.tenantId, table.storefrontApplicationId],
+      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
+      name: 'storefront_address_application_fk',
+    }).onDelete('restrict'),
+    unique('storefront_address_path_revision_uk').on(table.host, table.path, table.revision),
+    index('storefront_address_scope_idx').on(table.tenantId, table.storefrontApplicationId, table.revision),
+    index('storefront_address_canonical_target_idx')
+      .on(table.tenantId, table.storefrontApplicationId, table.language, table.target)
+      .where(
+        sql`${table.disposition} = 'CANONICAL' and ${table.target}->>'kind' in ('PRODUCT', 'PRODUCT_CATEGORY', 'CONTENT')`,
+      ),
+    index('storefront_address_invocation_idx').on(table.tenantId, table.actionInvocationId),
+    check('storefront_address_revision_ck', sql`${table.revision} > 0`),
+    check(
+      'storefront_address_disposition_ck',
+      sql`${table.disposition} in ('CANONICAL','PERMANENT','TEMPORARY','RESERVED','GONE')`,
+    ),
+    ...tenantRlsPolicies('storefront_address_tenant', table.tenantId),
+  ],
+);
+
+export const storefrontReaderRevisions = storefrontRegistrySchema.table.withRLS(
+  'storefront_reader_revisions',
+  {
+    readerRevisionId: uuid('reader_revision_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    purpose: text('purpose').notNull(),
+    revision: integer('revision').notNull(),
+    readerPrincipalId: uuid('reader_principal_id').notNull(),
+    operation: text('operation').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    reason: text('reason').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.tenantId, table.storefrontApplicationId],
+      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
+      name: 'storefront_reader_application_fk',
+    }).onDelete('restrict'),
+    unique('storefront_reader_revision_uk').on(
+      table.tenantId,
+      table.storefrontApplicationId,
+      table.purpose,
+      table.revision,
+    ),
+    unique('storefront_reader_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    index('storefront_reader_identity_idx').on(table.tenantId, table.readerPrincipalId),
+    check('storefront_reader_revision_ck', sql`${table.revision} > 0`),
+    check('storefront_reader_purpose_ck', sql`${table.purpose} in ('SEARCH','PUBLICATION')`),
+    check('storefront_reader_operation_ck', sql`${table.operation} in ('GRANT','REVOKE')`),
+    ...tenantRlsPolicies('storefront_reader_tenant', table.tenantId),
+  ],
+);
+
 export const STOREFRONT_REGISTRY_TABLES = [
   gatewayAssertionRedemptions,
+  storefrontAddressRevisions,
   storefrontApplicationRevisions,
   storefrontApplications,
   storefrontClientBindingRevisions,
   storefrontClientBindings,
+  storefrontHostReservations,
+  storefrontHostRevisions,
+  storefrontReaderRevisions,
   storefrontRegistryGenerations,
 ] as const;

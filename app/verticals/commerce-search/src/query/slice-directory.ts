@@ -6,7 +6,7 @@ import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { coreSearchGenerationCurrentSql } from '@app/core-runtime/search/structured/live';
 import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
@@ -36,19 +36,55 @@ interface DirectoryEntry {
   readonly sliceState: string;
 }
 
-/** The Guest dimensions a request is served under: exactly the natural key of its discovery slice. */
-export type DiscoveryGuest = Pick<
+type ServedTuple = Pick<
   GuestStorefrontDiscoveryContext,
-  'channel' | 'languageTag' | 'marketId' | 'sellingLegalEntityId' | 'storefrontAppId' | 'tenantId'
+  'languageTag' | 'marketId' | 'sellingLegalEntityId' | 'storefrontAppId' | 'tenantId'
 >;
 
 /**
- * A slice key whose market may be open: before admission names the storefront's default market, only the one live
- * slice of the storefront, channel and language identifies a lane.
+ * The audience and dimensions a request is served under: exactly the natural key of its discovery slice. The public
+ * Guest on B2C names no company; a business buyer is served only its own company's slice on B2B.
  */
-export type DiscoveryLaneKey = Omit<DiscoveryGuest, 'marketId'> & { readonly marketId?: DiscoveryGuest['marketId'] };
+export type DiscoveryGuest = ServedTuple &
+  (
+    | { readonly channel: GuestStorefrontDiscoveryContext['channel']; readonly counterpartyId?: undefined }
+    | { readonly channel: 'B2B'; readonly counterpartyId: string }
+  );
+
+/**
+ * The key of the public Guest lane, whose market may be open: before admission names the storefront's default market,
+ * only the one live slice of the storefront, channel and language identifies a lane. It names no company, so it never
+ * resolves a company's lane.
+ */
+export type GuestLaneKey = Omit<ServedTuple, 'marketId'> & {
+  readonly channel: GuestStorefrontDiscoveryContext['channel'];
+  readonly counterpartyId?: undefined;
+  readonly marketId?: ServedTuple['marketId'];
+};
+
+/**
+ * The key of exactly one company's lane: the B2B tuple, its Market and the one Counterparty its index is sealed for. It
+ * resolves only that company's slice, never the Guest slice and never another company's. Only a fresh Customer
+ * Context admission of a buyer acting for that company builds one.
+ */
+export type CompanyLaneKey = ServedTuple & {
+  readonly channel: 'B2B';
+  readonly counterpartyId: string;
+};
+
+export type DiscoveryLaneKey = CompanyLaneKey | GuestLaneKey;
 
 const guestSubjectClass: GuestStorefrontDiscoveryContext['subject']['kind'] = 'GUEST';
+const companySubjectClass = 'COUNTERPARTY';
+
+/** The slices of exactly the key's audience: the Guest slice, or the one company's slice. */
+const sameAudience = (key: DiscoveryLaneKey) =>
+  key.counterpartyId === undefined
+    ? and(eq(discoverySlices.subjectClass, guestSubjectClass), isNull(discoverySlices.counterpartyId))
+    : and(
+        eq(discoverySlices.subjectClass, companySubjectClass),
+        eq(discoverySlices.counterpartyId, key.counterpartyId.toLowerCase()),
+      );
 const decodeMarketId = Schema.decodeUnknownOption(GuestStorefrontDiscoveryContextSchema.fields.marketId);
 
 export type ServingLane = Omit<
@@ -127,7 +163,7 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
               : eq(discoverySlices.marketId, key.marketId),
             eq(discoverySlices.channel, key.channel),
             eq(discoverySlices.languageTag, key.languageTag),
-            eq(discoverySlices.subjectClass, guestSubjectClass),
+            sameAudience(key),
           ),
         )
         .limit(2)
@@ -400,6 +436,20 @@ const isSelectedLane = (lane: LaneRow, key: DiscoveryLaneKey, selection: LaneSel
   lane.state === (selection?.expectedState ?? serving) &&
   (selection === undefined || lane.laneId === selection.laneId);
 
+/** The audience of the slice the key resolved: the public Guest, or exactly the key's one company. */
+const servedAudience = (key: DiscoveryLaneKey, marketId: ServedTuple['marketId']): DiscoveryGuest => {
+  const tuple = {
+    languageTag: key.languageTag,
+    marketId,
+    sellingLegalEntityId: key.sellingLegalEntityId,
+    storefrontAppId: key.storefrontAppId,
+    tenantId: key.tenantId,
+  };
+  return key.counterpartyId === undefined
+    ? { ...tuple, channel: key.channel }
+    : { ...tuple, channel: key.channel, counterpartyId: key.counterpartyId };
+};
+
 const NotServingStageSchema = Schema.Literals(['SliceMissing', 'LaneNotServing', 'LaneExpired']);
 type NotServingStage = typeof NotServingStageSchema.Type;
 
@@ -456,14 +506,7 @@ export const decodeServingEntry = (
   }
   return Result.succeed({
     configurationGeneration,
-    guest: {
-      channel: key.channel,
-      languageTag: key.languageTag,
-      marketId,
-      sellingLegalEntityId: key.sellingLegalEntityId,
-      storefrontAppId: key.storefrontAppId,
-      tenantId: key.tenantId,
-    } satisfies DiscoveryGuest,
+    guest: servedAudience(key, marketId),
     lane: {
       ...lane,
       coreActiveRevision: coreActiveRevision.toString(),

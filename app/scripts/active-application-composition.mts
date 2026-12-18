@@ -378,6 +378,9 @@ export const deriveApplicationComposition = Effect.fn('ActiveApplicationComposit
       },
       sharedSingletons: yield* governedSingletons(shellManifest, observation.shell.federationManifest.url, 'host'),
     };
+    if (shellRuntime.accessCatalogSha256 !== undefined) {
+      Object.assign(shell, { accessCatalogSha256: shellRuntime.accessCatalogSha256 });
+    }
     const unrevised: ApplicationComposition = {
       modules: EffectArray.sort(
         derived.map(({ module }) => module),

@@ -1093,6 +1093,7 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
           principalId: workloadPrincipalId,
           tenantId,
           trustedStorefrontId,
+          trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
         },
         targetBuildMarker: fixture.edgeBuildMarker,
         tokenUse: STOREFRONT_ACCESS_TOKEN_USE,

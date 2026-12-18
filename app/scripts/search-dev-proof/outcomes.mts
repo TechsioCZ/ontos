@@ -199,16 +199,38 @@ export const classifyAnswer = (route: GuestRoute, answer: Exchange): Classified 
 
 /** Counts of the answers a suite saw while it waited out unavailability; each kind is evidence of its own. */
 export interface AvailabilityTally {
+  catchingUp: number;
   lost: number;
   unavailable: number;
   undeclared: number;
 }
 
-export const newTally = (): AvailabilityTally => ({ lost: 0, unavailable: 0, undeclared: 0 });
+export const newTally = (): AvailabilityTally => ({ catchingUp: 0, lost: 0, unavailable: 0, undeclared: 0 });
 
 /**
- * Asks one question until it gets an answer that is not a declared unavailability or a lost answer, one second
- * apart, up to the bound. Every unavailable, undeclared or lost answer meanwhile is tallied, never hidden.
+ * A Product answer of a lane catching up on a change: Search serves its last generation without the changed Products,
+ * states no total and cannot count facets. It says so on both Product routes alike; it is no final answer to judge.
+ */
+export const isCatchingUp = (route: GuestRoute, answer: Exchange): boolean => {
+  if (answer.status !== 200 || route === 'suggestions') {
+    return false;
+  }
+  if (route === 'full') {
+    return Option.exists(
+      fullAnswer(answer.body),
+      (page) => page.state === 'results' && page.products.total === undefined,
+    );
+  }
+  return Option.exists(
+    listingAnswer(answer.body),
+    (page) => page.state === 'results' && (page.total === undefined || page.facets?.state === 'unavailable'),
+  );
+};
+
+/**
+ * Asks one question until it gets an answer that is not a declared unavailability, a lane catching up or a lost
+ * answer, one second apart, up to the bound; the last answer is then judged as it is. Every unavailable, catching-up,
+ * undeclared or lost answer meanwhile is tallied, never hidden.
  */
 export const readAnswered = (
   read: GuestRead,
@@ -225,10 +247,13 @@ export const readAnswered = (
       if (classified.outcome === Outcome.Undeclared) {
         tally.undeclared += 1;
       }
-      if (classified.outcome !== Outcome.Unavailable && classified.outcome !== Outcome.NoAnswer) {
+      const catchingUp = isCatchingUp(route, answer);
+      if (classified.outcome !== Outcome.Unavailable && classified.outcome !== Outcome.NoAnswer && !catchingUp) {
         return { answer, classified };
       }
-      if (classified.outcome === Outcome.Unavailable) {
+      if (catchingUp) {
+        tally.catchingUp += 1;
+      } else if (classified.outcome === Outcome.Unavailable) {
         tally.unavailable += 1;
       } else {
         tally.lost += 1;
@@ -286,7 +311,12 @@ export const outcomeCases = (token: string): readonly OutcomeCase[] =>
 /** Every 5xx a suite saw must be a declared unavailability; a lost answer is a fault of its own. */
 export const recordAvailability = (suite: string, tally: AvailabilityTally) => {
   const step = `${suite}: Search unavailable answers are declared`;
-  const fields = { lost: tally.lost, unavailable: tally.unavailable, undeclared: tally.undeclared };
+  const fields = {
+    catchingUp: tally.catchingUp,
+    lost: tally.lost,
+    unavailable: tally.unavailable,
+    undeclared: tally.undeclared,
+  };
   if (tally.undeclared > 0 || tally.lost > 0) {
     return record(
       check(PHASE, step, 'FAIL', {

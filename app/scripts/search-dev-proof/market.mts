@@ -28,7 +28,9 @@ const MARKET_ORDINAL = 4;
 
 export interface RetiringMarket {
   readonly marker: string;
+  readonly moduleId: string;
   readonly resourceId: string;
+  readonly resourceType: string;
   readonly retiresAt: DateTime.Utc;
 }
 
@@ -219,7 +221,16 @@ export const seedRetiringMarket = (input: RetiringMarketInput) =>
       return Option.none<RetiringMarket>();
     }
     const active = yield* confirmActive(input.session, retired.value.marketRef.resourceId, 'retirement');
-    return active.pipe(Option.map((market): RetiringMarket => ({ marker, resourceId: market.marketId, retiresAt })));
+    const { moduleId, resourceType } = current.marketRef;
+    return active.pipe(
+      Option.map((market): RetiringMarket => ({
+        marker,
+        moduleId,
+        resourceId: market.marketId,
+        resourceType,
+        retiresAt,
+      })),
+    );
   });
 
 export const seedSuspendingMarket = (input: RetiringMarketInput) =>

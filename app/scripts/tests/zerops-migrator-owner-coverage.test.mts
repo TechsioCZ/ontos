@@ -77,17 +77,21 @@ it.effect('the stage migrator runs every reviewed primary stream before schema v
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it('the migrator verifies every owner schema after every migration, and only then activates access', () => {
-  expect(migrator).toContain('yield* Effect.andThen(migrations, verificationAndActivation)');
-  const phase = migrator.slice(migrator.indexOf('const verificationAndActivation = Effect.gen('));
+it('the migrator verifies every owner schema after every migration, and only then checks the access publication', () => {
+  expect(migrator).toContain('yield* Effect.andThen(migrations, verificationAndReleaseCheck)');
+  const phase = migrator.slice(migrator.indexOf('const verificationAndReleaseCheck = Effect.gen('));
   const verification = phase.indexOf("yield* runAppScript('scripts/verify-application-db-schema.mts', [");
-  const activation = phase.indexOf('return yield* activateAccessRelease;');
+  const staffSearch = phase.indexOf("yield* runAppScript('scripts/release-staff-search.mts')");
+  const check = phase.indexOf('return yield* checkAccessCatalogPublication;');
   expect(verification).toBeGreaterThan(-1);
-  expect(activation).toBeGreaterThan(verification);
-  // Serial: nothing runs the activation beside the schema check, and no partial verification exists.
-  expect(phase.slice(0, activation)).not.toContain('Effect.all(');
+  expect(staffSearch).toBeGreaterThan(verification);
+  expect(check).toBeGreaterThan(staffSearch);
+  // Serial: nothing runs the publication check beside the schema check, and no partial verification exists.
+  expect(phase.slice(0, check)).not.toContain('Effect.all(');
   expect(migrator).not.toContain('--part');
-  expect(migrator.split('activateAccessRelease').length).toBe(3);
+  expect(migrator.split('checkAccessCatalogPublication').length).toBe(3);
+  // The migrator only checks the publication (#2249); it never activates a release itself.
+  expect(migrator).not.toContain('activate-access-catalog-release');
 });
 
 it('the migrator asks the pending-migration planner before every native owner migration', () => {

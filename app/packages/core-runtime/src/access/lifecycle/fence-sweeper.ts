@@ -1,14 +1,14 @@
 import { sql } from 'drizzle-orm';
 import { Clock, Duration, Effect, Option, Ref, Result, Schema } from 'effect';
 
-import { AccessReleaseStore } from '../changes/persistence/release-store.ts';
 import { AccessProjectionWriter, isFenceBusy } from '../intent/projection-writer.ts';
-import { RELEASE_ACTOR_DISPLAY_NAME, releaseActorId } from '../release/activation.ts';
+import { ensureReleaseActor, releaseActorId } from '../../install/release-full-access.ts';
 import { tenantServesPeople } from '../../auth/module-credentials.ts';
 import { SystemPrincipalContextResolverFromCoreDatabase } from '../../auth/system-principal-context.ts';
 import { registerSystemWorkload } from '../../auth/system-workload-registration.ts';
 import { preserveSystemPrincipalContextTrust } from '../../auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../../db/client.ts';
+import type { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { ACCESS_FENCE_CLOCK_SKEW_MARGIN, ACCESS_FENCE_PRE_LEASE_IDLE } from './fence.ts';
 
@@ -23,7 +23,7 @@ import { ACCESS_FENCE_CLOCK_SKEW_MARGIN, ACCESS_FENCE_PRE_LEASE_IDLE } from './f
  * tried again later, its wait doubling up to a ceiling. With nothing lapsed a tick is that one statement.
  *
  * The host owns the loop and the backoff record (an `AccessFenceSweepBackoffs` Ref), and provides the writer, the
- * release store and the database at its root.
+ * database and its enrolled identities at its root.
  */
 
 /** The platform workload the sweeper reconciles as: the tenant's release actor, revalidated for every tenant. */
@@ -140,11 +140,12 @@ const sweepScopeOf = Effect.fn('AccessFenceSweeper.scope')(function* sweepScopeE
   tenantId: string,
   runReference: string,
 ) {
-  const releases = yield* AccessReleaseStore;
   const resolver = yield* SystemPrincipalContextResolverFromCoreDatabase;
-  yield* releases
-    .ensureReleaseActor({ displayName: RELEASE_ACTOR_DISPLAY_NAME, principalId: releaseActorId(tenantId), tenantId })
-    .pipe(Effect.mapError(sweepFailure('the release actor could not be ensured')));
+  yield* ensureReleaseActor(tenantId).pipe(
+    Effect.mapError(
+      (cause) => new AccessFenceSweepError({ cause, reason: `the release actor could not be ensured: ${cause._tag}` }),
+    ),
+  );
   const resolved = yield* resolver
     .resolve({ principalId: releaseActorId(tenantId), registration: ACCESS_FENCE_SWEEP_JOB, runReference, tenantId })
     .pipe(Effect.mapError(sweepFailure('the release actor could not act')));
@@ -183,7 +184,7 @@ const attemptTenant = Effect.fn('AccessFenceSweeper.attempt')(function* attemptT
 ): Effect.fn.Return<
   Result.Result<Option.Option<string>, AccessFenceSweepFailure>,
   never,
-  AccessProjectionWriter | AccessReleaseStore | CoreDatabase
+  AccessProjectionWriter | CoreDatabase | DatabaseIdentityEnrollmentContext
 > {
   const healed = yield* Effect.result(healTenant(tenantId, runReference));
   if (Result.isSuccess(healed) && !healed.success) {

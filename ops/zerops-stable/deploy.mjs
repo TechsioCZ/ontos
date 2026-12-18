@@ -3,7 +3,8 @@
 // Zerops Stable Release workflow (.github/workflows/zerops-stable.yml) runs all three; an operator can too.
 //
 //   node ops/zerops-stable/deploy.mjs build --config PATH --tag TAG --output DIR [--demo-ref REF] [--remote NAME]
-//     From a clean checkout at the tag (fetch-depth 0), workspace installed. Writes the install artifacts.
+//     From a clean checkout at the tag (fetch-depth 0), workspace installed. Refuses an app setup whose storefront route
+//     limits the release's own schema does not decode, then writes the install artifacts.
 //   ZEROPS_TOKEN=… node ops/zerops-stable/deploy.mjs install --config PATH --tag TAG --artifacts DIR [--execute]
 //     Without --execute a plan: every check runs, nothing changes. Prints the install kind.
 //   ZEROPS_TOKEN=… node ops/zerops-stable/deploy.mjs verify --config PATH --tag TAG
@@ -76,6 +77,51 @@ export function materializeRelease(repoRoot, commit, config) {
   if (shown.status !== 0) fail(`cannot read app/zerops.yaml of ${commit}: ${shown.stderr.trim()}`);
   const { combined, setups } = materializeStableZerops(shown.stdout, config);
   return { combined, bySetup: Object.fromEntries(setups.map(({ setup, file }) => [setup, file])) };
+}
+
+/**
+ * Decodes the route limits on stdin with the release's own ChannelRouteLimitsSchema
+ * (`@app/commerce-storefront-api-contracts/deployment`): every route the Storefront API declares and no other, each with
+ * at least its owner attempt budget. Runs in app/ with the workspace installed; prints the number of routes.
+ */
+export const ROUTE_LIMITS_LAUNCHER = `
+const { Result, Schema } = await import('effect');
+const { ChannelRouteLimitsSchema } = await import('./packages/commerce-storefront-api-contracts/src/deployment.ts');
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const decoded = Schema.decodeUnknownResult(Schema.fromJsonString(ChannelRouteLimitsSchema), { onExcessProperty: 'error' })(
+  Buffer.concat(chunks).toString('utf8'),
+);
+if (Result.isFailure(decoded)) {
+  process.stderr.write(decoded.failure.message + '\\n');
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify({ routes: Object.keys(decoded.success).length }) + '\\n');
+`;
+
+/** The app setup's ONTOS_STOREFRONT_ROUTE_LIMITS: a run variable, which wins over a service secret of the same name. */
+export function appRouteLimits(appSetupYaml) {
+  const setup = parseYaml(appSetupYaml)?.zerops?.find((entry) => entry.setup === 'app');
+  const value = setup?.run?.envVariables?.ONTOS_STOREFRONT_ROUTE_LIMITS;
+  if (typeof value !== 'string') fail('the app setup sets no ONTOS_STOREFRONT_ROUTE_LIMITS run variable');
+  return value;
+}
+
+/**
+ * The app setup's whole ONTOS_STOREFRONT_ROUTE_LIMITS decodes with the release's own schema, so a missing, unknown or
+ * short route stops the build: deployed, such a route answers 503 STOREFRONT_CONFIGURATION_UNAVAILABLE to every caller.
+ */
+export function assertRouteLimits(appSetupYaml, { appDirectory = join(REPO_ROOT, 'app'), run = spawnSync } = {}) {
+  const result = run(process.execPath, ['--input-type=module', '--no-warnings', '-e', ROUTE_LIMITS_LAUNCHER], {
+    cwd: appDirectory,
+    encoding: 'utf8',
+    input: appRouteLimits(appSetupYaml),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (result.error || result.status !== 0) {
+    fail(`the app setup's ONTOS_STOREFRONT_ROUTE_LIMITS does not decode with the release's ChannelRouteLimitsSchema: ${(result.stderr ?? '').trim() || 'no output'}`);
+  }
+  return JSON.parse(result.stdout.trim().split('\n').at(-1));
 }
 
 /** The stable app setup's build variables, as the Zerops build container gets them, minus its pnpm store location. */
@@ -161,6 +207,7 @@ export async function buildArtifacts({
   const configDigest = configFileDigest(configPath);
   const yaml = materializeRelease(repoRoot, commit, config);
   const app = join(repoRoot, 'app');
+  assertRouteLimits(yaml.bySetup.app, { appDirectory: app });
   const work = mkdtempSync(join(tmpdir(), 'zerops-stable-build-'));
   try {
     run('mise', ['exec', '--', 'sh', 'scripts/zerops/build-app.sh'], {

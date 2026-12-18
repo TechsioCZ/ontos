@@ -249,7 +249,7 @@ const OwnerSearch = () => {
       >
         {t(`${page}.findOwners`)}
       </Button>
-      <createProjectForm.ownerPrincipalId items={items} label={t(`${page}.owner`)} />
+      <createProjectForm.ownerPrincipalId id="project-owner" items={items} label={t(`${page}.owner`)} />
       <StatusText aria-live="polite">{t(`${page}.${candidates.waiting ? 'loading' : status}`)}</StatusText>
     </>
   );
@@ -394,13 +394,16 @@ export const CreateProjectForm = () => {
       translateMessage={translate}
     >
       <createProjectForm.name id="project-name" label={t(`${page}.name`)} required requiredLabel={requiredLabel} />
-      <createProjectForm.prefix
-        helpText={t(`${page}.prefixHelp`)}
-        id="project-prefix"
-        label={t(`${page}.prefixLabel`)}
-        required
-        requiredLabel={requiredLabel}
-      />
+      <div className="flex flex-col gap-form-field-gap">
+        <createProjectForm.prefix
+          aria-describedby="project-prefix-help"
+          id="project-prefix"
+          label={t(`${page}.prefixLabel`)}
+          required
+          requiredLabel={requiredLabel}
+        />
+        <StatusText id="project-prefix-help">{t(`${page}.prefixHelp`)}</StatusText>
+      </div>
       <createProjectForm.shortText id="project-short-text" label={t(`${page}.shortText`)} />
       <OwnerSearch />
       <CommitUncertain />

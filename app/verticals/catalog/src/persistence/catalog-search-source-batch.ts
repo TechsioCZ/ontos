@@ -998,9 +998,16 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
       skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
       values: Effect.all(
         {
+          conversions: sourceRows<ValueRow<'conversions'>>(executor, 'values.conversions', value.conversions),
           rules: sourceRows<ValueRow<'rules'>>(executor, 'values.rules', value.rules),
           sets: sourceRows<ValueRow<'sets'>>(executor, 'values.sets', value.sets),
+          standardConversions: sourceRows<ValueRow<'standardConversions'>>(
+            executor,
+            'values.standardConversions',
+            value.standardConversions,
+          ),
           units: sourceRows<ValueRow<'units'>>(executor, 'values.units', value.units),
+          unitSymbols: sourceRows<ValueRow<'unitSymbols'>>(executor, 'values.unitSymbols', value.unitSymbols),
           variants: sourceRows<ValueRow<'variants'>>(executor, 'values.variants', value.variants),
         },
         sequential,
@@ -1265,14 +1272,36 @@ const familySources = (facts: PageFacts, parts: CandidateParts) => {
       variantId,
     }),
   );
-  const units: readonly Schema.Json[] = ofProduct(values.units, productId).map(
-    ({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
+  const bound = ofProduct(values.units, productId);
+  // A measured value carries Catalog's conversions into the Tenant's other Units: through the Unit
+  // revisions, the Tenant's BOUND bindings and Catalog's standard symbol facts.
+  const units: readonly Schema.Json[] = [
+    ...bound.map(({ attributeDefinitionId, revision, unitRevision, unitSymbol }) => ({
       attributeDefinitionId,
       revision,
       unitRevision,
       unitSymbol,
-    }),
-  );
+    })),
+    ...(bound.length === 0
+      ? []
+      : [
+          ...values.conversions.map(({ revision, unitId }) => ({ revision, unitId })),
+          ...values.unitSymbols.map(({ attributeDefinitionId, eligible, revision, unitRevision, unitSymbol }) => ({
+            attributeDefinitionId,
+            eligible,
+            revision,
+            unitRevision,
+            unitSymbol,
+          })),
+          ...values.standardConversions.map(({ denominator, fromSymbol, measuredQuantity, numerator, toSymbol }) => ({
+            denominator,
+            fromSymbol,
+            measuredQuantity,
+            numerator,
+            toSymbol,
+          })),
+        ]),
+  ];
   const members: readonly Schema.Json[] = parts.members.members.map(({ revision, variantId }) => ({
     revision,
     variantId,

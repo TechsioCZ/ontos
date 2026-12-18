@@ -6,6 +6,62 @@ import { commerceCustomerContextApi } from '../../shared/api.ts';
 import { customerProfileReadRead } from '../../src/api/customer-profile-read.read.ts';
 
 describe('Customer Context owner-authored dependency contracts', () => {
+  it('registers the projection owner reads of the Guest and B2B bases for both admitted build callers', () => {
+    const workloadKey = 'commerce.customer-context.discovery-build-facts';
+    const { registeredWorkloadCalls, requirements } = commerceCustomerContextManifest;
+    const calls = registeredWorkloadCalls?.filter((call) => call.workloadKey === workloadKey);
+    expect(calls).toHaveLength(6);
+    const owners = (basis: string) =>
+      requirements?.operations
+        .filter(({ entrypointKey }) => entrypointKey === `commerce.customer-context.api.${basis}-discovery-slice-basis`)
+        .map(({ callers, provider }) => [
+          provider.moduleId,
+          (callers ?? []).map((caller) => ('declarationKey' in caller ? caller.declarationKey : caller.kind)),
+        ]);
+    expect(owners('guest')).toEqual([
+      ['commerce.storefront-registry', ['commerce.storefront-registry.storefront-application.read-current']],
+      ['commerce.market-catalog', ['commerce.market-catalog.guest-projection-market-tuple.read']],
+    ]);
+    expect(owners('b2b')).toEqual([
+      ['commerce.storefront-registry', ['commerce.storefront-registry.storefront-application.read-current']],
+      ['commerce.market-catalog', ['commerce.market-catalog.b2b-projection-market-tuple.read']],
+    ]);
+    expect(
+      calls?.map(({ audience, declarationKey, sourceWorkloadKey }) => [audience, declarationKey, sourceWorkloadKey]),
+    ).toEqual([
+      [
+        'storefront-registry',
+        'commerce.storefront-registry.storefront-application.read-current',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'storefront-registry',
+        'commerce.storefront-registry.storefront-application.read-current',
+        'commerce.search.discovery-projection',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.guest-projection-market-tuple.read',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.guest-projection-market-tuple.read',
+        'commerce.search.discovery-projection',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.b2b-projection-market-tuple.read',
+        'commerce.assortment.discovery-build-facts',
+      ],
+      [
+        'commerce-market-catalog',
+        'commerce.market-catalog.b2b-projection-market-tuple.read',
+        'commerce.search.discovery-projection',
+      ],
+    ]);
+  });
+
   it('publishes the actual private customer-profile Read with only its existing customer-export workload carrier', () => {
     const binding = commerceCustomerContextManifest.publicSurface.operationContracts?.find(
       ({ apiKey }) => apiKey === 'customer-profile-read',

@@ -40,6 +40,8 @@ import { grantCounterpartyCommerceAccessAction } from '../../src/actions/grant-c
 import { resendCounterpartyAccessInvitationAction } from '../../src/actions/resend-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from '../../src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from '../../src/actions/revoke-counterparty-commerce-access.action.ts';
+import type { BootstrapCounterpartyAccessAdministratorResultSchema } from '../../shared/actions/bootstrap-counterparty-access-administrator.ts';
+import type { GrantCounterpartyAccessInput } from '../../shared/domain/access-port.ts';
 
 const compositionRevision = 'a'.repeat(64);
 
@@ -322,41 +324,117 @@ it.effect('publishes the granted event only for a grant this Action applied', ()
   }).pipe(provideUnusedAccessPort),
 );
 
-it.effect('publishes the bootstrapped event only for an administrator this Action applied', () =>
-  Effect.gen(function* bootstrapEventAttachment() {
-    const payload = { counterpartyRef, reason: 'Initial administrator', recipient };
-    const grant = {
-      ...commonGrantPayload,
-      grantedAt,
-      grantedBy: actor,
-      permission: 'counterparty.access.manage' as const,
-      state: 'ACTIVE' as const,
-    };
-    const run = (outcome: 'APPLIED' | 'ALREADY_ACTIVE') => {
-      const collector = createActionCollector(
-        bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        bootstrapCounterpartyAccessAdministratorAction.descriptor.accessEvidencePolicy,
-        bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
-      );
-      return getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
-        payload,
-        actionContext(collector, { bootstrap: () => Effect.succeed({ grant, outcome }) }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
+type BootstrapOutcomes = Readonly<
+  Partial<
+    Record<
+      GrantCounterpartyAccessInput['permission'],
+      (typeof BootstrapCounterpartyAccessAdministratorResultSchema.Type)['outcome']
+    >
+  >
+>;
 
-    const material = yield* run('APPLIED');
-    expectSingleEvent(material, 'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1');
-    expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
+const bootstrapGrantOf = (permission: GrantCounterpartyAccessInput['permission']) => ({
+  ...commonGrantPayload,
+  grantedAt,
+  grantedBy: actor,
+  grantRef: { ...grantRef, resourceId: `grant-${permission}` },
+  permission,
+  state: 'ACTIVE' as const,
+});
+
+const outboxPermissions = (material: ReturnType<ReturnType<typeof createActionCollector>['snapshot']>) =>
+  material.outboxMessages.map(
+    ({ message }) =>
+      Schema.decodeUnknownSync(Schema.Struct({ permission: Schema.String }))(message.payloadJson).permission,
+  );
+
+/** The bootstrap Action over an owner port answering each permission of the group with its own scripted outcome. */
+const runBootstrap = (outcomes: BootstrapOutcomes) => {
+  const asked: GrantCounterpartyAccessInput[] = [];
+  const collector = createActionCollector(
+    bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
+    'commerce.customer-context',
+    bootstrapCounterpartyAccessAdministratorAction.descriptor.accessEvidencePolicy,
+    bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
+  );
+  return getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
+    { counterpartyRef, reason: 'Initial administrator', recipient },
+    actionContext(collector, {
+      bootstrap: (input: GrantCounterpartyAccessInput) => {
+        asked.push(input);
+        const outcome = outcomes[input.permission];
+        if (outcome === undefined) {
+          return Effect.die(`bootstrap asked for ${input.permission}`);
+        }
+        // Another administrator conflicts every grant, answered with that administrator's grant.
+        const grant = bootstrapGrantOf(outcome === 'CONFLICT' ? 'counterparty.access.manage' : input.permission);
+        return Effect.succeed({ grant, outcome });
+      },
+    }),
+  ).pipe(Effect.map((result) => ({ asked, material: collector.snapshot(), result })));
+};
+
+it.effect('bootstraps the whole access-administrator group and publishes an event for each grant it applied', () =>
+  Effect.gen(function* bootstrapEventAttachment() {
+    const fresh = yield* runBootstrap({
+      'counterparty.access.manage': 'APPLIED',
+      'counterparty.access.read': 'APPLIED',
+    });
+    // Both grants state the same recipient, Counterparty, Counterparty-wide scope, invocation and actor; only the
+    // permission differs, so the second grant cannot drift from the first.
+    const statement = {
+      actionInvocationId,
+      actor: { principalId: actor.principalId, tenantId },
+      counterpartyRef,
+      legalEntityId,
+      reason: 'Initial administrator',
+      recipient,
+      scope: { kind: 'counterparty' },
+    };
+    expect(fresh.asked).toStrictEqual([
+      { ...statement, permission: 'counterparty.access.read' },
+      { ...statement, permission: 'counterparty.access.manage' },
+    ]);
+    expect(fresh.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'APPLIED' });
+    expect(outboxPermissions(fresh.material)).toEqual(['counterparty.access.read', 'counterparty.access.manage']);
+    expect(fresh.material.domainEvents.map(({ eventType }) => eventType)).toEqual([
+      'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
+      'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
+    ]);
+    expect(fresh.material.outboxMessages[1]?.message.payloadJson).toEqual({
       ...commonGrantPayload,
       bootstrappedAt: grantedAt,
       bootstrappedBy: actor,
+      grantRef: { ...grantRef, resourceId: 'grant-counterparty.access.manage' },
       permission: 'counterparty.access.manage',
     });
+    expect(fresh.material.auditEvidence).toMatchObject({
+      outcome: 'APPLIED',
+      permissions: ['counterparty.access.read', 'counterparty.access.manage'],
+    });
 
-    const replay = yield* run('ALREADY_ACTIVE');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
+    // An administrator bootstrapped with manage alone gets the rest of the group when bootstrapped again.
+    const completed = yield* runBootstrap({
+      'counterparty.access.manage': 'ALREADY_ACTIVE',
+      'counterparty.access.read': 'APPLIED',
+    });
+    expect(completed.result).toMatchObject({ outcome: 'APPLIED' });
+    expect(outboxPermissions(completed.material)).toEqual(['counterparty.access.read']);
+
+    const replay = yield* runBootstrap({
+      'counterparty.access.manage': 'ALREADY_ACTIVE',
+      'counterparty.access.read': 'ALREADY_ACTIVE',
+    });
+    expect(replay.result).toMatchObject({ outcome: 'ALREADY_ACTIVE' });
+    expect(replay.material.domainEvents).toHaveLength(0);
+    expect(replay.material.outboxMessages).toHaveLength(0);
+
+    const conflict = yield* runBootstrap({
+      'counterparty.access.manage': 'CONFLICT',
+      'counterparty.access.read': 'CONFLICT',
+    });
+    expect(conflict.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'CONFLICT' });
+    expect(conflict.material.outboxMessages).toHaveLength(0);
   }).pipe(provideUnusedAccessPort),
 );
 

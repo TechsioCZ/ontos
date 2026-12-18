@@ -70,12 +70,32 @@ const AttributeFilterSchema = Schema.Struct({
   ),
 }).check(Schema.makeFilter(({ range, values }) => (range === undefined) !== (values === undefined)));
 
+/** A price never below zero, compared exactly in the basis Pricing states; Search never converts it. */
+const PriceBoundSchema = FacetDecimalSchema.check(Schema.makeFilter((value) => !value.startsWith('-')));
+
+/**
+ * A range of the Product price metric (E-PRICE-BASIS/A): the lowest comparable Current price of the Product's relevant
+ * selections, inclusive at both bounds. It states at least one bound, never a lower bound above the upper one, and
+ * carries no currency or Unit: only a priced signed-in listing states the one basis it compares in.
+ */
+export const StorefrontPriceRangeSchema = Schema.Struct({
+  max: Schema.optionalKey(PriceBoundSchema),
+  min: Schema.optionalKey(PriceBoundSchema),
+}).check(
+  Schema.makeFilter(({ max, min }) =>
+    max === undefined ? min !== undefined : min === undefined || compareFacetDecimals(min, max) <= 0,
+  ),
+);
+export type StorefrontPriceRange = typeof StorefrontPriceRangeSchema.Type;
+
 export const StorefrontListingFiltersSchema = Schema.Struct({
   attributes: Schema.optionalKey(Schema.Array(AttributeFilterSchema).check(Schema.isMaxLength(20))),
   brands: Schema.optionalKey(Schema.Array(FacetBrandRefSchema).check(Schema.isMaxLength(20))),
   categories: Schema.optionalKey(
     Schema.Array(ProductCategoryRefSchema.check(canonicalCatalogRefCheck)).check(Schema.isMaxLength(20)),
   ),
+  /** Narrows a query or another filter; on its own it is no browse. */
+  price: Schema.optionalKey(StorefrontPriceRangeSchema),
 });
 export type StorefrontListingFilters = typeof StorefrontListingFiltersSchema.Type;
 
@@ -86,9 +106,29 @@ export const storefrontSearchPageFields = {
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 24, minimum: 1 }))),
 };
 
-/** The orders a storefront may ask for; an order whose metric has no installed owner is not offered. */
-export const StorefrontSortKeySchema = Schema.Literals(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC']);
+/**
+ * The orders a storefront may ask for; an order whose metric has no installed owner is not offered. Both price orders
+ * use the same Product price metric as the price range, ascending or descending, with unknown prices last.
+ */
+export const StorefrontPriceSortSchema = Schema.Literals(['PRICE_ASC', 'PRICE_DESC']);
+export type StorefrontPriceSort = typeof StorefrontPriceSortSchema.Type;
+export const isStorefrontPriceSort = Schema.is(StorefrontPriceSortSchema);
+export const StorefrontSortKeySchema = Schema.Literals([
+  'RELEVANCE',
+  'TITLE_ASC',
+  'TITLE_DESC',
+  ...StorefrontPriceSortSchema.literals,
+]);
 export type StorefrontSortKey = typeof StorefrontSortKeySchema.Type;
+
+/** Whether a listing asks for the price metric, which only a priced signed-in listing can answer. */
+export const asksForPrice = ({
+  filters,
+  sort,
+}: {
+  readonly filters?: StorefrontListingFilters | undefined;
+  readonly sort?: StorefrontSortKey | undefined;
+}): boolean => filters?.price !== undefined || isStorefrontPriceSort(sort);
 
 const hasFilter = (filters: StorefrontListingFilters | undefined) =>
   (filters?.attributes?.length ?? 0) + (filters?.brands?.length ?? 0) + (filters?.categories?.length ?? 0) > 0;
@@ -139,9 +179,20 @@ const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits
 export const StorefrontSearchCategoriesReadySchema = readyGroup(Schema.Array(CommerceSearchCategoryHitSchema));
 export const StorefrontSearchContentReadySchema = readyGroup(Schema.Array(CommerceSearchContentHitSchema));
 
+export const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGORIES', 'CONTENT']);
+/**
+ * The order the effective configuration of the answer gives its groups: each group exactly once, a disabled or
+ * empty one included. It states configuration only, never what a group holds.
+ */
+export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
+  Schema.isBetweenLength(StorefrontSearchGroupSchema.literals.length, StorefrontSearchGroupSchema.literals.length),
+  Schema.isUnique(),
+);
+
 export const StorefrontFullSearchResultsSchema = Schema.Struct({
   categories: Schema.Union([StorefrontSearchCategoriesReadySchema, StorefrontSearchDisabledSchema]),
   content: Schema.Union([StorefrontSearchContentReadySchema, StorefrontSearchDisabledSchema]),
+  groupOrder: StorefrontSearchGroupOrderSchema,
   products: Schema.Struct({ ...StorefrontSearchProductPageSchema.fields, state: Schema.Literal(readyState) }),
   state: Schema.Literal('results'),
 });

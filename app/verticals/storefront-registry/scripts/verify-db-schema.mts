@@ -24,6 +24,8 @@ interface InfrastructureRow {
   readonly unsafe_runtime_routine_count: number;
 }
 
+/** Tables without row-level security: the replay identities, and the host reservations and their revisions, which are unique across every Tenant. */
+const GLOBAL_TABLE_COUNT = 3;
 const expectedTables = EffectArray.sort(
   STOREFRONT_REGISTRY_TABLES.map((table) => getTableConfig(table).name),
   Order.String,
@@ -37,13 +39,32 @@ const expectedColumns = EffectArray.sort(
 );
 
 const runtimeRoutines = [
+  'change_storefront_address',
+  'claim_storefront_host',
   'list_storefront_applications',
+  'manage_storefront_reader',
   'read_current_storefront_application',
+  'read_storefront_addresses',
+  'read_scoped_storefront_addresses',
+  'read_storefront_application_hosts',
   'read_storefront_applications',
   'read_storefront_client_binding',
   'registry_generation',
   'register_storefront_application',
   'register_storefront_client_binding',
+  'release_storefront_host',
+  'transfer_storefront_host',
+  'revise_storefront_application',
+  'revoke_storefront_client_binding',
+] as const;
+
+/**
+ * The routines whose write can end a Guest admission: Commerce Search keeps one while the Registry generation it was
+ * made under is unchanged, so each advances it in its own transaction.
+ */
+const generationWriters = [
+  'change_storefront_address',
+  'register_storefront_application',
   'revise_storefront_application',
   'revoke_storefront_client_binding',
 ] as const;
@@ -150,8 +171,12 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
               join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
              where namespace.nspname = $1 and not trigger_record.tgisinternal
                and trigger_record.tgname in (
+                 'storefront_address_revisions_append_only',
+                 'storefront_reader_revisions_append_only',
                  'storefront_registry_revisions_append_only',
-                 'storefront_registry_client_binding_revisions_append_only'
+                 'storefront_registry_client_binding_revisions_append_only',
+                 'storefront_registry_host_reservations_guard',
+                 'storefront_registry_host_revisions_append_only'
                )) as append_only_trigger_count,
            (select count(*)::integer
               from pg_catalog.pg_class as relation
@@ -208,8 +233,8 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   );
   if (
     row === undefined ||
-    row.append_only_trigger_count !== 2 ||
-    row.forced_rls_count !== STOREFRONT_REGISTRY_TABLES.length - 1 ||
+    row.append_only_trigger_count !== 6 ||
+    row.forced_rls_count !== STOREFRONT_REGISTRY_TABLES.length - GLOBAL_TABLE_COUNT ||
     row.journal_count !== 1 ||
     row.policy_count !== expectedPolicyCount ||
     row.raw_runtime_privilege_count !== 0 ||
@@ -220,6 +245,29 @@ const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {
   ) {
     return yield* new StorefrontRegistrySchemaVerificationError({
       reason: 'Storefront Registry RLS, policy, journal, trigger, privilege, or routine inventory mismatch',
+    });
+  }
+  const [writers] = yield* client
+    .unsafe<{ readonly advancing: number }>(
+      `select count(*)::integer as advancing
+         from pg_catalog.pg_proc as routine
+         join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
+        where namespace.nspname = $1
+          and routine.proname = any($2::text[])
+          and routine.prosrc like '%storefront_registry.advance_generation(%'`,
+      [STOREFRONT_REGISTRY_SCHEMA_NAME, generationWriters],
+    )
+    .pipe(
+      Effect.mapError(
+        () =>
+          new StorefrontRegistrySchemaVerificationError({
+            reason: 'Unable to inspect the Storefront Registry generation writers',
+          }),
+      ),
+    );
+  if (writers?.advancing !== generationWriters.length) {
+    return yield* new StorefrontRegistrySchemaVerificationError({
+      reason: 'A Storefront Registry routine that can end a Guest admission does not advance the Registry generation',
     });
   }
   return { tableCount: actualTables.length };

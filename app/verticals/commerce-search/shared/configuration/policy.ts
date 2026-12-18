@@ -325,7 +325,6 @@ export const SearchOptionsPatchSchema = Schema.Struct({
 export type SearchOptionsPatch = typeof SearchOptionsPatchSchema.Type;
 /** The language-scoped subset: the only options a locale layer may override. */
 export const LanguageSearchOptionsPatchSchema = Schema.Struct(languagePatchFields);
-export type LanguageSearchOptionsPatch = typeof LanguageSearchOptionsPatchSchema.Type;
 
 /** The configuration being edited, independent of any locale layer. */
 export const ConfigurationTargetSchema = Schema.Union([

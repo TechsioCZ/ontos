@@ -6,8 +6,6 @@ import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
-import { AccessReleaseStore } from '../../packages/core-runtime/src/access/changes/persistence/release-store.ts';
 import { AccessWorkloadBindingSourceLive } from '../../packages/core-runtime/src/access/workloads/bindings.ts';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -191,7 +189,7 @@ const stableAuthority = (admin: PgClient.PgClient) =>
 const sessionRole = (database: (typeof CoreDatabase)['Service']) =>
   database.executor.execute<{ readonly role: string }>(sql`select current_user as role`, 'objects');
 const enrollment = Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT);
-const hostAdmin = Layer.mergeAll(AccessReleaseStoreLive, AccessWorkloadBindingSourceLive).pipe(
+const hostAdmin = AccessWorkloadBindingSourceLive.pipe(
   Layer.provideMerge(ApplicationCompositionAuthorityAdminDatabaseLive),
   Layer.provide(enrollment),
 );
@@ -212,18 +210,15 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
     yield* seedRoutes(admin);
     yield* Effect.gen(function* runStageAuthority() {
       const adminDatabase = yield* CoreDatabase;
-      const adminStore = yield* AccessReleaseStore;
       expect(yield* sessionRole(adminDatabase)).toEqual([{ role: connections.admin.user }]);
       // App Host discovers the customer environment before migrations and owners start: it only reads.
       const discover = readSymmyDemoCustomerEnvironment.pipe(Effect.provide(SymmyDemoCustomerDiscoveryLive));
       const inventoryBoot = Effect.gen(function* inventoryBoot() {
         expect(yield* sessionRole(yield* CoreDatabase)).toEqual([{ role: connections.runtime.user }]);
-        expect(yield* AccessReleaseStore).not.toBe(adminStore);
         return yield* bootstrapSymmyDemoInventoryAuthority;
       }).pipe(Effect.provide(SymmyDemoInventoryAuthorityLive));
       const customerBoot = Effect.gen(function* customerBoot() {
         expect(yield* sessionRole(yield* CoreDatabase)).toEqual([{ role: connections.runtime.user }]);
-        expect(yield* AccessReleaseStore).not.toBe(adminStore);
         return yield* bootstrapSymmyDemoCustomerAuthority('apply');
       }).pipe(Effect.provide(SymmyDemoCustomerAuthorityLive));
       const exchangeBoot = bootstrapSymmyDemoExchangeAuthority('apply').pipe(

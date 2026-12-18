@@ -122,6 +122,7 @@ describe('Content change positions on native PostgreSQL', () => {
           kind: 'SELECTION_CHANGED',
           language: 'cs',
           previousVariantId: own.variantId,
+          storefrontApplicationId: '55555555-5555-4555-8555-555555555555',
           subjectKey: 'commerce.catalog.product|p-1',
           target: {
             channel: 'B2C',

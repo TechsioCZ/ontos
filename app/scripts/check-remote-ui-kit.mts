@@ -126,9 +126,23 @@ const remoteFindings = Effect.fn('RemoteUiKit.remoteFindings')(function* remoteF
   const manifest = yield* fileSystem
     .readFileString(pathService.join(dist, 'mf-manifest.json'))
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(RemoteManifestSchema))));
-  // A browser loads ES modules only; a `.cjs` file is the remote's server-side backend federation bundle, which
-  // runs in the owner's API process and is never shared with the Shell's browser kit.
-  const assets = (yield* filesUnder(dist)).filter((file) => /\.m?js$/u.test(file));
+  // Modern emits the owner's Node renderer under bundles/ with its own CommonJS
+  // Federation manifest. Its locally installed kit is not a browser fallback.
+  const renderer = pathService.join(dist, 'bundles', 'mf-manifest.json');
+  const serverManifest = Schema.fromJsonString(
+    Schema.Struct({
+      metaData: Schema.Struct({ remoteEntry: Schema.Struct({ type: Schema.String }) }),
+    }),
+  );
+  const hasRenderer =
+    (yield* fileSystem.exists(renderer)) &&
+    (yield* Schema.decodeUnknownEffect(serverManifest)(yield* fileSystem.readFileString(renderer))).metaData.remoteEntry
+      .type === 'commonjs-module';
+  const assets = (yield* filesUnder(dist)).filter(
+    (file) =>
+      /\.m?js$/u.test(file) &&
+      !(hasRenderer && pathService.relative(dist, file).startsWith(`bundles${pathService.sep}`)),
+  );
   const assetResults = yield* Effect.forEach(
     assets,
     (file) =>

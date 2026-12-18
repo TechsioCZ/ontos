@@ -26,6 +26,7 @@ const VerticalSchema = Schema.Struct({
 });
 const TopologySchema = Schema.Struct({
   shell: Schema.Struct({ id: Schema.String, path: Schema.String }),
+  storefrontApplications: Schema.Array(Schema.Struct({ developmentPort: Schema.Number, path: Schema.String })),
   verticals: Schema.Array(Schema.Json),
 });
 const overlay = Schema.decodeUnknownSync(Schema.fromJsonString(OverlaySchema))(
@@ -63,6 +64,16 @@ it('gives every delivery unit its own local port', () => {
     owners.set(port, [...(owners.get(port) ?? []), unitId]);
   }
   expect([...owners.values()].filter((ids) => ids.length > 1)).toEqual([]);
+});
+
+it('gives every storefront application a local port of its own that its dev server defaults to', () => {
+  const storefrontPorts = topology.storefrontApplications.map(({ developmentPort }) => developmentPort);
+  expect(new Set([...Object.values(ports), ...storefrontPorts]).size).toBe(
+    Object.keys(ports).length + storefrontPorts.length,
+  );
+  for (const { developmentPort, path } of topology.storefrontApplications) {
+    expect(readText(`${path}/modern.config.ts`), path).toContain(`const DEFAULT_PORT = ${String(developmentPort)};`);
+  }
 });
 
 it('names each unit only by its own port in the overlay and the reference topology', () => {

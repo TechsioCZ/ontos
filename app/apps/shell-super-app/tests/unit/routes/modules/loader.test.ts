@@ -8,6 +8,7 @@ import {
   ShellSelectionRequiredProblemSchema,
   ShellTargetForbiddenProblemSchema,
   ShellTargetNotFoundProblemSchema,
+  TenantAuthenticationRequiredProblemSchema,
 } from '../../../../shared/browser-api.ts';
 import type { CurrentSession } from '../../../../shared/browser-api.ts';
 import {
@@ -17,6 +18,8 @@ import {
 import { loadModulePageModel } from '../../../../src/routes/[lang]/modules/[moduleId]/module-page-model.ts';
 import {
   adaSignedIn,
+  adaSelectingCompany,
+  businessThemeRead,
   makeShellBff,
   shellCompositionRevision,
   signedInShellReads,
@@ -89,6 +92,131 @@ const moduleModel = (bff: ReturnType<typeof moduleBff>, input: Parameters<typeof
   );
 const targetRequests = (bff: ReturnType<typeof moduleBff>) =>
   bff.requests.filter((received) => received.endpoint === 'resolveModuleTarget').map((received) => received.body);
+
+it.effect('starts the authorized document target before pinned navigation returns', () =>
+  Effect.gen(function* overlapsNavigation() {
+    const started = yield* Deferred.make<'started'>();
+    const reads = signedInShellReads(adaSignedIn);
+    const documentRequest = request();
+    documentRequest.headers.set('x-ontos-composition-revision', shellCompositionRevision);
+    const bff = moduleBff({
+      resolveModuleTarget: () => Deferred.succeed(started, 'started').pipe(Effect.as(approvedTarget)),
+      shellComposition: () => Deferred.await(started).pipe(Effect.andThen(reads.shellComposition())),
+    });
+    const fiber = yield* Effect.forkChild(moduleModel(bff, { canonicalPath: '/contacts', request: documentRequest }));
+    yield* TestClock.adjust('30 seconds');
+    expect(yield* Fiber.join(fiber)).toMatchObject({ state: 'resolved', target: approvedTarget });
+    expect(targetRequests(bff)).toEqual([
+      { canonicalPath: '/contacts', compositionRevision: shellCompositionRevision },
+    ]);
+  }),
+);
+
+it.effect('discards a concurrently resolved target if navigation refuses the pinned document', () =>
+  Effect.gen(function* rejectsUnadmittedDocument() {
+    const started = yield* Deferred.make<'started'>();
+    const documentRequest = request();
+    documentRequest.headers.set('x-ontos-composition-revision', shellCompositionRevision);
+    const bff = moduleBff({
+      resolveModuleTarget: () => Deferred.succeed(started, 'started').pipe(Effect.as(approvedTarget)),
+      shellComposition: () =>
+        Deferred.await(started).pipe(Effect.as({ navigation: [], state: 'access_blocked' } as const)),
+    });
+    expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: documentRequest })).toEqual({
+      shell: { state: 'unavailable' },
+      state: 'unavailable',
+    });
+  }),
+);
+
+it.effect('resolves the pinned target while tenant choices and theme are still pending', () =>
+  Effect.gen(function* overlapsShellReads() {
+    const tenantsStarted = yield* Deferred.make<'started'>();
+    const themeStarted = yield* Deferred.make<'started'>();
+    const targetStarted = yield* Deferred.make<'started'>();
+    const reads = signedInShellReads(adaSignedIn);
+    const bff = moduleBff({
+      availableTenants: () =>
+        Deferred.succeed(tenantsStarted, 'started').pipe(
+          Effect.andThen(Deferred.await(targetStarted)),
+          Effect.andThen(reads.availableTenants()),
+        ),
+      executeTenantTheme: () =>
+        Deferred.succeed(themeStarted, 'started').pipe(
+          Effect.andThen(Deferred.await(targetStarted)),
+          Effect.as(businessThemeRead),
+        ),
+      resolveModuleTarget: () => Deferred.succeed(targetStarted, 'started').pipe(Effect.as(approvedTarget)),
+      shellComposition: () =>
+        Deferred.await(tenantsStarted).pipe(
+          Effect.andThen(Deferred.await(themeStarted)),
+          Effect.andThen(reads.shellComposition()),
+        ),
+    });
+    const model = yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() });
+    expect(model).toMatchObject({ state: 'resolved', target: approvedTarget });
+    expect(targetRequests(bff)).toEqual([
+      { canonicalPath: '/contacts', compositionRevision: shellCompositionRevision },
+    ]);
+  }),
+);
+
+it.effect('discards the private target when a concurrent tenant read reports a stale session', () =>
+  Effect.gen(function* discardsStaleTarget() {
+    const targetStarted = yield* Deferred.make<'started'>();
+    const stale = Schema.decodeUnknownSync(TenantAuthenticationRequiredProblemSchema)({
+      ...problem,
+      _tag: 'TenantAuthenticationRequiredProblem',
+      status: 401,
+    });
+    const bff = moduleBff({
+      availableTenants: () => Deferred.await(targetStarted).pipe(Effect.andThen(Effect.fail(stale))),
+      resolveModuleTarget: () => Deferred.succeed(targetStarted, 'started').pipe(Effect.as(approvedTarget)),
+    });
+    expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() })).toEqual({
+      shell: { state: 'anonymous' },
+      state: 'selection_required',
+    });
+  }),
+);
+
+it.effect.each([adaSelectingCompany, { identity: adaSelectingCompany.identity, state: 'access_blocked' }] as const)(
+  'does not request composition or a target for $state',
+  (session) =>
+    Effect.gen(function* waitsForCompanyAccess() {
+      const bff = moduleBff(signedInShellReads(session));
+      expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() })).toMatchObject({
+        shell: { contextState: session.state },
+        state: 'selection_required',
+      });
+      expect(bff.requests.map(({ endpoint }) => endpoint)).not.toContain('shellComposition');
+      expect(targetRequests(bff)).toEqual([]);
+    }),
+);
+
+it.effect('does not request a target if composition no longer admits the session', () =>
+  Effect.gen(function* rejectsBlockedComposition() {
+    const bff = moduleBff({
+      shellComposition: () => Effect.succeed({ navigation: [], state: 'access_blocked' } as const),
+    });
+    expect(yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() })).toEqual({
+      shell: { state: 'unavailable' },
+      state: 'unavailable',
+    });
+    expect(targetRequests(bff)).toEqual([]);
+  }),
+);
+
+it.effect('does not return a target from a different composition revision', () =>
+  Effect.gen(function* rejectsChangedRevision() {
+    const bff = moduleBff({
+      resolveModuleTarget: () => Effect.succeed({ ...approvedTarget, compositionRevision: 'd'.repeat(64) }),
+    });
+    const model = yield* moduleModel(bff, { canonicalPath: '/contacts', request: request() });
+    expect(model.state).toBe('reload_required');
+    expect(model).not.toHaveProperty('target');
+  }),
+);
 
 it.effect('retains only route parameters selected by the authenticated server target', () =>
   Effect.gen(function* retainsServerSelectedRouteParameters() {

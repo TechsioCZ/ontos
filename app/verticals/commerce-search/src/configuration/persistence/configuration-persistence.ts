@@ -30,7 +30,6 @@ import { ConfigurationJsonSchema, fingerprintConfigurationSection } from '../lif
 import { BUSINESS_DEFAULTS_VERSION } from '../policy/defaults.ts';
 
 export type { ConfigurationTarget } from '../../../shared/configuration/policy.ts';
-export { ConfigurationTargetSchema } from '../../../shared/configuration/policy.ts';
 
 const ADOPT_DEFAULTS = 'ADOPT_DEFAULTS';
 const OPTIONS = 'OPTIONS';

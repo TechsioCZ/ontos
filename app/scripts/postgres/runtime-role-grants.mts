@@ -21,6 +21,8 @@ const commerceSearchProjectionReason = 'Runtime reads projection state; direct r
 export const SHARED_RUNTIME_OWNER_READ_FUNCTIONS = [
   { security: 'invoker', signature: 'catalog.guest_search_fence(bigint,uuid[])' },
   { security: 'invoker', signature: 'catalog.guest_search_fence_v2(bigint,uuid[])' },
+  { security: 'invoker', signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)' },
+  { security: 'invoker', signature: 'content.published_page_hits(text,text[],uuid[],uuid[],bigint)' },
   { security: 'definer', signature: 'assortment.decision_set_generation()' },
   { security: 'definer', signature: 'storefront_registry.registry_generation()' },
   { security: 'definer', signature: 'commerce_market_catalog.completeness_generation()' },
@@ -31,6 +33,49 @@ export const SHARED_RUNTIME_OWNER_READ_FUNCTIONS = [
 export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_impact_seq_seq'] as const;
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Access write provenance is append-only evidence',
+    table: 'core.access_write_provenance',
+  },
+  {
+    privileges: ['select', 'insert', 'update'],
+    reason: 'An access proposal is decided by compare-and-set and never deleted',
+    table: 'core.access_proposals',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'The frozen command of an approval is never changed after it is proposed',
+    table: 'core.access_frozen_commands',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'An execution mandate is append-only authority evidence',
+    table: 'core.access_mandates',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'The grants named by an execution mandate are append-only authority evidence',
+    table: 'core.access_mandate_grants',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'Access catalog releases are global and published only by the promotion step over the administrative identity; the runtime role reads them',
+    table: 'core.access_catalog_entries',
+  },
+  {
+    privileges: ['select'],
+    reason:
+      'An operator records the field paths of releases published before releases carried them; the runtime reads them',
+    table: 'core.access_catalog_field_paths',
+  },
   {
     privileges: ['select'],
     reason: 'Only Catalog Product mutation triggers may advance the inventory epoch',
@@ -249,6 +294,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select'],
     reason: catalogSearchSourceFenceReason,
     table: 'catalog.search_source_impacts',
+  },
+  {
+    privileges: ['select'],
+    reason: "Catalog's standard symbol conversions are reference facts only a migration records; runtime reads",
+    table: 'catalog.standard_symbol_conversions',
   },
   {
     privileges: ['select', 'insert'],

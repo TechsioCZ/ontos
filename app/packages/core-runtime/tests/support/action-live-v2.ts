@@ -31,7 +31,7 @@ import { AccessProjectionCompiler } from '../../src/access/intent/projection-com
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import {
   TenantIntentLoaderLive,
-  makeJoinedTenantIntentLoader,
+  joinedTenantIntentLoader,
   makeTenantIntentLoader,
 } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
@@ -362,7 +362,7 @@ export const makeNativeActionV2OwnerRuntime = Effect.fn('NativeV2.attachOwnerRun
   const changes = makeAccessChangesDrizzleStore({ enrollment: databaseIdentities, executor: database.executor });
   const joined = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction, databaseIdentities),
+    intent: joinedTenantIntentLoader(transaction, databaseIdentities),
     join: joined,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
     records: makeJoinedDrizzleApprovalStore({ enrollment: databaseIdentities, frozenCommands, transaction }, crypto),

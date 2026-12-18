@@ -534,7 +534,11 @@ const CreateProjectPageContent = () => {
   const { t } = useModernI18n();
   const headingId = 'create-project-heading';
   return (
-    <section aria-labelledby={headingId} className="mx-auto w-full max-w-5xl px-200 py-400 sm:px-400 lg:px-550">
+    <section
+      aria-labelledby={headingId}
+      className="mx-auto w-full max-w-5xl px-200 py-400 sm:px-400 lg:px-550"
+      data-modern-mf-expose="./PageCreateProject"
+    >
       <h1 className="text-3xl font-bold text-fg-primary sm:text-4xl" id={headingId}>
         {t('projects.pages.createProject.title')}
       </h1>

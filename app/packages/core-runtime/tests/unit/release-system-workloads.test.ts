@@ -3,7 +3,6 @@ import { Context, Effect, Layer, Predicate, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
-import { AccessReleaseStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
 import { registerSystemWorkload } from '../../src/auth/system-workload-registration.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
@@ -52,7 +51,9 @@ const fixture = (
       return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
     }
     if (sql.startsWith('select') && sql.includes('"platform_role"')) {
-      return Effect.succeed([{ kind: 'system', platformRole: 'access_release_actor', status: 'active', tenantId }]);
+      return Effect.succeed([
+        { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null },
+      ]);
     }
     if (sql.startsWith('select') && sql.includes('"kind"') && sql.includes('join "core"."tenants"')) {
       return Effect.succeed([{ kind: 'system', principalStatus: 'active', tenantStatus: 'active' }]);
@@ -94,14 +95,10 @@ const fixture = (
   const dbLayer = Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
     Layer.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
-  const layer = AccessReleaseStoreLive.pipe(
-    Layer.provideMerge(
-      Layer.mergeAll(
-        dbLayer,
-        NodeCrypto.layer,
-        Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-      ),
-    ),
+  const layer = Layer.mergeAll(
+    dbLayer,
+    NodeCrypto.layer,
+    Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
   );
   const enroll = (value: ReleaseSystemWorkloadInput = input) =>
     Effect.gen(function* enrollActualNativeLifecycle() {

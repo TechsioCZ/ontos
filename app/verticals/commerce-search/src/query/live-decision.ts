@@ -33,6 +33,10 @@ export const decideLivePage = Effect.fn('CommerceSearch.decideLivePage')(functio
   call: DiscoveryReleaseContext['call'],
   { guest, observedPolicyEpoch, productRefs, seal }: LiveDecisionQuestion,
 ) {
+  // A company's page is never decided live: Assortment answers its sealed set only, so the request takes the full path.
+  if (guest.channel !== 'B2C') {
+    return Option.none<LiveGuestDecision>();
+  }
   const outcome = yield* call('decideNow', {
     channel: guest.channel,
     languageTag: guest.languageTag,

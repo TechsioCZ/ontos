@@ -127,7 +127,7 @@ const accessFieldClassSchema = Schema.String.check(
   Schema.isPattern(/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/u),
 );
 /** A bounded property path into a payload or result object, e.g. `priceRevisions.amount` (O18). */
-const accessPathSchema = Schema.String.check(
+export const accessPathSchema = Schema.String.check(
   Schema.isMaxLength(200),
   Schema.isPattern(/^[a-z][A-Za-z0-9]*(?:\.[a-z][A-Za-z0-9]*)*$/u),
 );
@@ -139,7 +139,11 @@ const accessPlacementSchema = Schema.Struct({
 const accessModesSchema = Schema.Array(Schema.Literals(ACCESS_MODES)).check(Schema.isMinLength(1), Schema.isUnique());
 const accessSelectorsSchema = Schema.Array(Schema.Literals(ACCESS_SELECTORS)).check(Schema.isUnique());
 
+const meaningVersion = Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u)));
+
 const accessDeclarationFields = Schema.Struct({
+  /** Bump when business meaning changes beyond what the typed access surface expresses. */
+  meaningVersion,
   /**
    * A surface entry of the access-administration UI, never an operation (O88): the declaration of an
    * admin page, which a person who administers access in at least one company may enter before they
@@ -444,6 +448,7 @@ export const declaredAccessDeclaration = (descriptor: {
 export const ACCESS_FIELD_GROUP_KINDS = ['field_read', 'field_write'] as const;
 
 const accessFieldGroupFields = Schema.Struct({
+  meaningVersion,
   /** Required: a group without a class cannot be placed or reviewed (O19). */
   fieldClass: accessFieldClassSchema,
   /** Result or payload paths this group governs; never empty, never repeated. */
@@ -970,6 +975,8 @@ export interface AccessCatalogDescriptor {
 export interface AccessCatalogModule {
   readonly descriptors: readonly AccessCatalogDescriptor[];
   readonly moduleId: string;
+  /** The declarations come from a build whose manifest contract records every staff Search alias. */
+  readonly searchAliasesRecorded?: true;
 }
 
 /** A descriptor declaration or one of its field groups; a group entry is tied to its parent. */

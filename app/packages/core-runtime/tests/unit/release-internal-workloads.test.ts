@@ -4,7 +4,6 @@ import { Reactivity } from 'effect/reactivity';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
-import { AccessReleaseStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
 import { AccessWorkloadBindingStoreLive } from '../../src/access/workloads/binding-store.ts';
 import { AccessWorkloadCompanyBindingStoreLive } from '../../src/access/workloads/company-bindings.ts';
 import { internalWorkloadPrincipalId } from '../../src/auth/module-credentials.ts';
@@ -59,7 +58,7 @@ const fixture = (failurePoint?: FailurePoint) => {
         return [{ legalEntityId, legalName: 'Company', status: 'active' }];
       }
       if (sql.startsWith('select "kind", "platform_role"')) {
-        return [{ kind: 'system', platformRole: 'access_release_actor', status: 'active', tenantId }];
+        return [{ kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null }];
       }
       if (sql.startsWith('select') && sql.includes('join "core"."tenants"')) {
         return [{ kind: 'system', principalStatus: 'active', tenantStatus: 'active' }];
@@ -97,11 +96,7 @@ const fixture = (failurePoint?: FailurePoint) => {
   const database = Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
     Layer.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
   );
-  const layer = Layer.mergeAll(
-    AccessReleaseStoreLive,
-    AccessWorkloadBindingStoreLive,
-    AccessWorkloadCompanyBindingStoreLive,
-  ).pipe(
+  const layer = Layer.mergeAll(AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         database,

@@ -78,8 +78,8 @@ const pageRouteComponents = (router: ReturnType<typeof useRouter>, language: str
 /**
  * Once the current page's loader has settled and its primary reads have finished, staff links may prepare their
  * destination on intent (pointer, focus, touch): its module code and declared data, without an idle timer or dwell.
- * Nothing is prepared in the background any more: warming every menu destination loaded the remote code and the
- * primary reads of every module on each page, whether the person went there or not. Only the Shell's own lazy route
+ * The same signal opens the frame's background preload of every authorized menu destination (`SidebarPreload` in
+ * `shell-frame.tsx`), one destination at a time while the router is idle. Here only the Shell's own lazy route
  * components are resolved ahead (local chunks, no module code or reads).
  */
 export const useIdleRoutePreload = (

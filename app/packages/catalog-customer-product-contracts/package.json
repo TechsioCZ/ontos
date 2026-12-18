@@ -2,7 +2,7 @@
   "name": "@app/catalog-customer-product-contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "Catalog-owned public customer-safe Product list and detail contracts and generated clients.",
+  "description": "Catalog-owned public customer-safe Product list and detail and Selection stock meaning contracts and generated clients.",
   "type": "module",
   "exports": {
     "./customer-product": "./src/domain/customer-product.ts",
@@ -11,7 +11,9 @@
     "./customer-product-page": "./src/apis/customer-product-page.ts",
     "./customer-product-page/client": "./src/api/customer-product-page-client.ts",
     "./quantity-preparation": "./src/quantity-preparation.ts",
-    "./quantity-preparation/client": "./src/quantity-preparation-client.ts"
+    "./quantity-preparation/client": "./src/quantity-preparation-client.ts",
+    "./selection-stock-meaning": "./src/apis/selection-stock-meaning.ts",
+    "./selection-stock-meaning/client": "./src/api/selection-stock-meaning-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -32,7 +34,8 @@
     "appId": "catalog",
     "moduleApis": [
       "customer-product-detail",
-      "customer-product-page"
+      "customer-product-page",
+      "selection-stock-meaning"
     ],
     "moduleId": "commerce.catalog",
     "packageName": "@app/catalog"

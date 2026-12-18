@@ -12,47 +12,61 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 const TICK_MS = 10;
 const TOP_PROCESSES = 12;
 
+const ROLES = ['app-host', 'node', 'outbox-worker-host', 'owners', 'shell', 'storefront-search', 'other'] as const;
+type ProcessRole = (typeof ROLES)[number];
+
 interface ProcessTicks {
-  readonly command: string;
   readonly pid: string;
+  readonly role: ProcessRole;
+  readonly start: number;
   readonly ticks: number;
 }
 
 export interface CpuSnapshot {
   readonly cores: number;
-  /** The container's cgroup `cpu.max`, verbatim (`<quota> <period>` or `max <period>`). */
+  /** The container's cgroup `cpu.max` (`<quota> <period>`, `max <period>` or `unknown`). */
   readonly cpuMax: string;
   /** The host's `/proc/stat` cpu line: user nice system idle iowait irq softirq steal. */
   readonly hostTicks: readonly number[];
   readonly processes: readonly ProcessTicks[];
 }
 
-/** Parses the output of `proc-cpu.sh`. */
+const isCounter = (value: string) => /^(?:0|[1-9]\d{0,15})$/u.test(value) && Number.isSafeInteger(Number(value));
+const isQuota = (quota: string, period: string) => (quota === 'max' || isCounter(quota)) && isCounter(period);
+
+const parseProcess = (fields: readonly string[]): ProcessTicks | undefined => {
+  const [pid = '', user = '', system = '', start = '', name] = fields;
+  if (fields.length !== 5 || !/^[1-9]\d{0,6}$/u.test(pid) || ![user, system, start].every(isCounter)) {
+    return undefined;
+  }
+  const role = ROLES.find((allowed) => allowed === name);
+  const ticks = Number(user) + Number(system);
+  return role !== undefined && Number.isSafeInteger(ticks) ? { pid, role, start: Number(start), ticks } : undefined;
+};
+
+/** The operator command is not trusted: accept only the sampler's counters, quota and fixed role vocabulary. */
 export const parseCpuSnapshot = (text: string): CpuSnapshot => {
   let cores = 0;
-  let cpuMax = '';
+  let cpuMax = 'unknown';
   let hostTicks: readonly number[] = [];
   const processes: ProcessTicks[] = [];
   for (const line of text.split('\n')) {
-    const [head = '', ...rest] = line.trim().split(/\s+/u);
-    if (head === 'cores') {
-      cores = Number(rest[0] ?? 0);
-    } else if (head === 'cpumax') {
-      cpuMax = rest.join(' ');
-    } else if (head === 'cpu') {
-      hostTicks = rest.slice(0, 8).map(Number);
-    } else if (/^\d+$/u.test(head) && rest.length >= 2) {
-      const [utime = '0', stime = '0', ...command] = rest;
-      processes.push({ command: command.join(' '), pid: head, ticks: Number(utime) + Number(stime) });
+    const fields = line.trim().split(/\s+/u);
+    const [head, value = '', period = ''] = fields;
+    if (head === 'cores' && fields.length === 2 && isCounter(value)) {
+      cores = Number(value);
+    } else if (head === 'cpumax' && fields.length === 3 && isQuota(value, period)) {
+      cpuMax = `${value} ${period}`;
+    } else if (head === 'cpu' && fields.length === 9 && fields.slice(1).every(isCounter)) {
+      hostTicks = fields.slice(1).map(Number);
+    } else {
+      const process = parseProcess(fields);
+      if (process !== undefined) {
+        processes.push(process);
+      }
     }
   }
   return { cores, cpuMax, hostTicks, processes };
-};
-
-/** The role a process plays: the unit `serve-units.mts` serves, or the start of its command line. */
-const roleOf = (command: string) => {
-  const unit = /serve-units\.mts\s+(?<unit>\S+)/u.exec(command)?.groups?.['unit'];
-  return unit === undefined ? command.slice(0, 60) : `serve-units ${unit}`;
 };
 
 export interface SegmentCpu {
@@ -62,7 +76,7 @@ export interface SegmentCpu {
   readonly label: string;
   readonly msPerRequestTotal: number;
   readonly phase: string;
-  readonly processes: readonly { readonly msPerRequest: number; readonly pid: string; readonly role: string }[];
+  readonly processes: readonly { readonly msPerRequest: number; readonly pid: string; readonly role: ProcessRole }[];
   readonly requests: number;
   readonly window: number;
 }
@@ -74,16 +88,21 @@ export const segmentCpu = (
   segment: { readonly label: string; readonly phase: string; readonly requests: number; readonly window: number },
   before: CpuSnapshot,
   after: CpuSnapshot,
-): SegmentCpu => {
-  const earlier = new Map(before.processes.map((process) => [`${process.pid}\u0000${process.command}`, process.ticks]));
+): SegmentCpu | null => {
+  if (before.processes.length === 0 || after.processes.length === 0) {
+    return null;
+  }
+  // PID + kernel start tick identifies a process even when multiple replicas share a role or a PID is reused.
+  const earlier = new Map(before.processes.map((process) => [process.pid, process]));
   const spent = after.processes.flatMap((process) => {
-    const previous = earlier.get(`${process.pid}\u0000${process.command}`) ?? 0;
-    const ticks = process.ticks - previous;
-    return ticks > 0 ? [{ pid: process.pid, role: roleOf(process.command), ticks }] : [];
+    const previous = earlier.get(process.pid);
+    const ticks = process.ticks - (previous?.start === process.start ? previous.ticks : 0);
+    return ticks > 0 ? [{ pid: process.pid, role: process.role, ticks }] : [];
   });
   const perRequest = (ticks: number) =>
     segment.requests === 0 ? 0 : Math.round((10 * ticks * TICK_MS) / segment.requests) / 10;
-  const host = after.hostTicks.map((ticks, index) => ticks - (before.hostTicks[index] ?? 0));
+  const host =
+    before.hostTicks.length === 0 ? [] : after.hostTicks.map((ticks, index) => ticks - (before.hostTicks[index] ?? 0));
   const hostTotal = host.reduce((sum, ticks) => sum + ticks, 0);
   return {
     hostBusyPercent: percentOf(hostTotal - (host[3] ?? 0) - (host[4] ?? 0), hostTotal),
@@ -105,10 +124,8 @@ export const layoutOf = (snapshot: CpuSnapshot) => ({
   cores: snapshot.cores,
   cpuMax: snapshot.cpuMax,
   processes: Object.fromEntries(
-    [...Map.groupBy(snapshot.processes, ({ command }) => roleOf(command))]
-      .flatMap(([role, members]) =>
-        role.startsWith('serve-units') || role.includes('node') ? [[role, members.length] as const] : [],
-      )
+    [...Map.groupBy(snapshot.processes, ({ role }) => role)]
+      .flatMap(([role, members]) => (role === 'other' ? [] : [[role, members.length] as const]))
       .toSorted(([left], [right]) => left.localeCompare(right)),
   ),
 });
@@ -121,7 +138,8 @@ export const takeSnapshot = (command: Option.Option<string>) =>
       Effect.gen(function* snapshot() {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const text = yield* spawner.string(ChildProcess.make('sh', ['-c', shell]));
-        return Option.some(parseCpuSnapshot(text));
+        const parsed = parseCpuSnapshot(text);
+        return parsed.processes.length > 0 ? Option.some(parsed) : Option.none<CpuSnapshot>();
       }).pipe(Effect.orElseSucceed(() => Option.none<CpuSnapshot>())),
   });
 

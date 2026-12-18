@@ -234,7 +234,7 @@ const discoverProjectFiles = (cwd: string, project: SearchSuite['project']) =>
     return Option.some(new Set(listed.flatMap((entry) => (entry.project === project ? [entry.testPath] : []))));
   }).pipe(Effect.orElseSucceed(Option.none));
 
-const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptions) =>
+const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptions, selected: readonly Scenario[]) =>
   Effect.gen(function* inspectFocusedSuite() {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -245,11 +245,16 @@ const inspectSuite = (root: string, suite: SearchSuite, options: AcceptanceOptio
       ? yield* fs.readDirectory(absoluteDirectory, { recursive: true })
       : [];
     const projectFiles = Option.getOrUndefined(yield* discoverProjectFiles(packageRoot, suite.project));
+    const proofFiles = new Set(
+      selected.flatMap((scenario) => (scenario.proof?.suiteId === suite.id ? scenario.proof.files : [])),
+    );
     const candidates = entries.filter(
       (name) =>
         projectFiles?.has(path.join(absoluteDirectory, name)) === true &&
         name.endsWith('.test.ts') &&
-        (suite.packageName === commerceSearchPackage || path.basename(name).startsWith('search-')),
+        (suite.packageName === commerceSearchPackage ||
+          path.basename(name).startsWith('search-') ||
+          proofFiles.has(name)),
     );
     const regularFiles = yield* Effect.filter<string, never, never>((name) =>
       fs.lstat(path.join(absoluteDirectory, name)).pipe(
@@ -492,7 +497,9 @@ export const runSearchAcceptance = (options: AcceptanceOptions) =>
       Effect.catchTag('SearchEvidenceRejected', ({ reason }) => reject(`Rejected search evidence: ${reason}.`)),
     );
     const suites = searchAcceptanceSuites.filter((suite) => selected.some((scenario) => suiteFor(scenario) === suite));
-    const diagnostics = yield* Effect.forEach((suite: SearchSuite) => inspectSuite(root, suite, options))(suites);
+    const diagnostics = yield* Effect.forEach((suite: SearchSuite) => inspectSuite(root, suite, options, selected))(
+      suites,
+    );
     const supplied = new Map(ingested.map((row) => [searchEvidenceRowKey(row), row]));
     const rows = yield* Effect.forEach((scenario: Scenario) =>
       resolveScenarioRow({

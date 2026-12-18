@@ -1,6 +1,7 @@
 import { ContentScopeSchema } from '@app/content-contracts/scope';
 import type { ContentScope } from '@app/content-contracts/scope';
-import { eq, isNull } from 'drizzle-orm';
+import { eq, isNull, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Effect, Option, Schema } from 'effect';
 
@@ -18,6 +19,22 @@ export const scopeColumns = (scope: ContentScope) => ({
 /** Matches a stored scope member, which is NULL where the scope has no such member. */
 export const nullableColumn = (column: AnyPgColumn, value: string | null) =>
   value === null ? isNull(column) : eq(column, value);
+
+/**
+ * Holds rows of a Storefront target to one registration of its application id, so an id registered again is told
+ * nothing that was determined for the earlier one. Without a confirmed registration nothing of a Storefront matches.
+ * The other targets have no registration.
+ */
+export const ofRegistration = (
+  column: AnyPgColumn,
+  target: ContentScope,
+  storefrontApplicationId: string | undefined,
+): SQL | undefined => {
+  if (target.kind === 'STOREFRONT') {
+    return storefrontApplicationId === undefined ? sql`false` : eq(column, storefrontApplicationId);
+  }
+  return undefined;
+};
 
 export const variantScopeColumns = {
   channel: contentVariants.channel,

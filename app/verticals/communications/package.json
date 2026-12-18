@@ -20,10 +20,6 @@
   },
   "scripts": {
     "build": "ultramodern build --deploy-target node && node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app communications --target dist && ultramodern deploy --skip-build --deploy-target node",
-    "cloudflare:build": "ultramodern build --deploy-target cloudflare && node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target cloudflare-dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app communications --target cloudflare-dist && ultramodern deploy --skip-build --deploy-target cloudflare && ultramodern-create ultramodern cloudflare-output-verify --app communications",
-    "cloudflare:deploy": "node ../../scripts/immutable-application-release.mts deploy --app-directory .",
-    "cloudflare:preview": "pnpm run cloudflare:build && wrangler dev --config .output/wrangler.json",
-    "cloudflare:proof": "ultramodern-create ultramodern cloudflare-proof --app communications",
     "copy:portal-auth:review": "node scripts/review-portal-auth-copy-draft.mts",
     "db:check": "drizzle-kit check --config drizzle.config.ts",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
@@ -69,7 +65,6 @@
     "effect-rstest": "1.0.0",
     "pg": "8.22.0",
     "typescript": "7.0.2",
-    "wrangler": "4.137.0",
     "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz"
   },
   "engines": {

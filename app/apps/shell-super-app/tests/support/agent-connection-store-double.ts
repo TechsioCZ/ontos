@@ -53,6 +53,7 @@ export const unusedPeopleCommandsLayer = Layer.succeed(AccessPeopleCommands, {
   grantDelegation: unused('grantDelegation'),
   read: unused('read'),
   readCatalog: unused('readCatalog'),
+  readProvenance: unused('readProvenance'),
   reconcile: unused('reconcile'),
   revokeDelegation: unused('revokeDelegation'),
   setTeamMembership: unused('setTeamMembership'),

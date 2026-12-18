@@ -9,18 +9,15 @@ import type {
   ModuleEntrypointDescriptor,
   TenantModuleEntrypoint,
 } from './module-entrypoint.ts';
-import { moduleStateAllowsAccess } from './module-state-access.ts';
+import { moduleStateAllowsAccess, tenantStatesAllowingAccess } from './module-state-access.ts';
 import type { ModuleStateGateError } from './module-state-gate-errors.ts';
 import { ModuleStateCheckUnavailableError, ModuleStateDeniedError } from './module-state-gate-errors.ts';
 import type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 import { ModuleStateSnapshotValue } from './module-state-snapshot.ts';
 import type { TenantModuleState, TenantModuleStateServiceContract } from './tenant-module-state-service.ts';
-import {
-  TENANT_MODULE_STATES,
-  TenantModuleStateRecordSchema,
-  TenantModuleStateService,
-} from './tenant-module-state-service.ts';
+import { TenantModuleStateRecordSchema, TenantModuleStateService } from './tenant-module-state-service.ts';
 
+export { tenantStatesAllowingAccess } from './module-state-access.ts';
 export type { ModuleStateSnapshot } from './module-state-snapshot.ts';
 
 const ModuleStateDecisionSchema = Schema.Literals(['allow', 'deny']);
@@ -30,11 +27,6 @@ export const decideModuleStateAccess = (
   state: TenantModuleState | null,
   access: ModuleEntrypointAccess,
 ): ModuleStateDecision => (state !== null && moduleStateAllowsAccess(state, access) ? 'allow' : 'deny');
-
-export const tenantStatesAllowingAccess = (access: ModuleEntrypointAccess): readonly TenantModuleState[] =>
-  Object.freeze(
-    TENANT_MODULE_STATES.flatMap((state) => (moduleStateAllowsAccess(state, access) ? [state] : [])).toSorted(),
-  );
 
 /**
  * The states in which a tenant has a module installed for authorization: its data is still offered (O7). The access

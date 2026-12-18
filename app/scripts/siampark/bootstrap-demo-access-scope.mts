@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * The demo tenant's tenant-context access scope, written before the access catalog release activates.
+ * The demo tenant's tenant-context access scope, written before the access catalog release is published.
  *
- * Activation reconciles every active tenant under its tenant-context fence. A demo database created before
- * Authorization v2 already holds the demo tenant, but without that scope, so activation refuses it, and the reset
- * that would bootstrap it runs only after activation has published the catalog its reviewed Roles compile against.
+ * Publication reconciles every active tenant under its tenant-context fence. A demo database created before
+ * Authorization v2 already holds the demo tenant, but without that scope, so publication refuses it, and the reset
+ * that would bootstrap it runs only after the catalog its reviewed Roles compile against is published.
  * This writes the scope and its fence the tenant bootstrap writes (idempotent, conflict-free on a re-run); the
  * reset then bootstraps the rest. A database without the demo tenant has nothing to fence and is left untouched.
  */

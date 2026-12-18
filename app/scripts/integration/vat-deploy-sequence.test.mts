@@ -91,7 +91,6 @@ import { FetchHttpClient, HttpBody, HttpClient, HttpEffect, HttpServerRequest, H
 import { ChildProcess } from 'effect/process';
 import { createLocalJWKSet, importJWK, jwtVerify, SignJWT } from 'jose';
 
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
@@ -519,7 +518,7 @@ const releaseRuntimeOf = (runtimeUrl: string) =>
           (transport) => Effect.sync(() => transport.close()),
         ).pipe(Effect.map(makeAccessProjectionCompiler)),
       );
-      const stores = Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive, AccessReleaseStoreLive).pipe(
+      const stores = Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive).pipe(
         Layer.provideMerge(Layer.merge(coreDatabase, engine)),
       );
       return Layer.mergeAll(stores, AccessProjectionWriterLive.pipe(Layer.provide(stores)));

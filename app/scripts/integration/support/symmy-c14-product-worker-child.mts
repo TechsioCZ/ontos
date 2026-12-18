@@ -5,10 +5,11 @@ import { FetchHttpClient } from 'effect/http';
 
 import { holdC14ModuleCredential } from './symmy-c14-module-credential-channel.mts';
 
-const run = Effect.gen(function* runActualSymmyWorker() {
+// The bundle aliases the Symmy host name to the worker owner's own host; ONTOS_C14_WORKER_APP_ID names that owner.
+const run = Effect.gen(function* runActualOwnerWorker() {
   const claimOwner = yield* Config.String('ONTOS_C14_WORKER_CLAIM_OWNER');
-  // The Symmy module key arrives on the worker's private channel before it claims a delivery; never from the environment.
-  yield* holdC14ModuleCredential('symmy-integration');
+  // The owner's module key arrives on the worker's private channel before it claims a delivery; never from the environment.
+  yield* holdC14ModuleCredential(yield* Config.String('ONTOS_C14_WORKER_APP_ID'));
   const line = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('ready') })))({
     type: 'ready',
   });

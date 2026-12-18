@@ -318,7 +318,8 @@ it('regenerates and stages both derived access artifacts on a production source 
   for (const fragment of [
     'authorization-catalog-artifact.mts',
     'staff-search-composition-artifact.mts',
-    'git -C "$(git rev-parse --show-toplevel)" add app/topology/authorization-catalog.json',
+    // Git exports GIT_DIR to hooks in a linked worktree, so the add names the repository root as the job root's parent.
+    'git -C .. add app/topology/authorization-catalog.json',
     'app/scripts/zerops/module-credential-callers.generated.mts',
     'app/topology/staff-search-composition.json',
   ]) {

@@ -56,6 +56,8 @@ import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { RuleRevisionDetailApi } from './shared/apis/rule-revision-detail.ts';
 import { ruleRevisionDetailRead } from './src/api/rule-revision-detail.read.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
+import { SealCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/seal-counterparty-discovery-coverage';
+import { sealCounterpartyDiscoveryCoverageRead } from './src/api/seal-counterparty-discovery-coverage.read.ts';
 import { SealGuestDiscoveryCoverageApi } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { sealGuestDiscoveryCoverageRead } from './src/api/seal-guest-discovery-coverage.read.ts';
 import { StableRuleDetailApi } from './shared/apis/stable-rule-detail.ts';
@@ -65,15 +67,24 @@ import { StorefrontProductListingApi } from '@app/assortment-storefront-contract
 import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
 import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
+import { StorefrontPurchaseEligibilityApi } from '@app/assortment-storefront-contracts/storefront-purchase-eligibility';
+import { storefrontPurchaseEligibilityRead } from './src/api/storefront-purchase-eligibility.read.ts';
+import { VerifyCounterpartyDiscoveryCoverageApi } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
+import { verifyCounterpartyDiscoveryCoverageRead } from './src/api/verify-counterparty-discovery-coverage.read.ts';
 import { VerifyGuestDiscoveryCoverageApi } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { verifyGuestDiscoveryCoverageRead } from './src/api/verify-guest-discovery-coverage.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
+import { counterpartyClassificationFenceOperation } from '@app/catalog-selection-contracts/counterparty-classification-fence';
 import { guestProductClassificationOperation } from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { OntosOperationRequirementSchema } from '@app/core-runtime';
 import { assortmentDiscoveryRequirements } from './src/adapters/discovery-disclosure-calls.ts';
-import { guestBuildOperationRequirements } from './src/adapters/guest-build-owner-calls.ts';
+import {
+  counterpartyBuildOperationRequirements,
+  guestBuildOperationRequirements,
+} from './src/adapters/guest-build-owner-calls.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -100,6 +111,28 @@ const ownerRequirements = {
   entrypointKey: 'commerce.assortment.api.verify-guest-discovery-coverage',
 } as const;
 
+const counterpartyVerification = {
+  callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+  condition: 'commerce.assortment.condition.counterparty-coverage-verification',
+  entrypointKey: 'commerce.assortment.api.verify-counterparty-discovery-coverage',
+} as const;
+
+/** A company set is verified against the buyer Customer Context admits now and the Catalog fence of its seal. */
+const counterpartyCoverageVerificationRequirements = [
+  {
+    ...counterpartyVerification,
+    evidence: ['commerce.catalog.evidence.discovery.product-classification-current'],
+    key: 'commerce.assortment.requirement.counterparty-coverage-classification-fence',
+    provider: counterpartyClassificationFenceOperation.provider,
+  },
+  {
+    ...counterpartyVerification,
+    evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
+    key: 'commerce.assortment.requirement.counterparty-coverage-admission',
+    provider: signedInStorefrontDiscoveryContextOperation.provider,
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
 const guestCoverageVerificationRequirements = [
   {
     ...ownerRequirements,
@@ -116,55 +149,83 @@ const guestCoverageVerificationRequirements = [
 ] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
 
 /**
- * Anonymous visibility relays the storefront's own assertion to each owner: under its Selling Legal Entity where the
- * owner takes one (which keeps the verified Storefront), and at Tenant scope for Catalog, which forbids it.
+ * An anonymous storefront decision relays the storefront's own assertion to each owner: under its Selling Legal Entity
+ * where the owner takes one (which keeps the verified Storefront), and at Tenant scope for Catalog, which forbids it.
  */
+const anonymousStorefrontRequirement = (
+  entrypointKey: string,
+  condition: string,
+  suffix: string,
+  legalEntityScope: 'subject' | 'tenant',
+  provider: { readonly entrypointKey: string; readonly moduleId: string },
+  evidence: string,
+) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope }],
+  condition,
+  entrypointKey,
+  evidence: [evidence],
+  key: `commerce.assortment.requirement.${entrypointKey.replace('commerce.assortment.api.', '')}-${suffix}`,
+  provider: { ...provider, schemaVersion: '1' },
+});
+
+/** The Registry, classification and Market facts every anonymous storefront decision is made from. */
+const anonymousStorefrontOwnerRequirements = (entrypointKey: string, condition: string) => [
+  anonymousStorefrontRequirement(
+    entrypointKey,
+    condition,
+    'application',
+    'subject',
+    {
+      entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+      moduleId: 'commerce.storefront-registry',
+    },
+    'commerce.storefront-registry.storefront-application.read-current',
+  ),
+  anonymousStorefrontRequirement(
+    entrypointKey,
+    condition,
+    'classification',
+    'tenant',
+    {
+      entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
+      moduleId: 'commerce.catalog',
+    },
+    'commerce.catalog.assortment-product-classification-batch-v1.read',
+  ),
+  anonymousStorefrontRequirement(
+    entrypointKey,
+    condition,
+    'market',
+    'subject',
+    { entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market', moduleId: 'commerce.market-catalog' },
+    'commerce.market-catalog.market.resolve',
+  ),
+];
+
 const storefrontVisibilityRequirements = [storefrontProductListingRead, storefrontProductVisibilityRead].flatMap(
-  (read) => {
-    const { entrypointKey } = read.descriptor.entrypoint;
-    const name = entrypointKey.replace('commerce.assortment.api.', '');
-    const condition = 'commerce.assortment.condition.anonymous-storefront-visibility';
-    return [
-      {
-        callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
-        condition,
-        entrypointKey,
-        evidence: ['commerce.storefront-registry.storefront-application.read-current'],
-        key: `commerce.assortment.requirement.${name}-application`,
-        provider: {
-          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
-          moduleId: 'commerce.storefront-registry',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person' as const, legalEntityScope: 'tenant' as const }],
-        condition,
-        entrypointKey,
-        evidence: ['commerce.catalog.assortment-product-classification-batch-v1.read'],
-        key: `commerce.assortment.requirement.${name}-classification`,
-        provider: {
-          entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
-          moduleId: 'commerce.catalog',
-          schemaVersion: '1',
-        },
-      },
-      {
-        callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
-        condition,
-        entrypointKey,
-        evidence: ['commerce.market-catalog.market.resolve'],
-        key: `commerce.assortment.requirement.${name}-market`,
-        provider: {
-          entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
-          moduleId: 'commerce.market-catalog',
-          schemaVersion: '1',
-        },
-      },
-    ];
-  },
+  (read) =>
+    anonymousStorefrontOwnerRequirements(
+      read.descriptor.entrypoint.entrypointKey,
+      'commerce.assortment.condition.anonymous-storefront-visibility',
+    ),
 );
 
+const storefrontPurchaseRequirements = [
+  ...anonymousStorefrontOwnerRequirements(
+    storefrontPurchaseEligibilityRead.descriptor.entrypoint.entrypointKey,
+    'commerce.assortment.condition.anonymous-storefront-purchase',
+  ),
+  anonymousStorefrontRequirement(
+    storefrontPurchaseEligibilityRead.descriptor.entrypoint.entrypointKey,
+    'commerce.assortment.condition.anonymous-storefront-purchase',
+    'selection-meaning',
+    'tenant',
+    { entrypointKey: 'commerce.catalog.api.selection-stock-meaning', moduleId: 'commerce.catalog' },
+    'commerce.catalog.selection-stock-meaning.read',
+  ),
+];
+
+/** The Assortment module: its manifest identity and the writer of its staff search units. */
 const assortmentModuleId = 'commerce.assortment';
 /** Where every Assortment configuration detail read answers its record. */
 const configurationRecord = 'configuration.value';
@@ -211,10 +272,13 @@ export const assortmentManifest = defineOntosModuleManifest({
       'owner-action-approvals': OwnerActionApprovalApi,
       purchase: PurchaseApi,
       'rule-revision-detail': RuleRevisionDetailApi,
+      'seal-counterparty-discovery-coverage': SealCounterpartyDiscoveryCoverageApi,
       'seal-guest-discovery-coverage': SealGuestDiscoveryCoverageApi,
       'stable-rule-detail': StableRuleDetailApi,
       'storefront-product-listing': StorefrontProductListingApi,
       'storefront-product-visibility': StorefrontProductVisibilityApi,
+      'storefront-purchase-eligibility': StorefrontPurchaseEligibilityApi,
+      'verify-counterparty-discovery-coverage': VerifyCounterpartyDiscoveryCoverageApi,
       'verify-guest-discovery-coverage': VerifyGuestDiscoveryCoverageApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
@@ -271,6 +335,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         registration: ruleRevisionDetailRead,
       },
       {
+        apiKey: 'seal-counterparty-discovery-coverage',
+        operationKey: 'sealCounterpartyDiscoveryCoverage.execute',
+        registration: sealCounterpartyDiscoveryCoverageRead,
+      },
+      {
         apiKey: 'seal-guest-discovery-coverage',
         operationKey: 'sealGuestDiscoveryCoverage.execute',
         registration: sealGuestDiscoveryCoverageRead,
@@ -285,6 +354,16 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'storefront-product-visibility',
         operationKey: 'storefrontProductVisibility.execute',
         registration: storefrontProductVisibilityRead,
+      },
+      {
+        apiKey: 'storefront-purchase-eligibility',
+        operationKey: 'storefrontPurchaseEligibility.execute',
+        registration: storefrontPurchaseEligibilityRead,
+      },
+      {
+        apiKey: 'verify-counterparty-discovery-coverage',
+        operationKey: 'verifyCounterpartyDiscoveryCoverage.execute',
+        registration: verifyCounterpartyDiscoveryCoverageRead,
       },
       {
         apiKey: 'verify-guest-discovery-coverage',
@@ -363,10 +442,13 @@ export const assortmentManifest = defineOntosModuleManifest({
     intrinsic: [],
     operations: [
       ...assortmentFixtureOwnerRequirements,
+      ...storefrontPurchaseRequirements,
       ...storefrontVisibilityRequirements,
       ...assortmentDiscoveryRequirements,
       ...guestBuildOperationRequirements,
+      ...counterpartyBuildOperationRequirements,
       ...guestCoverageVerificationRequirements,
+      ...counterpartyCoverageVerificationRequirements,
       ...assortmentProposedOwnerRequirements,
     ],
     schemaVersion: '1',

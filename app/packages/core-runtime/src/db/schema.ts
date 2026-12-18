@@ -290,7 +290,7 @@ export const principals = enableCoreGovernedRls(
       disabledAt: timestamp('disabled_at', { withTimezone: true }),
       /**
        * The platform's own role of a principal it made; set once, when Core creates it, and never changed. The tenant's
-       * access release actor (`access/release/activation.ts`, a `system` principal) is recognised by the role-revision
+       * access release actor (`install/release-full-access.ts`, a `system` principal) is recognised by the role-revision
        * guard by this marker rather than by its kind or identifier; a module's internal workload principal in one
        * company (`internal_workload`, a `service` principal) is recognised by the release step by this marker and its
        * derived id. No Action or API sets it.
@@ -3089,6 +3089,7 @@ export const {
   accessAgentConnections,
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessChangeDecisions,
   accessChangeItems,
@@ -3110,6 +3111,7 @@ export const {
   accessTeams,
   accessWorkloadBindings,
   accessWorkloadCompanyBindings,
+  accessWriteProvenance,
 } = accessTables.tables;
 
 export const accessDatabaseSchema = accessTables.tables;
@@ -3326,11 +3328,13 @@ export const coreDatabaseSchema = {
  * advances the generation, or a test fails, until it is listed here with its reason.
  */
 export const ACCESS_INTENT_GENERATION_EXEMPT_TABLES = {
-  access_catalog_entries: 'the global release catalog; a memoized decision is keyed by its composition revision',
-  access_catalog_snapshots: 'the global release catalog; a memoized decision is keyed by its composition revision',
+  access_catalog_entries: 'global entries publish atomically with the snapshot observed by the staff access fence',
+  access_catalog_field_paths: 'global append-only registrations observed directly by the staff access fence',
+  access_catalog_snapshots: 'global append-only publications observed directly by the staff access fence',
   access_decision_logs: 'the evidence of decisions taken, not the intent they are taken from',
   access_operation_journals: 'the write journal; the scope fences it drives are read live',
   access_scope_fences: 'the writers lock; read live (revision and state) by every memo check',
+  access_write_provenance: 'append-only attribution of a change; the changed access row already advances intent',
 } as const satisfies Partial<Readonly<Record<(typeof ACCESS_TABLE_INVENTORY)[number], string>>>;
 
 /** The access intent tables: each advances its tenant's access intent generation in the writer's transaction. */

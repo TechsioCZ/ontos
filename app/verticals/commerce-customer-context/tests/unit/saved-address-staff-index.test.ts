@@ -69,10 +69,10 @@ describe('Saved Address staff entry', () => {
           kind: 'upsert',
           structured: {
             fields: [
-              { role: 'title', source: { fact: 'label' }, text: 'Sklad Brno' },
+              { role: 'title', source: { fact: 'address.label' }, text: 'Sklad Brno' },
               {
                 role: 'secondary',
-                source: { fact: 'postal-address' },
+                source: { fact: 'address.origin.postalAddress' },
                 text: 'Vídeňská 12, 63900, Brno, CZ',
               },
             ],
@@ -96,10 +96,10 @@ describe('Saved Address staff entry', () => {
             kind: 'upsert',
             structured: {
               fields: [
-                { role: 'title', source: { fact: 'label' }, text: 'Saved address' },
+                { role: 'title', source: { fact: 'address.label' }, text: 'Saved address' },
                 {
                   role: 'secondary',
-                  source: { fact: 'postal-address' },
+                  source: { fact: 'address.origin.postalAddress' },
                   text: 'Vídeňská 12, 63900, Brno, CZ',
                 },
               ],

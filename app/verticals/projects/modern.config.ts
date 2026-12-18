@@ -3,17 +3,21 @@ import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
 import { i18nPlugin } from '@modern-js/plugin-i18n';
 import { tanstackRouterPlugin } from '@modern-js/plugin-tanstack';
 import { moduleFederationPlugin } from '@module-federation/modern-js-v3';
+import { UI_KIT_PACKAGE } from '../../module-federation.shared.ts';
+import type { createSharedRuntimeConfig } from '../../module-federation.shared.ts';
 import { createWorkspaceModernConfig } from '../../packages/shared-contracts/tooling/modern-config.ts';
 
 const appId = 'projects';
 
+const workspaceConfig = createWorkspaceModernConfig({
+  appId,
+  moduleUrl: import.meta.url,
+});
+
 export default defineConfig(
   presetUltramodernWorkspace(
     {
-      ...createWorkspaceModernConfig({
-        appId,
-        moduleUrl: import.meta.url,
-      }),
+      ...workspaceConfig,
       bff: {
         effect: {
           entry: './api/index',
@@ -56,6 +60,23 @@ export default defineConfig(
         bffPlugin(),
         moduleFederationPlugin(),
       ],
+      tools: {
+        ...workspaceConfig.tools,
+        bundlerChain(chain) {
+          // Only the browser consumes Shell's kit. The owner renderer needs its own installed kit.
+          const serverPlugin = 'plugin-module-federation-server';
+          if (chain.plugins.has(serverPlugin)) {
+            chain.plugin(serverPlugin).tap((args) =>
+              args.map((config: { shared: ReturnType<typeof createSharedRuntimeConfig> }) => ({
+                ...config,
+                shared: Object.fromEntries(
+                  Object.entries(config.shared).filter(([name]) => !name.startsWith(`${UI_KIT_PACKAGE}/`)),
+                ),
+              })),
+            );
+          }
+        },
+      },
     },
     { appId, from: import.meta.url },
   ),

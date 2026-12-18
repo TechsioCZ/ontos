@@ -49,6 +49,7 @@ import {
 } from './support/content-acceptance-journeys.spec.mts';
 import { REFERENCE_MAX_ATTEMPTS, ReferenceConsumerRefused } from './support/content-acceptance-outbox.spec.mts';
 import {
+  CLIENT_STOREFRONT_APP,
   ContentAcceptanceWorld,
   ContentAcceptanceWorldLive,
   EDITOR_CAPABILITIES,
@@ -490,7 +491,8 @@ const storefrontRefusals = Effect.fnUntraced(function* storefrontRefusals({ own 
   expect(refusedWith(yield* chooseFor({ choice: 'NONE' }, 0, storefrontTarget(), OUTSIDER))).toEqual(notEligible);
   expect(refusedWith(yield* chooseFor(selected, 0, storefrontTarget(), OUTSIDER)).status).toBe(404);
 
-  // The storefront client stays held to the Tenant context although its owner holds this Storefront Current.
+  // Under a credential naming the Tenant alone, the client is held to the Tenant context although its owner holds this
+  // Storefront Current.
   const context = storefrontContext();
   expect((yield* askStorefront(context, 'storefront')).status).toBe(403);
   expect((yield* j.read('storefront', SET_READ, { context })).status).toBe(403);
@@ -552,6 +554,53 @@ const storefrontBoundaryOutageAndEnd = Effect.fnUntraced(function* boundaryOutag
   expect(removed.status, removed.text).toBe(200);
   // Ending the first Storefront changed nothing of the second.
   expect((yield* secondShopAnswer()).outcome).toBe('PUBLISHED');
+});
+
+/**
+ * The storefront client under a credential for its company (#2230): the Shell names the Storefront the Registry binds it
+ * to, Content admits that one and the channel alone, and the real Registry confirms each over a call the Shell relays
+ * for the Tenant alone.
+ */
+const storefrontClientScopes = Effect.fnUntraced(function* clientScopes({ common }: StorefrontWorld) {
+  const j = yield* journeys;
+  const scope = storefrontTarget('B2C', CLIENT_STOREFRONT_APP);
+  const own = yield* j.newVariant('PAGE', { contentId: common.contentId, scope });
+  const revisionId = yield* j.save(own, textPage('Banner klienta', 'Jen pro obchod klienta.'));
+  yield* j.publish(own, revisionId);
+  const chosen = yield* chooseFor({ choice: 'VARIANT', variantId: own.variantId }, 0, scope);
+  expect(chosen.status, chosen.text).toBe(200);
+
+  const company = { company: j.world.legalEntityId };
+  const asClient = <Context extends object>(context: Context) =>
+    Effect.all(
+      [
+        j.read('storefront', 'published-content', { context, language: 'cs', use: storefrontUse }, company),
+        j.read('storefront', SET_READ, { context }, company),
+        j.read('storefront', CHANGES_READ, { after: 0, context }, company),
+      ],
+      { concurrency: 1 },
+    );
+  const [published, set, changes] = yield* asClient(storefrontContext('B2C', CLIENT_STOREFRONT_APP));
+  expect(yield* accepted(PublishedContentResponseSchema, published)).toMatchObject({
+    matchedTarget: scope,
+    outcome: 'PUBLISHED',
+    revisionRef: { resourceId: revisionId },
+  });
+  expect((yield* accepted(PublishedContentSetResponseSchema, set)).entries).toMatchObject([
+    { outcome: 'PUBLISHED', revisionId },
+  ]);
+  expect(changes.status, changes.text).toBe(200);
+
+  // The channel has no determination of this use, and the Tenant's does not stand in.
+  const [inChannel] = yield* asClient({ channel: 'B2C' });
+  expect(yield* accepted(PublishedContentResponseSchema, inChannel)).toMatchObject({ outcome: 'NO_SELECTION' });
+  // The Registry does not allow this Storefront on B2B.
+  const [notAllowed, noSet, noFeed] = yield* asClient({ channel: 'B2B' });
+  expect(yield* accepted(PublishedContentResponseSchema, notAllowed)).toMatchObject({ outcome: 'NOT_FOUND' });
+  expect(statuses([noSet, noFeed])).toEqual([404, 404]);
+  // Another Storefront of the same Tenant, and the Tenant context under a company, are refused.
+  expect(statuses(yield* asClient(storefrontContext()))).toEqual([403, 403, 403]);
+  expect(statuses(yield* asClient({}))).toEqual([403, 403, 403]);
 });
 
 /** Starts the case's request and response artifact. */
@@ -814,7 +863,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
             : { outcome: 'NO_SELECTION' };
         expect(yield* inChannel('B2C')).toMatchObject(winning);
 
-        // The storefront client reads the Tenant context only: the relayed credential names the Tenant alone.
+        // A credential naming the Tenant alone reads the Tenant context only.
         expect((yield* j.askPublished({ context: { channel: 'B2B' }, language: 'cs', use: { useKey } })).status).toBe(
           403,
         );
@@ -1387,6 +1436,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         const shop = yield* storefrontSelectionSetAndReadBack;
         yield* storefrontRefusals(shop);
         yield* storefrontBoundaryOutageAndEnd(shop);
+        yield* storefrontClientScopes(shop);
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );

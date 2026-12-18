@@ -1,6 +1,6 @@
 import type { SearchEvidenceBoundary, SearchEvidenceInventoryEntrySchema } from './schema.mts';
 
-export const commerceAcceptanceInventoryHRevision = 'd26-h-v3';
+export const commerceAcceptanceInventoryHRevision = 'd26-h-v13';
 const fixtureRevisionH = 'd26-h-v2';
 export const commerceConsumer = 'commerce';
 export const coreConsumer = 'core';
@@ -67,25 +67,20 @@ const listingMetric = blocker(
 const currentCategory = blocker(
   1694,
   category,
-  'Exercise Current Category discovery and owner-approved open through D24.',
+  'Open the exact Current public Category from a D24 search hit through the owner-approved Category port.',
 );
 const currentContent = blocker(
   1460,
   content,
   'Prove Current Selection and Publication in the actual locale through the owner boundary.',
 );
-const defaultGroups = blocker(
-  1599,
-  `${category} (catalog.category-public), ${content} (content.publication)`,
-  'Exercise the installed Category and Content readers through the real Full Search and suggestions relays under unmodified defaults.',
+const hybridGroups = blocker(
+  1815,
+  'Search capability / approved provider',
+  'Exercise Full Search and suggestions with authorized semantic candidates under EXPAND and RANK_ONLY.',
 );
 const productsOnly = 'Explicit Tenant/Storefront configuration disables Categories and Content.';
 const browser = blocker(1575, d25, 'Exercise server BFF, safe Current URL and detail recheck in an actual storefront.');
-const notices = blocker(
-  1599,
-  'Platform / lean-core',
-  'Resolve open decision 1, then prove authorized owner-topic intake and scope-local recovery.',
-);
 const sink = blocker(
   1709,
   'Native infrastructure / exporters',
@@ -127,6 +122,12 @@ export const commerceUnitSuite = 'commerce-search-unit';
 export const commerceSqlSuite = 'commerce-search-integration';
 export const projectionPostgres = 'projection-run-state-postgres.test.ts';
 export const configurationPostgres = 'configuration-persistence-postgres.test.ts';
+/**
+ * Restore and recovery against PostgreSQL as the runtime role. Its limits: the rebuild after RECOVER is staged by
+ * the test, not run by the real projection runner; the restore is logical (T1 documents and their seal are
+ * published again), not a database backup restore; and it has no executed Privacy DELETE case yet.
+ */
+const storefrontRecovery = 'storefront-recovery-postgres.test.ts';
 export const coreUnitFiles = [
   'search-generations.test.ts',
   'search-planning.test.ts',
@@ -143,7 +144,14 @@ export const coreSqlFiles = [
 ];
 const businessOracle = 'search-structured-business-cases.test.ts';
 const lexicalCase = 'H3-LEXICAL';
+const lexicalPlanTest = 'lexical-plan.test.ts';
 const lexiconTest = 'lexicon.test.ts';
+const witnessesTest = 'discovery-witnesses.test.ts';
+const relevanceTest = 'discovery-relevance.test.ts';
+const uncertaintyTest = 'discovery-uncertainty.test.ts';
+const diagnosticsTest = 'discovery-diagnostics.test.ts';
+const hiddenPairTest = 'discovery-hidden-pair.test.ts';
+const queryGroupsTest = 'query-groups.test.ts';
 const queryOutcomeTest = 'query-outcome.test.ts';
 const facetsTest = 'facets.test.ts';
 const policyTest = 'configuration-policy.test.ts';
@@ -192,7 +200,8 @@ const entry = (options: {
       consumer: options.consumer,
       expectedRef,
       fixtureId: options.fixture,
-      fixtureRevision: fixtureRevisionH,
+      fixtureRevision:
+        options.fixture === marketplace && options.boundary === nativeBoundary ? 'd26-d24-v3' : fixtureRevisionH,
       issue: options.issue,
       obligation: 'mandatory',
       outcomeCodes: details.outcomeCodes ?? [],
@@ -239,21 +248,53 @@ const commerceCases = (
   );
 
 const targets: readonly Case[] = [
-  ['H1-03', 'Current exact SKU returns one Product with its unique usable Variant or Package hint.'],
-  ['H1-04', 'GTIN retains the attributed packaging level without fabricating Option or Quantity.'],
+  [
+    'H1-03',
+    'Current exact SKU returns one Product with its unique usable Variant or Package hint.',
+    { proofFiles: [queryGroupsTest] },
+  ],
+  [
+    'H1-04',
+    'GTIN retains the attributed packaging level without fabricating Option or Quantity.',
+    { proofFiles: [queryGroupsTest] },
+  ],
 ];
 const h3: readonly Case[] = [
-  ['H3-01', 'Catalog SKU normalization preserves internal punctuation and leading zeroes; no fuzzy identity.'],
-  ['H3-02', 'Only attributed GTIN identifies an exact packaging target, with no fabricated Option.'],
-  ['H3-03', 'Historical code retains original attribution, with no successor or ambiguous preselection.'],
-  ['H3-04', 'One Product has distinct safe matches and only one compatible usable Current preselection.'],
+  [
+    'H3-01',
+    'Catalog SKU normalization preserves internal punctuation and leading zeroes; no fuzzy identity.',
+    { proofFiles: [lexicalPlanTest] },
+  ],
+  [
+    'H3-02',
+    'Only attributed GTIN identifies an exact packaging target, with no fabricated Option.',
+    { proofFiles: [queryGroupsTest] },
+  ],
+  [
+    'H3-03',
+    'Historical code retains original attribution, with no successor or ambiguous preselection.',
+    { proofFiles: [queryGroupsTest] },
+  ],
+  [
+    'H3-04',
+    'One Product has distinct safe matches and only one compatible usable Current preselection.',
+    { proofFiles: [witnessesTest] },
+  ],
   [
     'H3-05',
     'Axis OR/AND uses one coherent Variant; Unit and prospective counts are safe and distinct.',
     { proofFiles: [facetsTest] },
   ],
-  ['H3-06', 'Current SUBTREE includes eligible manually created Products, independent of ERP correlation.'],
-  ['H3-08', 'Strict omits red code with blue filter; broad may include distinct witnesses without a conflicting hint.'],
+  [
+    'H3-06',
+    'Current SUBTREE includes eligible manually created Products, independent of ERP correlation.',
+    { proofFiles: [facetsTest] },
+  ],
+  [
+    'H3-08',
+    'Strict omits red code with blue filter; broad may include distinct witnesses without a conflicting hint.',
+    { proofFiles: [witnessesTest] },
+  ],
   [
     'H3-11',
     'Exact effective policy changes fieldset, bounds, counts, sort and ties without cross-tenant leakage.',
@@ -276,7 +317,11 @@ const h4: readonly Case[] = [
     'Valid, healthy no-match produces neutral safe empty.',
     { outcomeCodes: ['HEALTHY_EMPTY'], proofFiles: [queryOutcomeTest] },
   ],
-  ['H4-04', 'Uncertain coverage omits affected scope instead of classifying it as ineligible.'],
+  [
+    'H4-04',
+    'Uncertain coverage omits affected scope instead of classifying it as ineligible.',
+    { proofFiles: [uncertaintyTest] },
+  ],
   [
     'H4-05',
     'Even all-omitted results never expose Partial, omitted identities, counts or reasons.',
@@ -299,27 +344,47 @@ const h4: readonly Case[] = [
   ],
 ];
 const relevance: readonly Case[] = [
-  ['H5-R01', 'Safe exact SKU/GTIN target leads default Product relevance.'],
-  ['H5-R02', 'Exact title, direct, morphology, synonym and typo tiers preserve deterministic ties and explicit sort.'],
+  ['H5-R01', 'Safe exact SKU/GTIN target leads default Product relevance.', { proofFiles: [relevanceTest] }],
+  [
+    'H5-R02',
+    'Exact title, direct, morphology, synonym and typo tiers preserve deterministic ties and explicit sort.',
+    { proofFiles: [relevanceTest] },
+  ],
   [
     'H5-R03',
     'CS lexical slots, prefixes, CS-MORPH, active synonym and bounded typo remain distinct.',
-    { proofFiles: ['lexical-plan.test.ts'] },
+    { proofFiles: [lexicalPlanTest] },
   ],
   [
     'H5-R04',
     'EN typo and isolated synonym work without EN morphology or cross-language expansions.',
     { proofFiles: [lexiconTest], scope: englishA },
   ],
-  ['H5-R05', 'Hidden, draft, withdrawn and foreign inputs or false codes cannot affect safe results.'],
+  [
+    'H5-R05',
+    'Hidden, draft, withdrawn and foreign inputs or false codes cannot affect safe results.',
+    { proofFiles: [hiddenPairTest, queryGroupsTest] },
+  ],
   [
     'H5-R06',
     'SUBTREE and coherent Variant Axis/Unit filters produce prospective distinct counts.',
     { proofFiles: [facetsTest] },
   ],
-  ['H5-R07', 'Both I4 policy pairs produce the independently specified matching and metric results.'],
-  ['H5-R08', 'Full and autocomplete retain effective membership with separate default and configured limits.'],
-  ['H5-R09', 'Missing owner proof is typed unavailable, not fast empty.', { outcomeCodes: [unavailable] }],
+  [
+    'H5-R07',
+    'Both I4 policy pairs produce the independently specified matching and metric results.',
+    { proofFiles: [witnessesTest] },
+  ],
+  [
+    'H5-R08',
+    'Full and autocomplete retain effective membership with separate default and configured limits.',
+    { proofFiles: ['query-pipeline.test.ts'] },
+  ],
+  [
+    'H5-R09',
+    'Missing owner proof is typed unavailable, not fast empty.',
+    { outcomeCodes: [unavailable], proofFiles: [uncertaintyTest] },
+  ],
 ];
 
 /** The static GOLD H inventory. Owners and evidence boundaries are deliberately not interchangeable. */
@@ -350,10 +415,10 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ] as const
   ).flatMap(([issue, fixture, id, defaults, configured]) => [
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-default-groups', guestA, [
-      [id, defaults, defaultGroups],
+      [id, defaults, id === 'H3-12' ? hybridGroups : {}],
     ]),
     ...commerceCases(issue, fixture, storefrontSearch, nativeBoundary, 'd24-products-only', guestA, [
-      [id, `${productsOnly} ${configured}`],
+      [id, `${productsOnly} ${configured}`, id === 'H3-12' ? hybridGroups : {}],
     ]),
   ]),
   ...(
@@ -371,7 +436,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ]),
   ),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'd24-retail', retailA, [
-    ['H1-02', 'Current Retail results honor exact subject binding without Guest fallback.', retail],
+    ['H1-02', 'Current Retail results honor exact subject binding without Guest fallback.', {}],
   ]),
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, 'd24-b2b', b2bA, [
     ['H1-02', 'Current B2B results honor exact counterparty and commercial scope without Guest fallback.', retail],
@@ -400,10 +465,10 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ...commerceCases(1704, marketplace, storefrontSearch, nativeBoundary, d24, guestA, [
     ['H1-01', 'Guest machine OAuth without shopper login or prior session returns only owner-approved Products.'],
     ...targets,
-    ['H1-05', 'Category and Current public Content are separate locale-correct groups.', currentContent],
+    ['H1-05', 'Category and Current public Content are separate locale-correct groups.'],
     ['H1-07', 'Owner changes after a hit are observed by a separate Current detail read; a hit is not a grant.'],
     ['H1-08', 'Foreign context returns no cross data and no fallback; effective I4 policies stay distinct.'],
-    ['H1-09', 'A missing mandatory owner port produces a named prerequisite, not success.'],
+    ['H1-09', 'A missing mandatory owner port produces a named prerequisite, not success.', currentCategory],
     ['H1-10', 'Full and autocomplete hybrid membership preserves hard predicates, typed source proof and bounds.'],
   ]),
   ...commerceCases(1704, marketplace, 'openCurrentDetail', nativeBoundary, 'd25', guestA, [
@@ -457,7 +522,10 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     ['H2-06', 'Staff-only records, private Catalog fields and drafts do not affect customer search.'],
     ['H2-07', 'Staff selectors or admin operations are refused without an existence oracle.'],
     ['H2-08', 'Unsafe fields or targets requested by advanced policy cannot influence active customer results.'],
-    ['H2-09', 'Admin preview never contributes staff rights to a simulated customer subject.'],
+    [
+      'H2-09',
+      'Private preview through Shell never grants Staff Session rights to the simulated Guest across seven direct Search HTTP calls using single-use D24 delegation.',
+    ],
     ['H2-10', 'Foreign/tampered cursors or unavailable authority safely fail with no internal metadata.'],
     ['H2-J', 'Every candidate, model input, representation, relation hop and evidence claim is authorized before use.'],
   ]),
@@ -495,6 +563,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
       [
         'H2-03',
         'Paired hidden-only changes preserve identical public payload and errors before any ranking or limits.',
+        { proofFiles: [hiddenPairTest] },
       ],
     ],
     commerceUnitSuite,
@@ -577,11 +646,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ),
   ...commerceCases(1706, correctness, storefrontSearch, nativeBoundary, d24, guestA, [
     ...h3,
-    [
-      'H3-07',
-      'Current localized Content only: no draft, withdrawn publication or implicit locale fallback.',
-      currentContent,
-    ],
+    ['H3-07', 'Current localized Content only: no draft, withdrawn publication or implicit locale fallback.'],
     ['H3-09', 'Matching Selections vs Product-level minima differ exactly as approved in I4.', listingMetric],
     ['H3-10', 'Range, ASC and DESC share one comparable verified metric; unknown is not zero.', listingMetric],
   ]),
@@ -631,8 +696,8 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
       ],
       [
         'H4-12',
-        'Restore preserves executed Privacy restrictions, Current analyzer and retired synonym fences.',
-        { proofFiles: [projectionPostgres] },
+        'Logical restore and RECOVER never revive a withdrawn or revoked Product or a retired synonym.',
+        { proofFiles: [storefrontRecovery] },
       ],
     ],
     commerceSqlSuite,
@@ -716,9 +781,9 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
       [
         'H6-01',
         'Closed safe diagnostics distinguish invalid, denied, timeout, outage and retry without retained query or hash.',
-        { outcomeCodes: [invalid, 'DENIED', 'TIMEOUT', unavailable, 'RETRY'] },
+        { outcomeCodes: [invalid, 'DENIED', 'TIMEOUT', unavailable, 'RETRY'], proofFiles: [diagnosticsTest] },
       ],
-      ['H6-04', 'Public diagnostics never expose internal operator metadata.'],
+      ['H6-04', 'Public diagnostics never expose internal operator metadata.', { proofFiles: [diagnosticsTest] }],
     ],
     commerceUnitSuite,
   ),
@@ -729,7 +794,7 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
     unitBoundary,
     operator,
     operatorA,
-    [['H6-04', 'Operator metadata is minimal, scope-safe and versioned.']],
+    [['H6-04', 'Operator metadata is minimal, scope-safe and versioned.', { proofFiles: [diagnosticsTest] }]],
     commerceUnitSuite,
   ),
   ...commerceCases(1709, operations, inspectDiagnostics, nativeBoundary, nativeSinks, guestA, [
@@ -759,11 +824,8 @@ export const commerceAcceptanceScenariosH: readonly Scenario[] = [
   ),
   ...[1686, 1698, 1699].flatMap((issue) =>
     commerceCases(issue, operations, 'ownerSignalIntake', nativeBoundary, 'owner-topic', operatorA, [
-      [
-        'OWNER-SIGNAL-INTAKE',
-        'Owner topic intake records notices without authorizing or applying a stale write.',
-        notices,
-      ],
+      // The notice workers exist and the native journey exercises them, but it writes no row evidence: NOT RUN.
+      ['OWNER-SIGNAL-INTAKE', 'Owner topic intake records notices without authorizing or applying a stale write.'],
     ]),
   ),
 ];

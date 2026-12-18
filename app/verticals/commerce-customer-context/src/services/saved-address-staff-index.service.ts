@@ -6,7 +6,7 @@ import type { SavedAddressStaffIndexEntry } from '../search/saved-address.staff-
 /*
  * The Saved Address unit (`commerce.customer-context.saved-address`) of the OntOS Search staff corpus. A Saved
  * Address is decided under the staff detail read `commerce.customer-context.saved-address.read` of the selected Legal
- * Entity, whose personal-data field group governs both indexed texts: the label (title and hit title) and the postal
+ * Entity, with separate field grants for the label (title and hit title) and the postal
  * address (secondary). Its visibility also depends on the address-book profile's own grants (the Counterparty's
  * address-book grant or the Retail Portal profile's binding), which Core Access does not evaluate, so the unit is
  * owner-checked: the batched staff visibility read admits each candidate by the same owner rule as the detail read,
@@ -15,7 +15,7 @@ import type { SavedAddressStaffIndexEntry } from '../search/saved-address.staff-
  * (`saved-address-staff-writes.service.ts`).
  */
 
-/** The address texts are shown to every caller the detail read and its personal-data field group admit. */
+/** Each text remains subject to its own field grant at read time. */
 const SHOWN = { display: true, match: true } as const;
 
 /** The postal address of a Saved Address as one text, when it has one. */

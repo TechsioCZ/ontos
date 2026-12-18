@@ -243,6 +243,7 @@ const storefrontBinding = {
   principalId: storefrontPrincipalId,
   sellingLegalEntityIds: [company],
   storefrontAppId,
+  storefrontApplicationId: '80000000-0000-4000-8000-000000000001',
   tenantId,
 };
 

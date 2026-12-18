@@ -9,6 +9,12 @@
 //     Principal, registers it (pnpm storefront:client register on the app container: Registry Action as demo-owner, Core
 //     workload bindings over the administrative database identity), issues or rotates its managed key, proves
 //     client_credentials, and writes the client credentials to FILE encrypted to the recipient's RSA public key.
+//   node ops/zerops-dev/demo-storefront.mjs address-reader --config DEV.json [--apply]
+//     only while the app's owner secrets lack Commerce Search's ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS (#2244):
+//     the address reader service Principal, its commerce.storefront-registry.address-reader workload for the selling
+//     company (register-stage-workloads.mts), the Registry SEARCH reader grant on the Demo storefront
+//     (manage-storefront-reader), its managed key, and the key merged into the app's owner secrets. The app uses it from
+//     its next start. A stored value is never replaced; without --apply it only reads.
 //
 // Workflow logs are public: no password, key or secret is printed, and the credentials leave the runner only sealed.
 import { constants, createCipheriv, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
@@ -20,7 +26,17 @@ import { parseArgs } from 'node:util';
 
 import { makeShellIdentityClient } from '../zerops-stable/bootstrap.mjs';
 import { loadStableConfig } from '../zerops-stable/config.mjs';
-import { EXTRA_ACCOUNTS_KIND, REMOTE_PREAMBLE, modulesScript, runRemote, workloadsScript } from '../zerops-stable/gha-bootstrap.mjs';
+import {
+  EXTRA_ACCOUNTS_KIND,
+  REMOTE_PREAMBLE,
+  modulesScript,
+  readOwnerSecrets,
+  runRemote,
+  workloadsScript,
+} from '../zerops-stable/gha-bootstrap.mjs';
+import { assertProjectServices, createZeropsClient } from '../zerops-stable/maintenance.mjs';
+import { createSecretStore } from '../zerops-stable/secret-store.mjs';
+import { applySecrets } from '../zerops-stable/secrets.mjs';
 
 const APP_ROOT = fileURLToPath(new URL('../../app/', import.meta.url));
 export const DEMO_TENANT_SLUG = 'ontos-demo';
@@ -29,6 +45,12 @@ export const DEMO_STOREFRONT_APP_ID = 'ontos-demo-search';
 export const DEMO_MARKET_CODE = 'ONTOSDEMO-CZ';
 /** The Storefront Client service Principal, found again by this display name. */
 export const DEMO_CLIENT_NAME = 'ontos-demo-search-client';
+/** The service Principal Commerce Search reads the Demo storefront's addresses with, found again by this display name. */
+export const DEMO_ADDRESS_READER_NAME = 'ontos-demo-search-address-reader';
+export const ADDRESS_READER_WORKLOAD = 'commerce.storefront-registry.address-reader';
+/** Commerce Search's address reader keys, one per Tenant (commerce-search storefront-addresses/consumer-configuration.ts). */
+export const ADDRESS_CONSUMER_CREDENTIALS = 'ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS';
+const SEARCH_OWNER = 'commerce-search';
 /** The integration Principal that requests Commerce Search's projection work, found again by this display name. */
 export const DEMO_PROJECTION_NAME = 'ontos-demo-search-projection';
 export const DISCOVERY_PROJECTION_WORKLOAD = 'commerce.search.discovery-projection';
@@ -501,6 +523,131 @@ export const enableDemoSearch = async ({ config, demo, log, redrive = false, rem
   return { failed: answer.failed, marketId, principalId, storefrontAppId: DEMO_STOREFRONT_APP_ID };
 };
 
+/**
+ * Runs in the app workspace over the public Shell, as the owner: the Registry SEARCH reader grant of the Demo storefront
+ * for the reader Principal (manage-storefront-reader, first revision). The idempotency key is derived from the reader,
+ * so a rerun replays the recorded grant instead of a second one. stdin: the input with the password; stdout: one JSON
+ * line with the grant's revision.
+ */
+export const ADDRESS_READER_LAUNCHER = `
+import { Cause, DateTime, Effect, Exit, Redacted, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { connectSeedClient, DemoSeedError } from './scripts/demo/seed-client.mts';
+import { ManageStorefrontReaderPayloadSchema, ManageStorefrontReaderResultSchema } from './verticals/storefront-registry/shared/actions/manage-storefront-reader.ts';
+import { StorefrontApplicationsRequestSchema, StorefrontApplicationsResponseSchema } from './verticals/storefront-registry/shared/apis/storefront-applications.ts';
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const enc = Schema.toEncoded;
+const program = Effect.gen(function* () {
+  const client = yield* Effect.acquireRelease(
+    connectSeedClient({ legalEntityId: input.legalEntityId, shellUrl: input.shellUrl, tenantId: input.tenantId }, input.email, Redacted.make(input.password), () => Effect.succeed(input.idempotencyKey)),
+    (session) => session.signOut.pipe(Effect.ignore),
+  );
+  const at = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const { applications } = yield* client.call('storefront-registry', '/reads/storefront-applications', enc(StorefrontApplicationsRequestSchema), { at }, enc(StorefrontApplicationsResponseSchema));
+  const application = applications.find(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId);
+  if (application === undefined) return yield* new DemoSeedError({ reason: input.storefrontAppId + ' is not registered' });
+  const identity = { storefrontAppId: input.storefrontAppId, storefrontApplicationId: application.storefrontApplicationRef.resourceId, tenantId: input.tenantId };
+  const granted = yield* client.call('storefront-registry', '/storefront-registry/actions/manage-storefront-reader', enc(ManageStorefrontReaderPayloadSchema), {
+    application: identity, expectedRevision: 0, operation: 'GRANT', purpose: 'SEARCH', readerPrincipalId: input.readerPrincipalId, reason: input.reason,
+  }, enc(ManageStorefrontReaderResultSchema), true);
+  return { changed: granted.changed, revision: granted.revision, storefrontApplicationId: identity.storefrontApplicationId };
+});
+const exit = await Effect.runPromiseExit(program.pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)));
+if (Exit.isSuccess(exit)) {
+  process.stdout.write(JSON.stringify(exit.value) + '\\n');
+} else {
+  const failure = Cause.squash(exit.cause);
+  process.stderr.write((Schema.is(DemoSeedError)(failure) ? failure.reason : 'the reader grant failed (' + (failure?._tag ?? 'unknown') + ')') + '\\n');
+  process.exitCode = 1;
+}
+`;
+
+const runAddressReaderLauncher = (input) => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--no-warnings', '-e', ADDRESS_READER_LAUNCHER], {
+    cwd: APP_ROOT,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH },
+    input: JSON.stringify(input),
+    stdio: ['pipe', 'pipe', 2],
+  });
+  if (result.error || result.status !== 0) fail(`the address reader could not be granted on ${input.storefrontAppId}`);
+  return JSON.parse(result.stdout.trim().split('\n').at(-1));
+};
+
+/**
+ * Commerce Search's storefront address reader for the Demo tenant, only while the app's owner secrets lack
+ * ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: the service Principal, its address reader workload for the selling company,
+ * the SEARCH reader grant on the Demo storefront and its managed key (a key left by an unfinished run is rotated, its
+ * value was never stored). The key goes straight into the owner secrets; no value is printed.
+ */
+export const addressReader = async ({ apply, demo, deps, log }) => {
+  const stored = (await deps.readOwnerSecrets())[SEARCH_OWNER]?.[ADDRESS_CONSUMER_CREDENTIALS];
+  if (stored !== undefined) {
+    log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: stored`);
+    return { added: false, applied: false };
+  }
+  log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: ${apply ? 'create' : 'missing, would create'} (value withheld)`);
+  if (!apply) return { added: false, applied: false };
+  const cookie = await deps.shell.signIn(demo.owner.email, demo.owner.password);
+  const found = (await deps.shell.listManaged(cookie)).filter(({ displayName }) => displayName === DEMO_ADDRESS_READER_NAME);
+  if (found.length > 1) fail(`${DEMO_TENANT_SLUG} has ${found.length} principals named ${DEMO_ADDRESS_READER_NAME}`);
+  if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
+    fail(`${DEMO_ADDRESS_READER_NAME} is not an active service principal`);
+  }
+  const principalId =
+    found[0]?.principalId ??
+    (await deps.shell.createServicePrincipal(cookie, DEMO_ADDRESS_READER_NAME, `dev-demo-address-reader-${demo.tenantId}`));
+  log(`address reader principal ${principalId}${found[0] === undefined ? ' (created)' : ''}`);
+  deps.remote(
+    workloadsScript(
+      {
+        schemaVersion: 1,
+        tenants: [
+          {
+            ownerPrincipalId: demo.owner.principalId,
+            tenantId: demo.tenantId,
+            workloads: [{ legalEntityId: demo.legalEntityId, principalId, workloadKey: ADDRESS_READER_WORKLOAD }],
+          },
+        ],
+      },
+      true,
+    ),
+  );
+  log(`${ADDRESS_READER_WORKLOAD} registered for the selling company`);
+  const grant = deps.grant({
+    email: demo.owner.email,
+    idempotencyKey: demoId(demo.tenantId, `address-reader-grant:SEARCH:${principalId}`),
+    legalEntityId: demo.legalEntityId,
+    password: demo.owner.password,
+    readerPrincipalId: principalId,
+    reason: REASON,
+    storefrontAppId: DEMO_STOREFRONT_APP_ID,
+    tenantId: demo.tenantId,
+  });
+  log(`SEARCH reader of ${DEMO_STOREFRONT_APP_ID}: revision ${grant.revision}${grant.changed ? '' : ' (already granted)'}`);
+  const existing = found[0]?.key;
+  const issued =
+    existing === null || existing === undefined
+      ? await deps.post('/identity/api-keys/managed', { name: DEMO_ADDRESS_READER_NAME, principalId, scope: 'tenant-managed' }, {
+          cookie,
+          'idempotency-key': `dev-demo-address-reader-key-${randomUUID()}`,
+        })
+      : await deps.post(
+          '/identity/api-keys/managed/rotate',
+          { name: DEMO_ADDRESS_READER_NAME, oldAuthBindingId: existing.authBindingId, principalId, reason: 'DEV address reader key was never stored', scope: 'tenant-managed' },
+          { cookie, 'idempotency-key': `dev-demo-address-reader-rotate-${randomUUID()}` },
+        );
+  const apiKey = secretOf(issued, DEMO_ADDRESS_READER_NAME);
+  await deps.signOut(cookie);
+  await deps.storeOwnerSecrets({
+    [SEARCH_OWNER]: { [ADDRESS_CONSUMER_CREDENTIALS]: JSON.stringify([{ apiKey, principalId, tenantId: demo.tenantId }]) },
+  });
+  log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: stored (value withheld); the app reads it from its next start`);
+  return { added: true, applied: true, principalId };
+};
+
 export const activateModules = async ({ config, demo, log, moduleKeys, redrive = false, remote = runRemote }) => {
   const input = { email: demo.owner.email, moduleKeys, password: demo.owner.password, tenantId: demo.tenantId };
   log(`modules ${DEMO_TENANT_SLUG}: plan ${moduleKeys.join(', ')}`);
@@ -513,13 +660,14 @@ export const activateModules = async ({ config, demo, log, moduleKeys, redrive =
 };
 
 const USAGE =
-  'Usage: demo-storefront.mjs modules --config DEV.json --modules key,… | storefront-client --config DEV.json --recipient-file PEM --output FILE';
+  'Usage: demo-storefront.mjs modules --config DEV.json --modules key,… | storefront-client --config DEV.json --recipient-file PEM --output FILE | address-reader --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
   const { values } = parseArgs({
     args: rest,
     options: {
+      apply: { type: 'boolean', default: false },
       config: { type: 'string' },
       modules: { type: 'string' },
       output: { type: 'string' },
@@ -563,6 +711,40 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     if (!values['recipient-file'] || !values.output) fail(USAGE);
     const recipient = readFileSync(values['recipient-file'], 'utf8');
     return storefrontClient({ config, demo, log, output: path.resolve(values.output), recipient });
+  }
+  if (phase === 'address-reader') {
+    if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
+    const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
+    const assertServices = (stable) => assertProjectServices(stable, { client });
+    const store = createSecretStore({ token: env.ZEROPS_TOKEN });
+    const origin = config.origins.shell;
+    return addressReader({
+      apply: values.apply,
+      demo,
+      deps: {
+        grant: (input) => runAddressReaderLauncher({ ...input, shellUrl: origin }),
+        post: (route, body, headers) => shellPost(origin, route, body, headers),
+        readOwnerSecrets: async () => {
+          await assertServices(config);
+          return readOwnerSecrets(store, config);
+        },
+        remote: (script) => runRemote(script),
+        shell: makeShellIdentityClient({ origin }),
+        signOut: (cookie) =>
+          fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined),
+        // Merged per owner (secrets.mjs mergeOwnerSecrets): only a key no owner stored is added, so nothing rotates.
+        storeOwnerSecrets: (additions) =>
+          applySecrets({
+            apply: true,
+            assertServices,
+            bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { ONTOS_OWNER_SECRETS_JSON: JSON.stringify(additions) } } },
+            config,
+            confirmRotation: true,
+            store,
+          }),
+      },
+      log,
+    });
   }
   return fail(USAGE);
 };

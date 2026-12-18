@@ -11,9 +11,6 @@ import { AccessProjectionError } from '../../src/access/compiler/projection-erro
 import type { AccessProjectionCompiler as AccessProjectionCompilerEngine } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { TenantId } from '../../src/access/ids.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
-import { activateCatalogRelease, releaseActorId } from '../../src/access/release/activation.ts';
-import { ensurePlatformTenant, PLATFORM_TENANT } from '../../src/auth/module-credentials.ts';
-import { CoreDatabase } from '../../src/db/client.ts';
 import { makeAccessFenceSweepBackoffs, sweepLapsedAccessFences } from '../../src/access/lifecycle/fence-sweeper.ts';
 import type { AccessFenceSweepBackoffs, AccessFenceSweepReport } from '../../src/access/lifecycle/fence-sweeper.ts';
 import type { TenantIntentLoaderService } from '../../src/access/intent/tenant-intent-loader.ts';
@@ -258,12 +255,6 @@ const holderReleases = (admin: PgClient.PgClient, tenantId: TenantId) =>
           set state = 'Ready', owning_operation_id = null, lease_expires_at = null, revision = revision + 1
         where tenant_id = '${tenantId}' and state = 'Changing'`,
     )
-    .pipe(Effect.orDie);
-
-/** Whether the tenant has its platform release actor: 0 or 1. */
-const releaseActorsOf = (admin: PgClient.PgClient, tenantId: string) =>
-  admin
-    .unsafe(`select count(*)::int as actors from core.principals where principal_id = '${releaseActorId(tenantId)}'`)
     .pipe(Effect.orDie);
 
 /** The dead holder's journal last moved `age` ago. */
@@ -947,25 +938,6 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
     ),
   );
 
-  suite.effect('a deploy activation that finds another writer holding the fence waits for it instead of failing', () =>
-    withProjectionTenant({ activeModules: [MODULE] }, (tenantId, admin) =>
-      Effect.gen(function* activationWaits() {
-        yield* bootstrapTenant(tenantId);
-        // A sweep is healing the tenant: its fence is held under a live lease while the deploy activates the catalog.
-        yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
-        const activation = yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(
-          Effect.orDie,
-          Effect.forkChild,
-        );
-        yield* Effect.sleep('3 seconds');
-        yield* holderReleases(admin, tenantId);
-        const activated = yield* Fiber.join(activation);
-        expect(activated.tenants.find((entry) => entry.tenantId === tenantId)?.outcome).not.toBe('failed');
-        expect(yield* tenantFence(admin, tenantId)).toEqual([{ owning_operation_id: Option.none(), state: 'Ready' }]);
-      }),
-    ),
-  );
-
   suite.effect('a take-over that finds the intent moved projects the fresh intent before the fence opens', () =>
     Effect.gen(function* movedUnderTakeOver() {
       const afterRead = yield* Ref.make(Option.none<Effect.Effect<void>>());
@@ -1041,38 +1013,5 @@ it.layer(nativeServices, { excludeTestServices: true })('the tenant scope fence'
         }),
       );
     }),
-  );
-
-  suite.effect(
-    'an activation whose waiting budget runs out leaves the tenant unfollowed and its projection exact',
-    () =>
-      withProjectionTenant({ activeModules: [MODULE] }, (tenantId, admin) =>
-        Effect.gen(function* budgetSpent() {
-          const scope = yield* bootstrapTenant(tenantId);
-          // The platform tenant lives in the same database, and another writer holds this tenant's fence for longer
-          // than the whole activation may wait.
-          const { executor } = yield* CoreDatabase;
-          yield* executor.transaction((transaction) => ensurePlatformTenant(transaction)).pipe(Effect.orDie);
-          yield* plantDeadHolder(admin, tenantId, { journalAge: '1 second', lease: '5 minutes' });
-          const activated = yield* activateCatalogRelease({
-            busyFenceBudget: Duration.seconds(3),
-            modules: deployment,
-            retired: [],
-          }).pipe(Effect.orDie);
-          const tenant = activated.tenants.find((entry) => entry.tenantId === tenantId);
-          expect(tenant?.outcome).toBe('deferred');
-          expect(tenant?.reason).toContain('not followed this deploy');
-          // The platform tenant is passed by before any waiting, and given no release actor.
-          expect(activated.tenants.find((entry) => entry.tenantId === PLATFORM_TENANT.tenantId)).toMatchObject({
-            outcome: 'skipped',
-          });
-          expect(yield* releaseActorsOf(admin, PLATFORM_TENANT.tenantId)).toEqual([{ actors: 0 }]);
-          // Nothing was recorded: once the other writer is done, the graph is still exactly the tenant's intent.
-          yield* holderReleases(admin, tenantId);
-          const writer = yield* AccessProjectionWriter;
-          const after = yield* writer.reconcileTenant({ scope }).pipe(Effect.orDie);
-          expect({ deletions: after.deletions, touches: after.touches }).toEqual({ deletions: 0, touches: 0 });
-        }),
-      ),
   );
 });

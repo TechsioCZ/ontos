@@ -94,6 +94,18 @@ const sourceAuthorityMatches = (
   );
 };
 
+/** Check each Position before retaining it as current evidence, and again when evaluating a supplied snapshot. */
+export const positionAuthorityFailure = (
+  evidence: AvailabilityInventoryPositionEvidence,
+  subject: AvailabilitySubject,
+  configuration: InventoryBackendConfiguration,
+): AvailabilitySourceAuthorityRejected['reason'] | undefined => {
+  if (!positionScopeMatches(evidence, subject, configuration)) {
+    return 'EVIDENCE_SCOPE_MISMATCH';
+  }
+  return sourceAuthorityMatches(evidence, configuration) ? undefined : 'SELECTED_AUTHORITY_MISMATCH';
+};
+
 /**
  * Trusted composition supplies the selected configuration and exact subject independently of input.
  * This validates provenance, not Currentness or promise quantity: uncertain stock stays uncertain,
@@ -117,11 +129,9 @@ export const validateAvailabilitySourceAuthority = Effect.fn('validateAvailabili
       return yield* new AvailabilitySourceAuthorityRejected({ reason: 'SELECTED_AUTHORITY_MISMATCH' });
     }
     for (const position of evidence.positions) {
-      if (!positionScopeMatches(position, subject, configuration)) {
-        return yield* new AvailabilitySourceAuthorityRejected({ reason: 'EVIDENCE_SCOPE_MISMATCH' });
-      }
-      if (!sourceAuthorityMatches(position, configuration)) {
-        return yield* new AvailabilitySourceAuthorityRejected({ reason: 'SELECTED_AUTHORITY_MISMATCH' });
+      const reason = positionAuthorityFailure(position, subject, configuration);
+      if (reason !== undefined) {
+        return yield* new AvailabilitySourceAuthorityRejected({ reason });
       }
     }
     return evidence;

@@ -60,7 +60,10 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     // The live Guest coverage verifier: one nonlocking statement over the fence, the seal and its requested members.
     'assortment.read_guest_coverage_verification(uuid,uuid,jsonb)',
     'assortment.import_c14_rule_fixture(uuid,uuid,uuid,uuid,uuid,uuid,uuid,jsonb)',
-    // The storefront browse routines: the only way to read Guest candidates and append browse and decision evidence.
+    // The storefront browse and purchase routines: the only way to read Guest candidates and append browse and decision
+    // evidence.
+    'assortment.read_guest_purchase_candidates(uuid,uuid,jsonb)',
+    'assortment.record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
     'assortment.read_guest_visibility_candidates(uuid,uuid,jsonb)',
     'assortment.record_guest_browse_context(uuid,uuid,jsonb)',
     'assortment.record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',

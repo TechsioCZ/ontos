@@ -38,7 +38,10 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 import { AccessEnforcementPortsLive } from '@app/core-runtime/actions/runtime-wiring';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
-import { reconcileStageContextBootstraps } from '@app/core-runtime/install/stage-context-bootstrap';
+import {
+  installedModuleKeysOf,
+  reconcileStageContextBootstraps,
+} from '@app/core-runtime/install/stage-context-bootstrap';
 import type { StageTenantBootstrap } from '@app/core-runtime/install/stage-context-bootstrap';
 import { ObjectStorage, loadS3ObjectStorageConfig, makeS3ObjectStorage } from '@app/core-runtime/media/edge';
 import {
@@ -923,6 +926,12 @@ export const withMediaE2eWorld = <Value, Failure>(
       const foreignTenantId = yield* crypto.uuidV4();
       const roster = yield* rosterOf(tenantId, 'own');
       const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign');
+      // Publish the whole fixture composition for both tenants. The workspace artifact also lists
+      // unrelated deployments whose roles would otherwise be projected on every media command.
+      const moduleKeys = new Set(
+        installedModuleKeysOf([roster.bootstrap.tenant.moduleKey, 'shell-super-app', ...installed.moduleIds], catalog),
+      );
+      const modules = catalog.filter(({ moduleId }) => moduleKeys.has(moduleId));
       // The real install path: identity rows, the derived `core.media` installation row and the owner's access.
       yield* reconcileStageContextBootstraps(
         {
@@ -931,7 +940,7 @@ export const withMediaE2eWorld = <Value, Failure>(
           retiredTenants: [],
           tenants: [roster.bootstrap, foreignRoster.bootstrap],
         },
-        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, composition: installed, modules: catalog },
+        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID, composition: installed, modules },
       ).pipe(
         Effect.provide(graph.context),
         Effect.mapError((cause) => failure(`stage install refused: ${cause.message}`)),

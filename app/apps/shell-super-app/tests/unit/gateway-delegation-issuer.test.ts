@@ -1112,7 +1112,13 @@ it.effect('tenant scope drops a trusted Storefront together with the Legal Entit
   Effect.gen(function* tenantScopeDropsStorefront() {
     const result = yield* delegationCase({
       legalEntityScope: 'tenant',
-      source: { principal: { ...delegationUnitPrincipal, trustedStorefrontId: 'storefront-unit' } },
+      source: {
+        principal: {
+          ...delegationUnitPrincipal,
+          trustedStorefrontId: 'storefront-unit',
+          trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
+        },
+      },
     });
     const exit = result.result;
     expect(Exit.isSuccess(exit)).toBe(true);
@@ -1128,6 +1134,7 @@ it.effect('tenant scope drops a trusted Storefront together with the Legal Entit
     );
     expect(verified.payload['principal']).not.toHaveProperty('legalEntityId');
     expect(verified.payload['principal']).not.toHaveProperty('trustedStorefrontId');
+    expect(verified.payload['principal']).not.toHaveProperty('trustedStorefrontResourceId');
   }),
 );
 

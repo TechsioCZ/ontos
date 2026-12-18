@@ -27,13 +27,31 @@ const staff = {
   request: { query: 'private-query' },
 } as const;
 const listingAnswer = () => Response.json({ items: [], sort: 'RELEVANCE', state: 'results' });
+const tenantId = '00000000-0000-4000-8000-000000000001';
+const staffIdentity = {
+  displayName: 'Staff',
+  email: 'staff@example.test',
+  principalId: '00000000-0000-4000-8000-000000000002',
+  tenantId,
+};
+const signedIn = () => Response.json({ identity: staffIdentity });
+const staffSession = () =>
+  Response.json({
+    identity: { ...staffIdentity, legalEntityId: '00000000-0000-4000-8000-000000000003', legalName: 'Company' },
+    state: 'authenticated',
+  });
+const signedOut = () => Response.json({ signedOut: true });
+const signIn = '/shell-super-app-api/auth/sign-in';
+const signOut = '/shell-super-app-api/auth/sign-out';
 const readiness = '/commerce-storefront-api-api/commerce-storefront-api/readiness';
 const storefrontAuth = 'storefront-auth';
 const issue = '/shell-super-app-api/auth/oauth2/token';
 const products = '/commerce-storefront-api-api/storefront/v1/product-searches';
 const options = {
   accountsPath: 'accounts',
+  catalogProof: Option.none(),
   cpuSnapshot: Option.none(),
+  deploymentSshDir: Option.none(),
   dryRun: false,
   expectedSha,
   interleaveSeed: 1,
@@ -80,7 +98,7 @@ const probe = Effect.fnUntraced(function* probe(
       schemaVersion: 1,
       seed: { digest: 'a'.repeat(64), generator: 'probe', seed: 1 },
       staff: { accounts: ['unused', 'staff'].map((key) => ({ email: `${key}@example.test`, key, purpose: key })) },
-      storefront: { storefrontAppId: 'probe', tenantId: '00000000-0000-4000-8000-000000000001' },
+      storefront: { storefrontAppId: 'probe', tenantId },
       unmeasured: [],
     }),
   );
@@ -163,8 +181,8 @@ it.effect('signs in only the selected account once for staff routes without stor
       ],
       [
         ready(),
-        Response.json({}),
-        Response.json({ state: 'authenticated' }),
+        signedIn(),
+        staffSession(),
         Response.json({
           compositionRevision: 'b'.repeat(64),
           deniedAppIds: [],
@@ -179,34 +197,38 @@ it.effect('signs in only the selected account once for staff routes without stor
         ready(),
         Response.json({ suggestions: [] }),
         ready(),
+        signedOut(),
       ],
       { storefront: false },
     );
     expect(result.error).toBeNull();
     expect(result.reads).toEqual(['accounts']);
+    // The session closes once, after the last batch.
     expect(result.paths).toEqual([
       readiness,
-      '/shell-super-app-api/auth/sign-in',
+      signIn,
       '/shell-super-app-api/auth/session',
       '/shell-super-app-api/shell/composition',
       '/shell-super-app-api/shell/search',
       readiness,
       '/shell-super-app-api/shell/search-suggestions',
       readiness,
+      signOut,
     ]);
   }),
 );
 
 it.effect('bounds initial readiness, token issuance and staff sign-in without starting any question', () =>
   Effect.gen(function* deadlines() {
-    for (const [question, replies, stage] of [
-      [listing, ['hang'], 'readiness'],
-      [listing, [ready(), 'hang'], storefrontAuth],
-      [staff, [ready(), 'hang'], 'staff-sign-in'],
+    for (const [question, replies, stage, paths] of [
+      [listing, ['hang'], 'readiness', [readiness]],
+      [listing, [ready(), 'hang'], storefrontAuth, [readiness, issue]],
+      // The sign-out registered before the sign-in still runs when the sign-in times out.
+      [staff, [ready(), 'hang'], 'staff-sign-in', [readiness, signIn, signOut]],
     ] as const) {
       const result = yield* probe([question], replies);
       expect(result.error).toBe(`stopped at ${stage}: timeout`);
-      expect(result.paths).toHaveLength(replies.length);
+      expect(result.paths).toEqual(paths);
       expect(result.report).toHaveProperty(
         'observations',
         expect.arrayContaining([{ completed: 0, elapsedMs: 100, outcome: 'timeout', stage }]),
@@ -223,16 +245,11 @@ it.effect('reports a rejected staff session without its response text and sends 
   Effect.gen(function* failedSetup() {
     const result = yield* probe(
       [listing, staff],
-      [ready(), token(), Response.json({}), Response.json({ state: privateText })],
+      [ready(), token(), signedIn(), Response.json({ state: privateText })],
       { inFlight: 2 },
     );
     expect(result.error).toBe('stopped at staff-sign-in: failed');
-    expect(result.paths).toEqual([
-      readiness,
-      issue,
-      '/shell-super-app-api/auth/sign-in',
-      '/shell-super-app-api/auth/session',
-    ]);
+    expect(result.paths).toEqual([readiness, issue, signIn, '/shell-super-app-api/auth/session', signOut]);
     expect(result.report).toMatchObject({
       observations: [
         { stage: 'readiness' },

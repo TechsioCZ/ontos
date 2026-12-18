@@ -57,10 +57,11 @@ import { RestartRequired } from './errors.ts';
 import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
+import type { GroupRoutineReads } from './group-readers.ts';
 import { timeGuestPhase } from './guest-timing.ts';
 import { invalidCoreQuery } from './order.ts';
 import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
-import { sameIdentity, verifyDiscoveryRelease } from './release.ts';
+import { releaseCurrent, sameIdentity, StorefrontReleaseGuard, verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
   DiscoveryReleaseEvidence,
@@ -69,6 +70,7 @@ import type {
 } from './release.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
 import { QueryUnavailable } from './outcome.ts';
+import { companyCustomer } from '../services/company-admission.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
 import type { BoundLaneState } from './slice-directory.ts';
 
@@ -431,17 +433,71 @@ const readsCategoryTitles = (
     (kind === 'suggestions' && options.autocompleteEnabled && options.autocompleteLimits.categories > 0)) &&
   options.fields.some(({ enabled, key }) => enabled && key.kind === 'CATEGORY_TITLE');
 
+interface ContentReceipt {
+  readonly hits: string;
+  readonly question: Parameters<GroupRoutineReads['content']>[0];
+}
+
+const trackedGroups = (checkCategories: boolean, groups: Effect.Effect<unknown>) => {
+  // Content has no publication stamp. Retain the exact question and disclosed hits, never its reader.
+  let contentReceipt: ContentReceipt | undefined;
+  const read = (services: DiscoveryContextServices) => {
+    const owner = services.groups;
+    if (owner === undefined) {
+      return inGroupTransaction(groups, services);
+    }
+    const content: GroupRoutineReads['content'] = Effect.fnUntraced(function* readContent(question) {
+      const hits = yield* owner.content(question);
+      if (hits.length > 0) {
+        contentReceipt = { hits: coreSearchStableJson(hits), question };
+      }
+      return hits;
+    });
+    return inGroupTransaction(groups, { groups: { categories: owner.categories, content } });
+  };
+  return { checkCategories, contentReceipt: () => contentReceipt, read };
+};
+
 const groupsForRelease = (
   kind: DiscoveryQueryInput<never, never>['intent']['kind'],
   configuration: EffectiveSearchConfiguration,
   groups: DiscoveryQueryInput<never, never>['groupReads'],
-): DiscoveryReleaseContext['groupReads'] =>
-  groups === undefined
-    ? undefined
-    : {
-        checkCategories: readsCategoryTitles(kind, configuration),
-        read: (services) => inGroupTransaction(groups, services),
-      };
+) => (groups === undefined ? undefined : trackedGroups(readsCategoryTitles(kind, configuration), groups));
+
+// A lookup can outlast the first proof. Recheck the same attempt, not a newer page or a more generous deadline.
+const afterRegistry = Effect.fnUntraced(function* afterRegistry(
+  proof: VerifiedDiscoveryRelease,
+  pricing: RetailListingPricing | undefined,
+  groups: ReturnType<typeof groupsForRelease>,
+  check: (
+    reads?: DiscoveryReleaseContext['groupReads'],
+  ) => Effect.Effect<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>>,
+  scope: QueryContext['scope'],
+) {
+  const receipt = groups?.contentReceipt();
+  let contentCurrent = receipt === undefined;
+  const read = Effect.fnUntraced(function* recheckContent({ groups: current }: DiscoveryContextServices) {
+    if (receipt !== undefined && current !== undefined) {
+      const latest = yield* Effect.option(current.content(receipt.question));
+      contentCurrent = Option.isSome(latest) && coreSearchStableJson(latest.value) === receipt.hits;
+    }
+  });
+  const fresh = yield* check(groups === undefined ? undefined : { checkCategories: groups.checkCategories, read });
+  const now = yield* DateTime.now;
+  if (
+    !contentCurrent ||
+    !releaseCurrent(proof, now, pricing) ||
+    !fresh.allowsReleaseAt(now) ||
+    (pricing !== undefined && DateTime.isLessThan(fresh.validUntil, pricing.validUntil)) ||
+    proof.ownerFence?.policyEpoch !== fresh.ownerFence?.policyEpoch ||
+    proof.ownerFence?.sourceEpoch !== fresh.ownerFence?.sourceEpoch ||
+    (proof.rejectedProductRefs === undefined) !== (fresh.rejectedProductRefs === undefined) ||
+    coreSearchStableJson(proof.rejectedProductRefs ?? []) !== coreSearchStableJson(fresh.rejectedProductRefs ?? [])
+  ) {
+    return yield* queryUnavailable(scope, stages);
+  }
+  return yield* Effect.void;
+});
 
 const currentCategoryStamp = Effect.fnUntraced(function* currentCategoryStamp(
   services: DiscoveryContextServices,
@@ -464,6 +520,9 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
     // The storefront fast path binds the memoized lane and configuration; its fence statement proves them later.
     if (intent.purpose === emptyQuery) {
       return { kind: emptyQuery } as const;
+    }
+    if (context.servedMarket !== undefined) {
+      yield* Ref.set(context.servedMarket, Option.some(fast.discovery.guest.marketId));
     }
     return {
       configuration: fast.configuration,
@@ -488,6 +547,9 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
             ) {
               if (context.servedPublication !== undefined) {
                 yield* Ref.set(context.servedPublication, Option.some(initial));
+              }
+              if (context.servedMarket !== undefined) {
+                yield* Ref.set(context.servedMarket, Option.some(initial.guest.marketId));
               }
               const configuration = yield* readEffectiveConfiguration(initial, services.configuration, context.scope);
               // Coverage does not return the current Catalog epoch. Bracket it and the subsequent
@@ -822,7 +884,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     productRefs: DiscoveryReleaseEvidence['productRefs'],
     facets: DiscoveryReleaseEvidence['facets'],
     basis: CoreSearchPublicGenerationPin['basis'],
-    groupReads?: DiscoveryReleaseContext['groupReads'],
+    groupReads?: ReturnType<typeof groupsForRelease>,
   ) {
     const baseEvidence = {
       catalogBasis,
@@ -836,22 +898,32 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
     };
     const evidence: DiscoveryReleaseEvidence =
       requestedMarketId === undefined ? baseEvidence : { ...baseEvidence, requestedMarketId };
-    const proof = yield* verifyDiscoveryRelease(
-      evidence,
-      {
-        call: snapshotCall,
-        deferredAdmission: context.deferredAdmission,
-        fast: context.fast === undefined ? undefined : { core: { basis, unit }, handle: context.fast },
-        groupReads,
-        scope,
-      },
-      () => Effect.provideContext(reread(groupReads), environment),
-      fenceRecheckIdentity,
-      retail?.renew,
-    ).pipe(timeGuestPhase('release'));
-    return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, proof };
+    const check = (reads?: DiscoveryReleaseContext['groupReads']) =>
+      verifyDiscoveryRelease(
+        evidence,
+        {
+          call: snapshotCall,
+          company: context.company,
+          deferredAdmission: context.deferredAdmission,
+          fast: context.fast === undefined ? undefined : { core: { basis, unit }, handle: context.fast },
+          groupReads: reads,
+          scope,
+        },
+        () => Effect.provideContext(reread(reads), environment),
+        fenceRecheckIdentity,
+        retail?.renew,
+      );
+    const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
+    const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
+      const capture = yield* StorefrontReleaseGuard;
+      const local = DateTime.now.pipe(
+        Effect.flatMap((now) => (releaseCurrent(proof, now, pricing) ? Effect.void : queryUnavailable(scope, stages))),
+      );
+      yield* capture(afterRegistry(proof, pricing, groupReads, check, scope), local);
+    });
+    return { evidence: proof.rejectedProductRefs === undefined ? evidence : { ...evidence, facets: [] }, guard, proof };
   });
-  return { discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
+  return { company: context.company, discovery, identity, readAt, rereadIdentity, retail, seal, unit, verify };
 });
 
 interface GroupAttempt<A, E> {
@@ -908,13 +980,14 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
     return yield* unavailable();
   }
   const {
-    result: { proof },
+    result: { guard, proof },
     value,
   } = yield* withGroupReads(
     Effect.suspend(readGroups),
     (read) => verify([], [], generation, groupsForRelease('suggestions', configuration, read)),
     context,
   );
+  yield* guard();
   return { proof, value };
 });
 
@@ -1009,6 +1082,7 @@ const resolvePageFacets = (
 
 const bindContinuation = Effect.fnUntraced(function* bindContinuation(
   {
+    company,
     discovery: { guest, lane },
     identity: { analyzerIdentity: analyzer },
     retail,
@@ -1037,7 +1111,7 @@ const bindContinuation = Effect.fnUntraced(function* bindContinuation(
     purpose: intent.purpose === 'browse' ? 'browse' : 'query',
     scope: {
       channel: guest.channel,
-      customer: retail?.customer ?? { kind: 'guest' },
+      customer: retail?.customer ?? (company === undefined ? { kind: 'guest' } : companyCustomer(company)),
       marketId: guest.marketId,
       sellingLegalEntityId: guest.sellingLegalEntityId,
       storefrontAppId: guest.storefrontAppId,
@@ -1105,6 +1179,9 @@ const pricingForPage = (
     ? retail.price(productRefs, discovery, identity, readAt)
     : Effect.void;
 
+/** Only an admitted Retail question that asked for one-unit prices releases the customer's own prices. */
+const releasesRetailPrices = (context: QueryContext) => context.retail?.pricing !== undefined;
+
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
   bound: DiscoveryQueryBinding,
@@ -1162,6 +1239,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     pageSize,
     policy: { options: configuration.options, scope: configuration.scope },
     profileFingerprint: identity.profileFingerprint,
+    retailPriced: releasesRetailPrices(context),
     unit,
   };
   const request = yield* buildCoreQuery(plan);
@@ -1196,7 +1274,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     { concurrency: 1 },
   );
   const pricing = yield* pricingForPage(publication, page, productRefs, emitContinuation && !continuation);
-  const { evidence, proof } = yield* verify(
+  const { evidence, guard, proof } = yield* verify(
     productRefs,
     facets,
     page.basis,
@@ -1240,8 +1318,9 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     rereadIdentity,
     slots,
   };
-  const observation =
-    pricing === undefined ? baseObservation : { ...baseObservation, retailPricing: pricing(proof.validUntil) };
+  const retailPricing = pricing?.(proof.validUntil);
+  const observation = retailPricing === undefined ? baseObservation : { ...baseObservation, retailPricing };
+  yield* guard(retailPricing);
   const verifiedPage = new VerifiedPage(
     verifiedPageMint,
     Option.match(completeInput, {

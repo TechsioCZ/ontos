@@ -103,6 +103,7 @@ const harness = ({
   negative = false,
   negativeSelection,
   observationShift = 0,
+  registryAnswer,
   registryApplication = 'stable',
   registryBoundary = boundary,
   registryChannelDenied = false,
@@ -120,6 +121,8 @@ const harness = ({
   negative?: boolean;
   negativeSelection?: 'language' | 'market' | 'tenant';
   observationShift?: number;
+  /** A Registry that answers every read without a current application: settled out of interval, or down. */
+  registryAnswer?: 'ENDED' | 'NOT_YET_VALID' | 'UNAVAILABLE';
   registryApplication?: 'absent' | 'changed' | 'stable';
   registryBoundary?: string | null;
   registryChannelDenied?: boolean;
@@ -236,6 +239,22 @@ const harness = ({
           }
         }
         const ownerRevision = changesRevision && registryReads > 1 ? 'storefront-r2' : 'storefront-r1';
+        if (registryAnswer === 'UNAVAILABLE') {
+          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+            ...request,
+            outcome: 'UNAVAILABLE',
+            reason: 'Current Storefront application authority is temporarily unavailable',
+            retryable: true,
+          });
+        }
+        if (registryAnswer !== undefined) {
+          // Registry states both the same way: no revision applies at the instant.
+          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+            ...request,
+            outcome: 'UNVERIFIABLE',
+            reason: 'No registration revision is applicable at the requested instant',
+          });
+        }
         if (registryChannelDenied) {
           return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
             ...request,
@@ -442,6 +461,22 @@ it.effect(
     ),
 );
 
+it.effect('keys the slice on the application end, not on an earlier Registry recheck boundary', () =>
+  Effect.gen(function* checkRecheckBoundary() {
+    // The Registry may be relied on only until its recheck boundary, which precedes both the application end and the
+    // Market end. The build read is fenced by it, but the material basis is the one the live admission states for the
+    // same answer: the application end, so a live admission and a build of one unchanged slice share one key.
+    const { ports } = harness({ marketEnd: laterBoundary, registryBoundary: boundary, registryEnd: laterBoundary });
+    const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, ports);
+    expect(facts.registry).toMatchObject({ kind: 'CURRENT', unchangedUntil: DateTime.makeUnsafe(laterBoundary) });
+    const basis = yield* assessGuestProjectionBasis(facts);
+    expect(basis).toMatchObject({
+      basis: { interval: { validUntil: DateTime.makeUnsafe(laterBoundary) } },
+      outcome: 'ELIGIBLE_PROJECTION_BASIS',
+    });
+  }),
+);
+
 it.effect('accepts an earlier atomic Market instant but still fences Registry revision and horizon', () =>
   Effect.gen(function* checkEarlierInstant() {
     yield* TestClock.setTime(DateTime.toEpochMillis(initialClock));
@@ -594,5 +629,29 @@ it.effect('classifies Market transport failures as owner facts unavailable', () 
     );
     expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(failure)).toBe(true);
     expect(failure).toMatchObject({ cause: transportFailure });
+  }),
+);
+
+it.effect('settles a storefront not yet valid or ended as no Guest slice, and keeps an outage unavailable', () =>
+  Effect.gen(function* checkInterval() {
+    for (const registryAnswer of ['NOT_YET_VALID', 'ENDED'] as const) {
+      const facts = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness({ registryAnswer }).ports);
+      expect(facts.registry).toEqual({ kind: 'NOT_APPLICABLE' });
+      expect(yield* assessGuestProjectionBasis(facts)).toEqual({ outcome: 'NOT_APPLICABLE' });
+    }
+    const outage = yield* Effect.flip(
+      readGuestProjectionOwnerFacts(searchSource(), tuple, harness({ registryAnswer: 'UNAVAILABLE' }).ports),
+    );
+    expect(Schema.is(GuestProjectionOwnerFactsUnavailable)(outage)).toBe(true);
+  }),
+);
+
+it.effect('makes a storefront a Guest slice on the first pass after it becomes valid', () =>
+  Effect.gen(function* checkLaterValid() {
+    const early = harness({ registryAnswer: 'NOT_YET_VALID' });
+    const before = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, early.ports);
+    expect(yield* assessGuestProjectionBasis(before)).toEqual({ outcome: 'NOT_APPLICABLE' });
+    const later = yield* readGuestProjectionOwnerFacts(searchSource(), tuple, harness().ports);
+    expect(yield* assessGuestProjectionBasis(later)).toMatchObject({ outcome: 'ELIGIBLE_PROJECTION_BASIS' });
   }),
 );

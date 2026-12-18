@@ -271,7 +271,10 @@ export const MultiChoiceField: FormReact.FieldComponent<readonly string[], Choic
   });
 
 /** One value chosen from radio buttons; `""` is no choice. */
-export const RadioField: FormReact.FieldComponent<string, ChoiceProps> = ({ field, props }) => {
+export const RadioField: FormReact.FieldComponent<string, ChoiceProps & { readonly id?: string }> = ({
+  field,
+  props,
+}) => {
   const feedback = useFieldFeedback(field.error);
   const invalid = feedback.invalid || props.invalid === true;
   return jsx(RadioGroup, {
@@ -295,6 +298,7 @@ export const RadioField: FormReact.FieldComponent<string, ChoiceProps> = ({ fiel
       createElement(FieldAlert, { error: field.error, text: feedback.helpText }),
     ),
     disabled: feedback.pending || props.disabled,
+    id: useFieldId(props.id),
     name: field.path,
     onValueChange: (value) => {
       field.onChange(value ?? '');

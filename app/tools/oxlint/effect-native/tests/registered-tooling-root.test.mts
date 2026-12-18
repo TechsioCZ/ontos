@@ -1,4 +1,4 @@
-import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import nodePath from 'node:path';
 import { parseSync } from 'oxc-parser';
 import { expect, it } from 'effect-rstest';
@@ -44,6 +44,9 @@ const foreignManifest = 'foreign/package.json';
 const foreignPackageName = 'foreign-package';
 const valid: ValidCase[] = [];
 const invalid: InvalidCase[] = [];
+const moduleContractBundle = 'verticals/owner/.ontos-contract-Ab12C3';
+// A real production consumer of the root: without the bundle exemption it revokes custody.
+const bundleConsumer = "import { inspect } from '../../../commands/audit.mts'; void inspect;";
 const scenario = (
   name: string,
   source: string,
@@ -77,6 +80,28 @@ const scenario = (
     },
   };
 };
+/**
+ * Build state is classified from the directory listing and never inspected: a listed non-source entry whose
+ * metadata cannot be read (here a directory without search permission) leaves custody intact. A process
+ * running as root ignores the permission, so there this case cannot tell the two classifications apart.
+ */
+const unlistableBuildState = () => {
+  const base = scenario('listed build state is never inspected, so it cannot revoke custody', command, [
+    { path: 'build-state/project.tsbuildinfo', source: '{}' },
+  ]);
+  const directory = nodePath.join(nodePath.dirname(nodePath.dirname(base.filename)), 'build-state');
+  return {
+    ...base,
+    after: () => {
+      chmodSync(directory, 0o755);
+      base.after();
+    },
+    before: () => {
+      base.before();
+      chmodSync(directory, 0o600);
+    },
+  };
+};
 valid.push(
   scenario('a registered genuine guarded tooling root owns its stateful parser construction', command),
   scenario(
@@ -93,6 +118,11 @@ valid.push(
   scenario('test consumers do not turn the tooling root into a production service', command, [
     { path: 'tests/audit.test.mts', source: inspectConsumer },
   ]),
+  scenario('a module-contract bundle still being written is an emitted artifact, not a consumer', command, [
+    { path: `${moduleContractBundle}/entry.mts`, source: bundleConsumer },
+    { path: `${moduleContractBundle}/bundle.mjs`, source: 'export const manifest = {' },
+  ]),
+  unlistableBuildState(),
   scenario(
     'native freeze preserves nested eager data objects and arrays',
     command.replace(
@@ -213,6 +243,18 @@ for (const [name, source] of [
   invalid.push({ ...scenario(name, source), errors: [{ message }] });
 }
 const additionalInvalid = [
+  scenario('a source directory named like a module-contract bundle is still source', command, [
+    {
+      path: 'src/.ontos-contract-shared/use.ts',
+      source: "import { inspect } from '../../commands/audit.mts'; void inspect;",
+    },
+  ]),
+  scenario('a module-contract bundle name outside verticals/<vertical>/ is still source', command, [
+    {
+      path: 'src/.ontos-contract-Ab12C3/use.ts',
+      source: "import { inspect } from '../../commands/audit.mts'; void inspect;",
+    },
+  ]),
   scenario('unregistered scripts remain runtime code', command, [], false),
   scenario('a production importer revokes root-only custody', command, [
     { path: consumerTypeScript, source: inspectConsumer },

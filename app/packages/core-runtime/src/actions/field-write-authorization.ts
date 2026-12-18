@@ -1,3 +1,8 @@
+import {
+  individualFieldPaths,
+  isPendingFieldGroup,
+  pendingFieldDecision,
+} from '../access/enforcement/released-field-paths.ts';
 import { Effect, Option, Schema } from 'effect';
 
 import type { AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
@@ -139,7 +144,7 @@ const refusalOf = <Payload>(
 export const authorizeDeclaredFieldWrites = <Payload>(
   input: FieldWriteAuthorizationInput<Payload>,
 ): Effect.Effect<FieldWriteAuthorization> => {
-  const groups = input.groups.length === 0 ? NO_FIELD_WRITE_GROUPS : input.groups;
+  const groups = input.groups.length === 0 ? NO_FIELD_WRITE_GROUPS : individualFieldPaths(input.groups);
   if (groups.length === 0) {
     return Effect.succeed({ outcome: 'allowed' });
   }
@@ -151,19 +156,21 @@ export const authorizeDeclaredFieldWrites = <Payload>(
   return Effect.forEach(
     groups,
     (group) =>
-      input.accessDecision.decide(
-        withOptional(
-          {
-            carrier: { accessDeclaration: group },
-            legalEntityScope: input.legalEntityScope,
-            now: input.now,
-            parentRead,
-            scope: input.scope,
-          },
-          'target',
-          input.target,
-        ),
-      ),
+      isPendingFieldGroup(group)
+        ? Effect.succeed(pendingFieldDecision)
+        : input.accessDecision.decide(
+            withOptional(
+              {
+                carrier: { accessDeclaration: group },
+                legalEntityScope: input.legalEntityScope,
+                now: input.now,
+                parentRead,
+                scope: input.scope,
+              },
+              'target',
+              input.target,
+            ),
+          ),
     { concurrency: 1 },
   ).pipe(
     Effect.map((decisions): FieldWriteAuthorization => {

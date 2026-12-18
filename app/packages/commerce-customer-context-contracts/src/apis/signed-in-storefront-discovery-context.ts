@@ -3,7 +3,10 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { DateTime, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { B2bMaterialBasisSchema } from '../domain/b2b-discovery-basis.ts';
 import {
+  counterpartyDiscoveryTuple,
+  counterpartyId,
   denied,
   discoveryProof,
   discoveryTuple,
@@ -13,11 +16,15 @@ import {
 } from '../domain/storefront-discovery-proof.ts';
 
 export const signedInDiscoveryEvidenceType = 'commerce.customer-context.signed-in-storefront-discovery-admission';
+export const counterpartyDiscoveryEvidenceType =
+  'commerce.customer-context.counterparty-storefront-discovery-admission';
 const uuid = Schema.String.check(Schema.isUUID());
 const digest = Schema.String.check(Schema.isPattern(/^v1:[a-f0-9]{64}$/u));
+/** The proof was sealed for one Channel: B2C names a Retail subject, B2B a Counterparty the person acts for. */
 export const SignedInStorefrontDiscoveryContextRequestSchema = strictDiscoveryWire(
   Schema.Struct({
     ...discoveryTuple,
+    channel: Schema.Literals(['B2C', 'B2B']),
     discoveryProof,
   }),
 );
@@ -48,9 +55,43 @@ export const SignedInStorefrontDiscoveryContextSchema = Schema.Struct({
   ),
 );
 export type SignedInStorefrontDiscoveryContext = typeof SignedInStorefrontDiscoveryContextSchema.Type;
+
+/**
+ * A Current person acting for exactly one Counterparty they hold `counterparty.profile.read` for, on this storefront,
+ * B2B Channel, Market and selling company. It names who and for which company; what that company may see is Assortment's.
+ */
+export const CounterpartyStorefrontDiscoveryContextSchema = Schema.Struct({
+  ...counterpartyDiscoveryTuple,
+  evaluatedAt: Schema.DateTimeUtcFromString,
+  evidenceRef: digest.pipe(Schema.brand('CounterpartyDiscoveryEvidence'), Schema.decodeTo(digest)),
+  /**
+   * The B2B slice basis of exactly this storefront, Market, seller and language, observed with this admission: the
+   * material basis a company's discovery coverage is sealed on. It names no Counterparty.
+   */
+  materialBasis: B2bMaterialBasisSchema,
+  nextApplicabilityBoundary: Schema.DateTimeUtcFromString,
+  principalId: uuid.pipe(Schema.brand('SignedInDiscoveryPrincipalId'), Schema.decodeTo(uuid)),
+  sellingLegalEntityId: uuid.pipe(Schema.brand('SignedInDiscoverySellingLegalEntityId'), Schema.decodeTo(uuid)),
+  storefrontApplicationId: uuid.pipe(Schema.brand('SignedInDiscoveryApplicationId'), Schema.decodeTo(uuid)),
+  subject: Schema.Struct({
+    counterpartyId,
+    kind: Schema.Literal('COUNTERPARTY'),
+    profileId: uuid.pipe(Schema.brand('SignedInDiscoveryCounterpartyProfileId'), Schema.decodeTo(uuid)),
+  }),
+}).check(
+  Schema.makeFilter((context) =>
+    DateTime.Order(context.evaluatedAt, context.nextApplicabilityBoundary) < 0
+      ? undefined
+      : 'Expected one current Counterparty subject',
+  ),
+);
+export type CounterpartyStorefrontDiscoveryContext = typeof CounterpartyStorefrontDiscoveryContextSchema.Type;
 export const SignedInStorefrontDiscoveryContextResponseSchema = strictDiscoveryWire(
   Schema.Union([
-    Schema.Struct({ context: SignedInStorefrontDiscoveryContextSchema, outcome: Schema.Literal('ADMITTED') }),
+    Schema.Struct({
+      context: Schema.Union([SignedInStorefrontDiscoveryContextSchema, CounterpartyStorefrontDiscoveryContextSchema]),
+      outcome: Schema.Literal('ADMITTED'),
+    }),
     denied,
     unavailable,
   ]),

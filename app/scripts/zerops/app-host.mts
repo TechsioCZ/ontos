@@ -337,6 +337,13 @@ const SUPERVISOR_ONLY_KEYS: readonly string[] = [
   'SHELL_GATEWAY_ISSUER_DATABASE_PASSWORD',
   'SPICEDB_DATABASE_PASSWORD',
 ];
+/**
+ * Owner secrets only an owner's request side may hold (`requestServiceCredentialVariables`, for example Commerce
+ * Search's storefront address reader keys). The Outbox host runs every owner's workers, so it never gets them.
+ */
+const REQUEST_SERVICE_ONLY_KEYS: readonly string[] = OWNER_RUNTIME_CONFIGURATIONS.flatMap(
+  ({ requestServiceCredentialVariables = [] }) => requestServiceCredentialVariables,
+);
 /** Host-derived settings that a stored owner secret must not override (the bundle predates this topology). */
 const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
   'BETTER_AUTH_TRUSTED_ORIGINS',
@@ -363,7 +370,8 @@ const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
 /**
  * The environment overlay one process starts with for the owners it serves: removed keys map to `undefined` (the
  * child then never sees them), host-derived settings win over stored owner secrets. Owners that share a process
- * share one environment, so two of them storing different values under one key is a configuration error.
+ * share one environment, so two of them storing different values under one key is a configuration error. The Outbox
+ * host never gets an owner's request-only secrets (`REQUEST_SERVICE_ONLY_KEYS`).
  */
 export const processEnvironment = (
   processIds: readonly string[],
@@ -374,6 +382,7 @@ export const processEnvironment = (
   const hidden = [
     ...SUPERVISOR_ONLY_KEYS,
     ...Object.entries(OWNED_KEYS).flatMap(([owner, keys]) => (served.has(owner) ? [] : keys)),
+    ...(served.has(OUTBOX_HOST_ID) ? REQUEST_SERVICE_ONLY_KEYS : []),
   ];
   const removed = new Set(hidden);
   const own = new Map<string, string>();
@@ -2845,7 +2854,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
-    // Exiting instead re-ran the whole two-minute boot (migrator and access-release activation against the live
+    // Exiting instead re-ran the whole two-minute boot (migrator and access catalog check against the live
     // database included) on every refusal until the readiness limit failed the deploy (stage 2026-11-27: a Symmy
     // delivery backed off past the drain budget refused four boots in a row).
     const publishedAtFirst = yield* Clock.currentTimeMillis;
@@ -2944,10 +2953,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
     // No relationship is written by hand here. Authorization v2 (ADR-0030) projects every tuple from PostgreSQL
     // intent through the one Core writer, so the retired `scoped_role`/`action`/`context_permission` reconciliation
-    // would only fail here. Two release steps change intent and then project it through that writer: the migrator's
-    // access catalog activation, and the release module step above, which reconciles each Tenant it installed a module
-    // in; the internal workload registration writes Core intent only (no relationship). Everything else in a live
-    // Tenant is seeded by the operator-gated stage bootstrap
+    // would only fail here. Two release steps change intent and then project it through that writer: the access
+    // catalog publication once every instance serves this build (`authorization-catalog-publish.mts`, run by the
+    // delivery after it; the migrator only checks, #2249), and the release module step above, which reconciles each
+    // Tenant it installed a module in; the internal workload registration writes Core intent only (no relationship).
+    // Everything else in a live Tenant is seeded by the operator-gated stage bootstrap
     // (`apps/shell-super-app/scripts/bootstrap-stage-accounts.mts`). The engine's canonical schema arrives with the
     // deployment's SpiceDB bootstrap file, and a live schema or tuple retirement is its own approved operation. The
     // release proves the projected access before it publishes (`verifyReleaseAccessIntent` above).

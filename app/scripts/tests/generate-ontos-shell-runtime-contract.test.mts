@@ -43,6 +43,12 @@ const fixture = Effect.gen(function* makeFixture() {
   yield* Effect.tryPromise(() =>
     writeFile(path.join(root, 'topology/reference-topology.json'), Schema.encodeSync(Json)(topology)),
   );
+  yield* Effect.tryPromise(() =>
+    writeFile(
+      path.join(root, 'topology/authorization-catalog.json'),
+      Schema.encodeSync(Json)({ declaredWorkloadKeys: [], modules: [], schemaVersion: 2 }),
+    ),
+  );
   yield* Effect.tryPromise(() => writeFile(path.join(root, '.gitignore'), 'dist/\ndist-cloudflare/\n'));
   yield* Effect.tryPromise(() => writeFile(path.join(shellDirectory, 'source.ts'), 'export const release = 1;\n'));
   yield* git(root, 'init', '--quiet');
@@ -159,6 +165,8 @@ it.live('stamps both deployment targets with the actual immutable Shell release 
     const first = yield* readContract(yield* generate('dist'));
     const cloudflare = yield* readContract(yield* generate('cloudflare-dist'));
     expect(first.schemaVersion).toBe('2');
+    expect(first.accessCatalogSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(first.accessCatalogSha256).toBe(cloudflare.accessCatalogSha256);
     expect(first.deployment.appId).toBe(shellAppId);
     expect(first.deployment.buildMarker).not.toBe(topology.shell.deliveryUnit.buildMarker);
     expect(cloudflare.deployment).toEqual(first.deployment);

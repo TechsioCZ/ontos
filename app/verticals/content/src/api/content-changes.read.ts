@@ -73,7 +73,7 @@ const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
   input: ContentChangesRequest,
   context: ReadRunContext<PublishedContentQueries, typeof contentChangesCalls, NoAccessQuestions>,
 ) {
-  const { target } = yield* admittedCollectionContext(input.context, context, (request) =>
+  const admitted = yield* admittedCollectionContext(input.context, context, (request) =>
     context.call('storefrontCurrent', request),
   );
   const { after, limit = CONTENT_CHANGES_PAGE_LIMIT } = input;
@@ -83,7 +83,7 @@ const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
     answerableOrUnavailable(
       Effect.flatMap(services.position(), (committed) =>
         services
-          .changes(target, after, committed, limit + 1)
+          .changes(admitted, after, committed, limit + 1)
           .pipe(Effect.map((found) => ({ rows: found, upTo: committed }))),
       ),
     ),
@@ -107,13 +107,14 @@ export const contentChangesRead = defineRead(
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason:
-        'The Commerce Storefront API edge relays the read by the storefront client of which published copies changed. The delegated credential names the Tenant alone, with no Legal Entity; the client is admitted by its workload binding, not by the rights of a person.',
+        "The Commerce Storefront API edge relays the storefront client's change feed: Tenant context with the Tenant alone, channel or Storefront context with the company and trusted Storefront of the verified client. Admitted by workload binding, not by a person's rights.",
       subject: 'identity',
       subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
     accessDeclaration: {
       key: 'commerce.content.published-changes.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'published-changes', level: 'basic' },
       risk: 'routine',
@@ -128,7 +129,7 @@ export const contentChangesRead = defineRead(
       policyKey: 'commerce.content.api.content-changes.evidence.v1',
     },
     inputSchema: ContentChangesRequestSchema,
-    legalEntityScope: 'forbidden',
+    legalEntityScope: 'optional',
     owningModuleKey: OWNER,
     policies: [],
     readKey: 'commerce.content.api.content-changes',

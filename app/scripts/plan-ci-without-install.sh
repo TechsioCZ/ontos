@@ -134,12 +134,13 @@ try {
   if ('unreadable' in workspace) {
     throw new Error(workspace.unreadable);
   }
+  const ownership = read('topology/ownership.json', CI_WORKSPACE_FIELDS.ownership, false);
   packages = ciWorkspacePackages({
     manifests: workspace.directories.map((directory) => {
       const manifest = read(`${directory}/package.json`, CI_WORKSPACE_FIELDS.manifest, false);
       return { directory, manifest: { ...manifest, exportPaths: paths(manifest.exports) } };
     }),
-    owners: read('topology/ownership.json', CI_WORKSPACE_FIELDS.ownership, false).owners,
+    owners: [...ownership.owners, ...(ownership.storefrontApplications ?? [])],
     rootPackages: templates['root-packages'],
     topology: read('topology/reference-topology.json', CI_WORKSPACE_FIELDS.topology, false),
   });

@@ -681,12 +681,16 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
-  it.effect('requires fresh validation when a slice rebinds the price sort within an unchanged profile', () =>
+  it.effect('requires fresh validation when a slice rebinds the default price sort within an unchanged profile', () =>
     Effect.gen(function* staleMetricMeaning() {
       const h = yield* harness();
       const initial = yield* h.save(tenantOptions(queryChange), tenant);
       yield* h.establish(initial.revisionId, tenant);
-      const { revisionId } = yield* h.save(tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'] }), tenant);
+      // Only a default price order reads the shared lane metric; an explicit one orders a priced Retail answer.
+      const { revisionId } = yield* h.save(
+        tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'], defaultSort: 'PRICE_ASC' }),
+        tenant,
+      );
       const validate = () =>
         h.run((commands) =>
           commands.validateWithLocalAssessment({
@@ -1191,6 +1195,29 @@ describe('configuration lifecycle commands', () => {
       expect(h.generation()).toBe(1);
       expect(h.store().rows.activations).toHaveLength(1);
       expect([sliceA1, sliceA2, sliceB1].map((sliceId) => servingOf(h.store(), sliceId))).toEqual(servingBefore);
+    }),
+  );
+
+  it.effect('activates the fix of an active revision that activation now refuses', () =>
+    Effect.gen(function* fixRefusedConfiguration() {
+      const h = yield* harness();
+      const initial = yield* h.save(tenantOptions({}), tenant);
+      const live = yield* h.establish(initial.revisionId, tenant);
+      const refused = yield* h.save(tenantOptions({ autocompleteLimits: { products: 25 } }), tenant);
+      expect(yield* h.validate(refused.revisionId, tenant)).toMatchObject({
+        outcome: 'BLOCKED',
+        problems: ['UNSUPPORTED_LIMIT'],
+      });
+      // Activated before the bound existed: the active generation's activation names the refused revision.
+      for (const row of h.store().rows.activations.filter(({ activationId }) => activationId === live.activationId)) {
+        row['revisionId'] = refused.revisionId;
+      }
+      const fix = yield* h.save(tenantOptions({ autocompleteLimits: { products: 24 } }), tenant);
+      expect(yield* h.establish(fix.revisionId, tenant)).toEqual({
+        activationId: expect.any(String),
+        generation: 2,
+        revisionId: fix.revisionId,
+      });
     }),
   );
 });

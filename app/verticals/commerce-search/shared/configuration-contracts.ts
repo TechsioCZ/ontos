@@ -94,6 +94,7 @@ const supportedValues = <const Values extends readonly SchemaAST.LiteralValue[]>
   Schema.Tuple(values.map((value) => Schema.Literal(value)));
 const toggleValues = supportedValues([false, true]);
 const nonNegativeBounds = Schema.Struct({ minimum: Schema.Literal(0) });
+const suggestionBounds = Schema.Struct({ maximum: Schema.Literal(24), minimum: Schema.Literal(0) });
 
 export const CapabilitiesViewSchema = effectiveGeneration({
   capabilitiesRevision: RevisionText,
@@ -102,7 +103,12 @@ export const CapabilitiesViewSchema = effectiveGeneration({
   scope: ConfigurationScopeSchema,
   supported: Schema.Struct({
     autocompleteEnabled: toggleValues,
-    autocompleteLimits: nonNegativeBounds,
+    autocompleteLimits: Schema.Struct({
+      categories: suggestionBounds,
+      content: suggestionBounds,
+      products: suggestionBounds,
+      total: Schema.Struct({ maximum: Schema.Literal(72), minimum: Schema.Literal(0) }),
+    }),
     classWeights: Schema.Struct({ maximum: Schema.Literal(1000), minimum: Schema.Literal(0) }),
     facetSelections: Schema.Struct({ enabled: toggleValues, order: nonNegativeBounds }),
     fields: Schema.Struct({
@@ -159,8 +165,27 @@ const ProjectionLaneSchema = Schema.Struct({
   profileFingerprint: RevisionText,
   state: Schema.Literals(['REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED']),
 });
+/**
+ * A live group unit (D26 design section 4): the Category or Content index of one storefront, language and group
+ * profile. A unit serves once its first build activated; `rebuilding` while a build of it is staged.
+ */
+const ProjectionGroupUnitSchema = Schema.Struct({
+  coveredAt: Schema.optionalKey(Instant),
+  groupKind: Schema.Literals(['CATEGORIES', 'CONTENT']),
+  languageTag: ProjectionWorkTupleSchema.fields.languageTag,
+  profileFingerprint: RevisionText,
+  rebuilding: Schema.Boolean,
+  skippedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  state: Schema.Literals(['REQUESTED', 'SERVING']),
+  storefrontAppId: ProjectionWorkTupleSchema.fields.storefrontAppId,
+  unitId: Id,
+});
 const ProjectionSliceSchema = Schema.Struct({
   ...ProjectionWorkTupleSchema.fields,
+  /** The serving Category unit; set only while that unit serves. */
+  categoryUnitId: Schema.optionalKey(Id),
+  /** The serving Content unit; set only while that unit serves. */
+  contentUnitId: Schema.optionalKey(Id),
   freshness: Schema.Literals([ready, 'STALE', 'UNVERIFIED']),
   lanes: Schema.Array(ProjectionLaneSchema),
   lastVerifiedAt: Schema.optionalKey(Instant),
@@ -170,6 +195,7 @@ const ProjectionSliceSchema = Schema.Struct({
   state: Schema.Literals(['PLANNED', 'BUILDING', 'ACTIVE', 'RETIRED']),
 });
 export const ProjectionStatusSchema = Schema.Struct({
+  groupUnits: Schema.Array(ProjectionGroupUnitSchema),
   nextReconciliationAt: Schema.optionalKey(Instant),
   reconciliationIntervalMs: PositiveInteger,
   runnerHeartbeatAt: Schema.optionalKey(Instant),

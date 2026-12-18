@@ -33,8 +33,11 @@ import { decideGuestDiscoveryNowRead } from '../../src/api/decide-guest-discover
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
+import { storefrontPurchaseEligibilityRead } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { visibilityRead } from '../../src/api/visibility.read.ts';
+import { verifyCounterpartyDiscoveryCoverageRead } from '../../src/api/verify-counterparty-discovery-coverage.read.ts';
 import { verifyGuestDiscoveryCoverageRead } from '../../src/api/verify-guest-discovery-coverage.read.ts';
+import { sealCounterpartyDiscoveryCoverageRead } from '../../src/api/seal-counterparty-discovery-coverage.read.ts';
 import { sealGuestDiscoveryCoverageRead } from '../../src/api/seal-guest-discovery-coverage.read.ts';
 import { storefrontProductListingRead } from '../../src/api/storefront-product-listing.read.ts';
 import { storefrontProductVisibilityRead } from '../../src/api/storefront-product-visibility.read.ts';
@@ -164,10 +167,13 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     discoveryDisclosureRead,
     purchaseRead,
     ruleRevisionDetailRead,
+    sealCounterpartyDiscoveryCoverageRead,
     sealGuestDiscoveryCoverageRead,
     stableRuleDetailRead,
     storefrontProductListingRead,
     storefrontProductVisibilityRead,
+    storefrontPurchaseEligibilityRead,
+    verifyCounterpartyDiscoveryCoverageRead,
     verifyGuestDiscoveryCoverageRead,
     visibilityRead,
   ];
@@ -183,10 +189,13 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
       'commerce.assortment.api.discovery-disclosure',
       'commerce.assortment.api.purchase',
       'commerce.assortment.api.rule-revision-detail',
+      'commerce.assortment.api.seal-counterparty-discovery-coverage',
       'commerce.assortment.api.seal-guest-discovery-coverage',
       'commerce.assortment.api.stable-rule-detail',
       'commerce.assortment.api.storefront-product-listing',
       'commerce.assortment.api.storefront-product-visibility',
+      'commerce.assortment.api.storefront-purchase-eligibility',
+      'commerce.assortment.api.verify-counterparty-discovery-coverage',
       'commerce.assortment.api.verify-guest-discovery-coverage',
       'commerce.assortment.api.visibility',
     ].map((readKey) => [readKey, 'required']),
@@ -204,10 +213,13 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'owner-action-approvals',
     'purchase',
     'rule-revision-detail',
+    'seal-counterparty-discovery-coverage',
     'seal-guest-discovery-coverage',
     'stable-rule-detail',
     'storefront-product-listing',
     'storefront-product-visibility',
+    'storefront-purchase-eligibility',
+    'verify-counterparty-discovery-coverage',
     'verify-guest-discovery-coverage',
     'visibility',
   ]);
@@ -218,10 +230,13 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
     ['rule-revision-detail', ruleRevisionDetailRead],
+    ['seal-counterparty-discovery-coverage', sealCounterpartyDiscoveryCoverageRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
     ['stable-rule-detail', stableRuleDetailRead],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],
+    ['storefront-purchase-eligibility', storefrontPurchaseEligibilityRead],
+    ['verify-counterparty-discovery-coverage', verifyCounterpartyDiscoveryCoverageRead],
     ['verify-guest-discovery-coverage', verifyGuestDiscoveryCoverageRead],
   ]);
 });

@@ -25,6 +25,7 @@ import {
   attributeValueItems,
   attributeValueRevisions,
   attributeValueSets,
+  standardSymbolConversions,
 } from '../../src/database/schema.ts';
 import type {
   productTypeRevisionAttributes,
@@ -294,6 +295,7 @@ const populationWith = (selectionIds: readonly string[]): CartOpenSelectionPopul
   });
 
 type FixtureTable =
+  | typeof standardSymbolConversions
   | typeof attributeDefinitionRevisions
   | typeof attributeDefinitions
   | typeof attributeValueItems
@@ -310,6 +312,7 @@ interface RevisionScenarioOptions {
   readonly populationRead?: Effect.Effect<CartOpenSelectionPopulationEvidence, CartOpenSelectionPopulationUnavailable>;
   readonly revisions?: readonly object[];
   readonly sets?: readonly object[];
+  readonly standard?: readonly object[];
 }
 
 interface RevisionStores {
@@ -320,8 +323,15 @@ interface RevisionStores {
   readonly migratedInvocationIds: string[];
   readonly revisions: object[];
   readonly sets: object[];
+  readonly standard: readonly object[];
   readonly updates: [FixtureTable, object][];
 }
+
+// Catalog's recorded standard symbol facts; the Tenant has no Units or bindings at all.
+const standardRows = [
+  { denominator: '1', fromSymbol: 'cm', measuredQuantity: 'length', numerator: '10', toSymbol: 'mm' },
+  { denominator: '10', fromSymbol: 'mm', measuredQuantity: 'length', numerator: '1', toSymbol: 'cm' },
+];
 
 type FixtureWrite =
   | typeof attributeValueItems.$inferInsert
@@ -348,7 +358,7 @@ const buildTransaction = (stores: RevisionStores) => {
     if (table === attributeValueItems) {
       return stores.items;
     }
-    return [];
+    return table === standardSymbolConversions ? stores.standard : [];
   };
   const sliceRows = (table: FixtureTable, count: number) =>
     Effect.sync(() => {
@@ -365,7 +375,15 @@ const buildTransaction = (stores: RevisionStores) => {
       {
         for: () => ({ limit: (count: number) => sliceRows(table, count) }),
         limit: (count: number) => sliceRows(table, count),
+        orderBy: () => Effect.sync(() => rowsFor(table)),
       },
+    );
+  const where = (table: FixtureTable) => () => terminal(table);
+  // Joined reads answer their first table's rows; an unfiltered read answers every row.
+  const filtered = (table: FixtureTable): object =>
+    Object.assign(
+      Effect.sync(() => rowsFor(table)),
+      { innerJoin: () => filtered(table), where: where(table) },
     );
   return {
     delete: (table: FixtureTable) => ({
@@ -387,7 +405,7 @@ const buildTransaction = (stores: RevisionStores) => {
         return Effect.void;
       },
     }),
-    select: () => ({ from: (table: FixtureTable) => ({ where: () => terminal(table) }) }),
+    select: () => ({ from: (table: FixtureTable) => filtered(table) }),
     update: (table: FixtureTable) => ({
       set: (fields: FixtureUpdate) => ({
         where: () => {
@@ -427,6 +445,7 @@ const revisionScenario = (options: RevisionScenarioOptions = {}) =>
       migratedInvocationIds: [],
       revisions: [...(options.revisions ?? [measurementRevision(setId)])],
       sets: [...(options.sets ?? [valueSet(productId, setId)])],
+      standard: options.standard ?? standardRows,
       updates: [],
     };
     const transaction = buildTransaction(stores);
@@ -489,6 +508,16 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.items).toEqual([]);
       expect(stores.revisions).toHaveLength(1);
       expect(stores.definitionRevisions).toEqual([]);
+      expect(stores.updates).toEqual([]);
+    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+  );
+
+  it.effect("converts cm to mm only by Catalog's recorded standard symbol fact", () =>
+    Effect.gen(function* unrecordedConversion() {
+      const { persistence, stores } = yield* revisionScenario({ standard: [] });
+      const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
+      expect(failure).toMatchObject({ conflict: 'REMEDIATION_REQUIRED' });
+      expect(stores.items).toEqual([]);
       expect(stores.updates).toEqual([]);
     }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
   );

@@ -2,8 +2,9 @@ import { settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { browserNetwork, networkIdle, serveApi } from '@app/shared-contracts/testing/http-double';
 import { HttpApi } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { I18nNavigationProvider, useI18nRouterAdapter } from '@modern-js/plugin-i18n/runtime';
 import { RouterContextProvider } from '@modern-js/plugin-tanstack/runtime';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppThemeProvider } from '@techsio/ui-kit/theme/theme-provider';
 import { Effect } from 'effect';
@@ -13,6 +14,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { accessAdminNavigationGroup } from '../../shared/access-admin-api.ts';
 import type { AccessAdministrationPage } from '../../shared/access-admin-api.ts';
 import { AppIdSchema, shellAuthenticationApiContract } from '../../shared/browser-api.ts';
+import { useAccessAdministrationPages } from '../../src/routes/access-administration-pages.ts';
 import { resetSessionScope } from '../../src/routes/session-scope.ts';
 import { ultramodernUiMarker } from '../../shared/ultramodern-build.ts';
 import Layout from '../../src/routes/layout';
@@ -272,6 +274,141 @@ test('renders the default Home dashboard contract and preserves page children', 
   expect(menuLinks().every((link) => link.tabIndex === 0)).toBe(true);
 });
 
+const accessPagesApi = HttpApi.make('accessPagesDouble')
+  .add(accessAdminNavigationGroup)
+  .prefix(shellAuthenticationApiContract.apiPrefix);
+let accessPagesAsked = 0;
+/** The Shell answering which access administration pages the signed-in person may open. */
+const accessPagesNetwork = (pages: readonly AccessAdministrationPage[]) =>
+  browserNetwork(
+    serveApi(
+      accessPagesApi,
+      HttpApiBuilder.group(accessPagesApi, 'accessAdminNavigation', (group) =>
+        group.handle('listAccessPages', () =>
+          Effect.sync(() => {
+            accessPagesAsked += 1;
+            return { pages };
+          }),
+        ),
+      ),
+    ),
+  );
+const everyAccessPage: readonly AccessAdministrationPage[] = ['roles', 'people', 'changes', 'approvals', 'why'];
+/** How many access pages the Shell answered for the test person, as the navigation reads them. */
+const KnownAccessPages = () => (
+  <output>{useAccessAdministrationPages(identity.principalId, tenantProps.currentTenantId).length}</output>
+);
+/**
+ * The Shell has already answered which access pages the person may open on this document, so the sidebar's background
+ * preload knows every destination from its first run, in the order the Shell answered them.
+ */
+const accessPagesAnswered = Effect.gen(function* accessPagesAnswered() {
+  yield* resetSessionScope;
+  render(<KnownAccessPages />);
+  yield* Effect.promise(() => screen.findByText(String(everyAccessPage.length)));
+  cleanup();
+});
+
+const SidebarDashboard = () => (
+  <I18nNavigationProvider
+    value={{ ...useI18nRouterAdapter(), createLinkProps: ({ pathname, prefetch }) => ({ prefetch, to: pathname }) }}
+  >
+    <AuthenticatedDashboardLayout
+      {...tenantProps}
+      identity={identity}
+      logoutPending={false}
+      navigation={[
+        ...navigation,
+        {
+          ...entry('blocked', 'records', 'shell.navigation.unlisted', 'Blocked', { enabled: false, href: '/blocked' }),
+          unavailable: true,
+        },
+      ]}
+      onLogout={noopLogout}
+    >
+      Content
+    </AuthenticatedDashboardLayout>
+  </I18nNavigationProvider>
+);
+
+const holdFirstPreload = (router: ShellRouter) => {
+  const first = Promise.withResolvers<[]>();
+  const started = Promise.withResolvers<true>();
+  const finished = Promise.withResolvers<true>();
+  const preload = rstest
+    .spyOn(router, 'preloadRoute')
+    .mockImplementation(async ({ to }) => {
+      if (to?.endsWith('/access/why') === true) {
+        finished.resolve(true);
+      }
+      return [];
+    })
+    .mockImplementationOnce(async () => {
+      started.resolve(true);
+      return await first.promise;
+    });
+  return {
+    finished: finished.promise,
+    first,
+    paths: () => preload.mock.calls.map(([options]) => options.to),
+    started: started.promise,
+  };
+};
+
+it.effect('preloads every available localized destination serially while focus bypasses a stalled preload', () =>
+  Effect.gen(function* sidebarPreload() {
+    yield* accessPagesAnswered;
+    const router = makeShellRouter({ page: { component: SidebarDashboard, path: '/' }, url: '/cs/' });
+    const { finished, first, paths, started } = holdFirstPreload(router);
+    yield* renderShellRoute(router, shellTestCopy('cs', {}));
+    // The background preload opens only once the page and its primary reads have settled.
+    yield* Effect.promise(() => started);
+    try {
+      expect(paths()).toEqual(['/cs/modules/future-generated']);
+      fireEvent.focus(screen.getByRole('link', { name: 'Testing one' }));
+      yield* Effect.promise(() =>
+        waitFor(() => expect(paths()).toEqual(['/cs/modules/future-generated', '/cs/modules/testing.one'])),
+      );
+    } finally {
+      first.reject(new Error('Module unavailable'));
+    }
+    yield* Effect.promise(() => finished);
+    expect(paths().slice(2)).toEqual([
+      '/cs/modules/testing.one',
+      '/cs/access/roles',
+      '/cs/access/people',
+      '/cs/access/changes',
+      '/cs/pristupy/ke-schvaleni',
+      '/cs/access/why',
+    ]);
+  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
+);
+
+it.effect('keeps navigation immediate and only one background preload in flight across sidebar remounts', () =>
+  Effect.gen(function* leaveSidebar() {
+    yield* accessPagesAnswered;
+    const router = makeShellRouter({
+      page: { component: SidebarDashboard, path: 'access/roles' },
+      url: '/en/access/roles',
+    });
+    const { finished, first, paths, started } = holdFirstPreload(router);
+    yield* renderShellRoute(router, copy);
+    yield* Effect.promise(() => started);
+    try {
+      yield* Effect.promise(() => router.navigate({ to: '/en/' }));
+      expect(screen.queryByRole('complementary')).toBeNull();
+      yield* Effect.promise(() => router.navigate({ to: '/en/access/roles' }));
+      yield* Effect.promise(() => screen.findByRole('complementary'));
+      expect(paths()).toEqual(['/en']);
+    } finally {
+      first.resolve([]);
+    }
+    yield* Effect.promise(() => finished);
+    expect(paths()).not.toContain('/en/access/roles');
+    expect(paths().filter((path) => path === '/en/modules/testing.one')).toHaveLength(1);
+  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
+);
+
 test('supports an alternate title and current MicroVertical without changing children', () => {
   visit('/en/modules/testing.one');
   renderCopy(
@@ -313,25 +450,6 @@ test('supports module pages with their own heading and preserves their content',
   expect(screen.getByText('Module content')).toBeTruthy();
 });
 
-const accessPagesApi = HttpApi.make('accessPagesDouble')
-  .add(accessAdminNavigationGroup)
-  .prefix(shellAuthenticationApiContract.apiPrefix);
-let accessPagesAsked = 0;
-/** The Shell answering which access administration pages the signed-in person may open. */
-const accessPagesNetwork = (pages: readonly AccessAdministrationPage[]) =>
-  browserNetwork(
-    serveApi(
-      accessPagesApi,
-      HttpApiBuilder.group(accessPagesApi, 'accessAdminNavigation', (group) =>
-        group.handle('listAccessPages', () =>
-          Effect.sync(() => {
-            accessPagesAsked += 1;
-            return { pages };
-          }),
-        ),
-      ),
-    ),
-  );
 const renderAccessPage = () => {
   visit('/en/access/approvals');
   renderCopy(
@@ -367,7 +485,7 @@ it.effect('offers access administration as its own app and marks the current pag
       ['Why?', '/en/access/why', null],
     ]);
     expect(screen.getAllByRole('heading', { name: approvalsTitle })).toHaveLength(1);
-  }).pipe(Effect.provide(accessPagesNetwork(['roles', 'people', 'changes', 'approvals', 'why']))),
+  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
 );
 
 it.effect('offers only the access administration pages the person may open', () =>

@@ -20,8 +20,8 @@ import type {
 } from '../../src/integrations/invitation-message-facts.ts';
 
 /**
- * #1405: the three suppliers of the invitation message. Party Registry is a LABELLED transport double here; its real
- * protected Read is proven in `scripts/integration/communications-owner-admission.test.mts`. Every value is FICTIONAL.
+ * #1405: the three suppliers of the invitation message. Party Registry is a LABELLED transport double here. Every value
+ * is FICTIONAL.
  */
 
 const TENANT = '7f000000-0000-4000-8000-0000000000a1';

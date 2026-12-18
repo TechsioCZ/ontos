@@ -89,15 +89,16 @@ const processingStore = (): RepresentationProcessingStore => {
   return {
     ...memory,
     beginBarrier: (identity, observation) =>
-      memory
-        .read(identity, observation, identity.generation)
-        .pipe(
-          Effect.map((state) =>
-            state.kind === 'unready' && (state.reason === 'unsupported' || state.reason === 'invalidated')
-              ? Option.some({ kind: 'unready' as const, reason: state.reason })
-              : Option.none(),
-          ),
-        ),
+      memory.read(identity, observation, identity.generation).pipe(
+        Effect.map((state) => {
+          if (state.kind === 'ready') {
+            return Option.some({ kind: 'unready', reason: 'already_ready' } as const);
+          }
+          return state.reason === 'unsupported' || state.reason === 'invalidated'
+            ? Option.some({ kind: 'unready' as const, reason: state.reason })
+            : Option.none();
+        }),
+      ),
     ensureSource: (source) => memory.ensureSource(source).pipe(Effect.tap((row) => Effect.sync(() => save(row)))),
     insertSource: (source) =>
       Effect.suspend(() =>
@@ -183,6 +184,77 @@ const checkTextFixture = Effect.fnUntraced(function* check({
 
 it.effect('publishes the text and exact loci from TXT, CSV and HTML', () =>
   Effect.forEach(textFixtures, checkTextFixture, { discard: true }),
+);
+
+it.effect('uses automatic TXT extraction without individual review only under current owner authority', () =>
+  Effect.gen(function* automaticExtraction() {
+    const bytes = encode('invoice 42');
+    const identity = identityFor(bytes);
+    const store = processingStore();
+    const input = inputFor(identity, store, readerFor(identity, Stream.make(bytes)));
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'published' });
+
+    const ready = yield* read(store, identity);
+    expect(ready.kind).toBe('ready');
+    if (ready.kind === 'ready') {
+      expect(ready.identity).toEqual(identity);
+      expect(ready.identity.provenance).toBe('machine_extraction');
+      expect(ready.content.fragments.map(({ text }) => text)).toEqual(['invoice 42']);
+    }
+
+    const changed = { ...eligible(identity), ownerEvidenceRef: 'owner-replaced' };
+    expect(yield* store.read(identity, changed, identity.generation)).toEqual({
+      kind: 'unready',
+      reason: 'authority_changed',
+    });
+    expect(yield* store.read(identity, { kind: 'denied' }, identity.generation)).toEqual({
+      kind: 'unready',
+      reason: 'authority_denied',
+    });
+  }),
+);
+
+it.effect('skips a ready TXT replay but processes a new projection generation', () =>
+  Effect.gen(function* readyReplay() {
+    const bytes = encode('document');
+    const identity = identityFor(bytes);
+    const memory = processingStore();
+    let publications = 0;
+    const store: RepresentationProcessingStore = {
+      ...memory,
+      publish: (...args) => {
+        publications += 1;
+        return memory.publish(...args);
+      },
+    };
+    let reads = 0;
+    const reader = readerFor(identity, Stream.make(bytes));
+    const counted: GovernedRepresentationByteReader = {
+      read: (...args) => {
+        reads += 1;
+        return reader.read(...args);
+      },
+    };
+    const input = inputFor(identity, store, counted);
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'published' });
+    const ready = yield* read(store, identity);
+    expect(ready).toMatchObject({ content: { fragments: [{ text: 'document' }] }, identity, kind: 'ready' });
+    const snapshot = coreSearchStableJson(ready);
+    expect({ publications, reads }).toEqual({ publications: 1, reads: 1 });
+
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'unready', reason: 'already_ready' });
+    expect({ publications, reads }).toEqual({ publications: 1, reads: 1 });
+    expect(coreSearchStableJson(yield* read(store, identity))).toBe(snapshot);
+
+    const next = identityFor(bytes, 'txt', 'v2');
+    expect(yield* processRepresentation(inputFor(next, store, counted))).toEqual({ kind: 'published' });
+    expect({ publications, reads }).toEqual({ publications: 2, reads: 2 });
+    expect(yield* read(store, next)).toMatchObject({
+      content: { fragments: [{ text: 'document' }] },
+      identity: next,
+      kind: 'ready',
+    });
+  }),
 );
 
 it.effect('marks all eight other formats unsupported without opening bytes', () => {
@@ -510,6 +582,50 @@ it.effect('reserves only the remaining elapsed budget for the final owner respon
     }),
     { discard: true },
   ),
+);
+
+it.effect('preserves the only HTML attempt until the host supplies a tokenizer', () =>
+  Effect.gen(function* missingHtmlTokenizer() {
+    const bytes = encode('<p>visible &amp; public</p><p hidden>private</p>');
+    const identity = identityFor(bytes, 'html');
+    const memory = processingStore();
+    let publications = 0;
+    const store: RepresentationProcessingStore = {
+      ...memory,
+      publish: (...args) => {
+        publications += 1;
+        return memory.publish(...args);
+      },
+    };
+    const reader = readerFor(identity, Stream.make(bytes));
+    let reads = 0;
+    const input = {
+      ...inputFor(identity, store, {
+        read: (...args) => {
+          reads += 1;
+          return reader.read(...args);
+        },
+      }),
+      attemptLimit: yield* Schema.decodeUnknownEffect(RepresentationAttemptLimitSchema)(1),
+    };
+    expect(yield* processRepresentation({ ...input, observe: () => Effect.succeed({ kind: 'denied' }) })).toEqual({
+      kind: 'unready',
+      reason: 'authority_unready',
+    });
+    const missing = { kind: 'unready', reason: 'adapter_missing' };
+    expect(yield* processRepresentation(input)).toEqual(missing);
+    expect(yield* processRepresentation(input)).toEqual(missing);
+    expect({ publications, reads }).toEqual({ publications: 0, reads: 0 });
+
+    expect(yield* processRepresentation(input).pipe(withHtml)).toEqual({ kind: 'published' });
+    expect(yield* read(store, identity)).toMatchObject({
+      content: { fragments: [{ text: 'visible & public' }] },
+      identity,
+      kind: 'ready',
+    });
+    expect(yield* processRepresentation(input)).toEqual({ kind: 'unready', reason: 'already_ready' });
+    expect({ publications, reads }).toEqual({ publications: 1, reads: 1 });
+  }),
 );
 
 it.effect('does not charge attempts without a reader, but still classifies unsupported formats', () =>

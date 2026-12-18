@@ -13,7 +13,6 @@ import type { AccessMembership, MembershipKind } from '../intent/memberships.ts'
 import type { AccessIntentDatabase } from '../intent/persistence.ts';
 import { AccessProjectionWriter } from '../intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../intent/projection-writer.ts';
-import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import { holderKey } from '../model.ts';
 import type { Cell, Role, RoleRevision } from '../model.ts';
 import { LegalEntityIdSchema, PrincipalIdSchema, RoleRevisionIdSchema, TenantIdSchema } from '../ids.ts';
@@ -45,7 +44,7 @@ import type { BootstrapScope } from './persistence.ts';
  * 1. its scopes (the tenant context and one per company), each with the fence a projection needs (D15);
  * 2. its owner's memberships — `owner` in the tenant context plus `member` there and in every company,
  *    because management authority still requires membership before it administers anything (O28, O65);
- * 3. the release catalog, published from the installed modules' declarations while nothing is released
+ * 3. the release catalog, published from the approved Composition's declarations while nothing is released
  *    yet (O67-Q7);
  * 4. the role "Plný přístup": every capability of that release, with every mode and the widest selector
  *    each declares, assigned to the owner in every scope with the grant incarnations a decision reads;
@@ -59,7 +58,7 @@ import type { BootstrapScope } from './persistence.ts';
 export interface BootstrapTenantAccessRequest {
   /** The companies the tenant starts with; each one gets its own scope, membership and assignment. */
   readonly legalEntityIds: readonly LegalEntityId[];
-  /** Every module the running composition declares; only the tenant's installations are released. */
+  /** Every declaration the approved Composition pins. */
   readonly modules: readonly AccessCatalogModule[];
   /** The trusted request scope: its tenant is created and its principal becomes the owner (O66). */
   readonly scope: OperationalScope;
@@ -204,7 +203,6 @@ export const bootstrapTenantAccessProgram = Effect.fn('TenantAccessBootstrap.boo
     const database: AccessIntentDatabase = { enrollment, executor };
     const catalogWriter = yield* AccessCatalogSnapshotWriter;
     const changes = yield* AccessChangesStore;
-    const loader = yield* TenantIntentLoader;
     const membershipStore = yield* AccessMembershipStore;
     const projectionWriter = yield* AccessProjectionWriter;
 
@@ -223,12 +221,8 @@ export const bootstrapTenantAccessProgram = Effect.fn('TenantAccessBootstrap.boo
         .pipe(Effect.mapError(intentRefused));
     }
 
-    const intent = yield* loader.loadProjection(scope).pipe(Effect.mapError(intentRefused));
-    const installedModuleKeys = [
-      ...new Set(intent.scopes.flatMap(({ installations }) => installations.map(({ moduleKey }) => moduleKey))),
-    ];
     const catalog = yield* catalogWriter
-      .ensureInitialRelease({ installedModuleKeys, modules: request.modules })
+      .ensureInitialRelease({ modules: request.modules })
       .pipe(Effect.mapError((cause) => bootstrapSourceRefusal('access_bootstrap_catalog_refused', cause)));
     const compiled = compileFullAccessRole(catalog);
     if (Result.isFailure(compiled)) {
@@ -244,6 +238,7 @@ export const bootstrapTenantAccessProgram = Effect.fn('TenantAccessBootstrap.boo
       // were compiled against; the Novinky store refuses a role without its revision.
       yield* changes
         .recordRole({
+          expectedCurrentId: catalog.id,
           revision: {
             catalogSnapshotId: catalog.id,
             cells: [...compiled.success.cells],
@@ -308,15 +303,14 @@ export class TenantAccessBootstrap extends Context.Service<TenantAccessBootstrap
   '@app/core-runtime/access/bootstrap/bootstrap-tenant-access/TenantAccessBootstrap',
 ) {}
 
-/** The six writers one bootstrap reads and writes: named once so a composition cannot forget one. */
+/** The services one bootstrap reads and writes: named once so a composition cannot forget one. */
 export type BootstrapRequirements =
   | AccessCatalogSnapshotWriter
   | AccessChangesStore
   | AccessMembershipStore
   | AccessProjectionWriter
   | CoreDatabase
-  | DatabaseIdentityEnrollmentContext
-  | TenantIntentLoader;
+  | DatabaseIdentityEnrollmentContext;
 
 /**
  * The bootstrap of the process: every phase is bound once, when the runtime is wired, so a request never

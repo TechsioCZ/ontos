@@ -474,9 +474,12 @@ const factFamilies = [
   'members.values',
   'members.variants',
   'codes.skus',
+  'values.conversions',
   'values.rules',
   'values.sets',
+  'values.standardConversions',
   'values.units',
+  'values.unitSymbols',
   'values.variants',
 ];
 const wireBytes = (response: CatalogSearchSourceResponse) =>
@@ -942,8 +945,10 @@ describe('catalog search source batch reader', () => {
         'members.axes',
         'members.packages',
         'members.values',
+        'values.conversions',
         'values.rules',
         'values.sets',
+        'values.unitSymbols',
         'values.units',
       ];
       const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));

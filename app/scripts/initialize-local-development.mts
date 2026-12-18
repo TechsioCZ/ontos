@@ -10,7 +10,20 @@ import { verifyPassword } from 'better-auth/crypto';
 import { admin } from 'better-auth/plugins/admin';
 import { and, eq, or } from 'drizzle-orm';
 import type { SecureRandom } from 'effect/crypto';
-import { Config, ConfigProvider, Console, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Config,
+  ConfigProvider,
+  Console,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Order,
+  Path,
+  Redacted,
+  Schema,
+} from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '../packages/core-runtime/src/auth/staff-authentication-namespace.ts';
@@ -67,7 +80,11 @@ import { AccessWorkloadCompanyBindingIdSchema } from '../packages/core-runtime/s
 import { WorkloadKeySchema } from '../packages/core-runtime/src/authorization/access-declaration.ts';
 import { stableUuid } from '../packages/core-runtime/src/access/catalog/stable-id.ts';
 import { stageScopeOf } from '../packages/core-runtime/src/install/stage-context-bootstrap.ts';
-import { readAccessCatalogArtifact } from './authorization-catalog-artifact.mts';
+import {
+  accessCatalogOwnerPin,
+  approvedCatalogPins,
+  readApprovedAccessCatalog,
+} from '../packages/core-runtime/src/access/catalog/approval.ts';
 import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
 
 export interface LocalDevelopmentEnvironment {
@@ -361,12 +378,13 @@ const TopologySchema = Schema.Struct({
 
 type DeriveContract = typeof deriveOntosModuleDeploymentContract;
 
-export const deriveActivatedModuleIds = (
+/** The deployment contracts of the activated MicroVerticals, in module ID order. */
+export const deriveActivatedContracts = (
   workspaceRoot: string,
   deriveContract: DeriveContract = deriveOntosModuleDeploymentContract,
   activatedVerticals: readonly string[] = LOCAL_DEVELOPMENT_VERTICALS,
 ) =>
-  Effect.gen(function* deriveModuleIds() {
+  Effect.gen(function* deriveContracts() {
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
     const topologySource = yield* fileSystem
@@ -407,17 +425,20 @@ export const deriveActivatedModuleIds = (
     if (new Set(moduleIds).size !== moduleIds.length) {
       return yield* failure('local_contract_invalid', 'Generated contracts contain duplicate module IDs');
     }
-    const sortedModuleIds: string[] = [];
-    for (const moduleId of moduleIds) {
-      const insertionIndex = sortedModuleIds.findIndex((existing) => moduleId.localeCompare(existing) < 0);
-      if (insertionIndex === -1) {
-        sortedModuleIds.push(moduleId);
-      } else {
-        sortedModuleIds.splice(insertionIndex, 0, moduleId);
-      }
-    }
-    return sortedModuleIds;
+    return EffectArray.sort(
+      contracts,
+      Order.mapInput(Order.String, (contract: (typeof contracts)[number]) => contract.manifest.module.id),
+    );
   });
+
+export const deriveActivatedModuleIds = (
+  workspaceRoot: string,
+  deriveContract: DeriveContract = deriveOntosModuleDeploymentContract,
+  activatedVerticals: readonly string[] = LOCAL_DEVELOPMENT_VERTICALS,
+) =>
+  deriveActivatedContracts(workspaceRoot, deriveContract, activatedVerticals).pipe(
+    Effect.map((contracts) => contracts.map((contract) => contract.manifest.module.id)),
+  );
 
 export const moduleStateIdFor = (moduleId: string): string => {
   const hexadecimal = createHash('sha256')
@@ -745,16 +766,20 @@ export const initializeLocalDevelopment = (
         ? yield* loadRootConfiguration()
         : yield* environmentEffect.pipe(Effect.flatMap(parseLocalDevelopmentConfiguration));
     const workspaceRoot = path.join(import.meta.dirname, '..');
-    const moduleIds = yield* deriveActivatedModuleIds(
+    const contracts = yield* deriveActivatedContracts(
       workspaceRoot,
       deriveOntosModuleDeploymentContract,
       LOCAL_DEVELOPMENT_VERTICALS,
     );
+    const moduleIds = contracts.map((contract) => contract.manifest.module.id);
     // The declarations of the whole composition (O69): a tenant's release is compiled from them, and a
     // release without the governed reads would leave the local user unable to read anything. The set is
     // the pinned catalog artifact, so this process root never scans source code; the drift check keeps it
     // current with the declarations in the tree.
-    const accessModules = yield* readAccessCatalogArtifact(workspaceRoot).pipe(
+    const accessModules = yield* accessCatalogOwnerPin(workspaceRoot, 'shell-super-app').pipe(
+      Effect.flatMap(({ accessCatalogSha256 }) =>
+        readApprovedAccessCatalog(workspaceRoot, approvedCatalogPins(contracts, accessCatalogSha256)),
+      ),
       Effect.mapError(() => failure('local_contract_invalid', 'The pinned access catalog artifact could not be read')),
     );
     const installedModuleKeys = installedModuleKeysOf(moduleIds, accessModules);

@@ -54,6 +54,10 @@ export interface Principal {
    */
   readonly relayedBy?: string;
   readonly tenantId: string;
+  /** The Storefront Shell verified the client for, as only a verified gateway assertion can name one. */
+  readonly trustedStorefrontId?: string;
+  /** Which Registry registration of that application id the client is bound to. */
+  readonly trustedStorefrontResourceId?: string;
 }
 
 /** The storefront client as a storefront backend meets it: relayed by the edge, never calling with its own key. */
@@ -82,11 +86,14 @@ const serveComposition = Effect.fnUntraced(function* serveComposition(document: 
   return `http://127.0.0.1:${server.address.port}/active`;
 });
 
-/** The production assembly over this environment's database and SpiceDB, trusting the test gateway key. */
+/** Configuration a suite adds to the assembly, such as where its stand-in gateway listens. */
+export type ContentSettings = Readonly<Record<string, string>>;
+
 // Content serves from the shared runtime database identity and enrolls no owner-specific one.
 const contentDatabaseIdentities = defineDatabaseIdentityEnrollment([]);
 
-const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentApiRuntime) {
+/** The production assembly over this environment's database and SpiceDB, trusting the test gateway key. */
+const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentApiRuntime, settings: ContentSettings) {
   const { document, revision } = yield* publishComposition();
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -102,6 +109,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
       SPICEDB_CA_CERT: yield* Effect.fromOption(Option.fromUndefinedOr(spiceDb.caCertificate)),
       SPICEDB_ENDPOINT: spiceDb.endpoint,
       SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+      ...settings,
     }),
   );
   const runtime = yield* Effect.acquireRelease(
@@ -143,6 +151,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
   ) {
     const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
     const { authBindingId, authContextRef, authMethod, legalEntityId, principalId, relayedBy, tenantId } = principal;
+    const { trustedStorefrontId, trustedStorefrontResourceId } = principal;
     const asserted = {
       authBindingId,
       authContextRef,
@@ -151,6 +160,10 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
       principalId,
       tenantId,
     };
+    const inCompany = legalEntityId === undefined ? asserted : { ...asserted, legalEntityId };
+    const inStorefront = trustedStorefrontId === undefined ? inCompany : { ...inCompany, trustedStorefrontId };
+    const claimed =
+      trustedStorefrontResourceId === undefined ? inStorefront : { ...inStorefront, trustedStorefrontResourceId };
     const signed = [
       { alg: 'EdDSA', kid: KEY_ID, typ: 'JWT' },
       {
@@ -160,7 +173,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
         iat: issuedAt,
         iss: ISSUER,
         jti: randomUUID(),
-        principal: legalEntityId === undefined ? asserted : { ...asserted, legalEntityId },
+        principal: claimed,
         sub: principalId,
         targetBuildMarker: ultramodernApiMarker.buildMarker,
         ...(relayedBy === undefined
@@ -289,8 +302,9 @@ export interface MountedContent {
 
 export const mountContent = (
   makeRuntime: typeof makeContentApiRuntime,
+  settings: ContentSettings = {},
 ): Effect.Effect<MountedContent, never, Layer.Success<typeof nativeServices> | Scope.Scope> =>
-  mount(makeRuntime).pipe(Effect.orDie);
+  mount(makeRuntime, settings).pipe(Effect.orDie);
 
 /** The decoded body of a response the test expects to have succeeded. */
 export const acceptedBody = <Result extends Schema.ConstraintDecoder<unknown>>(

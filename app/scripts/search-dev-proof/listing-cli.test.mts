@@ -114,6 +114,7 @@ const guestToken = (iat: number) =>
         principalId: clientId,
         tenantId,
         trustedStorefrontId: storefrontAppId,
+        trustedStorefrontResourceId: runId,
       },
       sub: clientId,
       targetBuildMarker: build,
@@ -127,11 +128,14 @@ const args = ['--sha', sha, '--query', query];
 const filter = JSON.stringify({ id: categoryId, kind: 'category', productIds: [productId] });
 const fullCursor = 'private-full';
 const listCursor = 'private-list';
-const product = { matches: [], name: hidden, productId };
+// Every hit carries the address its storefront confirmed; none is confirmed here.
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const product = { link, matches: [], name: hidden, productId };
 const first = { items: [product], total: 2 };
 const second = { items: [{ ...product, productId: runId }], total: 2 };
 const disabled = { state: 'disabled' };
-const full = { categories: disabled, content: disabled, state: 'results' };
+const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
+const full = { categories: disabled, content: disabled, groupOrder, state: 'results' };
 const listing = {
   facets: {
     items: [

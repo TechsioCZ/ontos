@@ -1,12 +1,20 @@
+import { randomUUID } from 'node:crypto';
+
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
 import {
   publishedContentSearchArguments,
   publishedContentSearchRoutine,
 } from '@app/content-contracts/published-content-search-routine';
+import {
+  PublishedPageHitsRowSchema,
+  PublishedSearchChangesRowSchema,
+  PublishedSearchDocumentRowSchema,
+} from '@app/content-contracts/published-search-documents';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { sql } from 'drizzle-orm';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -23,8 +31,15 @@ import { answerPublishedContent } from '../../src/api/published-content.read.ts'
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../../src/services/published-content-query.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload, storefrontAnswers, storefrontConfirms } from '../support/model.fixture.ts';
+import {
+  contentModel,
+  draftPayload,
+  STOREFRONT_REGISTRATION,
+  storefrontAnswers,
+  storefrontConfirms,
+} from '../support/model.fixture.ts';
 import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
+import { explainFunctionBody } from '../../../../packages/core-runtime/tests/support/function-body-plan.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 
@@ -93,7 +108,7 @@ const newModel = Effect.fnUntraced(function* newModel() {
   const inTenant = <Value, Failure, Requirements>(
     work: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,
   ) => database.inTenant(model.tenantId, work);
-  return { ...model, inTenant, publishing, queried, saveDocument };
+  return { ...model, database, inTenant, publishing, queried, saveDocument };
 });
 
 type Model = Effect.Success<ReturnType<typeof newModel>>;
@@ -135,6 +150,13 @@ const place = (model: Model, blockId: string, variantId: string) => ({
 });
 
 const text = (title: string) => ({ blocks: [paragraph('p', words(title))], title });
+/** Random text does not compress, so the published document is stored out of line, in the TOAST relation. */
+const stored = (title: string) => ({
+  blocks: Array.from({ length: 4 }, (_ignored, index) =>
+    paragraph(`p${index}`, words(Array.from({ length: 100 }, () => randomUUID()).join(' '))),
+  ),
+  title,
+});
 
 const titlesOf = <Response>(response: Response) =>
   Schema.decodeUnknownSync(
@@ -176,6 +198,34 @@ const overtakenBy = (services: PublishedContentQueries, work: readonly Effect.Ef
     blockVariants: (variantIds: readonly string[]) =>
       Effect.suspend(() => pending.shift() ?? Effect.void).pipe(Effect.andThen(services.blockVariants(variantIds))),
   };
+};
+
+const NULL_TEXTS = sql`null::text[]`;
+const textArray = (values: readonly string[] | null) =>
+  values === null
+    ? NULL_TEXTS
+    : sql`array[${sql.join(
+        values.map((value) => sql`${value}::text`),
+        sql`, `,
+      )}]::text[]`;
+/** The tuples this transaction has read from use_selection and its indexes so far. */
+const useSelectionTuples = sql`select coalesce(sum(pg_stat_get_xact_tuples_returned(r.oid)), 0)::integer as value
+  from (select 'content.use_selection'::regclass::oid as oid
+    union all select i.indexrelid from pg_index i where i.indrelid = 'content.use_selection'::regclass) r`;
+
+const uuidArray = (values: readonly string[]) =>
+  sql`array[${sql.join(
+    values.map((value) => sql`${value}::uuid`),
+    sql`, `,
+  )}]::uuid[]`;
+/** Seo entries: only `description` and `summary` are search text, in document order. */
+const searchSeo = {
+  entries: [
+    { field: 'title', text: 'Not search text' },
+    { field: 'description', text: 'Popis' },
+    { field: 'shareTitle', text: 'Not search text either' },
+    { field: 'summary', text: 'Shrnutí' },
+  ],
 };
 
 describe('the statements of the published reads', () => {
@@ -229,6 +279,216 @@ describe('the statements of the published reads', () => {
         expect(yield* search('zidl', false, 24)).toEqual([]);
         // A query with no word token matches nothing.
         expect(yield* search('---', true, 24)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    'Content hands Search published page texts by page or key, the uses changed since a position, and keyed hits',
+    () =>
+      Effect.gen(function* publishedSearchDocuments() {
+        const model = yield* newModel();
+        /** One statement answering one row with one column, `value`, decoded with `schema`. */
+        const read = <Value, Encoded>(schema: Schema.Codec<Value, Encoded>, statement: ReturnType<typeof sql>) =>
+          model.database
+            .inTenant(model.tenantId, (_scoped, raw) => raw.execute<{ value: unknown }>(statement, 'objects'))
+            .pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(schema)(row?.value)));
+        const documents = (after: string | null, useKeys: readonly string[] | null, limit: number) =>
+          read(
+            Schema.Array(PublishedSearchDocumentRowSchema),
+            sql`select coalesce(jsonb_agg(to_jsonb(d) order by d."useKey" collate "C"), '[]'::jsonb) as value
+              from content.published_search_documents(${model.tenantId}::uuid, 'cs', ${after}::text,
+                ${textArray(useKeys)}, ${limit}::integer) d`,
+          );
+        const changesSince = (position: string, limit = 1000) =>
+          read(
+            PublishedSearchChangesRowSchema,
+            sql`select content.published_search_changes(${model.tenantId}::uuid, ${position}::bigint, ${limit}::integer) as value`,
+          );
+        const hitsOf = (
+          presented: readonly { readonly revisionId: string; readonly useKey: string; readonly variantId: string }[],
+          covered: string,
+        ) =>
+          read(
+            PublishedPageHitsRowSchema,
+            sql`select content.published_page_hits('cs', ${textArray(presented.map(({ useKey }) => useKey))},
+              ${uuidArray(presented.map(({ variantId }) => variantId))},
+              ${uuidArray(presented.map(({ revisionId }) => revisionId))}, ${covered}::bigint) as value`,
+          );
+        const start = (yield* changesSince('0')).position;
+
+        const article = yield* model.publishing({ ...text('Židle'), seo: searchSeo });
+        const plain = yield* model.publishing(text('Stůl'));
+        const block = yield* model.publishing(text('Blok'), { kind: 'NAMED_BLOCK' });
+        const english = yield* model.publishing(text('Chair'), { language: 'en' });
+        const channelOnly = yield* model.publishing(text('Kanál'));
+        const withdrawn = yield* model.publishing(text('Stará'));
+        // A later draft never replaces the published title.
+        yield* model.saveDocument(plain, text('Koncept'), plain.revisionId);
+        for (const [useKey, page] of [
+          ['article', article],
+          ['plain', plain],
+          ['block', block],
+          ['withdrawn', withdrawn],
+        ] as const) {
+          yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+        }
+        yield* model.select({ choice: 'VARIANT', language: 'en', useKey: 'english', variantId: english.variantId });
+        yield* model.select({
+          choice: 'VARIANT',
+          target: { channel: 'B2C', kind: 'CHANNEL' },
+          useKey: 'channel-only',
+          variantId: channelOnly.variantId,
+        });
+        yield* model.withdraw(withdrawn, 1);
+
+        const articleRow = {
+          contentId: article.contentId,
+          revisionId: article.revisionId,
+          texts: ['Popis', 'Shrnutí'],
+          title: Option.some('Židle'),
+          useKey: 'article',
+          variantId: article.variantId,
+        };
+        const plainRow = {
+          contentId: plain.contentId,
+          revisionId: plain.revisionId,
+          texts: [],
+          title: Option.some('Stůl'),
+          useKey: 'plain',
+          variantId: plain.variantId,
+        };
+        // Only Tenant-wide, published pages of a searchable kind in the exact language, by use key.
+        expect(yield* documents(null, null, 100)).toEqual([articleRow, plainRow]);
+        expect(yield* documents(null, null, 1)).toEqual([articleRow]);
+        expect(yield* documents('article', null, 1)).toEqual([plainRow]);
+        expect(yield* documents(null, ['plain', 'withdrawn', 'block', 'english', 'channel-only'], 100)).toEqual([
+          plainRow,
+        ]);
+
+        // Every Tenant-wide use in the language whose page may have changed, by language and use key.
+        const changed = yield* changesSince(start);
+        expect(changed).toMatchObject({ more: false, restart: false });
+        expect(changed.watermark).toBe(changed.position);
+        expect(changed.uses).toEqual([
+          { language: 'cs', useKey: 'article' },
+          { language: 'cs', useKey: 'block' },
+          { language: 'cs', useKey: 'plain' },
+          { language: 'cs', useKey: 'withdrawn' },
+          { language: 'en', useKey: 'english' },
+        ]);
+        expect((yield* changesSince(start, 1)).more).toBe(true);
+        // The position probe a rebuild starts from: a limit of 0 covers nothing and still answers the position.
+        const probe = yield* changesSince(start, 0);
+        expect(probe).toMatchObject({ more: true, position: changed.position, uses: [], watermark: start });
+        expect((yield* changesSince(String(BigInt(changed.position) + 3n))).restart).toBe(true);
+
+        // Keyed hits read no document: only the presented uses still published exactly as indexed.
+        const presented = [
+          { revisionId: article.revisionId, useKey: 'article', variantId: article.variantId },
+          { revisionId: plain.revisionId, useKey: 'plain', variantId: article.variantId },
+          { revisionId: withdrawn.revisionId, useKey: 'withdrawn', variantId: withdrawn.variantId },
+          { revisionId: plain.revisionId, useKey: 'plain', variantId: plain.variantId },
+        ];
+        expect(yield* hitsOf(presented, changed.position)).toEqual({
+          oldestChangeAt: Option.none(),
+          position: changed.position,
+          useKeys: ['article', 'plain'],
+        });
+
+        // Withdrawing a page names its use; its hit is gone and the oldest unapplied change is reported.
+        yield* model.withdraw(article, 1);
+        const afterWithdrawal = yield* changesSince(changed.position);
+        expect(afterWithdrawal.uses).toEqual([{ language: 'cs', useKey: 'article' }]);
+        expect(yield* documents(null, ['article'], 100)).toEqual([]);
+        const hits = yield* hitsOf(presented, changed.position);
+        expect(hits.useKeys).toEqual(['plain']);
+        expect(Option.isSome(hits.oldestChangeAt)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    'an inventory page reads the documents of the rows it returns only, and keyed hits read no document',
+    () =>
+      Effect.gen(function* documentReads() {
+        const model = yield* newModel();
+        const useKeys = ['page-a', 'page-b', 'page-c', 'page-d', 'page-e', 'page-f'];
+        const pages = yield* Effect.forEach(
+          useKeys,
+          (useKey) =>
+            Effect.gen(function* publishedPage() {
+              const page = yield* model.publishing(stored(useKey));
+              yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+              return { revisionId: page.revisionId, useKey, variantId: page.variantId };
+            }),
+          { concurrency: 1 },
+        );
+        // Blocks of the document TOAST relation one statement fetches, from this transaction's own counters.
+        const documentBlocks = sql`select pg_stat_get_xact_blocks_fetched(c.reltoastrelid)::integer as value
+          from pg_class c where c.oid = 'content.content_revision'::regclass`;
+        const reads = yield* model.database.inTenant(model.tenantId, (_scoped, raw) =>
+          Effect.gen(function* measured() {
+            const blocks = raw
+              .execute<{ value: number }>(documentBlocks, 'objects')
+              .pipe(Effect.map(([row]) => row?.value ?? Number.NaN));
+            const fetchedBy = Effect.fnUntraced(function* fetchedBy(statement: ReturnType<typeof sql>) {
+              const before = yield* blocks;
+              const rows = yield* raw.execute(statement, 'objects');
+              return { blocks: (yield* blocks) - before, rows: rows.length };
+            });
+            return {
+              hits: yield* fetchedBy(sql`select content.published_page_hits('cs', ${textArray(useKeys)},
+                ${uuidArray(pages.map(({ variantId }) => variantId))},
+                ${uuidArray(pages.map(({ revisionId }) => revisionId))}, 0::bigint)`),
+              keyed: yield* fetchedBy(
+                sql`select * from content.published_search_documents(${model.tenantId}::uuid, 'cs', null, ${textArray(['page-b'])}, 100)`,
+              ),
+              page: yield* fetchedBy(
+                sql`select * from content.published_search_documents(${model.tenantId}::uuid, 'cs', 'page-a', null, 1)`,
+              ),
+              // The plan of the keyed hit check's own body for one presented use (explaining the call shows nothing),
+              // planned as for a large Tenant: without whole-table scans and hashes of the tiny test tables.
+              plan: yield* Effect.forEach(
+                ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin'],
+                (setting) => raw.execute(sql.raw(`set local ${setting} = off`), 'objects'),
+                { concurrency: 1, discard: true },
+              ).pipe(
+                Effect.andThen(
+                  explainFunctionBody((statement) => raw.execute(statement, 'objects'), {
+                    literals: [
+                      "'cs'",
+                      "array['page-b']::text[]",
+                      `array['${pages[1]?.variantId ?? ''}']::uuid[]`,
+                      `array['${pages[1]?.revisionId ?? ''}']::uuid[]`,
+                      '0::bigint',
+                    ],
+                    parameters: [
+                      ['p_language', 'text'],
+                      ['p_use_keys', 'text[]'],
+                      ['p_variant_ids', 'uuid[]'],
+                      ['p_revision_ids', 'uuid[]'],
+                      ['p_covered_position', 'bigint'],
+                    ],
+                    signature: 'content.published_page_hits(text,text[],uuid[],uuid[],bigint)',
+                  }),
+                ),
+              ),
+            };
+          }),
+        );
+        // One document read is what the gate measures: the documents really are stored out of line.
+        expect(reads.keyed.rows).toBe(1);
+        expect(reads.keyed.blocks).toBeGreaterThan(0);
+        // A page of one row after the first reads one document, not the five after the cursor.
+        expect(reads.page.rows).toBe(1);
+        expect(reads.page.blocks).toBeLessThan(2 * reads.keyed.blocks);
+        expect(reads.hits.blocks).toBe(0);
+        // The keyed check probes the one presented use among six; the TOAST counter above shows it reads no document.
+        const selections = reads.plan.filter(({ relation }) => relation === 'use_selection');
+        expect(selections.length).toBeGreaterThan(0);
+        expect(selections.map(({ rows }) => rows)).toEqual(selections.map(() => 1));
+        expect(reads.plan.filter(({ type }) => type === 'Seq Scan').map(({ relation }) => relation)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
@@ -377,7 +637,7 @@ describe('the statements of the published reads', () => {
           model.actions
             .read(contentChangesRead, { after: 0, context })
             .pipe(Effect.provide(storefrontConfirms(confirmation)));
-        const eligible = { verification: 'ELIGIBLE' } as const;
+        const eligible = { storefrontApplicationId: STOREFRONT_REGISTRATION, verification: 'ELIGIBLE' } as const;
 
         // A Storefront the owner does not confirm for the channel is no context of the set or of the feed.
         const notEligible = { verification: 'NOT_ELIGIBLE' } as const;
@@ -435,6 +695,80 @@ describe('the statements of the published reads', () => {
 
         expect(value.entries.map(({ use }) => use.useKey)).toEqual(['first']);
         expect(value).toMatchObject({ nextCursor: { useKey: 'first' }, traversalFinished: false });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  /*
+   * The keyed reads Search runs every turn, on a Tenant whose uses outnumber the presented and changed ones by three
+   * thousand to one, analysed so the planner knows it. Each measure runs twice: with index plans forced, as the plan
+   * gates above, and with PostgreSQL's own settings, so the gate also fails when PostgreSQL would not choose the keyed
+   * plan by itself. Only use_selection is measured: it is the population that grows per Tenant here; the variant,
+   * revision and Content rows each read joins by primary key are one per hit.
+   */
+  it.live(
+    "keyed hits and change reads read the presented and changed uses only, also with the planner's own settings",
+    () =>
+      Effect.gen(function* realisticReads() {
+        const model = yield* newModel();
+        const changed = yield* model.publishing(text('Měněná stránka'));
+        yield* model.select({ choice: 'VARIANT', useKey: 'changed-page', variantId: changed.variantId });
+        const popular = yield* model.publishing(text('Oblíbená stránka'));
+        yield* model.select({ choice: 'VARIANT', useKey: 'popular-page', variantId: popular.variantId });
+        const population = 3000;
+        yield* model.database.ownerStatement(sql`insert into content.use_selection
+          (id, tenant_id, use_key, subject_key, language, target_kind, choice, variant_id)
+          select gen_random_uuid(), ${model.tenantId}::uuid, 'bulk-' || n, '', 'cs', 'TENANT', 'VARIANT',
+            ${popular.variantId}::uuid
+          from generate_series(1, ${population}::integer) as n`);
+        yield* model.database.ownerStatement(sql`analyze content.use_selection`);
+        const [committed] = yield* model.database.ownerStatement(
+          sql`select "position"::text as value from content.change_position where tenant_id = ${model.tenantId}::uuid`,
+        );
+        const before = Schema.decodeUnknownSync(Schema.String)(committed?.['value']);
+        yield* model.withdraw(changed, 1);
+
+        const statements = [
+          {
+            allowed: 4,
+            name: 'published_page_hits',
+            statement: sql`select content.published_page_hits('cs', array['changed-page']::text[],
+              ${uuidArray([changed.variantId])}, ${uuidArray([changed.revisionId])}, 0::bigint) as value`,
+          },
+          {
+            allowed: 4,
+            name: 'published_search_changes',
+            statement: sql`select content.published_search_changes(${model.tenantId}::uuid, ${before}::bigint, 1000)
+              as value`,
+          },
+        ];
+        for (const planner of ['forced index plans', "the planner's own settings"] as const) {
+          for (const { allowed, name, statement } of statements) {
+            const { tuples, value } = yield* model.database.inTenant(model.tenantId, (_scoped, raw) =>
+              Effect.gen(function* measured() {
+                if (planner === 'forced index plans') {
+                  yield* Effect.forEach(
+                    ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin'],
+                    (setting) => raw.execute(sql.raw(`set local ${setting} = off`), 'objects'),
+                    { concurrency: 1, discard: true },
+                  );
+                }
+                const read = raw.execute<{ value: number }>(useSelectionTuples, 'objects');
+                const [start] = yield* read;
+                const [row] = yield* raw.execute<{ value: unknown }>(statement, 'objects');
+                const [end] = yield* read;
+                return { tuples: (end?.value ?? Number.NaN) - (start?.value ?? Number.NaN), value: row?.value };
+              }),
+            );
+            expect(
+              tuples,
+              `${name} read ${String(tuples)} use_selection tuples with ${planner}; allowed ${String(allowed)} of ${String(population + 2)}`,
+            ).toBeLessThanOrEqual(allowed);
+            expect(value, name).toMatchObject(
+              name === 'published_page_hits' ? { useKeys: [] } : { uses: [{ language: 'cs', useKey: 'changed-page' }] },
+            );
+          }
+        }
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

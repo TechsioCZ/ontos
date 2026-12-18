@@ -5,6 +5,7 @@ import {
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayActor,
 } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import {
@@ -22,17 +23,39 @@ import {
   StorefrontDiscoveryAuth,
   discoveryLifetimeMillis,
 } from '../portal-auth/storefront-discovery-proof.ts';
-import { retailDiscoveryServicesForTransaction } from '../services/retail-discovery-subject.ts';
+import { counterpartyDiscoveryServices } from '../services/counterparty-discovery-subject.ts';
+import type { CounterpartyDiscoveryServices } from '../services/counterparty-discovery-subject.ts';
+import { retailDiscoveryServices } from '../services/retail-discovery-subject.ts';
 import type { RetailDiscoveryServices } from '../services/retail-discovery-subject.ts';
 
 const answer = (result: IssueStorefrontDiscoveryProofResponse) => readAnswer(result, { resultCount: 1 });
 const denied = () => answer({ outcome: 'DENIED' });
 const unavailable = () => answer({ outcome: 'UNAVAILABLE', retryable: true });
+export type DiscoverySubjectServices = RetailDiscoveryServices & CounterpartyDiscoveryServices;
 export type IssueStorefrontDiscoveryProofRunContext = ReadRunContext<
-  RetailDiscoveryServices,
+  DiscoverySubjectServices,
   NoReadCalls,
   NoAccessQuestions
 >;
+export const discoverySubjectServicesForTransaction = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): Effect.Effect<DiscoverySubjectServices> =>
+  Effect.succeed({
+    ...retailDiscoveryServices(transaction, scope),
+    ...counterpartyDiscoveryServices(transaction, scope),
+  });
+
+/** The Channel decides the subject: a Retail profile on B2C, a Counterparty the person acts for on B2B. */
+export const identifyDiscoverySubject = Effect.fn('StorefrontDiscovery.identifySubject')(function* identifySubject(
+  { identify, identifyCounterparty }: DiscoverySubjectServices,
+  input: IssueStorefrontDiscoveryProofRequest,
+  principalId: string,
+) {
+  return input.channel === 'B2B'
+    ? yield* identifyCounterparty(input, principalId)
+    : yield* identify(input, principalId);
+});
 
 /** Only Shell's original channel-bound portal session. This Read never delegates the customer. */
 export const runIssueStorefrontDiscoveryProof = Effect.fn('IssueStorefrontDiscoveryProof.run')(function* run(
@@ -63,7 +86,7 @@ export const runIssueStorefrontDiscoveryProof = Effect.fn('IssueStorefrontDiscov
   if (session.outcome !== 'CURRENT') {
     return session.outcome === 'DENIED' ? denied() : unavailable();
   }
-  const identified = yield* transaction(({ identify }) => identify(input, principalId));
+  const identified = yield* transaction((services) => identifyDiscoverySubject(services, input, principalId));
   if (identified.outcome !== 'IDENTIFIED') {
     return identified.outcome === 'DENIED' ? denied() : unavailable();
   }
@@ -118,5 +141,5 @@ export const issueStorefrontDiscoveryProofRead = defineRead(
     schemaVersion: '1',
   },
   { run: runIssueStorefrontDiscoveryProof },
-  retailDiscoveryServicesForTransaction,
+  discoverySubjectServicesForTransaction,
 );

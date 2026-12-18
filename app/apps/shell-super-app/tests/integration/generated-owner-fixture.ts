@@ -44,6 +44,15 @@ const createWorkspace = Effect.fn('createWorkspace')(function* createWorkspaceEf
   yield* writeFixtureFile(root, 'package.json', json({ name: 'generated-owner-fixture', private: true }));
   yield* writeFixtureFile(
     root,
+    'topology/authorization-catalog.json',
+    json({
+      declaredWorkloadKeys: [],
+      modules: [{ descriptors: [], moduleId: GENERATED_OWNER.moduleId }],
+      schemaVersion: 2,
+    }),
+  );
+  yield* writeFixtureFile(
+    root,
     `verticals/${GENERATED_OWNER.slug}/module-federation.config.ts`,
     'export default { exposes: {} };\n',
   );

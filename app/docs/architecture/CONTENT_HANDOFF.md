@@ -6,29 +6,54 @@ What Content (D23, #1448) hands to the Commerce Storefront API (D24), Storefront
 
 ## Contracts and versions
 
-| Item                       | Value                                                                                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Module, app, port, schema  | `commerce.content`, `content`, 4122, `content`                                                                                                          |
-| Published schemas          | `@app/content-contracts` 0.1.0 (document, domain, reads, resources)                                                                                     |
-| Entrypoint `schemaVersion` | `1` for every Action and read                                                                                                                           |
-| Document format version    | 1 (`CONTENT_DOCUMENT_FORMAT_VERSION`, `packages/content-contracts/src/document/document.ts:15`)                                                         |
-| Wording rendering version  | 1 (`WORDING_RENDERING_VERSION`, `verticals/content/src/domain/wording.ts:19`, answered as `renderingVersion`)                                           |
-| Set completeness revision  | `commerce.content.published:v1:position:<n>` (`verticals/content/src/api/published-content-set.read.ts:197`)                                            |
-| Change topics              | `commerce.content.{publication,reference-binding,selection,external-domain}-changed.v1`                                                                 |
-| Outbox payload schemas     | `@app/content/outbox/commerce-content-*-changed-v1`                                                                                                     |
-| HTTP                       | `POST /content-api/content/actions/<name>` and `POST /content-api/reads/<name>`                                                                         |
-| Assertion                  | Shell gateway assertion for audience `content`, with no company; `Idempotency-Key` on every Action                                                      |
-| Owners Content calls       | Core Media `asset-current` (the media read) and Storefront Registry `current-storefront-application` (Storefront contexts), each relaying the requester |
+| Item                       | Value                                                                                                                                                                                                                       |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module, app, port, schema  | `commerce.content`, `content`, 4122, `content`                                                                                                                                                                              |
+| Published schemas          | `@app/content-contracts` 0.1.0 (document, domain, reads, resources)                                                                                                                                                         |
+| Entrypoint `schemaVersion` | `1` for every Action and read                                                                                                                                                                                               |
+| Document format version    | 1 (`CONTENT_DOCUMENT_FORMAT_VERSION`, `packages/content-contracts/src/document/document.ts:15`)                                                                                                                             |
+| Wording rendering version  | 1 (`WORDING_RENDERING_VERSION`, `verticals/content/src/domain/wording.ts:19`, answered as `renderingVersion`)                                                                                                               |
+| Set completeness revision  | `commerce.content.published:v1:position:<n>` (`verticals/content/src/api/published-content-set.read.ts:197`)                                                                                                                |
+| Change topics              | `commerce.content.{publication,reference-binding,selection,external-domain}-changed.v1`                                                                                                                                     |
+| Outbox payload schemas     | `@app/content/outbox/commerce-content-*-changed-v1`                                                                                                                                                                         |
+| HTTP                       | `POST /content-api/content/actions/<name>` and `POST /content-api/reads/<name>`                                                                                                                                             |
+| Assertion                  | Shell gateway assertion for audience `content`, with no company, except for the [storefront client's own channel and Storefront](#channel-and-storefront-reads-by-the-storefront-client); `Idempotency-Key` on every Action |
+| Owners Content calls       | Core Media `asset-current` (the media read) and Storefront Registry `current-storefront-application` (Storefront contexts), each relaying the requester                                                                     |
 
 **Which client to call.** Only the `execute<Name>WithAuthorization` functions, with `Bearer <assertion>` obtained by the caller's own API key, as [Content](CONTENT.md#calling-content) describes. The functions without that suffix use a browser session's assertion, which Content refuses ([D23-G51](CONTENT_GAPS.md)). The composed run calls all 19 authorised clients (8 Actions and 11 reads) against the built server. Action payload and result schemas are in `verticals/content/shared/action-contracts.ts`, which is not an exported subpath: a consumer derives the types from the client functions.
 
 **The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. Since 2026-12-07 the edge serves five anonymous `B2C` Content routes for the Tenant context and withholds every unit that names a Product or Variant the storefront does not show ([Commerce Storefront API](COMMERCE_STOREFRONT_API.md#content)). Other modules are not admitted.
 
+### Channel and Storefront reads by the storefront client
+
+Built by #2230 (D25 Q4/B); its owner and security review has not happened. The request and response schemas are unchanged, `schemaVersion` stays `1`, and the caller still states the context. What an edge must do:
+
+| Context asked for              | Delegate with company scope                    | The assertion then names               |
+| ------------------------------ | ---------------------------------------------- | -------------------------------------- |
+| `{}`                           | `tenant`                                       | no company and no Storefront           |
+| `{ channel }`                  | `subject`                                      | the company and the trusted Storefront |
+| `{ channel, storefrontAppId }` | `subject`, `storefrontAppId` = the trusted one | the company and the trusted Storefront |
+
+A `subject` assertion is refused the Tenant context and a `tenant` assertion every other one, so an edge picks the scope per request. Which channel a request may name, and whether an anonymous visitor may read a `B2B` one, is the edge's decision: Content asks only whether the owner confirms the trusted Storefront for the channel, and Q4/B widens no public `B2C` route to `B2B` browsing.
+
+| What happens                                                                  | Point read            | Set and change feed             |
+| ----------------------------------------------------------------------------- | --------------------- | ------------------------------- |
+| the assertion does not allow the context, or names another Storefront         | `403`                 | `403`                           |
+| the owner confirms another registration than the assertion names              | `403`                 | `403`                           |
+| the owner does not know the Storefront, or it is not active or not on channel | `200` `NOT_FOUND`     | `404`                           |
+| the owner refuses the requester                                               | `403`                 | `403`                           |
+| the owner cannot say or cannot be reached                                     | `503`, retryable      | `503`, retryable                |
+| nothing usable is selected at the exact target                                | `200` with the reason | no entry, or the entry's reason |
+| a set cursor of another target or filter                                      | not applicable        | `422` (set)                     |
+| a change position ahead of every committed change                             | not applicable        | `409` (feed)                    |
+
+Continuation: keep one change position and one cursor for each context, never carry either to another, and drop them when the context changes. The set refuses a foreign cursor; a position is the Tenant's bare number, which the feed cannot tell apart, so only the consumer keeps it with its context. `completeness` carries the owner's `nextApplicabilityBoundary` where one is stated. A channel's texts are the same for every Storefront confirmed for the channel; a Storefront's determinations are its registration's alone, and a re-registered application id reads none of the earlier registration's determinations ([Content](CONTENT.md#registration-of-a-storefront-application-id)). That registration check is newer than the product owner's approval of 14 December 2026.
+
 ## Permissions
 
 The capability, risk and grant target of every Action and read are the tables in [Content](CONTENT.md#operations). Three rules matter to a consumer.
 
-- The storefront client is the `commerce.storefront-client` workload. It needs an active workload binding and its own API key (accepted by the token endpoint only; the edge relays it), needs no grant, and is answered for the Tenant context only ([D23-G16](CONTENT_GAPS.md), accepted 2026-12-02).
+- The storefront client is the `commerce.storefront-client` workload. It needs an active workload binding and its own API key (accepted by the token endpoint only; the edge relays it), needs no grant, and reads [the contexts its assertion allows](CONTENT.md#the-storefront-client) ([D23-G16](CONTENT_GAPS.md), decided 2026-12-10).
 - `published-wording` and `content-media-current` are not open to the storefront client or a module. The media read is for a person and needs that person's own `core.media.asset-current.read`, otherwise every placement answers `FORBIDDEN`.
 - Existing environments do not receive new capabilities ([D23-G09, G34](CONTENT_GAPS.md)); a fresh database does.
 
@@ -44,7 +69,7 @@ The outcomes of a published read and the problem statuses are tables in [Content
 - **Status handling.** On 403 stop serving everything of the context. On 503 or no answer treat the state as unknown, serve nothing unconfirmed, and never read it as "no selection". On 422 of a published read serve nothing for that use. On 409 of the change feed bootstrap again. On 404 of `published-content-set` or `content-changes` for a Storefront context its owner no longer confirms the Storefront for the channel: stop serving the whole context, because no change and no signal announces it. A Storefront context is answered to a person only.
 - **A refused read states only status and problem type**, never a reason code, and records none ([D23-G52](CONTENT_GAPS.md)); Action problems state a `code`.
 - **Published wording is a derived rendering.** `published-wording` writes the title, the block texts, list and procedure markers (`- `, `1. `), `<address>` for an external link, `header (unit): cell` lines for tables, and blank lines between blocks (`verticals/content/src/domain/wording.ts:33-100`). It drops heading levels and block ids. It is stable only while `renderingVersion` is 1; a consumer that stores the wording stores that version with it. The Tenant's exact words are the revision's text; the wording is its plain-text rendering.
-- **Withdrawal is not URL retirement.** Content has no URL, slug, redirect or canonical, so a withdrawal retires nothing and invalidates no cache ([D23-G45](CONTENT_GAPS.md)); the signals and the change feed say what to read again. D25 owns URLs.
+- **Withdrawal is not URL retirement.** Content has no URL, slug, redirect or canonical, so a withdrawal retires nothing and invalidates no cache ([D23-G45](CONTENT_GAPS.md)); the signals and the change feed say what to read again. Storefront Registry owns URL reservations. D24 checks disclosure.
 - **Navigation.** Content has no menu structure. A navigation list is a `COLLECTION` (its items) or a `BANNER` link; D25 decides what is a menu.
 
 ### Recovery
@@ -77,7 +102,7 @@ Content filters nothing and never reads prose to find products. Products are dec
 | Item                                                                                                       | State                                                                                                                                                                             |
 | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Published read, set and change feed for the Tenant context under the storefront client                     | Done (composed cases C4-01, C4-04, C4-10)                                                                                                                                         |
-| Channel and Storefront contexts for the storefront client                                                  | Blocked: the relayed client is refused them with `403` before the owner is asked ([D23-G16](CONTENT_GAPS.md)); acceptance is `BLOCKED_UPSTREAM`, not `PASS`                       |
+| Channel and Storefront contexts for the storefront client                                                  | Content admits them since #2230 (review pending); no edge route asks for them (#2231), so a machine consumer through the edge is `BLOCKED_UPSTREAM`, not `PASS`                   |
 | Storefront targets, and Storefront contexts for staff, with the owner's boundary in the completeness proof | Done (composed case C4-03s). A Storefront must be registered, and no deployed way to register one exists ([D23-G55](CONTENT_GAPS.md))                                             |
 | Product bindings per block, table row, collection item, test and question                                  | Done (composed case C4-06)                                                                                                                                                        |
 | Bindings per table column, title, SEO entry, attribution and top-level `subject`                           | Done at module level (`production-http-collections.test.ts`, `production-http-seo.test.ts`, `production-http-marketing.test.ts`); the composed case does not assert them          |
@@ -90,11 +115,11 @@ Content filters nothing and never reads prose to find products. Products are dec
 
 | Issue | Item                                                                                                                                                             | State                                                                                      |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| #1569 | Content has no URL, slug, redirect or canonical; identity is `contentRef`, `useKey`, language and target                                                         | Done as a boundary; the URL model is missing (D25)                                         |
+| #1569 | Content has no URL, slug, redirect or canonical; identity is `contentRef`, `useKey`, language and target                                                         | Registry reserves URLs for exact typed targets                                             |
 | #1572 | `403`, `503` and absence are distinct outcomes; unavailability is never absence                                                                                  | Done (composed outage case)                                                                |
 | #1574 | Structured blocks (no HTML), optional SEO entries per field with subjects, optional attribution and publisher                                                    | Done (composed case C4-09). HTML, title, canonical, hreflang and structured data are D25's |
 | #1575 | A Content link states `contentRef` and `useKey`; a Catalog link states the stored reference; a bare Variant or Category has no read ([D23-G49](CONTENT_GAPS.md)) | Partly: no reference-to-URL resolution                                                     |
-| #1576 | A withdrawal is not URL retirement or cache invalidation ([D23-G45](CONTENT_GAPS.md))                                                                            | Content side done; cache and URL are missing (D25)                                         |
+| #1576 | A withdrawal is not URL retirement or cache invalidation ([D23-G45](CONTENT_GAPS.md))                                                                            | Recheck current disclosure before releasing a URL                                          |
 | #1577 | Real URLs, HTML, access and redirects                                                                                                                            | Missing (D25); the delivery case of C4-08 is `NOT_RUN`                                     |
 
 Also for D25: the SEO texts of placed named blocks do not reach the page and Content gives the subject reference, not the Product's name ([D23-G39](CONTENT_GAPS.md)); several unbound SEO entries of one field are all published without a preference ([D23-G40](CONTENT_GAPS.md)); public image delivery and the gallery are `UNVERIFIED` ([D23-G08](CONTENT_GAPS.md)); a preview is a staff read (`content-revision-preview`), not a page.
@@ -116,7 +141,7 @@ Index only what a read confirmed. A `PUBLISHED` set entry does not promise that 
 | Item                                                                 | State                                                                          |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Revision, change position and the `reference-binding-changed` signal | Done (composed case C4-04)                                                     |
-| Storefront URL identity for a sitemap or feed                        | Missing: D25 owns URLs; Content has none                                       |
+| Storefront URL identity for a sitemap or feed                        | Registry supplies addresses. Content confirms publication.                     |
 | Product feed text                                                    | A marketing copy is keyed by its subject; whether it may enter a feed is D27's |
 | A Publication workload admitted to Content reads                     | Missing, as for D26                                                            |
 
@@ -159,7 +184,7 @@ A repeat of a committed Action by a caller who has lost the permission answers `
 | Gap                             | What it means                                                                                   | Class and state                                       |
 | ------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | [D23-G01](CONTENT_GAPS.md)      | a broader selection does not cover a narrower context                                           | `HITL_PO`, accepted as built 2026-12-02               |
-| [D23-G16](CONTENT_GAPS.md)      | the storefront client reads the Tenant context only                                             | `HITL_PO`, accepted as built 2026-12-02               |
+| [D23-G16](CONTENT_GAPS.md)      | which channel and Storefront the storefront client may read                                     | `HITL_PO`, decided 2026-12-10, review pending         |
 | [D23-G17](CONTENT_GAPS.md)      | history is append-only; a revision with personal data cannot be erased                          | `HITL_PO`, accepted as built 2026-12-02               |
 | [D23-G21, G24](CONTENT_GAPS.md) | restricted-editor visibility of other records; wording of placed blocks through the page        | `HITL_PO`, accepted as built 2026-12-02               |
 | [D23-G51](CONTENT_GAPS.md)      | a Shell browser session cannot operate Content                                                  | `HITL_PO`, accepted as built 2026-12-02               |

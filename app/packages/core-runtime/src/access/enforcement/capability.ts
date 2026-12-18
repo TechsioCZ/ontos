@@ -14,12 +14,17 @@ import type { DecisionReason } from '../model.ts';
  * the compiler pins role cells to the catalog snapshot, so the capability policy is a straight
  * projection of the declaration the descriptor was validated with (guarantee 2).
  */
-export const capabilityPolicyOf = (declaration: AccessDeclaration): DecisionCapabilityPolicy =>
+export const capabilityPolicyOf = (
+  declaration: AccessDeclaration & { readonly fields?: readonly string[] },
+): DecisionCapabilityPolicy =>
   withOptional(
     withOptional(
       withOptional(
         withOptional(
           {
+            ...withOptional({}, 'meaningVersion', declaration.meaningVersion),
+            ...withOptional({}, 'amountInput', declaration.amountInput),
+            ...withOptional({}, 'fields', declaration.fields),
             capabilityKey: CapabilityKeySchema.make(declaration.key),
             kind: declaration.kind,
             modes: declaration.modes,

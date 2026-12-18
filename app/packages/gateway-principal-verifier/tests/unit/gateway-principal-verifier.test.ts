@@ -117,6 +117,7 @@ interface FixturePrincipal {
   readonly providerSubjectId?: string;
   readonly tenantId?: string;
   readonly trustedStorefrontId?: string;
+  readonly trustedStorefrontResourceId?: string;
 }
 
 const makeRedemptionCounter = () => {
@@ -1380,6 +1381,7 @@ const storefrontApplicationPrincipal = {
   authMethod: 'api_key' as const,
   legalEntityId: '70000000-0000-4000-8000-000000000001',
   trustedStorefrontId: 'storefront-tenant-a-b2b',
+  trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
 };
 
 const claimsVerifier = bindGatewayPrincipalVerifier('party-registry', {

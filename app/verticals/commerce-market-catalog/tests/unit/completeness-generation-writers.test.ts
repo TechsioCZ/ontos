@@ -43,3 +43,21 @@ it('advances the completeness generation in every routine that writes a market f
     'GRANT EXECUTE ON FUNCTION "commerce_market_catalog"."completeness_generation"() TO ontos_runtime;',
   );
 });
+
+it('reads for a Guest admission only the facts whose writers advance the completeness generation', () => {
+  // Market resolution and eligible tuples (and the Guest projection's market snapshot, which calls it) read one routine;
+  // a retirement's own command ledger (`market_retirement_admissions`) is not among its facts: the retirement reaches a
+  // Guest admission only as the lifecycle period it writes.
+  const body = routines.get('read_market_eligibility_snapshot') ?? '';
+  const read = new Set(
+    [...body.matchAll(/(?:from|join)\s+"?commerce_market_catalog"?\."?(?<table>\w+)"?/giu)].map(
+      (match) => match.groups?.['table'] ?? '',
+    ),
+  );
+  read.delete('market_catalog_completeness_generations');
+  expect([...read].filter((table) => !guestRelevant.includes(table))).toEqual([]);
+  expect(read.has('market_lifecycle_periods')).toBe(true);
+  expect(routines.get('read_guest_projection_market_snapshot')).toContain(
+    'commerce_market_catalog.read_market_eligibility_snapshot(',
+  );
+});

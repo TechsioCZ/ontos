@@ -28,6 +28,7 @@ import {
   legalEntityScopeRecord,
   MANAGER,
   ownerBasis,
+  scopeAdminBasis,
   PERSON,
   principalHolder,
   ROLE,
@@ -169,7 +170,7 @@ it('never restores a capability the catalog no longer publishes', () => {
   ]);
 });
 
-it('restores a stripped capability once the catalog publishes it again', () => {
+it('requires a new adoption once the catalog publishes the removed capability again', () => {
   const plan = succeeded(
     planUndo(
       undoRequest({
@@ -181,9 +182,8 @@ it('restores a stripped capability once the catalog publishes it again', () => {
       }),
     ),
   );
-  expect(plan.roleEdits[0]?.addedCells).toEqual([xCell]);
-  expect(plan.roleEdits[0]?.cells).toEqual([xCell]);
-  expect(plan.skipped).toEqual([]);
+  expect(plan.roleEdits).toEqual([]);
+  expect(plan.skipped.map(({ reason }) => reason)).toEqual(['declaration_unsupported']);
 });
 
 it('never restores a cell revoked after the adoption', () => {
@@ -206,11 +206,18 @@ it('never restores a cell revoked after the adoption', () => {
 it('never resurrects a ceiling an adoption replaced once a person removed the replacement', () => {
   const lower = roleRevision({ cells: [xCell, ceiling(1000)], id: fixedId(40), revision: 1 });
   const raised = roleRevision({ cells: [xCell, ceiling(5000)], createdAt: instant(3), id: fixedId(41), revision: 2 });
-  const revoked = roleRevision({ cells: [xCell], createdAt: instant(4), id: fixedId(42), revision: 3 });
+  const revoked = roleRevision({ cells: [xCell], createdAt: addedAdoption.decidedAt, id: fixedId(42), revision: 3 });
   const revisions = [lower, raised, revoked];
   const selections = [{ adoption: addedAdoption, item: addedItem }];
   const revocations = laterRevocationsOf(revisions, selections);
-  expect(revocations).toEqual([{ revokedAt: instant(4), roleId: ROLE_ID, slot: cellSlotKey(yCell) }]);
+  expect(revocations).toEqual([
+    {
+      afterDecisionId: addedAdoption.id,
+      revokedAt: addedAdoption.decidedAt,
+      roleId: ROLE_ID,
+      slot: cellSlotKey(yCell),
+    },
+  ]);
   const plan = succeeded(planUndo(undoRequest({ revisions, revocations, roles: roleAt(revoked), selections })));
   expect(plan.roleEdits).toEqual([]);
   expect(plan.skipped.map(({ reason }) => reason)).toEqual(['already_removed', 'cell_revoked_later']);
@@ -290,6 +297,10 @@ it('refuses an adoption whose predecessor revision is missing from the history',
   ).toBe('access_changes_undo_conflict');
 });
 
+// An undo can still restore the ceiling of an uninterrupted grant.
+const lowerLimit = roleRevision({ cells: [ceiling(1000)], id: fixedId(40), revision: 1 });
+const raisedLimit = roleRevision({ cells: [ceiling(5000)], id: fixedId(41), revision: 2 });
+
 it('checks the preview only when the undo widens access', () => {
   const narrowOnly = previewAdoption({
     assignments: [],
@@ -314,15 +325,15 @@ it('checks the preview only when the undo widens access', () => {
       planUndo(
         undoRequest({
           assignments: [assignment({ holder: principalHolder(PERSON), incarnationId: fixedId(50) })],
-          entries: [entry({ key: X })],
+          entries: [entry({ key: Y })],
           preview: previewAdoption({
             assignments: [],
             at: instant(3),
-            items: [{ itemId: removedItem.id, roleIds: [] }],
+            items: [{ itemId: addedItem.id, roleIds: [] }],
           }),
-          revisions: [firstRevision, strippedRevision],
-          roles: roleAt(strippedRevision),
-          selections: [{ adoption: removedAdoption, item: removedItem }],
+          revisions: [lowerLimit, raisedLimit],
+          roles: roleAt(raisedLimit),
+          selections: [{ adoption: addedAdoption, item: addedItem }],
         }),
       ),
     ).code,
@@ -350,23 +361,58 @@ it('undoes only the cells of the item it undoes, never another item of the same 
 });
 
 it('bounds a delegated undo to the delegation scope', () => {
-  const envelope = delegation({ capabilityKeys: [X], people: [PERSON], roleIds: [ROLE] });
+  const envelope = delegation({ capabilityKeys: [Y], people: [PERSON], roleIds: [ROLE] });
   const restore = (roles: readonly RoleWithRevision[]) =>
     planUndo(
       undoRequest({
         actor: principalHolder(MANAGER),
         authority: delegatedBasis(envelope, legalEntityScopeRecord({ legalEntityId: LEGAL_ENTITY })),
-        entries: [entry({ key: X })],
-        revisions: [firstRevision, strippedRevision],
+        entries: [entry({ key: Y })],
+        revisions: [lowerLimit, raisedLimit],
         roles,
-        selections: [{ adoption: removedAdoption, item: removedItem }],
+        selections: [{ adoption: addedAdoption, item: addedItem }],
       }),
     );
   // A restored cell in a tenant-wide role is outside a legal-entity delegation.
-  expect(failureOf(restore(roleAt(strippedRevision))).code).toBe('access_changes_delegation_out_of_envelope');
+  expect(failureOf(restore(roleAt(raisedLimit))).code).toBe('access_changes_delegation_out_of_envelope');
   // The same restore inside the delegation's own legal entity is allowed.
   expect(
-    succeeded(restore([{ revision: strippedRevision, role: role({ legalEntityId: LEGAL_ENTITY }) }])).roleEdits[0]
+    succeeded(restore([{ revision: raisedLimit, role: role({ legalEntityId: LEGAL_ENTITY }) }])).roleEdits[0]
       ?.addedCells,
-  ).toEqual([xCell]);
+  ).toEqual([ceiling(1000)]);
+});
+
+it('asks for the adoption’s own authority when the undo changes no cell', () => {
+  // An acknowledgement wrote no revision, and undoing it still ends the item for good.
+  const item = changeItem({ capabilityKey: Y, id: fixedId(72), kind: 'declaration_changed', status: 'adopted' });
+  const adoption = decision({ id: fixedId(82), itemId: item.id });
+  const undoAs = (authority: AccessConfigureBasis) =>
+    planUndo(
+      undoRequest({
+        actor: principalHolder(MANAGER),
+        authority,
+        revisions: [firstRevision],
+        roles: roleAt(firstRevision),
+        selections: [{ adoption, item }],
+      }),
+    );
+  expect(succeeded(undoAs(ownerBasis())).items.map(({ status }) => status)).toEqual(['undone']);
+  // Administering one company is not administering the tenant-wide role the item reaches.
+  expect(failureOf(undoAs(scopeAdminBasis({ legalEntityIds: [LEGAL_ENTITY], tenantContext: false }))).code).toBe(
+    'access_changes_authority_missing',
+  );
+  // A delegation that names neither the capability nor the role reaches nothing of it.
+  expect(
+    failureOf(undoAs(delegatedBasis(delegation({ capabilityKeys: [X], managerId: MANAGER, roleIds: [ROLE] })))).code,
+  ).toBe('access_changes_delegation_out_of_envelope');
+});
+
+it('refuses to take back a slot a newer decision has accepted under another meaning', () => {
+  const request = undoRequest({
+    revisions: [firstRevision, adoptedRevision, editedRevision],
+    roles: roleAt(editedRevision),
+    selections: [{ adoption: addedAdoption, item: addedItem }],
+  });
+  const result = planUndo({ ...request, acceptedSlots: new Map([[editedRevision.id, new Set([cellSlotKey(yCell)])]]) });
+  expect(failureOf(result).code).toBe('access_changes_undo_conflict');
 });

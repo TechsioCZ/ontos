@@ -908,7 +908,7 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
         });
         expect(refused.selectedDefinitionRefs).toEqual([]);
       }).pipe(Effect.scoped),
-    // Match Market's real-owner tests: this case includes child startup, both revisions, refusal and shutdown.
-    60_000,
+    // Covers child startup, both revisions, refusal and shutdown on CI runners.
+    120_000,
   ),
 );

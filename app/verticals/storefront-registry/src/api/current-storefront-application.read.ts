@@ -175,8 +175,9 @@ const unavailableResult = (input: CurrentStorefrontApplicationRequest): CurrentS
 });
 
 /**
- * The Customer Context projection build reads application applicability only: seller-scoped, B2C, unpinned and
- * from the exact projection worker job.
+ * The Customer Context projection build reads application applicability only: seller-scoped, unpinned and from the
+ * exact projection worker job, on any Storefront channel the contract defines (Guest discovery on B2C, company
+ * discovery on B2B).
  */
 const validateDiscoveryBuild = Effect.fn('CurrentStorefrontApplicationRead.validateDiscoveryBuild')(
   function* validateBuild(
@@ -194,11 +195,10 @@ const validateDiscoveryBuild = Effect.fn('CurrentStorefrontApplicationRead.valid
         workload.jobKey !== 'commerce.search.run-search-projection-work' ||
         workload.recovery !== undefined ||
         scope.legalEntityId === undefined ||
-        input.expectedStorefrontApplicationId !== undefined ||
-        input.requestedChannel !== 'B2C')
+        input.expectedStorefrontApplicationId !== undefined)
     ) {
       return yield* permissionDenied(
-        'Projection applicability requires the seller-scoped Customer Context build workload and B2C channel',
+        'Projection applicability requires the unpinned seller-scoped Customer Context build workload',
       );
     }
     return yield* Effect.void;

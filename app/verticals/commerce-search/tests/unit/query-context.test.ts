@@ -39,6 +39,7 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
 import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
+import { LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { establishDiscoveryContext, withDiscoveryContext } from '../../src/query/context.ts';
@@ -199,6 +200,8 @@ const expectRetryableUnavailable = (
   expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
 };
 const empty = { layers: [], schemaVersion: 1 } as const;
+const brandEnabled = (config: Effect.Success<ReturnType<typeof readEffectiveConfiguration>>) =>
+  config.options.fields.find(({ key }) => key.kind === 'BRAND_NAME')?.enabled;
 const configurationLayers = Layer.merge(CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive);
 
 /** A Drizzle database whose session records every statement and answers no rows. */
@@ -301,6 +304,21 @@ describe('guest discovery context', () => {
           }),
         { concurrency: 1, discard: true },
       );
+    }),
+  );
+
+  it.effect('requires material evidence when the edge signs a storefront registration', () =>
+    Effect.gen(function* missingRegistration() {
+      const registered = relayed({ ...subjectFields, trustedStorefrontResourceId: principalId }, edgeActor);
+      const { context, steps } = fixture(yield* testNow, unexpectedLookup, 'admitted', registered);
+      const messages: string[] = [];
+      const failure = yield* runRequest(' ', undefined, context).pipe(
+        Effect.flip,
+        Effect.provide(captureDiagnostics(messages)),
+      );
+      expectRetryableUnavailable(failure);
+      expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
+      expect(steps.map(({ kind }) => kind)).toEqual(['call']);
     }),
   );
 
@@ -489,10 +507,13 @@ describe('guest discovery context', () => {
         'market_id',
         'channel',
         'language_tag',
-        'subject_class',
       ];
       const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 2})`).join(' and ');
-      expect(statement?.sql).toContain(`where (${where})`);
+      expect(statement?.sql).toContain(`where (${where} and `);
+      // A Guest key resolves only the Guest slice of the tuple, never a company's slice.
+      expect(statement?.sql).toContain(
+        `(((${slice}."subject_class" = $8) and ((${slice}."counterparty_id" is null)))))`,
+      );
       const tupleParams = [
         guest.tenantId,
         guest.sellingLegalEntityId,
@@ -546,6 +567,46 @@ describe('guest discovery context', () => {
         guest.subject.kind,
         2,
       ]);
+      // A company key resolves exactly that company's slice on the B2B tuple, never the Guest slice.
+      const company = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      yield* directory.lookup({ ...guest, channel: 'B2B', counterpartyId: company.toUpperCase() });
+      expect(statements[4]?.sql).toContain(
+        `(((${slice}."subject_class" = $8) and (${slice}."counterparty_id" = $9))))`,
+      );
+      expect(statements[4]?.params).toEqual([
+        'RETIRED',
+        ...tupleParams.slice(0, 4),
+        'B2B',
+        guest.languageTag,
+        'COUNTERPARTY',
+        company,
+        2,
+      ]);
+    }),
+  );
+
+  // D26 steps 6 and 7 build group units and point slices at them, but no storefront read follows a pointer until
+  // step 8: the directory and fence statements name neither a unit nor a pointer, so every answer stays as it was.
+  it.effect('reads no group unit or group pointer for a storefront answer', () =>
+    Effect.gen(function* checkGroupPointersUnread() {
+      const guest = guestAt(yield* testNow);
+      const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
+      const db = yield* recordingDatabase(statements);
+      const reads = { scope, select: db.select.bind(db) };
+      yield* makeSliceDirectory(reads).lookup(guest);
+      const fence = makeStorefrontFenceReads(reads);
+      const { laneId } = laneAt(guest.evaluatedAt);
+      const unit = yield* discoveryProjectionUnit({ laneId, tenantId });
+      const basis = { activeRevision: '9007199254740993', invalidationRevision: '0', scopeId: '23' };
+      yield* fence.observe(guest, laneId, { productIds: [principalId], sourceEpoch: '7' }, { basis, unit });
+      yield* fence.generations();
+      yield* fence.catalogStamp();
+      expect(statements).toHaveLength(4);
+      for (const { sql } of statements) {
+        for (const groupName of ['discovery_group_units', 'category_unit_id', 'content_unit_id']) {
+          expect(sql).not.toContain(groupName);
+        }
+      }
     }),
   );
 
@@ -781,6 +842,67 @@ describe('guest discovery context', () => {
       expect(yield* read(nextDiscovery)).toBe(next);
       expectRetryableUnavailable(yield* Effect.flip(read()));
       expect(sectionLoads).toBe(5);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
+
+  it.effect('answers the next query under an activation that retires a synonym or switches a field off', () =>
+    Effect.gen(function* nextActivation() {
+      const now = yield* testNow;
+      const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+      const discovery = yield* establishDiscoveryContext('cs', context);
+      const television = {
+        from: 'TV',
+        kind: 'ONE_WAY',
+        languageTag: 'cs',
+        revision: '1',
+        ruleId: 'television',
+        to: ['televizor'],
+      } as const;
+      const added = { changes: [{ kind: 'ADD', rule: television }], kind: 'TENANT' } as const;
+      const sections = {
+        1: { lexicon: [added], options: [] },
+        // The activation retires the synonym in its defining layer and switches the Brand field off.
+        2: {
+          lexicon: [{ ...added, changes: [{ kind: 'RETIRE', ruleId: television.ruleId }, ...added.changes] }],
+          options: [{ kind: 'TENANT', options: { fields: [{ enabled: false, key: { kind: 'BRAND_NAME' } }] } }],
+        },
+      } as const;
+      let generation: 1 | 2 = 1;
+      const repository: QueryConfigurationReads = {
+        loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
+        loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+        // The retirement ledger holds the rule from the activation that retired it on.
+        loadRetirements: () => Effect.sync(() => (generation === 2 ? [{ ruleId: television.ruleId }] : [])),
+        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+        loadSections: () =>
+          Effect.sync(() => ({
+            lexicon: Schema.decodeUnknownSync(LexiconSectionSchema)({
+              layers: sections[generation].lexicon,
+              schemaVersion: 1,
+            }),
+            merchandising: empty,
+            options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+              layers: sections[generation].options,
+              schemaVersion: 1,
+            }),
+          })),
+      };
+      const before = yield* readEffectiveConfiguration(discovery, repository, scope);
+      expect(before.lexicon.map(({ ruleId }) => ruleId)).toEqual([television.ruleId]);
+      expect(brandEnabled(before)).toBe(true);
+
+      generation = 2;
+      // A read admitted under the earlier activation never answers with its cached configuration.
+      expectRetryableUnavailable(yield* Effect.flip(readEffectiveConfiguration(discovery, repository, scope)));
+      const next = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, 2))));
+      const after = yield* readEffectiveConfiguration(
+        yield* establishDiscoveryContext('cs', next.context),
+        repository,
+        scope,
+      );
+      expect(after.generation).toBe(2);
+      expect(after.lexicon).toEqual([]);
+      expect(brandEnabled(after)).toBe(false);
     }).pipe(Effect.provide(configurationLayers)),
   );
 

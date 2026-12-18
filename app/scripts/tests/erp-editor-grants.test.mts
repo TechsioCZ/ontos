@@ -4,7 +4,7 @@ import { NodeServices } from '@effect/platform-node';
 import { Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { buildDeploymentCatalogRelease } from '../../packages/core-runtime/src/access/catalog/release.ts';
+import { buildAccessCatalogRelease } from '../../packages/core-runtime/src/access/catalog/release.ts';
 import type { ScopeProjectionIntent } from '../../packages/core-runtime/src/access/compiler/intent.ts';
 import {
   assignmentObjectId,
@@ -80,9 +80,10 @@ const admissionView = (memberships: readonly ReturnType<typeof member>[]) => ({
 const admit = (memberships: readonly ReturnType<typeof member>[], directory?: DirectoryEntry) =>
   planAdmission(admissionView(memberships), ESHOP, AKROS.legalEntityId, directory, ESHOP_EMAIL);
 
+// The release the access catalog publication builds from the committed declarations (#2249).
 const deploymentCatalog = Effect.gen(function* deploymentCatalog() {
   const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
-  return yield* Effect.fromResult(buildDeploymentCatalogRelease({ modules, publishedAt: BEFORE, retired: [] }));
+  return yield* Effect.fromResult(buildAccessCatalogRelease({ modules, publishedAt: BEFORE, retired: [] }));
 }).pipe(Effect.provide(NodeServices.layer));
 
 it.effect('every cell the step grants is a run capability this release publishes, so no boot fails on one', () =>

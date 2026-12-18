@@ -7,6 +7,8 @@
     "./currency-save": "./shared/currency-save.ts",
     "./api": "./shared/api.ts",
     "./api/assortment-fixture-market-association": "./shared/apis/assortment-fixture-market-association.ts",
+    "./api/b2b-projection-market-tuple": "./shared/apis/b2b-projection-market-tuple.ts",
+    "./api/b2b-projection-market-tuple-client": "./src/api/b2b-projection-market-tuple-client.ts",
     "./api/current-market-catalog": "./shared/apis/current-market-catalog.ts",
     "./api/client": "./src/api/commerce-market-catalog-client.ts",
     "./api/eligible-market-tuples": "./shared/apis/eligible-market-tuples.ts",

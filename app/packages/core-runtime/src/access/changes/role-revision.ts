@@ -4,6 +4,7 @@ import { Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { OperationalScope } from '../../operations/context.ts';
+import { recordSelectorOf } from '../decision/selector.ts';
 import { AccessProjectionWriter } from '../intent/projection-writer.ts';
 import type { TenantProjectionWrite } from '../intent/projection-writer.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
@@ -26,16 +27,7 @@ import type {
   RoleRevisionId,
   RoleTemplateKey,
 } from '../ids.ts';
-import type {
-  Assignment,
-  CatalogSnapshot,
-  CatalogSnapshotEntry,
-  Cell,
-  CellSelector,
-  RecordSelector,
-  Role,
-  RoleRevision,
-} from '../model.ts';
+import type { Assignment, CatalogSnapshot, CatalogSnapshotEntry, Cell, Role, RoleRevision } from '../model.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AccessModeSchema,
@@ -45,16 +37,23 @@ import {
   namesRoleTemplate,
 } from '../model.ts';
 import type { AccessConfigureBasis, GrantedCell, GrantorMembership } from './authority.ts';
-import { configureAuthorityIssue, configureBasisCoversRole, coveringGrantorAssignments } from './authority.ts';
+import {
+  configureAuthorityIssue,
+  configureBasisCoversRole,
+  coveringGrantorAssignments,
+  withGrantorHistory,
+} from './authority.ts';
 import { cellsWith, cellsWithout, toSortedCells } from './cells.ts';
 import { compareText } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
 import { AccessChangesStore } from './persistence/store.ts';
+import { requireProjectable, tenantFrozenUnder } from './prospective-projection.ts';
 import type { AffectedHolder } from './preview.ts';
 import { AffectedHolderSchema, isActiveAssignment, isAgentHolder } from './preview.ts';
 import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
 import { findRole } from './role-edits.ts';
+import { undeclaredCellIssue } from './targets.ts';
 
 /*
  * The role editor's one write path (P2). A Role is exact cells pinned to one catalog release, and an
@@ -225,42 +224,16 @@ export const isDangerousCell = (entry: CatalogSnapshotEntry, cell: Cell): boolea
 const entryOf = (catalog: CatalogSnapshot, capabilityKey: CapabilityKey): Option.Option<CatalogSnapshotEntry> =>
   Option.fromUndefinedOr(catalog.entries.find(({ key }) => key === capabilityKey));
 
-/**
- * The record selector a cell names, in the release's own vocabulary; `None` means explicit record
- * targets, which a release declares as scope-wide (`all`) and a role narrows to exact records (O9).
- */
-const recordSelectorOf = (selector: CellSelector): Option.Option<RecordSelector> =>
-  Match.value(selector).pipe(
-    Match.tag('all', () => Option.some<RecordSelector>('all')),
-    Match.tag('assigned', () => Option.some<RecordSelector>('assigned')),
-    Match.tag('entrusted', () => Option.some<RecordSelector>('entrusted')),
-    Match.tag('team', () => Option.some<RecordSelector>('team')),
-    Match.tag('targets', () => Option.none<RecordSelector>()),
-    Match.exhaustive,
-  );
-
 /** Why one requested cell does not fit the pinned release, if it does not. */
 const cellDeclarationIssue = (role: Role, entry: CatalogSnapshotEntry, cell: Cell): string | null => {
-  if (!entry.modes.includes(cell.mode)) {
-    return `capability ${entry.key} declares no ${cell.mode} mode`;
+  const undeclared = undeclaredCellIssue(entry, cell);
+  if (undeclared !== null) {
+    return undeclared;
   }
-  const selector = recordSelectorOf(cell.selector);
-  if (Option.isNone(selector)) {
-    if (!entry.selectors.includes('all')) {
-      return `capability ${entry.key} is not scope-wide, so it takes no explicit record targets`;
-    }
-    // A record key only means something inside one scope, and a tenant-context role is not one (O7).
-    return role.legalEntityId === undefined
-      ? `a tenant-context role holds no explicit record targets for ${entry.key}`
-      : null;
-  }
-  // A declaration with no selectors is scope-wide: the compiler and full-access roles hold it as `all`.
-  if (selector.value === 'all' && entry.selectors.length === 0) {
-    return null;
-  }
-  return entry.selectors.includes(selector.value)
-    ? null
-    : `capability ${entry.key} declares no ${selector.value} record selector`;
+  // A record key only means something inside one scope, and a tenant-context role is not one (O7).
+  return Predicate.isTagged(cell.selector, 'targets') && role.legalEntityId === undefined
+    ? `a tenant-context role holds no explicit record targets for ${entry.key}`
+    : null;
 };
 
 /**
@@ -296,9 +269,9 @@ const cellSetIssues = (catalog: CatalogSnapshot, role: Role, cells: readonly Cel
     const selectorSlot = `${cell.capabilityKey} ${cell.mode}`;
     const mixed = selectors.get(selectorSlot) ?? new Set<string>();
     const named = recordSelectorOf(cell.selector);
-    if (Option.isNone(named)) {
+    if (named === undefined) {
       mixed.add('targets');
-    } else if (named.value === 'all') {
+    } else if (named === 'all') {
       mixed.add('all');
     }
     selectors.set(selectorSlot, mixed);
@@ -713,6 +686,15 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
     return { projection, roleRevisionId: request.edit.targetRevisionId };
   }
   const assignments = intent.scopes.flatMap((entry) => entry.assignments);
+  const membership =
+    bases.some((basis) => Predicate.isTagged(basis, 'DelegatedManager')) && request.edit.addedCells.length > 0
+      ? withGrantorHistory(
+          intent,
+          changes.releaseForGrant,
+          yield* store.loadReleaseHistory(),
+          request.catalogSnapshotId,
+        )
+      : intent;
   const authorityProblem = roleRevisionAuthorityIssue({
     actor,
     assignments,
@@ -721,12 +703,34 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
     catalog: Option.getOrUndefined(release),
     catalogSnapshotId: request.catalogSnapshotId,
     edit: request.edit,
-    membership: intent,
+    membership,
     roles: changes.roles,
     tenantId,
   });
   if (authorityProblem !== undefined) {
     return yield* authorityProblem;
+  }
+  // The save pins the newest release, so the compiler is asked about the intent it would leave before
+  // anything is written: a tenant is never left unable to reconcile by a role edit.
+  const newestRelease = Option.getOrUndefined(release);
+  const head = findRole(changes.roles, request.edit.roleId)?.revision;
+  // A save that only takes authority away (T3-2) needs no newer release than its role already pins. When
+  // a role pinning the newest release would leave the tenant unable to reconcile (a release an operator
+  // accepted as freezing it), the revocation keeps the release the role holds, so it is recorded and
+  // projected instead of being refused: an administrator can always take authority away.
+  const removesOnly = request.edit.addedCells.length === 0;
+  const keepsHeadRelease =
+    removesOnly &&
+    newestRelease !== undefined &&
+    head !== undefined &&
+    head.catalogSnapshotId !== newestRelease.id &&
+    tenantFrozenUnder(newestRelease, intent);
+  const headRelease = keepsHeadRelease
+    ? (yield* store.loadReleaseHistory([head.catalogSnapshotId])).find(({ id }) => id === head.catalogSnapshotId)
+    : undefined;
+  const pinnedRelease = headRelease ?? newestRelease;
+  if (pinnedRelease !== undefined) {
+    yield* requireProjectable(pinnedRelease, [request.edit], intent);
   }
   // An edit only a delegation authorizes was checked against the role's holders as they stood; the
   // store re-checks them under the role's lock so an assignment made meanwhile is never reached.
@@ -740,9 +744,10 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
       !configureBasisCoversRole(basis, editedRole),
   );
   const recordInput = {
-    catalogSnapshotId: request.catalogSnapshotId,
+    catalogSnapshotId: pinnedRelease?.id ?? request.catalogSnapshotId,
     decidedAt: request.decidedAt,
     edit: request.edit,
+    expectedCurrentId: request.catalogSnapshotId,
     scope: request.scope,
   };
   // The grantor assignments that cover the added cells are locked as the edit commits, so the
@@ -756,7 +761,7 @@ export const writeRoleRevision = Effect.fn('RoleRevision.writeRoleRevision')(fun
   });
   const grantorIntent = {
     assignments,
-    membership: intent,
+    membership,
     revisions: changes.roles.map(({ revision }) => revision),
   };
   const grantorCover = bases.flatMap((basis) =>
@@ -843,7 +848,7 @@ export const writeRoleCreation = Effect.fn('RoleRevision.writeRoleCreation')(fun
   };
   const revision: RoleRevision =
     request.templateKey === undefined ? revisionBase : { ...revisionBase, templateKey: request.templateKey };
-  yield* store.recordRole({ revision, role, scope: request.scope });
+  yield* store.recordRole({ expectedCurrentId: request.catalogSnapshotId, revision, role, scope: request.scope });
   const projection = yield* projectionWriter.reconcileTenant({ scope: request.scope });
   return { projection, roleId: request.targetRoleId, roleRevisionId: request.targetRevisionId };
 });

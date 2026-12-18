@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import { loadStableConfig } from './config.mjs';
 import { assertReopenEvidence, installKind, readActiveVersions } from './deploy-evidence.mjs';
 import { createFakeZerops } from './maintenance-fixture.mjs';
-import { executeInstall, main, materializeRelease, planInstall, stageArtifacts, storefrontBuilds, verifyArtifacts, verifyDeployment } from './deploy.mjs';
+import { appRouteLimits, assertRouteLimits, executeInstall, main, materializeRelease, planInstall, stageArtifacts, storefrontBuilds, verifyArtifacts, verifyDeployment } from './deploy.mjs';
 import { configFileDigest, inspectRelease } from './release.mjs';
 
 const roots = [];
@@ -254,6 +254,28 @@ test('verify passes only when every workload is ACTIVE on the tag and every orig
   await assert.rejects(verify(stable(r.config, all, { origins: (url) => ({ status: url.includes('akros') ? 502 : 200 }) })), /akros\.example\.com answered 502/u);
   const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
   await assert.rejects(verify(stable(r.config, all, { origins: () => Promise.reject(refused) })), /unreachable \(ECONNREFUSED\)/u);
+});
+
+test("the build decodes the app setup's whole storefront route limits with the release's own schema", () => {
+  const canonical = readFileSync(new URL('../../app/zerops.yaml', import.meta.url), 'utf8');
+  const routes = Object.keys(JSON.parse(appRouteLimits(canonical)));
+  assert.deepEqual(assertRouteLimits(canonical), { routes: routes.length });
+  const refused = /does not decode with the release's ChannelRouteLimitsSchema/u;
+  const attempts = (route, count) => (text) => {
+    const entry = new RegExp(`("${route.replaceAll('.', '\\.')}":\\{[^}]*"maxOwnerAttempts":)\\d+`, 'u');
+    assert.match(text, entry);
+    return text.replace(entry, (_, head) => `${head}${count}`);
+  };
+  // One attempt short of a route's owner attempt budget: Product listing and the priced Search listing.
+  assert.throws(() => assertRouteLimits(attempts('products.list', 49)(canonical)), refused);
+  assert.throws(() => assertRouteLimits(attempts('search.list', 2)(canonical)), refused);
+  // A declared route without its entry, and an entry no release route declares.
+  const last = /,"storefront-orders\.place":\{[^}]*\}/u;
+  assert.match(canonical, last);
+  assert.throws(() => assertRouteLimits(canonical.replace(last, '')), /Missing key/u);
+  const unknown = canonical.replace('{"contents.changes":', '{"guest-sessions.issue":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":2},"contents.changes":');
+  assert.throws(() => assertRouteLimits(unknown), /excess property/u);
+  assert.throws(() => assertRouteLimits('zerops:\n  - setup: app\n    run: {}\n'), /sets no ONTOS_STOREFRONT_ROUTE_LIMITS/u);
 });
 
 test('the CLI takes one command and never mixes their options', async () => {

@@ -37,7 +37,16 @@ const legalEntityId = '30000000-0000-4000-8000-000000000001';
 const secondLegalEntityId = '30000000-0000-4000-8000-000000000002';
 const authBindingId = '10000000-0000-4000-8000-000000000001';
 
-const binding = { principalId, sellingLegalEntityIds: [legalEntityId], storefrontAppId: 'storefront-a', tenantId };
+const storefrontApplicationId = '80000000-0000-4000-8000-000000000001';
+const laterApplicationId = '80000000-0000-4000-8000-000000000002';
+
+const binding = {
+  principalId,
+  sellingLegalEntityIds: [legalEntityId],
+  storefrontAppId: 'storefront-a',
+  storefrontApplicationId,
+  tenantId,
+};
 
 type ClientBinding = typeof binding;
 
@@ -78,12 +87,14 @@ it.effect('admits the bound client for its application and the one company its b
     expect(yield* storefrontClientAdmissionOf(ports()).requireCurrent(current)).toEqual({
       legalEntityId,
       storefrontAppId: 'storefront-a',
+      storefrontApplicationId,
     });
     const twoCompanies = { ...binding, sellingLegalEntityIds: [legalEntityId, secondLegalEntityId] };
     const admission = storefrontClientAdmissionOf(ports({}, [twoCompanies]));
     expect(yield* admission.requireCurrent({ ...current, legalEntityId: secondLegalEntityId })).toEqual({
       legalEntityId: secondLegalEntityId,
       storefrontAppId: 'storefront-a',
+      storefrontApplicationId,
     });
     expect(yield* refusalOf(admission.requireCurrent(current))).toBe('company_required');
   }),
@@ -138,6 +149,7 @@ const accessTokenPrincipal = {
   principalId,
   tenantId,
   trustedStorefrontId: 'storefront-a',
+  trustedStorefrontResourceId: storefrontApplicationId,
 };
 
 it.effect('rechecks the credential and the client of a presented access token', () =>
@@ -168,6 +180,13 @@ it.effect('rechecks the credential and the client of a presented access token', 
         admission.requireCurrentAccessToken({ ...accessTokenPrincipal, trustedStorefrontId: 'storefront-b' }, 1),
       ),
     ).toBe('unbound');
+    // The id registered again is another registration: a token of the earlier one, or one naming none, is refused.
+    const reregistered = storefrontClientAdmissionOf(
+      ports({}, [{ ...binding, storefrontApplicationId: laterApplicationId }]),
+    );
+    expect(yield* refusalOf(reregistered.requireCurrentAccessToken(accessTokenPrincipal, 1))).toBe('unbound');
+    const { trustedStorefrontResourceId: _registration, ...unregistered } = accessTokenPrincipal;
+    expect(yield* refusalOf(admission.requireCurrentAccessToken(unregistered, 1))).toBe('unbound');
     // A binding that no longer lists the token's company stops the token.
     const relisted = storefrontClientAdmissionOf(
       ports({}, [{ ...binding, sellingLegalEntityIds: [secondLegalEntityId] }]),

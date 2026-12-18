@@ -2,8 +2,6 @@ import { Schema } from 'effect';
 
 import { ConfigurationTargetSchema, OptionsLayerSchema, optionsLayerKey } from '../configuration/policy.ts';
 
-export { ConfigurationTargetSchema as ConfigurationActionTargetSchema } from '../configuration/policy.ts';
-
 export const CONFIGURATION_ACTION_PARSE_OPTIONS = { onExcessProperty: 'error' } as const;
 
 const TENANT = 'TENANT';

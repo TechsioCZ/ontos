@@ -51,6 +51,9 @@ const ready = {
   versionSkew: 'none',
 };
 const published = { changePosition: 16, contentId, publicationVersion: 1, revisionId, variantId };
+// Every hit carries the address its storefront confirmed (none for Content); a Full answer names its group order.
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const groupOrder = ['PRODUCTS', 'CATEGORIES', 'CONTENT'];
 const withdrawn = { ...published, changePosition: 18, publicationVersion: 2 };
 const ownerReplies = [
   { contentId, version: 1 },
@@ -171,6 +174,7 @@ const run = Effect.fn('ContentProofTest.run')(function* run(options: Scenario = 
       principalId: clientId,
       tenantId,
       trustedStorefrontId: options.claimedStorefront ?? storefrontAppId,
+      trustedStorefrontResourceId: other,
     },
     sub: clientId,
     targetBuildMarker: build,
@@ -253,11 +257,12 @@ const run = Effect.fn('ContentProofTest.run')(function* run(options: Scenario = 
     expect(request.headers.get('authorization')).toBe(`Bearer ${guest}`);
     expect(request.headers.get('ontos-channel')).toBe('B2C');
     questions.push(payload);
-    const items = actions.length === 5 ? [{ contentId, language: 'cs', name, useKey, ...options.hitPatch }] : [];
+    const items = actions.length === 5 ? [{ contentId, language: 'cs', link, name, useKey, ...options.hitPatch }] : [];
     if (path === '/commerce-storefront-api-api/storefront/v1/searches') {
       return response(`full-${String(actions.length)}`, {
         categories: { state: 'disabled' },
         content: { items, state: 'ready' },
+        groupOrder,
         products: { items: [] },
         state: 'results',
       });
@@ -457,8 +462,8 @@ it.live('never counts disabled, missing, stale or incorrect guest answers as pro
       ]);
       expect(proof.printed).not.toContain(passSummary);
     }
-    const hit = { contentId, language: 'cs', name: 'different', useKey: 'wrong' };
-    const page = { categories: { state: 'disabled' }, products: { items: [] }, state: 'results' };
+    const hit = { contentId, language: 'cs', link, name: 'different', useKey: 'wrong' };
+    const page = { categories: { state: 'disabled' }, groupOrder, products: { items: [] }, state: 'results' };
     const stale = { groups: [{ group: 'CONTENT', items: [hit] }], state: 'suggestions' };
     for (const [step, reply, count] of [
       ['full-0', { ...page, content: { state: 'disabled' } }, 0],

@@ -1,11 +1,17 @@
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { configuredCell } from '../catalog/compatibility.ts';
+import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
+import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Match, Option, Ref, Schema } from 'effect';
 
+import { tenantFrozenUnder } from '../changes/prospective-projection.ts';
+import { joinedTenantIntentLoader } from './tenant-intent-loader.ts';
 import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
+import type { DatabaseIdentityEnrollment } from '../../db/database-identities.ts';
 import {
   accessAssignments,
   accessCatalogEntries,
+  accessCatalogFieldPaths,
   accessCatalogSnapshots,
   accessDelegations,
   accessMemberships,
@@ -13,6 +19,7 @@ import {
   accessRoles,
   accessScopes,
   accessTeamMembers,
+  accessWriteProvenance,
   principalCompanyMemberships,
   principals,
 } from '../../db/schema.ts';
@@ -27,12 +34,12 @@ import {
   TenantIdSchema,
 } from '../ids.ts';
 import type { CatalogSnapshotId } from '../ids.ts';
-import type { Assignment, CatalogSnapshot, Delegation, Role, RoleRevision } from '../model.ts';
+import type { Assignment, CatalogSnapshot, Cell, Delegation, Role, RoleRevision } from '../model.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AmountCeilingSchema,
   AssignmentSchema,
-  CatalogSnapshotSchema,
+  StoredCatalogSnapshotSchema,
   DelegationSchema,
   RoleRevisionSchema,
   RoleSchema,
@@ -47,6 +54,7 @@ import type { AccessIntentDatabase } from './persistence.ts';
 import { peopleRevisionOf } from './people-revision.ts';
 import { actorIssue, asDate, decodeStored, durable, holderColumns, runScoped, scopeIssue } from './persistence.ts';
 import type { AccessTeamMember } from './teams.ts';
+import type { AccessWriteProvenance } from './write-provenance.ts';
 
 /*
  * The one writer of the rows a people change consists of: memberships, role assignments, delegations
@@ -119,6 +127,21 @@ const delegationColumns = {
   tenantId: accessDelegations.tenantId,
   until: accessDelegations.until,
   validFrom: accessDelegations.validFrom,
+} as const;
+
+const provenanceColumns = {
+  change: accessWriteProvenance.change,
+  executorAuthMethod: accessWriteProvenance.executorAuthMethod,
+  executorKind: accessWriteProvenance.executorKind,
+  executorPrincipalId: accessWriteProvenance.executorPrincipalId,
+  impersonatorPrincipalId: accessWriteProvenance.impersonatorPrincipalId,
+  recordedAt: accessWriteProvenance.recordedAt,
+  recordId: accessWriteProvenance.recordId,
+  recordKind: accessWriteProvenance.recordKind,
+  requesterPrincipalId: accessWriteProvenance.requesterPrincipalId,
+  sourceModuleKey: accessWriteProvenance.sourceModuleKey,
+  sourceRef: accessWriteProvenance.sourceRef,
+  subjectPrincipalId: accessWriteProvenance.subjectPrincipalId,
 } as const;
 
 const scopeColumns = {
@@ -319,7 +342,7 @@ const roleOf = (row: {
 
 const roleRevisionOf = (row: {
   readonly catalogSnapshotId: string;
-  readonly cellsJson: readonly unknown[];
+  readonly cellsJson: readonly Cell[];
   readonly createdAt: Date | string;
   readonly createdBy: string;
   readonly provenance: string;
@@ -331,7 +354,7 @@ const roleRevisionOf = (row: {
 }) => {
   const base = {
     catalogSnapshotId: row.catalogSnapshotId,
-    cells: row.cellsJson,
+    cells: row.cellsJson.map(configuredCell),
     createdAt: asDate(row.createdAt),
     createdBy: row.createdBy,
     id: row.roleRevisionId,
@@ -759,26 +782,29 @@ const applyWrite = (
   );
 
 /**
- * Decoded published releases by identity: release id and digest. A published release never changes under that
- * identity: its header and entries are append-only (the core triggers refuse every update, delete and truncate) and
- * its digest, computed over its entries, is the release identity a publication is checked against. So this holds
+ * Decoded published releases by identity: release id, digest and the number of field paths recorded beside it. A
+ * published release never changes under its id and digest: its header and entries are append-only (the core
+ * triggers refuse every update, delete and truncate) and its digest, computed over its entries, is the release
+ * identity a publication is checked against. The only thing that can still change what a reader decodes is a field
+ * path an operator records later beside an entry (`reviewedEntryJson`); those rows are append-only too, so their
+ * count is part of the identity and a newly recorded path is never answered from an older decode. So this holds
  * global catalogue content only, nothing of any tenant or person, and every read still resolves through the caller's
  * scope which release it names. Releases are few; the oldest held one gives way past `KNOWN_RELEASE_LIMIT`.
  */
 const knownReleases = Ref.makeUnsafe(new Map<string, CatalogSnapshot>());
 const KNOWN_RELEASE_LIMIT = 4;
 
-const releaseIdentity = (header: { readonly catalogSnapshotId: string; readonly digest: string }) =>
-  `${header.catalogSnapshotId}\u0000${header.digest}`;
+const releaseIdentity = (header: {
+  readonly catalogSnapshotId: string;
+  readonly digest: string;
+  readonly recordedPaths: number;
+}) => `${header.catalogSnapshotId}\u0000${header.digest}\u0000${header.recordedPaths}`;
 
-const rememberRelease = (snapshot: CatalogSnapshot) =>
+const rememberRelease = (identity: string, snapshot: CatalogSnapshot) =>
   Ref.update(knownReleases, (known) => {
-    const next = new Map([
-      ...known,
-      [releaseIdentity({ catalogSnapshotId: snapshot.id, digest: snapshot.digest }), snapshot] as const,
-    ]);
-    for (const identity of [...next.keys()].slice(0, Math.max(0, next.size - KNOWN_RELEASE_LIMIT))) {
-      next.delete(identity);
+    const next = new Map([...known, [identity, snapshot] as const]);
+    for (const stale of [...next.keys()].slice(0, Math.max(0, next.size - KNOWN_RELEASE_LIMIT))) {
+      next.delete(stale);
     }
     return next;
   });
@@ -787,11 +813,12 @@ const rememberRelease = (snapshot: CatalogSnapshot) =>
  * One release: the named one, or with no id the newest published one, which is the one a new envelope
  * names its capabilities from. Every release names the same capability keys again, so the entries are
  * read for the one release the header resolved to, never across releases, and not at all when this
- * process already decoded that release.
+ * process already decoded that release (`reuseKnown`).
  */
 const readRelease = Effect.fn('AccessPeopleStore.readRelease')(function* readReleaseEffect(
   transaction: CoreTransaction,
   catalogSnapshotId: CatalogSnapshotId | undefined,
+  reuseKnown: boolean,
 ) {
   const headers = transaction
     .select({
@@ -806,16 +833,131 @@ const readRelease = Effect.fn('AccessPeopleStore.readRelease')(function* readRel
   if (header === undefined) {
     return Option.none();
   }
-  const known = Option.fromUndefinedOr((yield* Ref.get(knownReleases)).get(releaseIdentity(header)));
+  const [recorded] = yield* transaction
+    .select({ paths: count() })
+    .from(accessCatalogFieldPaths)
+    .where(eq(accessCatalogFieldPaths.catalogSnapshotId, header.catalogSnapshotId));
+  const identity = releaseIdentity({ ...header, recordedPaths: recorded?.paths ?? 0 });
+  const known = reuseKnown
+    ? Option.fromUndefinedOr((yield* Ref.get(knownReleases)).get(identity))
+    : Option.none<CatalogSnapshot>();
   // A release this process decoded already needs no entry rows.
   const entries = Option.isSome(known)
     ? []
     : yield* transaction
-        .select({ entryJson: accessCatalogEntries.entryJson })
+        .select({ entryJson: reviewedEntryJson })
         .from(accessCatalogEntries)
         .where(eq(accessCatalogEntries.catalogSnapshotId, header.catalogSnapshotId));
-  return Option.some({ entries, known, snapshot: header });
+  return Option.some({ entries, identity, known, snapshot: header });
 });
+
+/**
+ * The entries of keys a role's pinned release no longer names, from the earlier releases its revisions
+ * were saved against: a cell the role carried over after a release retired the capability stays one the
+ * catalog declares, so the role stays assignable until someone takes the cell out.
+ */
+const readRetiredEntries = Effect.fn('AccessPeopleStore.readRetiredEntries')(function* readRetiredEntriesEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  roleId: string,
+  pinned: ReadonlySet<string>,
+) {
+  const rows = yield* transaction
+    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: reviewedEntryJson })
+    .from(accessRoleRevisions)
+    .innerJoin(accessCatalogEntries, eq(accessCatalogEntries.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId))
+    .innerJoin(
+      accessCatalogSnapshots,
+      eq(accessCatalogSnapshots.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId),
+    )
+    .where(and(eq(accessRoleRevisions.tenantId, tenantId), eq(accessRoleRevisions.roleId, roleId)))
+    .orderBy(desc(accessCatalogSnapshots.publishedAt));
+  const retired = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (!pinned.has(row.capabilityKey) && !retired.has(row.capabilityKey)) {
+      retired.set(row.capabilityKey, row);
+    }
+  }
+  return [...retired.values()];
+});
+
+/** The release a command reads, with a named role's carried entries added to it. */
+const readRoleRelease = Effect.fn('AccessPeopleStore.readRoleRelease')(function* readRoleReleaseEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  catalogSnapshotId: CatalogSnapshotId | undefined,
+  carriedByRoleId: string | undefined,
+) {
+  // A role's carried entries join the release, so that read is never answered from, or kept as, the release alone.
+  const release = yield* readRelease(transaction, catalogSnapshotId, carriedByRoleId === undefined);
+  if (Option.isNone(release) || carriedByRoleId === undefined) {
+    return release;
+  }
+  const pinned = new Set(release.value.entries.map((row) => row.entryJson.key));
+  const retired = yield* readRetiredEntries(transaction, tenantId, carriedByRoleId, pinned);
+  return Option.some({ ...release.value, entries: [...release.value.entries, ...retired] });
+});
+
+const readCatalogSnapshot = Effect.fn('AccessPeopleStore.readCatalogSnapshot')(function* readCatalogSnapshotEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  catalogSnapshotId?: CatalogSnapshotId,
+  carriedByRoleId?: string,
+) {
+  const read = yield* readRoleRelease(transaction, tenantId, catalogSnapshotId, carriedByRoleId);
+  if (Option.isNone(read)) {
+    return Option.none<CatalogSnapshot>();
+  }
+  const { entries, identity, known, snapshot } = read.value;
+  if (Option.isSome(known)) {
+    return known;
+  }
+  const decoded = yield* decodeStored(
+    Schema.decodeResult(
+      StoredCatalogSnapshotSchema,
+      ACCESS_MODEL_PARSE_OPTIONS,
+    )({
+      digest: snapshot.digest,
+      entries: entries.map((row) => row.entryJson),
+      id: snapshot.catalogSnapshotId,
+      publishedAt: asDate(snapshot.publishedAt),
+    }),
+    `catalog snapshot ${snapshot.catalogSnapshotId}`,
+  );
+  // Remembered under the identity the stored header carried, which the decoded release repeats; a release
+  // read with a role's carried entries is that role's view and is never remembered as the release.
+  if (
+    carriedByRoleId === undefined &&
+    decoded.id === snapshot.catalogSnapshotId &&
+    decoded.digest === snapshot.digest
+  ) {
+    yield* rememberRelease(identity, decoded);
+  }
+  return Option.some(decoded);
+});
+
+/** Re-read the complete intent including the uncommitted assignments while publication is fenced.
+ * A Role pinned before a capability gained an amount input may now exceed its delegated ceiling. */
+const requireCompatibleAssignments = Effect.fn('AccessPeopleStore.requireCompatibleAssignments')(
+  function* requireCompatibleAssignmentsEffect(
+    transaction: CoreTransaction,
+    scope: OperationalScope,
+    enrollment: DatabaseIdentityEnrollment,
+  ) {
+    const release = yield* readCatalogSnapshot(transaction, scope.tenantId);
+    if (Option.isNone(release)) {
+      return yield* intentConflict('access_intent_record_conflict', 'No published catalog for this assignment');
+    }
+    const intent = yield* joinedTenantIntentLoader(transaction, enrollment).loadProjection(scope);
+    if (tenantFrozenUnder(release.value, intent)) {
+      return yield* intentConflict(
+        'access_intent_record_conflict',
+        'These assignments cannot reconcile against the current catalog release',
+      );
+    }
+    return yield* Effect.void;
+  },
+);
 
 /** The roles a change adds holders to: each is locked before its head is read (`lockRoles`). */
 const assignedRoleIds = (writes: readonly PeopleIntentWrite[]): readonly string[] =>
@@ -825,16 +967,6 @@ const assignedRoleIds = (writes: readonly PeopleIntentWrite[]): readonly string[
       Match.orElse((): readonly string[] => []),
     ),
   );
-
-export interface ApplyPeopleChangeInput {
-  /**
-   * The people revision (`peopleRevisionOf`) of the view the change was planned on. When it is given,
-   * the store re-reads the tenant's people intent under the tenant's people lock and refuses the change
-   * if anything moved since, so no rule the plan checked is decided on a view another change overtook.
-   */
-  readonly expectedRevision?: string;
-  readonly writes: readonly PeopleIntentWrite[];
-}
 
 /**
  * The namespace of the transaction lock that serializes the people changes of one tenant. The second
@@ -919,6 +1051,58 @@ const requirePeopleRevision = (
         ),
       );
 
+const persistPeopleChange = Effect.fn('AccessPeopleStore.persistPeopleChange')(function* persistPeopleChangeEffect(
+  transaction: CoreTransaction,
+  scope: OperationalScope,
+  writes: readonly PeopleIntentWrite[],
+  expected: Omit<ApplyPeopleChangeInput, 'writes'>,
+  refused: Ref.Ref<Option.Option<PeopleCommandError>>,
+  enrollment: DatabaseIdentityEnrollment,
+) {
+  const { expectedCurrentId, expectedRevision } = expected;
+  const roleIds = assignedRoleIds(writes);
+  // The tenant's people lock first, then the revision the plan was read at, then the catalog and role locks.
+  yield* lockTenantPeople(transaction, scope);
+  yield* requirePeopleRevision(transaction, scope, expectedRevision);
+  // Acquire the catalog lock before Role locks, matching the Role writer's lock order.
+  if (roleIds.length > 0 || expectedCurrentId !== undefined) {
+    yield* transaction.execute(
+      sql`select pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`,
+      'objects',
+    );
+  }
+  if (expectedCurrentId !== undefined) {
+    const [head] = yield* transaction
+      .select({ id: accessCatalogSnapshots.catalogSnapshotId })
+      .from(accessCatalogSnapshots)
+      .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+      .limit(1);
+    if (head?.id !== expectedCurrentId) {
+      return yield* intentConflict('access_intent_record_conflict', 'The reviewed delegation release changed');
+    }
+  }
+  yield* lockRoles(transaction, { mode: 'share', roleIds, tenantId: scope.tenantId });
+  yield* Effect.forEach(writes, (write) => applyWrite(transaction, scope, write, refused), {
+    concurrency: 1,
+    discard: true,
+  });
+  if (roleIds.length > 0) {
+    yield* requireCompatibleAssignments(transaction, scope, enrollment);
+  }
+  return yield* Effect.void;
+});
+
+export interface ApplyPeopleChangeInput {
+  readonly expectedCurrentId?: CatalogSnapshotId;
+  /**
+   * The people revision (`peopleRevisionOf`) of the view the change was planned on. When it is given,
+   * the store re-reads the tenant's people intent under the tenant's people lock and refuses the change
+   * if anything moved since, so no rule the plan checked is decided on a view another change overtook.
+   */
+  readonly expectedRevision?: string;
+  readonly writes: readonly PeopleIntentWrite[];
+}
+
 /**
  * The people intent port. Every call names the trusted request scope it runs in (O66), so the tenant
  * and the acting person are the request's and never the command body's.
@@ -935,13 +1119,23 @@ export interface AccessPeopleStoreService {
   /**
    * The release a role revision pinned: the entries a cell must still exist in. A release is global
    * data, but it is read through the caller's scope so no command can consult one it was not given.
+   * With a role, the entries of capabilities that role carried over from its earlier releases are added.
    */
   readonly loadCatalogSnapshot: (
     scope: OperationalScope,
     catalogSnapshotId?: CatalogSnapshotId,
+    carriedByRoleId?: string,
   ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessIntentError>;
   /** The tenant's assignments, delegations and roles with the revision each role carries now. */
   readonly loadTenantPeople: (scope: OperationalScope) => Effect.Effect<AccessPeopleIntent, AccessIntentError>;
+  /**
+   * Who really changed the named access rows, oldest first. A row Core recorded no provenance for answers
+   * with none: its executor is unknown.
+   */
+  readonly loadWriteProvenance: (
+    scope: OperationalScope,
+    recordIds: readonly string[],
+  ) => Effect.Effect<readonly AccessWriteProvenance[], AccessIntentError>;
 }
 
 const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeopleStoreService => {
@@ -1006,41 +1200,46 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
     };
   });
 
+  const loadWriteProvenance: AccessPeopleStoreService['loadWriteProvenance'] = Effect.fn(
+    'AccessPeopleStore.loadWriteProvenance',
+  )(function* loadWriteProvenanceEffect(scope: OperationalScope, recordIds: readonly string[]) {
+    if (recordIds.length === 0) {
+      return [];
+    }
+    const rows = yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
+      transaction
+        .select(provenanceColumns)
+        .from(accessWriteProvenance)
+        .where(
+          and(
+            eq(accessWriteProvenance.tenantId, scope.tenantId),
+            inArray(accessWriteProvenance.recordId, [...recordIds]),
+          ),
+        )
+        .orderBy(accessWriteProvenance.recordedAt, accessWriteProvenance.change),
+    );
+    return rows.map(({ impersonatorPrincipalId, recordedAt, requesterPrincipalId, ...row }): AccessWriteProvenance => {
+      const read = { ...row, recordedAt: asDate(recordedAt) };
+      const withRequester = requesterPrincipalId === null ? read : { ...read, requesterPrincipalId };
+      return impersonatorPrincipalId === null ? withRequester : { ...withRequester, impersonatorPrincipalId };
+    });
+  });
+
   const loadCatalogSnapshot: AccessPeopleStoreService['loadCatalogSnapshot'] = Effect.fn(
     'AccessPeopleStore.loadCatalogSnapshot',
-  )(function* loadCatalogSnapshotEffect(scope: OperationalScope, catalogSnapshotId?: CatalogSnapshotId) {
-    const read = yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-      readRelease(transaction, catalogSnapshotId),
+  )(function* loadCatalogSnapshotEffect(
+    scope: OperationalScope,
+    catalogSnapshotId?: CatalogSnapshotId,
+    carriedByRoleId?: string,
+  ) {
+    return yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
+      readCatalogSnapshot(transaction, scope.tenantId, catalogSnapshotId, carriedByRoleId),
     );
-    if (Option.isNone(read)) {
-      return Option.none<CatalogSnapshot>();
-    }
-    const { entries, known, snapshot } = read.value;
-    if (Option.isSome(known)) {
-      return known;
-    }
-    const decoded = yield* decodeStored(
-      Schema.decodeResult(
-        CatalogSnapshotSchema,
-        ACCESS_MODEL_PARSE_OPTIONS,
-      )({
-        digest: snapshot.digest,
-        entries: entries.map((row) => row.entryJson),
-        id: snapshot.catalogSnapshotId,
-        publishedAt: asDate(snapshot.publishedAt),
-      }),
-      `catalog snapshot ${snapshot.catalogSnapshotId}`,
-    );
-    // Remembered under the identity the stored header carried, which the decoded release repeats.
-    if (decoded.id === snapshot.catalogSnapshotId && decoded.digest === snapshot.digest) {
-      yield* rememberRelease(decoded);
-    }
-    return Option.some(decoded);
   });
 
   const applyPeopleChange: AccessPeopleStoreService['applyPeopleChange'] = Effect.fn(
     'AccessPeopleStore.applyPeopleChange',
-  )(function* applyPeopleChangeEffect(scope: OperationalScope, { expectedRevision, writes }: ApplyPeopleChangeInput) {
+  )(function* applyPeopleChangeEffect(scope: OperationalScope, { writes, ...expected }: ApplyPeopleChangeInput) {
     const issue = writeIssue(scope, writes);
     if (issue !== null) {
       return yield* intentConflict('access_intent_scope_mismatch', issue);
@@ -1049,28 +1248,12 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
       return yield* Effect.void;
     }
     const refused = yield* Ref.make(Option.none<PeopleCommandError>());
-    // The tenant's people lock first, then the revision the plan was read at, then the role locks.
     return yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-      lockTenantPeople(transaction, scope).pipe(
-        Effect.andThen(requirePeopleRevision(transaction, scope, expectedRevision)),
-        Effect.andThen(
-          lockRoles(transaction, {
-            mode: 'share',
-            roleIds: assignedRoleIds(writes),
-            tenantId: scope.tenantId,
-          }),
-        ),
-        Effect.andThen(
-          Effect.forEach(writes, (write) => applyWrite(transaction, scope, write, refused), {
-            concurrency: 1,
-            discard: true,
-          }),
-        ),
-      ),
+      persistPeopleChange(transaction, scope, writes, expected, refused, database.enrollment),
     ).pipe(Effect.catchTag('AccessIntentConflictError', (conflict) => refusalOr(refused, conflict)));
   });
 
-  return Object.freeze({ applyPeopleChange, loadCatalogSnapshot, loadTenantPeople });
+  return Object.freeze({ applyPeopleChange, loadCatalogSnapshot, loadTenantPeople, loadWriteProvenance });
 };
 
 export class AccessPeopleStore extends Context.Service<AccessPeopleStore, AccessPeopleStoreService>()(

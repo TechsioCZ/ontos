@@ -1,14 +1,10 @@
 import { Clock, DateTime, Effect, Match, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { HttpApiClient } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
 
-import {
-  ShellAuthenticationApi,
-  shellAuthenticationApiContract,
-} from '../../apps/shell-super-app/shared/browser-api.ts';
 import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
+import { openShellClient } from '../search-local/session.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 import { seedRun } from './seed.mts';
 
@@ -114,9 +110,10 @@ const exercise = (
         }),
       );
     };
-    const client = yield* HttpApiClient.make(ShellAuthenticationApi, {
-      baseUrl: `${shellOrigin}${shellAuthenticationApiContract.apiPrefix}`,
-    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    const client = yield* openShellClient(shellOrigin).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
     const session = {
       client,
       compositionRevision,

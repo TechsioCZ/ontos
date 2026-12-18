@@ -160,6 +160,26 @@ const records: readonly RecordRow[] = [
   { recordKey: 'record-3' },
 ];
 
+it.effect('refuses old all and target cells when the served declaration narrows to assigned', () =>
+  Effect.gen(function* refusesNarrowedSelectors() {
+    for (const grant of [
+      cell({ capability: capabilityKey, selector: { _tag: 'all' } }),
+      cell({ capability: capabilityKey, selector: { _tag: 'targets', recordKeys: [record(2)] } }),
+    ]) {
+      const authority: AuthoritySpec = { cells: [grant] };
+      const request: AccessDecisionRequest = { capability: policy(), mode: 'run' };
+      const { resolution } = yield* resolve({ authority, records, request });
+      expect(resolution.predicate).toBeUndefined();
+      yield* expectListEqualsPerRecord([row({ assigned: principalHolder(otherPerson), recordKey: 'record-2' })], {
+        authority,
+        predicate: resolution.predicate,
+        records,
+        request,
+      });
+    }
+  }),
+);
+
 it.effect('turns assigned scope into a positive owner predicate that equals per-row decisions', () =>
   Effect.gen(function* turnsAssignedScopeIntoOwnerPredicate() {
     const authority: AuthoritySpec = { cells: [cell({ capability: capabilityKey, selector: { _tag: 'assigned' } })] };
@@ -299,7 +319,7 @@ it.effect('intersects the person and the agent for the same list', () =>
       actor: agentInput,
       authority,
       records: agentRecords,
-      request: { capability: policy({ selectors: ['assigned'] }), mode: 'run' },
+      request: { capability: policy({ selectors: ['all', 'assigned'] }), mode: 'run' },
     });
     expect(resolution.decision.outcome).toBe('ALLOWED');
     expect(conditionKinds(resolution.predicate)).toEqual(['assigned']);
@@ -314,7 +334,7 @@ it.effect('intersects the person and the agent for the same list', () =>
         authority,
         predicate: resolution.predicate,
         records: agentRecords,
-        request: { capability: policy({ selectors: ['assigned'] }), mode: 'run' },
+        request: { capability: policy({ selectors: ['all', 'assigned'] }), mode: 'run' },
       },
     );
   }),

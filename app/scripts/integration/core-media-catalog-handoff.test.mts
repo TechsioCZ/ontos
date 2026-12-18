@@ -356,10 +356,11 @@ it.live(
             ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
             ONTOS_C14_TRACE_PROBLEMS: 'true',
             ONTOS_GATEWAY_ISSUER: shell.issuer,
-            ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(catalogCredential),
             ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
             ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
           },
+          // Catalog's module key reaches it only on its private handover channel, never through the environment.
+          moduleKey: catalogCredential,
           port: catalogPort,
           prefix: '/catalog-api',
         });

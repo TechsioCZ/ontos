@@ -1234,6 +1234,47 @@ export const decodeProjectionUnit = (input: UnparsedCoreSearchInput) =>
     Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)),
   );
 
+const RebuildPageRequestSchema = Schema.Struct({
+  expectedActiveRevision: nonNegativeVersion,
+  expectedInvalidationRevision: nonNegativeVersion,
+  limit: Schema.Int.check(Schema.isBetween({ maximum: 200, minimum: 1 })),
+  offset: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 })),
+  unit: CoreSearchProjectionUnitSchema,
+});
+
+export const decodeRebuildPageRequest = (input: UnparsedCoreSearchInput) =>
+  Schema.decodeUnknownEffect(RebuildPageRequestSchema, { onExcessProperty: 'error' })(input).pipe(
+    Effect.mapError((cause) => invalid('Core Search rebuild page request is invalid', cause)),
+  );
+
+/** A moved pin or a successor in staging is not evidence that the serving generation lost documents. */
+export const rebuildPageDocumentCount = (
+  request: typeof RebuildPageRequestSchema.Type,
+  state: CoreSearchGenerationState,
+  coveredActivation: boolean,
+) => {
+  const { stage } = state;
+  if (
+    coveredActivation ||
+    state.activeRevision !== request.expectedActiveRevision ||
+    state.invalidationRevision !== request.expectedInvalidationRevision ||
+    !state.coverageVerified ||
+    state.coveredInvalidationRevision !== state.invalidationRevision ||
+    state.latestProjectionVersion !== state.rebuildVersion ||
+    stage?.status !== 'active' ||
+    stage.generationKey !== state.activeGenerationKey ||
+    stage.activeRevision !== state.activeRevision
+  ) {
+    return Effect.fail(
+      new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: projectionUnavailableReason,
+      }),
+    );
+  }
+  return Effect.succeed(stage.documentCount);
+};
+
 const keyOf = (unit: CoreSearchProjectionUnit) =>
   projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection);
 
@@ -1894,6 +1935,40 @@ export const makeInMemoryCoreSearchProjectionStore = (
     yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
     return stateFor(projectionUnitKey(unit.tenantId, unit.moduleId, unit.resourceType, unit.projection));
   });
+  const readRebuildPageForWorker: CoreSearchProjectionStoreService['readRebuildPageForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readRebuildPageForWorkerMemory',
+  )(function* readWorkerRebuildPage(input, context) {
+    const request = yield* decodeRebuildPageRequest(input);
+    const { limit, offset, unit } = request;
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    const key = keyOf(unit);
+    const documents = units.get(key);
+    const structured = activeStructuredFingerprints.has(key);
+    const count = yield* rebuildPageDocumentCount(
+      request,
+      stateFor(key),
+      activeGenerations.get(key)?.covered !== undefined,
+    );
+    if (!structured || documents?.size !== count) {
+      return 'drift' as const;
+    }
+    const rows: { resourceId: string; sourceRevision: string | null }[] = [];
+    let ordinal = 0;
+    for (const { document } of documents.values()) {
+      if (ordinal < offset) {
+        ordinal += 1;
+        continue;
+      }
+      if (document === undefined) {
+        return 'drift' as const;
+      }
+      rows.push({ resourceId: document.ref.resourceId, sourceRevision: document.sourceRevision ?? null });
+      if (rows.length === limit) {
+        return rows;
+      }
+    }
+    return rows;
+  });
   const invalidate: CoreSearchProjectionStoreService['invalidate'] = Effect.fn(
     'CoreSearchProjectionStore.invalidateMemory',
   )(function* invalidateMemoryProjection(input: UnparsedCoreSearchInput, context: OutboxWorkerHandlerContext) {
@@ -2343,6 +2418,7 @@ export const makeInMemoryCoreSearchProjectionStore = (
       queryPage,
       readGeneration,
       readGenerationForWorker,
+      readRebuildPageForWorker,
       rebuildGeneration,
       replace,
     }),

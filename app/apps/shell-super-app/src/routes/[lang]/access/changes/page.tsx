@@ -24,6 +24,10 @@ const ChangesPage = () => {
       </main>
     );
   }
+  const scope = {
+    principalId: model.shell.identity.principalId,
+    tenantId: model.shell.identity.tenantId,
+  };
   return (
     <ShellContentLayout
       controls={controls}
@@ -35,7 +39,8 @@ const ChangesPage = () => {
         client={liveChangesClient}
         initial={model.list}
         initialNotice={model.notice}
-        key={model.shell.identity.tenantId}
+        key={`${scope.tenantId}:${scope.principalId}`}
+        scope={scope}
       />
     </ShellContentLayout>
   );

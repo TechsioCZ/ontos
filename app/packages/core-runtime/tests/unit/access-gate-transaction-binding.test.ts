@@ -21,7 +21,7 @@ import type { AccessIntentSource, AuthorityCell, AuthorityCellQuery } from '../.
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import {
   TenantIntentLoader,
-  makeJoinedTenantIntentLoader,
+  joinedTenantIntentLoader,
   makeTenantIntentLoader,
 } from '../../src/access/intent/tenant-intent-loader.ts';
 import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
@@ -389,7 +389,7 @@ it.effect('a joined intent read opens no transaction of its own, while the reque
       Effect.gen(function* readInsideOwner() {
         const before = statements.length;
         yield* decisionAuthorityOf(
-          makeJoinedTenantIntentLoader(transaction, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+          joinedTenantIntentLoader(transaction, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
           scope,
         ).readScope(query);
         return statements.slice(before);

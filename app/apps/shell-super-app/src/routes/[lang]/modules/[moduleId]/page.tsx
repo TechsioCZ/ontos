@@ -1,20 +1,24 @@
+import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { CatchBoundary, useLoaderData, useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Effect, Option, Schema } from 'effect';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Effect, MutableHashMap, Option, Schema } from 'effect';
+import { Suspense, use, useEffect, useState, useSyncExternalStore } from 'react';
 
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { reportModuleEntrypointFailure } from '../../../../module-diagnostics.ts';
+import { renderElement } from '../../../module-document.ts';
 import { moduleEntrypointLoadIdentity } from '../../../module-entrypoint-loader.ts';
 import { ModulePageSkeleton } from '../../../module-page-skeleton.tsx';
 import { ModuleRenderFailure } from '../../../module-render-failure.tsx';
 import { isChunkLoadFailure } from '../../../stale-build-recovery.tsx';
 import { modulePageProps, peekRemotePage, prepareModulePage, remotePageIdentity } from '../../../remote-page-loader.ts';
 import type { RemoteState } from '../../../remote-page-loader.ts';
+import { isServerRender } from '../../../shell-authentication-client-options.ts';
 import { ShellStatusPanel, shellStatusTitleKey } from '../../../shell-status-panel.tsx';
 import { ShellContentLayout } from '../../../shell-content-layout.tsx';
 import { SignInRedirect } from '../../../sign-in-redirect.tsx';
+import { useHydrated } from '../../../use-hydrated.ts';
 import { useShellControls } from '../../../use-shell-controls.ts';
 import type { ModuleTargetPageModel, ResolvedModulePageModel } from './module-page-model.ts';
 
@@ -26,18 +30,87 @@ const subscribeNever = () => () => {
 };
 const notLoaded: RemoteState = { state: 'loading' };
 
+/** The settled answer of one page preparation: the loaded page, or why it is not shown. */
+const settledRemotePage = (target: ResolvedModulePageModel['target'], result: Option.Option<RemoteState>) =>
+  Option.getOrElse(
+    Option.orElse(result, () => peekRemotePage(target)),
+    (): RemoteState => ({ reason: 'timeout', state: 'unavailable' }),
+  );
+
+/**
+ * The cold preparation of each owner-rendered page, by remote page. A hydration that waits for it retries with the
+ * same promise, so the page is prepared once and React resumes hydrating the owner's markup when it settles.
+ */
+const ownerRenderedPreparations = MutableHashMap.empty<string, Promise<RemoteState>>();
+const prepareOwnerRenderedPage = (target: ResolvedModulePageModel['target'], props: ModulePageProps) => {
+  const identity = remotePageIdentity(target);
+  return Option.getOrElse(MutableHashMap.get(ownerRenderedPreparations, identity), () => {
+    const preparation = browserRuntime.runPromise(
+      prepareModulePage(target, props, globalThis.location.pathname, COLD_PREPARE_BUDGET).pipe(
+        Effect.map((result) => settledRemotePage(target, result)),
+      ),
+    );
+    MutableHashMap.set(ownerRenderedPreparations, identity, preparation);
+    return preparation;
+  });
+};
+
+interface RemotePageContentProps {
+  readonly model: ResolvedModulePageModel;
+  readonly props: ModulePageProps;
+  readonly remote: RemoteState;
+}
+
+/**
+ * The page inside the frame's Suspense boundary. The server renders the owner's server-rendered page when the document
+ * carried one; the browser's hydration of it suspends until the page is prepared, so React keeps the server DOM and
+ * hydrates the owner's component over it instead of replacing it.
+ */
+const RemotePageContent = ({ model, props, remote }: RemotePageContentProps) => {
+  const { t } = useModernI18n();
+  // False on the server and while hydrating, so a hydrated owner page matches the server markup until it commits.
+  const hydrated = useHydrated();
+  const initial = model.target.initialPage;
+  const shown =
+    remote.state === 'loading' && initial !== undefined && !isServerRender()
+      ? use(prepareOwnerRenderedPage(model.target, props))
+      : remote;
+  if (shown.state === 'ready') {
+    return (
+      <div className="contents" data-module-ready={hydrated}>
+        <shown.Component {...props} target={model.target} />
+      </div>
+    );
+  }
+  if (shown.state === 'loading') {
+    return initial === undefined ? (
+      <ModulePageSkeleton />
+    ) : (
+      <div className="contents" data-module-ready={false}>
+        {renderElement(initial)}
+      </div>
+    );
+  }
+  return (
+    <StatusText aria-live="polite" showIcon status="error">
+      {t(`shell.moduleTarget.${shown.reason}`)}
+    </StatusText>
+  );
+};
+
 /**
  * Renders a resolved module page. A navigation prepares the page (code and primary data) before the router reveals
  * it, so the module is found loaded here and renders real content in the first commit. A cold page (the first
- * document load: the server never renders remote code) shows one neutral skeleton, the same markup on the server and
- * at hydration, until the same preparation settles, then the page replaces it once.
+ * document load: the Shell server never imports an owner component) shows the owner's own server-rendered page when
+ * the document carried one, and the browser hydrates the owner's component over that markup once the page is
+ * prepared. Without one it shows one neutral skeleton, the same markup on the server and at hydration, until the same
+ * preparation settles, then the page replaces it once.
  */
 export const ResolvedTarget = ({ model }: { readonly model: ResolvedModulePageModel }) => {
-  const { t } = useModernI18n();
   // A loader re-run returns an equal target as a new object. Compare by remote page, so the mounted page is kept
   // instead of remounting (which repeated all of its reads).
   const identity = remotePageIdentity(model.target);
-  // Hydration uses the server answer (not loaded), so the markup matches the server's skeleton.
+  // Hydration uses the server answer (not loaded), so the markup matches the server's skeleton or owner page.
   const loaded = useSyncExternalStore(
     subscribeNever,
     () => Option.getOrElse(peekRemotePage(model.target), () => notLoaded),
@@ -46,7 +119,8 @@ export const ResolvedTarget = ({ model }: { readonly model: ResolvedModulePageMo
   const [prepared, setPrepared] = useState<{ readonly identity: string; readonly result: RemoteState }>();
   const props = modulePageProps(model.shell, model.routeParams, model.search);
   const remote = prepared?.identity === identity ? prepared.result : loaded;
-  const needsPreparation = remote.state === 'loading';
+  // An owner-rendered page is prepared by its own hydration, never a second time here.
+  const needsPreparation = remote.state === 'loading' && model.target.initialPage === undefined;
 
   useEffect(() => {
     if (!needsPreparation) {
@@ -59,10 +133,7 @@ export const ResolvedTarget = ({ model }: { readonly model: ResolvedModulePageMo
           Effect.sync(() => {
             setPrepared({
               identity: remotePageIdentity(model.target),
-              result: Option.getOrElse(
-                Option.orElse(result, () => peekRemotePage(model.target)),
-                (): RemoteState => ({ reason: 'timeout', state: 'unavailable' }),
-              ),
+              result: settledRemotePage(model.target, result),
             });
           }),
         ),
@@ -72,16 +143,10 @@ export const ResolvedTarget = ({ model }: { readonly model: ResolvedModulePageMo
     return () => controller.abort();
   }, [needsPreparation, model.target, props]);
 
-  if (remote.state === 'ready') {
-    return <remote.Component {...props} target={model.target} />;
-  }
-  if (remote.state === 'loading') {
-    return <ModulePageSkeleton />;
-  }
   return (
-    <StatusText aria-live="polite" showIcon status="error">
-      {t(`shell.moduleTarget.${remote.reason}`)}
-    </StatusText>
+    <Suspense fallback={<ModulePageSkeleton />}>
+      <RemotePageContent model={model} props={props} remote={remote} />
+    </Suspense>
   );
 };
 

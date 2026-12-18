@@ -29,6 +29,7 @@ const variableCauses: readonly StorefrontProblemCause[] = [
   { code: 'ACTION_IDEMPOTENCY_CONFLICT', status: 422 },
   { code: 'ACTION_REVISION_CONFLICT', status: 409 },
   { code: 'ACTION_REVISION_CONFLICT', status: 412 },
+  { code: 'STOREFRONT_NOT_CURRENT', storefrontLifecycle: 'SUSPENDED' },
 ];
 const fixedCauses = Struct.keys(
   Struct.omit(storefrontProblemCatalogue, [

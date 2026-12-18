@@ -253,7 +253,8 @@ retry budget, so outages spread over the invitation's life never end the observa
 15 times in the prompt phase and then once per late step of the invitation's remaining life plus one. A company Core never
 visits for the Tenant, or a context Core cannot verify, is refused instead. The record changes nothing of the invitation: no rollback, no new proof, no resend. Tests:
 `tests/unit/counterparty-invitation-communication-outcome.test.ts` (the late bounce, the stop) and
-`scripts/integration/communications-owner-admission.test.mts` (the Shell admission).
+`scripts/integration/invitation-communication-outcome-reading.test.mts` (the feed Communications really publishes, read
+by this owner).
 
 **The record is read back through the invitation Read.** `counterparty-access-invitation-read` answers
 `{ "delivery", "invitation" }` to the readers who may already see the invitation (the Counterparty-access read
@@ -375,6 +376,26 @@ inherit an earlier objection**. A missing name or template is recovered by confi
 
 For this chain alone the Shell issues company calls; production stays blocked on OD-6. See
 [the deployment playbook](../../docs/architecture/DEPLOYMENT.md#what-stops-an-invitation-message-and-what-recovers-it).
+
+## Retail Portal Permission grants: rollout
+
+Retail permissions are explicit grants on one Retail Portal Profile Binding (#325). Migrations
+`20261127164520_retail-portal-permission-grants`, `20261127164539_retail-portal-permission-grant-routines` and
+`20261127190239_retail-portal-permission-serialization-and-states` are the expand step:
+
+- Every Binding that was `ACTIVE` gets the Self-Service set of catalog `retail-portal-permission-catalog.v1` as
+  recorded grants (authority `MIGRATED_BASELINE`). A `REVOKED` Binding gets none.
+- A new Binding gets that set from a database trigger, whichever release creates it. A recovered Binding and a
+  retried bind get nothing; an administrator grants the intended codes one at a time.
+- A code added to the catalog or to the Self-Service set later is held by no existing Binding.
+- While releases overlap, or after the application is rolled back, the older release reads authorization only for a
+  Binding that holds exactly the Self-Service set. For any other Binding it is given none, so it refuses every
+  permission-gated operation of that Binding rather than allowing a revoked code. It cannot grant or revoke.
+- The contract step (drop `read_retail_portal_binding` and the bindings' authorization columns) waits until no
+  older release runs. It is not done.
+
+Privacy's Consent Subject portal role is a separate assignment. For Bindings activated before it, see the
+[Consent role backfill](../../docs/architecture/COMMERCE_STOREFRONT_API.md#own-marketing-consent).
 
 ## Commerce source routes
 

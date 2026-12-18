@@ -1,9 +1,15 @@
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { OpenApi } from 'effect/http-api';
 
 import { readStorefrontEndpoints } from '../../src/annotations.ts';
-import { StorefrontContentReadQuerySchema } from '../../src/contents.ts';
+import { StorefrontProductDetailParamsSchema, StorefrontProductDetailInputSchema } from '../../src/products.ts';
+import {
+  StorefrontContentReadQuerySchema,
+  StorefrontContentListInputSchema,
+  StorefrontContentReadParamsSchema,
+  StorefrontContentReadInputSchema,
+} from '../../src/contents.ts';
 import {
   StorefrontCounterpartyInvitationCreateRequestSchema,
   StorefrontCounterpartyInvitationQuerySchema,
@@ -22,11 +28,114 @@ import {
   StorefrontContentPageSchema,
   StorefrontContentSchema,
 } from '../../src/product-content.ts';
+import {
+  HomepageResponseSchema,
+  LocalizedArticleResponseSchema,
+  LocalizedProductResponseSchema,
+} from '../../src/host-bindings.ts';
 import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const id = '3f2c1b4a-0d5e-4f6a-8b7c-9d0e1f2a3b4c';
 const published = readStorefrontEndpoints(StorefrontApi).endpoints;
 const routeOf = (operationId: string) => published.find((endpoint) => endpoint.operationId === operationId);
+
+describe('Addressable storefront resources', () => {
+  it('addresses localized resources through the existing product and content reads', () => {
+    expect(routeOf('products.detail')?.path).toBe('/storefront/v1/products/:productId');
+    expect(routeOf('contents.read')?.path).toBe('/storefront/v1/contents/:useKey');
+    expect(routeOf('contents.list')?.path).toBe('/storefront/v1/contents');
+    const paths = published.map(({ path }) => path);
+    for (const removed of [
+      'pages',
+      'addresses',
+      'host-bindings',
+      'guest-sessions',
+      'product-details',
+      'articles',
+      'homepage',
+    ]) {
+      expect(paths).not.toContain(`/storefront/v1/${removed}`);
+    }
+    const product = Schema.is(StorefrontProductDetailParamsSchema);
+    const article = Schema.is(StorefrontContentReadParamsSchema);
+    expect(product({ productId: id })).toBe(true);
+    expect(product({ productId: '/cs/produkt' })).toBe(true);
+    expect(product({ productId: 'cs/produkt' })).toBe(false);
+    expect(article({ useKey: 'about-us' })).toBe(true);
+    expect(article({ useKey: '/cs/o-nas' })).toBe(true);
+    expect(article({ useKey: 'cs/o-nas' })).toBe(false);
+  });
+
+  it('keeps locale and ordinary collection filters separate from public paths and exposes no resource selector', () => {
+    const host = 'shop.example.org';
+    const product = Schema.is(StorefrontProductDetailInputSchema);
+    const article = Schema.is(StorefrontContentReadInputSchema);
+    const list = Schema.is(StorefrontContentListInputSchema);
+    expect(product({ locale: 'cs' })).toBe(true);
+    expect(product({ host, locale: 'cs' })).toBe(false);
+    expect(product({ host, language: 'cs' })).toBe(true);
+    expect(product({ host })).toBe(true);
+    expect(article({ host })).toBe(true);
+    expect(article({ host, language: 'cs' })).toBe(false);
+    expect(article({ contentId: id, contentScope: 'TENANT', host, language: 'cs' })).toBe(true);
+    expect(list({ host, language: 'cs', uses: 'TENANT:about-us' })).toBe(true);
+    expect(list({ host, path: '/cs' })).toBe(true);
+    expect(list({ host, language: 'cs', path: '/cs' })).toBe(false);
+    expect(list({ host, limit: 10, path: '/cs' })).toBe(false);
+    expect(list({ path: '/cs' })).toBe(false);
+    for (const query of [
+      StorefrontProductDetailInputSchema,
+      StorefrontContentReadInputSchema,
+      StorefrontContentListInputSchema,
+    ]) {
+      expect(Object.keys(query.fields)).not.toContain('resource');
+    }
+    for (const query of [StorefrontProductDetailInputSchema, StorefrontContentReadInputSchema]) {
+      expect(Object.keys(query.fields)).not.toContain('path');
+    }
+  });
+
+  it('requires the representation for each detail and excludes binding discovery from all three responses', () => {
+    const envelope = {
+      context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+      hostRevision: 1,
+      indexable: true,
+    };
+    const route = {
+      _tag: 'FOUND',
+      alternates: { entries: [], revision: 1, status: 'COMPLETE' },
+      canonicalUrl: 'https://shop.example.org/cs',
+      disposition: 'CANONICAL',
+      host: 'shop.example.org',
+      language: 'cs',
+      path: '/cs',
+      revision: 1,
+    };
+    const home = { ...envelope, page: { ...route, target: { kind: 'HOMEPAGE' } } };
+    expect(Schema.is(HomepageResponseSchema)(home)).toBe(true);
+    expect(Schema.is(LocalizedArticleResponseSchema)(home)).toBe(false);
+    expect(Schema.is(LocalizedProductResponseSchema)(home)).toBe(false);
+    expect(
+      Schema.is(LocalizedProductResponseSchema)({
+        ...envelope,
+        page: { ...route, target: { kind: 'PRODUCT', productId: id } },
+      }),
+    ).toBe(false);
+    expect(
+      Schema.is(LocalizedArticleResponseSchema)({
+        ...envelope,
+        page: { ...route, target: { contentId: id, contentScope: 'TENANT', kind: 'CONTENT', useKey: 'about-us' } },
+      }),
+    ).toBe(false);
+    for (const response of [HomepageResponseSchema, LocalizedArticleResponseSchema, LocalizedProductResponseSchema]) {
+      const unknown = { ...envelope, _tag: 'UNKNOWN' };
+      const decode = Schema.decodeUnknownOption(response, { onExcessProperty: 'error' });
+      expect(Option.isSome(decode(unknown))).toBe(true);
+      expect(Option.isSome(decode({ ...envelope, page: { _tag: 'UNKNOWN' } }))).toBe(false);
+      expect(Option.isSome(decode({ ...unknown, binding: { hosts: [] } }))).toBe(false);
+    }
+  });
+});
 
 describe('Content, invitation and payment term preference routes', () => {
   it('publishes the Content reads to anonymous visitors and the changes to their customers', () => {
@@ -199,6 +308,8 @@ describe('Content, invitation and payment term preference routes', () => {
       'commerce.assortment.api.storefront-product-visibility',
       'commerce.catalog.api.customer-product-detail',
       'commerce.content.api.published-content',
+      'commerce.storefront-registry.api.storefront-application-hosts',
+      'commerce.catalog.api.customer-product-page',
       'commerce.assortment.api.storefront-product-listing',
     ]);
     expect(routeOf('contents.changes')?.annotations.errorCodes).toContain('CONTENT_CHANGES_RESTART_REQUIRED');

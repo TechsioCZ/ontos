@@ -1,12 +1,10 @@
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import { AccessReleaseStore } from '../access/changes/persistence/release-store.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../access/ids.ts';
 import { intentUnavailable } from '../access/intent/errors.ts';
 import { runScoped } from '../access/intent/persistence.ts';
 import type { AccessIntentDatabase } from '../access/intent/persistence.ts';
-import { RELEASE_ACTOR_DISPLAY_NAME, releaseActorId } from '../access/release/activation.ts';
 import { registerWorkloadBindingsIn } from '../access/workloads/binding-store.ts';
 import { AccessWorkloadBindingIdSchema } from '../access/workloads/store.ts';
 import {
@@ -20,6 +18,7 @@ import {
 import { WorkloadKeySchema } from '../authorization/access-declaration.ts';
 import { SystemPrincipalContextResolverFromCoreDatabase } from '../auth/system-principal-context.ts';
 import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
+import { ensureReleaseActor, releaseActorId } from './release-full-access.ts';
 import {
   isRegisteredSystemWorkload,
   registerSystemWorkload,
@@ -99,14 +98,9 @@ export const enrollReleaseSystemWorkload = Effect.fn('ReleaseSystemWorkloads.enr
   const { contract, tenantId, workloadKey } = yield* validateReleaseSystemWorkloadDeclaration(input);
   const moduleKey = contract.manifest.module.id;
   const actorId = releaseActorId(tenantId);
-  const releases = yield* AccessReleaseStore;
-  yield* releases
-    .ensureReleaseActor({
-      displayName: RELEASE_ACTOR_DISPLAY_NAME,
-      principalId: actorId,
-      tenantId,
-    })
-    .pipe(Effect.mapError((cause) => refused('The platform release actor could not be ensured', cause)));
+  yield* ensureReleaseActor(tenantId).pipe(
+    Effect.mapError((cause) => refused('The platform release actor could not be ensured', cause)),
+  );
   const resolver = yield* SystemPrincipalContextResolverFromCoreDatabase;
   const resolved = yield* resolver
     .resolve({

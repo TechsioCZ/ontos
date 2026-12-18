@@ -4,11 +4,11 @@ import { availabilityMaterialOwners } from '@app/availability-contracts/current-
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
 import type { StorefrontPurchasingContextView } from '@app/commerce-customer-context-contracts/purchasing-context';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { StorefrontGuestSessionRefSchema } from '@app/commerce-storefront-api-contracts/request-headers';
 import { Clock, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import type { ProductAvailabilityQuestion } from './product-projection.ts';
-import type { askStorefrontPurchasingContext } from './purchasing-context.ts';
 
 const catalogRef = (resourceType: string, resourceId: string, tenantId: string) => ({
   moduleId: 'commerce.catalog',
@@ -55,13 +55,22 @@ const currentMaterials = (
       (validUntil === undefined || received < millis(validUntil)),
   );
 
-const sameGuest = ({ accessDecision, actor, subject }: NonNullable<IssuedView['purchasingContext']>) =>
+const isGuestSession = Schema.is(StorefrontGuestSessionRefSchema);
+
+const sameGuest = (
+  channel: StorefrontChannelRequestContext,
+  { accessDecision, actor, subject }: NonNullable<IssuedView['purchasingContext']>,
+) =>
   actor.kind === 'GUEST' &&
   subject.kind === 'GUEST' &&
   actor.guestSessionRef === subject.guestSessionRef &&
   actor.guestEvidenceRef === subject.guestEvidenceRef &&
-  actor.guestSessionRef === `ccc:display-only:no-guest-session:${accessDecision.decisionRevision}` &&
-  actor.guestEvidenceRef === `ccc:display-only:no-owner-evidence:${accessDecision.decisionRevision}`;
+  (channel.guestSessionRef === undefined
+    ? actor.guestSessionRef === `ccc:display-only:no-guest-session:${accessDecision.decisionRevision}` &&
+      actor.guestEvidenceRef === `ccc:display-only:no-owner-evidence:${accessDecision.decisionRevision}`
+    : channel.guestSessionRef === actor.guestSessionRef &&
+      isGuestSession(actor.guestSessionRef) &&
+      actor.guestEvidenceRef === actor.guestSessionRef.replace('ccc:guest-session:', 'ccc:guest-evidence:'));
 
 const sameContext = (
   channel: StorefrontChannelRequestContext,
@@ -102,7 +111,7 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
     view.channelId !== 'B2C' ||
     view.sellingLegalEntityId !== channel.sellingLegalEntityId ||
     issued.currencyResolution.currencyCode !== view.currencyCode ||
-    !sameGuest(issued) ||
+    !sameGuest(channel, issued) ||
     !(started <= ready && channel.startedAtMillis <= operationTime && operationTime <= ready && ready < until)
   ) {
     return Option.none();
@@ -160,9 +169,12 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
  * Availability is optional beside a visible Product: a failure, a refusal, no issued context or an answer later than
  * `finishBy` leaves no answer, and the Product is still served.
  */
-export const readProductAvailability = Effect.fn('ProductsIngress.optionalAvailability')(function* readAvailability(
+export const readProductAvailability = Effect.fn('ProductsIngress.optionalAvailability')(function* readAvailability<
+  ContextError extends { readonly _tag: string },
+  ContextRequirements,
+>(
   channel: StorefrontChannelRequestContext,
-  purchasingContext: ReturnType<typeof askStorefrontPurchasingContext>,
+  purchasingContext: Effect.Effect<StorefrontPurchasingContextView, ContextError, ContextRequirements>,
   question: VisibleQuestion,
   finishBy: number,
 ) {

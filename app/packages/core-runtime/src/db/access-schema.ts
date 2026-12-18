@@ -17,6 +17,12 @@ import {
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { CapabilitySlot } from '../access/compiler/object-id.ts';
 import type { MembershipKind, MembershipStatus } from '../access/intent/memberships.ts';
+import type {
+  AccessProvenanceChange,
+  AccessProvenanceExecutorKind,
+  AccessProvenanceRecordKind,
+  AccessWriteProvenance,
+} from '../access/intent/write-provenance.ts';
 import type { WorkloadBindingStatus } from '../access/workloads/store.ts';
 import type { ActionAuthorityProofV2 } from '../access/approvals/action-authority-v2-schema.ts';
 import type {
@@ -145,10 +151,37 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
   );
 
   /**
+   * The paths of a field group whose release was published before releases recorded them. A release is
+   * immutable, so an operator adds them beside it from the declarations that published it. One row per
+   * path: two builds that differ only in paths share one release, and both builds' paths stay governed.
+   */
+  const accessCatalogFieldPaths = core.table(
+    'access_catalog_field_paths',
+    {
+      capabilityKey: text('capability_key').notNull(),
+      catalogSnapshotId: uuid('catalog_snapshot_id').notNull(),
+      createdAt: createdAt(),
+      fieldPath: text('field_path').notNull(),
+    },
+    (t) => [
+      primaryKey({
+        columns: [t.catalogSnapshotId, t.capabilityKey, t.fieldPath],
+        name: 'access_catalog_field_paths_pk',
+      }),
+      foreignKey({
+        columns: [t.catalogSnapshotId, t.capabilityKey],
+        foreignColumns: [accessCatalogEntries.catalogSnapshotId, accessCatalogEntries.capabilityKey],
+        name: 'access_catalog_field_paths_entry_fk',
+      }).onDelete('restrict'),
+      check('access_catalog_field_path_ck', sql`length(${t.fieldPath}) between 1 and 200`),
+    ],
+  );
+
+  /**
    * Canonical XOR scope identity. NULL legal entity never means every legal entity. Every tenant
    * table below carries the same four `ontos_runtime` policies, bound to the transaction's
    * `ontos.tenant_id`, and the migration forces row security on all 19 of them, which Drizzle cannot
-   * emit and so states in SQL beside the policies. The two release-catalog tables above stay without
+   * emit and so states in SQL beside the policies. The release-catalog tables above stay without
    * row security: a release is global, never one tenant's data (O50).
    */
   const accessScopes = core.table.withRLS(
@@ -391,7 +424,10 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     (t) => [
       uniqueIndex('access_change_items_tenant_id_uk').on(t.tenantId, t.itemId),
       uniqueIndex('access_change_items_catalog_key_uk').on(t.tenantId, t.catalogSnapshotId, t.capabilityKey, t.kind),
-      check('access_change_items_kind_ck', sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed')`),
+      check(
+        'access_change_items_kind_ck',
+        sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed')`,
+      ),
       check('access_change_items_status_ck', sql`${t.status} in ('pending', 'adopted', 'declined', 'undone')`),
       check('access_change_items_risk_ck', sql`${t.risk} in ('routine', 'sensitive', 'critical')`),
       check(
@@ -410,6 +446,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
       decision: text('decision').$type<AccessChangeDecisionKind>().notNull(),
       decisionId: uuid('decision_id').primaryKey(),
       itemId: uuid('item_id').notNull(),
+      receiptJson: jsonb('receipt_json'),
       roleRevisionIds: uuid('role_revision_ids').array().notNull(),
       tenantId: tenantId(),
       undoesDecisionId: uuid('undoes_decision_id'),
@@ -1090,10 +1127,65 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     ],
   );
 
+  /**
+   * Who really made a change to an access row, kept beside it because the legacy human columns only say
+   * whom the row is attributed to. Append-only evidence: the migration forces row security and rejects
+   * update, delete and truncate. The executor carries no foreign key, so an unknown actor stays on record.
+   */
+  const accessWriteProvenance = core.table.withRLS(
+    'access_write_provenance',
+    {
+      change: text('change').$type<AccessProvenanceChange>().notNull(),
+      correlationId: text('correlation_id').notNull(),
+      executorAuthMethod: text('executor_auth_method').$type<AccessWriteProvenance['executorAuthMethod']>().notNull(),
+      executorKind: text('executor_kind').$type<AccessProvenanceExecutorKind>().notNull(),
+      executorPrincipalId: uuid('executor_principal_id').notNull(),
+      impersonatorPrincipalId: uuid('impersonator_principal_id'),
+      recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+      recordId: uuid('record_id').notNull(),
+      recordKind: text('record_kind').$type<AccessProvenanceRecordKind>().notNull(),
+      /** Who asked for the change when that is not the executor or the subject; null when nobody is on record. */
+      requesterPrincipalId: uuid('requester_principal_id'),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceRef: text('source_ref').notNull(),
+      subjectPrincipalId: uuid('subject_principal_id').notNull(),
+      tenantId: tenantId(),
+    },
+    (t) => [
+      // A row is created once and ended once: a replay never gains a second executor.
+      primaryKey({
+        columns: [t.tenantId, t.recordId, t.recordKind, t.change],
+        name: 'access_write_provenance_pk',
+      }),
+      personFk('access_write_provenance_subject_fk', t.tenantId, t.subjectPrincipalId),
+      check(
+        'access_write_provenance_record_kind_ck',
+        sql`${t.recordKind} in ('assignment', 'membership', 'role', 'role_revision')`,
+      ),
+      check('access_write_provenance_change_ck', sql`${t.change} in ('created', 'ended')`),
+      check(
+        'access_write_provenance_executor_kind_ck',
+        sql`${t.executorKind} in ('human', 'service', 'integration', 'agent', 'system', 'unknown')`,
+      ),
+      check(
+        'access_write_provenance_auth_method_ck',
+        sql`${t.executorAuthMethod} in ('session', 'api_key', 'system', 'support_impersonation')`,
+      ),
+      check(
+        'access_write_provenance_impersonation_ck',
+        sql`(${t.executorAuthMethod} = 'support_impersonation') = (${t.impersonatorPrincipalId} is not null)`,
+      ),
+      ...tenantRlsPolicies('access_write_provenance', t.tenantId).filter(
+        (policy) => policy.for === 'select' || policy.for === 'insert',
+      ),
+    ],
+  );
+
   const accessDatabaseSchema = {
     accessAgentConnections,
     accessAssignments,
     accessCatalogEntries,
+    accessCatalogFieldPaths,
     accessCatalogSnapshots,
     accessChangeDecisions,
     accessChangeItems,
@@ -1115,11 +1207,13 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     accessTeams,
     accessWorkloadBindings,
     accessWorkloadCompanyBindings,
+    accessWriteProvenance,
   } as const;
   const ACCESS_TABLES = Object.values(accessDatabaseSchema);
   const ACCESS_TABLE_INVENTORY = [
     'access_catalog_snapshots',
     'access_catalog_entries',
+    'access_catalog_field_paths',
     'access_scopes',
     'access_roles',
     'access_role_revisions',
@@ -1142,6 +1236,7 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     'access_team_members',
     'access_workload_bindings',
     'access_workload_company_bindings',
+    'access_write_provenance',
   ] as const;
   // The token table is the projection's, not access intent: no intent trigger, guard or inventory covers it.
   return {

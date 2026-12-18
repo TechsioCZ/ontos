@@ -42,14 +42,17 @@ const context = attestOutboxWorkerHandlerContext({ ...delivery, correlationId: c
 const unavailable = { _tag: 'UNAVAILABLE' } as const;
 
 const expected = [
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-counterparties'],
+  ['commerce-customer-context', 'commerce.customer-context', 'b2b-discovery-slice-basis'],
   ['catalog', 'commerce.catalog', 'catalog-search-source'],
   ['catalog', 'commerce.catalog', 'catalog-search-pricing'],
   ['catalog', 'commerce.catalog', 'catalog-search-selections'],
+  ['assortment', 'commerce.assortment', 'seal-counterparty-discovery-coverage'],
   ['assortment', 'commerce.assortment', 'seal-guest-discovery-coverage'],
   ['commerce-customer-context', 'commerce.customer-context', 'guest-discovery-slice-basis'],
 ] as const;
 
-it('registers exactly the five seller-scoped owner reads for the Search worker', () => {
+it('registers exactly the seller-scoped owner reads of the Guest and company indexes for the Search worker', () => {
   expect(discoveryBuildWorkloadCalls).toEqual(
     expected.map(([audience, moduleId, read]) => ({
       audience,
@@ -138,7 +141,16 @@ it.effect('acquires a fresh worker assertion for every execution and sends only 
     ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     expect(yield* calls).toEqual(answers);
     expect(yield* calls).toEqual(answers);
-    const destinations = [...expected, ...expected];
+    // The Guest build reads, in the order the sources were called.
+    const guestReads = [
+      'catalog-search-source',
+      'catalog-search-pricing',
+      'catalog-search-selections',
+      'seal-guest-discovery-coverage',
+      'guest-discovery-slice-basis',
+    ];
+    const guest = guestReads.flatMap((read) => expected.filter((entry) => entry[2] === read));
+    const destinations = [...guest, ...guest];
     expect(delegation).toEqual(
       destinations.map(([audience, moduleId, read]) => ({
         audience,

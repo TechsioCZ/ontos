@@ -86,7 +86,7 @@ import {
 } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
 import {
   TenantIntentLoader,
-  makeJoinedTenantIntentLoader,
+  joinedTenantIntentLoader,
   makeTenantIntentLoader,
 } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../packages/core-runtime/src/access/lifecycle/persistence/journal-store.ts';
@@ -450,7 +450,7 @@ const liveApprovals = Effect.fn('CanonicalOwnerFixture.liveApprovals')(function*
   );
   const joinedServices = (transaction: CoreTransaction): LiveApprovalServices => ({
     crypto,
-    intent: makeJoinedTenantIntentLoader(transaction, APP_DATABASE_IDENTITY_ENROLLMENT),
+    intent: joinedTenantIntentLoader(transaction, APP_DATABASE_IDENTITY_ENROLLMENT),
     join: joinedServices,
     loadRelease: () => changes.loadPublishedCatalog(transaction),
     records: makeJoinedDrizzleApprovalStore(

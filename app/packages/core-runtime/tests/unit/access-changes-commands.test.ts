@@ -1,4 +1,6 @@
-import type { CatalogSnapshotEntry } from '../../src/access/model.ts';
+import type { CatalogSnapshotEntry, Cell } from '../../src/access/model.ts';
+import { capabilityEffectLabel } from '../../src/access/changes/targets.ts';
+import type { RoleChoice } from '../../src/access/changes/commands.ts';
 import { AccessChangeItemSchema, CatalogSnapshotSchema } from '../../src/access/model.ts';
 import { LegalEntityIdSchema, RoleIdSchema } from '../../src/access/ids.ts';
 import {
@@ -6,9 +8,10 @@ import {
   itemDecisionFactsOf,
   publishedReleaseView,
   roleNamesOf,
+  withChosenRoles,
 } from '../../src/access/changes/commands.ts';
 import { describe, expect, test } from 'effect-rstest';
-import { Option } from 'effect';
+import { Option, Result } from 'effect';
 
 import {
   cell,
@@ -17,6 +20,7 @@ import {
   fixedId,
   instant,
   roleState,
+  snapshot as releaseSnapshot,
   CATALOG,
   CATALOG_DIGEST,
   LEGAL_ENTITY,
@@ -28,7 +32,7 @@ import {
 /*
  * The one batch rule of Novinky (guarantee 2, D7c; P10's safety requirement): an item may be adopted
  * together with others only when it is pending in the very release being adopted, its effective risk
- * is routine, and the adoption widens no role. This is computed in Core from the cells the decision
+ * is routine, and no existing capability widens. This is computed in Core from the cells the decision
  * would write — never from the item's risk, and never in the browser.
  */
 
@@ -59,7 +63,7 @@ const withEntry = (value: CatalogSnapshotEntry): ReadonlyMap<string, CatalogSnap
   new Map([[value.key, value]]);
 
 describe('Novinky batch rule', () => {
-  test('a routine capability a role does not hold yet widens, so it is never a one-click batch', () => {
+  test('a genuinely new routine capability is explicitly batchable even when it adds a cell', () => {
     const catalogEntry = entry({ key: 'party.registry.party.read', kind: 'read', risk: 'routine' });
     const facts = itemDecisionFactsOf({
       entries: withEntry(catalogEntry),
@@ -69,7 +73,7 @@ describe('Novinky batch rule', () => {
     });
 
     expect(facts.widens).toBe(true);
-    expect(facts.batchEligible).toBe(false);
+    expect(facts.batchEligible).toBe(true);
     expect(facts.addedCells).toHaveLength(1);
     expect(facts.removedCells).toHaveLength(0);
     expect(facts.addedCells[0]?.roleId).toBe(ROLE);
@@ -140,7 +144,7 @@ describe('Novinky batch rule', () => {
     }
   });
 
-  test('a capability with several record scopes cannot be adopted blind, so it is never batchable', () => {
+  test('a new routine capability with several record scopes is eligible pending an explicit preview target', () => {
     const catalogEntry = entry({
       key: 'party.registry.party.read',
       kind: 'read',
@@ -155,7 +159,7 @@ describe('Novinky batch rule', () => {
     });
 
     expect(facts.widens).toBe(true);
-    expect(facts.batchEligible).toBe(false);
+    expect(facts.batchEligible).toBe(true);
     expect(facts.addedCells).toHaveLength(0);
   });
 
@@ -248,5 +252,153 @@ describe('decision target', () => {
     const foreign = decisionScopeIssue({ legalEntityId: company, roleIds: [foreignRole], roles });
     expect(foreign?.code).toBe('access_changes_target_invalid');
     expect(foreign?.reason).toContain(foreignRole);
+  });
+});
+
+/*
+ * The per-role choice of an adoption (D7, T3-1): an administrator reaches exactly the suggested roles
+ * they choose, and a choice naming anything else is refused rather than widening the decision.
+ */
+describe('role choice', () => {
+  const both = [ROLE, OTHER_ROLE];
+  const pending = item({ capabilityKey: 'party.registry.party.read', suggestedRoleIds: both });
+  const itemId = pending.id;
+
+  test('without a choice every suggested role stays in the decision', () => {
+    const result = withChosenRoles([pending]);
+
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual(both);
+  });
+
+  test('a choice narrows the decision to the chosen suggested roles', () => {
+    const result = withChosenRoles([pending], [{ itemId, roleIds: [ROLE] }]);
+
+    expect(Result.isSuccess(result) ? result.success[0]?.suggestedRoleIds : undefined).toEqual([ROLE]);
+  });
+
+  test('a role the item does not suggest, an unknown item, an empty or repeated choice are refused', () => {
+    const foreign = fixedId(99);
+    const refusals = [
+      withChosenRoles([pending], [{ itemId, roleIds: [foreign] }]),
+      withChosenRoles([pending], [{ itemId: fixedId(98), roleIds: [ROLE] }]),
+      withChosenRoles([pending], [{ itemId, roleIds: [] }]),
+      withChosenRoles([pending], [{ itemId, roleIds: [ROLE, ROLE] }]),
+      withChosenRoles(
+        [pending],
+        [
+          { itemId, roleIds: [ROLE] },
+          { itemId, roleIds: [OTHER_ROLE] },
+        ],
+      ),
+    ];
+
+    for (const refused of refusals) {
+      expect(Result.isFailure(refused) ? refused.failure.code : undefined).toBe('access_changes_target_invalid');
+    }
+  });
+});
+
+// A field group is published together with its parent capability.
+const releaseWith = (value: CatalogSnapshotEntry, index: number) =>
+  releaseSnapshot(
+    value.parentKey === undefined ? [value] : [entry({ key: value.parentKey, kind: 'read' }), value],
+    index,
+  );
+
+/*
+ * F6 of the #2249 audit: the warning is read from the permission surface before and after the
+ * release, never from how many cells a decision removes and re-adds.
+ */
+describe('material widening', () => {
+  const KEY = 'party.registry.party.edit';
+  const changed = (
+    previous: CatalogSnapshotEntry,
+    next: CatalogSnapshotEntry,
+    input: { readonly choice?: RoleChoice; readonly held?: readonly Cell[] } = {},
+  ) => {
+    const release = releaseWith(next, 2);
+    return itemDecisionFactsOf({
+      choice: input.choice,
+      entries: withEntry(next),
+      item: item({ capabilityKey: KEY, catalogSnapshotId: release.id, kind: 'declaration_changed' }),
+      releaseId: release.id,
+      releases: [releaseWith(previous, 1), release],
+      roles: [roleState({ cells: input.held ?? [cell(KEY)] })],
+    });
+  };
+
+  test('a held run/all slot whose owner meaning changed warns, and names the new meaning', () => {
+    const previous = { ...entry({ key: KEY }), meaningVersion: '1' };
+    const next = { ...entry({ key: KEY }), meaningVersion: '2' };
+    const facts = changed(previous, next);
+
+    expect(facts.addedCells).toHaveLength(1);
+    expect(facts.removedCells).toHaveLength(1);
+    expect(facts.widens).toBe(true);
+    expect(facts.batchEligible).toBe(false);
+    expect(capabilityEffectLabel(next)).not.toBe(capabilityEffectLabel(previous));
+    expect(capabilityEffectLabel(next)).toContain('meaning: 2');
+  });
+
+  test('an added governed field warns and appears in the named effect', () => {
+    const previous = entry({
+      fields: ['description'],
+      key: KEY,
+      kind: 'field_write',
+      parentKey: 'party.registry.party.read',
+    });
+    const next = entry({
+      fields: ['description', 'price'],
+      key: KEY,
+      kind: 'field_write',
+      parentKey: 'party.registry.party.read',
+    });
+
+    expect(changed(previous, next).widens).toBe(true);
+    expect(capabilityEffectLabel(next)).toContain('fields: description, price');
+  });
+
+  test('a mixed mode add and remove warns', () => {
+    const facts = changed(
+      entry({ key: KEY, modes: ['run', 'approve'] }),
+      entry({ key: KEY, modes: ['run', 'propose'] }),
+      {
+        choice: { itemId: fixedId(500), modes: ['run', 'propose'], roleIds: [ROLE], selector: 'all' },
+        held: [cell(KEY), cell(KEY, 'approve')],
+      },
+    );
+
+    expect(facts.removedCells.length).toBeGreaterThan(0);
+    expect(facts.widens).toBe(true);
+  });
+
+  test('a newly admitted administration surface warns and is named, its withdrawal does not warn', () => {
+    const page = { ...entry({ key: KEY, kind: 'admin' }), admitsAdminSurface: false };
+    const admitted = { ...page, admitsAdminSurface: true };
+
+    expect(changed(page, admitted).widens).toBe(true);
+    expect(changed(admitted, page).widens).toBe(false);
+    expect(capabilityEffectLabel(admitted)).not.toBe(capabilityEffectLabel(page));
+    expect(capabilityEffectLabel(admitted)).toContain('admin surface: admitted');
+  });
+
+  test('a proven narrowing of the same meaning does not warn', () => {
+    const facts = changed(entry({ key: KEY, modes: ['run', 'approve'] }), entry({ key: KEY, modes: ['run'] }));
+
+    expect(facts.widens).toBe(false);
+  });
+
+  test('a long governed field list still fits the named effect wire bound and stays distinct', () => {
+    const fields = Array.from({ length: 80 }, (_, index) => `governedField${index}`);
+    const next = entry({ fields, key: KEY, kind: 'field_write', parentKey: 'party.registry.party.read' });
+    const other = entry({
+      fields: [...fields, 'extra'],
+      key: KEY,
+      kind: 'field_write',
+      parentKey: 'party.registry.party.read',
+    });
+
+    expect(capabilityEffectLabel(next).length).toBeLessThanOrEqual(500);
+    expect(capabilityEffectLabel(next)).not.toBe(capabilityEffectLabel(other));
   });
 });

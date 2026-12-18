@@ -414,6 +414,18 @@ describe('processEnvironment', () => {
     expect(environment['ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED']).toBe('true');
   });
 
+  it("keeps an owner's request-only credential out of the Outbox host and passes it to the owner's own process", () => {
+    const secrets = {
+      'commerce-search': { ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: 'k', OTHER: 'v' },
+    };
+    const outbox = processEnvironment(['outbox-worker-host', 'commerce-search'], secrets, {}).environment;
+    expect(outbox['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS']).toBeUndefined();
+    expect(outbox['OTHER']).toBe('v');
+    expect(
+      processEnvironment(['commerce-search'], secrets, {}).environment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
+    ).toBe('k');
+  });
+
   it('reports keys that two owners of one process store with different values', () => {
     const secrets = {
       crm: { SHARED_KEY: 'one' },

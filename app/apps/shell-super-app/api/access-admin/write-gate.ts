@@ -12,8 +12,10 @@ import { Context, Layer } from 'effect';
  * The server enforces a gate on every write of its surface (a retryable 503, never a denial and never a
  * silent no-op) and reports it to the screen, which must display the answer rather than decide for
  * itself. Publication of the decision is a deployment choice: a composition provides the closed layer
- * until the surface's real-gate suite proves the writes, then provides the proven one. Nothing here is
- * ever read from an environment variable, a request or a session.
+ * until the surface's real-gate suite proves the writes, then provides the proven one. Novinky is
+ * provided the proven layer because the real-gate suite (`tests/integration/access-admin-shell-http.test.ts`)
+ * proves its writes over HTTP; a composition that provides the closed gate withdraws them again. Nothing
+ * here is ever read from an environment variable, a request or a session.
  */
 
 export interface AccessChangesWriteGate {
@@ -21,7 +23,7 @@ export interface AccessChangesWriteGate {
   readonly reason: string;
 }
 
-/** The reason a closed gate reports; the only state the surface ships in until the suite is green. */
+/** The reason a closed gate reports. */
 export const WRITES_PENDING_REAL_GATE = 'pending real-gate verification';
 
 export class AccessChangesWriteAvailability extends Context.Service<
@@ -29,8 +31,14 @@ export class AccessChangesWriteAvailability extends Context.Service<
   AccessChangesWriteGate
 >()('@app/shell-super-app/api/access-admin/write-gate/AccessChangesWriteAvailability') {}
 
-/** The shipped state: reads and previews work, every write is refused with a retryable 503. */
+/** Withdrawn: reads and previews work, every write is refused with a retryable 503. */
 export const AccessChangesWritesClosedLive: Layer.Layer<AccessChangesWriteAvailability> = Layer.succeed(
   AccessChangesWriteAvailability,
   Object.freeze({ available: false, reason: WRITES_PENDING_REAL_GATE }),
+);
+
+/** Adopt, decline and undo run; each is still decided by its own capability and Core's own checks. */
+export const AccessChangesWritesProvenLive: Layer.Layer<AccessChangesWriteAvailability> = Layer.succeed(
+  AccessChangesWriteAvailability,
+  Object.freeze({ available: true, reason: 'proven by the real-gate suite' }),
 );

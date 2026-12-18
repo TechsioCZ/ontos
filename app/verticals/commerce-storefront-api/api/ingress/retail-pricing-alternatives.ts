@@ -298,7 +298,8 @@ export const readRetailPricingAlternatives = Effect.fn('RetailPricingAlternative
     !window.accepts(DateTime.toEpochMillis(start)) ||
     DateTime.isGreaterThanOrEqualTo(start, deadline.value) ||
     channel.channel !== 'B2C' ||
-    channel.customer === undefined
+    channel.customer === undefined ||
+    channel.guestSessionRef !== undefined
   ) {
     return yield* unavailable();
   }

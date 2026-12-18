@@ -8,7 +8,7 @@ import {
 } from '@app/core-runtime';
 import { TenantThemeKitLive } from '@app/core-runtime/themes/kit';
 import { Deferred, Effect, Exit, Layer, Result, Schema } from 'effect';
-import { HttpServerRequest } from 'effect/http';
+import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { expect, it, rs } from 'effect-rstest';
 
 import { GatewayIssuer } from '../../api/auth/gateway-issuer.ts';
@@ -141,6 +141,7 @@ const documentTest = Effect.fn('test.documentContext')(function* documentTest(
           }),
         ),
         Layer.succeed(AccessDecisionGate, { ...makeTestAccessDecision(), decide }),
+        FetchHttpClient.layer,
         Layer.succeed(
           HttpServerRequest.HttpServerRequest,
           HttpServerRequest.fromWeb(new Request('https://shell.test/shell/document-context')),

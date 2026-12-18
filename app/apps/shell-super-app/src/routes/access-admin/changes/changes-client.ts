@@ -3,7 +3,14 @@ import type { Cause, Effect } from 'effect';
 
 import type { ShellAuthenticationClientOptions } from '../../../api/auth-client.ts';
 
-import type { ChangeDecision, ChangeItemView, ChangePreviewView, ChangeReceiptView } from './changes-model.ts';
+import type {
+  ChangeDecision,
+  ChangeDecisionRequest,
+  ChangeItemView,
+  ChangePreviewView,
+  ChangeReceiptView,
+  ChangeRoleChoice,
+} from './changes-model.ts';
 
 export class ChangesClientFailure extends Schema.TaggedError<ChangesClientFailure>()('ChangesClientFailure', {
   cause: Schema.optionalKey(Schema.Defect()),
@@ -19,7 +26,7 @@ export interface ChangesListView {
 /** Route integration seam: production uses P1's generated client; tests supply Effects, never fetch. */
 export interface ChangesClient {
   readonly decide: (
-    preview: ChangePreviewView,
+    request: ChangeDecisionRequest,
     idempotencyKey: string,
   ) => Effect.Effect<ChangeReceiptView, ChangesClientFailure>;
   readonly list: (
@@ -29,6 +36,7 @@ export interface ChangesClient {
   readonly preview: (
     items: readonly ChangeItemView[],
     decision: ChangeDecision,
+    roleChoices?: readonly ChangeRoleChoice[],
   ) => Effect.Effect<ChangePreviewView, ChangesClientFailure>;
 }
 

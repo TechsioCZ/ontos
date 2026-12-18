@@ -459,6 +459,9 @@ export const makePublishedApplicationCompositionSnapshotFixture = Effect.fn(
       sharedSingletons: [],
     },
   }).pipe(Effect.mapError(fixtureUnavailable));
+  if (runtimeContract.accessCatalogSha256 !== undefined) {
+    Object.assign(composition.shell, { accessCatalogSha256: runtimeContract.accessCatalogSha256 });
+  }
   const observedAt = yield* DateTime.now;
   const validUntil = yield* Effect.try({
     catch: fixtureUnavailable,

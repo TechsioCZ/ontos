@@ -89,9 +89,9 @@ export const runOntosSearch = (pages: OntosSearchPages, sink: OntosSearchAdmissi
       const typeahead = isTypeaheadInput(input);
       const { compositionRevision } = input;
       const request = typeahead ? { query: input.query } : Struct.omit(input, ['compositionRevision']);
-      const admission = yield* context.transaction((services) =>
-        services.admission.prepare({ now: services.now, scope: context.scope }, request),
-      );
+      const admission = yield* context
+        .transaction((services) => services.admission.prepare({ now: services.now, scope: context.scope }, request))
+        .pipe(Effect.withSpan('OntosSearch.admissionTransaction'));
       if (
         admission.compositionRevision !== compositionRevision ||
         admission.compositionRevision !== context.execution.compositionRevision

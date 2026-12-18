@@ -5,7 +5,7 @@
 import { and, eq, or, sql } from 'drizzle-orm';
 
 import { outboxDeliveries, outboxMessages, tenantModuleStates, tenants } from '../db/schema.ts';
-import { tenantStatesAllowingAccess } from '../modules/module-state-gate.ts';
+import { tenantStatesAllowingAccess } from '../modules/module-state-access.ts';
 
 const BACKGROUND_ELIGIBLE_STATES = tenantStatesAllowingAccess('background');
 /** The same states as a comma-separated SQL list, for the eligibility predicate's `in (…)`. */

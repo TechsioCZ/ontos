@@ -9,6 +9,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { COUNTERPARTY_PERMISSION_CATALOG } from '../../shared/domain/permission-catalog.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../src/actions/claim-counterparty-access-invitation.action.ts';
+import { issueStorefrontDiscoveryProofRead } from '../../src/api/issue-storefront-discovery-proof.read.ts';
 import { counterpartyPermissionByOperation } from '../../src/persistence/owner-authorization-overlay.ts';
 import {
   COUNTERPARTY_CUSTOMER_PORTAL_ROLE,
@@ -89,16 +90,34 @@ describe('Commerce portal roles', () => {
         : [];
     });
     // The own list names no Counterparty, so no Permission lists it; its owner query narrows to the person's grants.
-    // The change lookup names no record either: Core finds only the person's own invocation (#1423).
+    // The change lookup names no record either: Core finds only the person's own invocation (#1423). The discovery
+    // proof names its company only as a selection, which its owner rule checks against the person's own grant.
     const expected = new Set([
       ...protectedCapabilities,
       'commerce.customer-context.customer-change-commit.read',
+      'commerce.customer-context.issue-storefront-discovery-proof.read',
       'commerce.customer-context.portal-counterparty-subjects.read',
     ]);
     expect(counterpartyPermissionByOperation.has('commerce.customer-context.api.portal-counterparty-subjects')).toBe(
       false,
     );
     expect(new Set(COUNTERPARTY_CUSTOMER_PORTAL_ROLE.capabilities)).toEqual(expected);
+  });
+
+  it('opens the discovery proof read in run mode to a Retail customer and a company representative alike', () => {
+    // Core's gate admits the proof read only for a holder of a run cell of exactly its declared capability; the
+    // storefront edge asks it under the signed-in person's own credential, for Retail and for a business buyer.
+    const capability = String(issueStorefrontDiscoveryProofRead.descriptor.accessDeclaration?.key);
+    expect(capability).toBe('commerce.customer-context.issue-storefront-discovery-proof.read');
+    for (const role of [RETAIL_CUSTOMER_PORTAL_ROLE, COUNTERPARTY_CUSTOMER_PORTAL_ROLE]) {
+      const pinned = Result.getOrThrow(portalRoleRelease(role, releaseRowsOf(role)));
+      const cells = Result.getOrThrow(compilePortalRole(role, pinned));
+      expect(
+        cells.filter(({ capabilityKey }) => String(capabilityKey) === capability).map(({ mode }) => mode),
+        role.key,
+      ).toEqual(['run']);
+    }
+    expect(COUNTERPARTY_INVITEE_PORTAL_ROLE.capabilities).not.toContain(capability);
   });
 
   it('never gives a Retail customer an administrative capability', () => {

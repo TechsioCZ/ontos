@@ -312,6 +312,24 @@ export const simplifyTsQuery = (node: TsQueryNode): TsQueryNode => {
   return simplify(node);
 };
 
+/**
+ * `node` without its positive prefix operands, in normal form: a prefix lexeme, and an exclusion
+ * whose item is one, become `false`; excluded lexemes stay, so an exclusion keeps its meaning. It
+ * holds on a vector exactly when `node` holds there through its whole-word operands alone.
+ */
+export const withoutTsQueryPrefixes = (node: TsQueryNode): TsQueryNode => {
+  const strip = (current: TsQueryNode): TsQueryNode => {
+    if (current.kind === KIND_LEXEME) {
+      return current.prefix ? FALSE_NODE : current;
+    }
+    if (current.kind === KIND_EXCEPT) {
+      return current.item.prefix ? FALSE_NODE : current;
+    }
+    return ITEMS_KEY in current ? { ...current, items: current.items.map(strip) } : current;
+  };
+  return simplifyTsQuery(strip(node));
+};
+
 /** Cost of `renderTsQuery(node, prefix)` in PostgreSQL's terms. */
 export interface TsQueryBudget {
   /** Lexeme operands of the rendered query, repeated ones counted; at most `TSQUERY_MAX_STORAGE_BYTES + 1`. */

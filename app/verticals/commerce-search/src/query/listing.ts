@@ -1,5 +1,7 @@
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
-import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { asksForPrice } from '@app/commerce-search-contracts/domain/storefront-search';
+import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
+import { releaseCurrent } from './release.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
 import {
   RetrievalMergedHitSchema,
@@ -19,7 +21,9 @@ import {
   discoveryExactTarget,
 } from '@app/commerce-search-contracts/domain/discovery-result';
 import { CommerceSearchCatalogTargetSchema } from '@app/commerce-search-contracts/domain/target-hint';
+import type { SearchOptions } from '../configuration/policy/schema.ts';
 import { MatchReasonSchema } from '@app/commerce-search-contracts/domain/match-reasons';
+import type { MatchReason } from '@app/commerce-search-contracts/domain/match-reasons';
 import { facetKeyOf, facetTermOf } from '../facets/model.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
@@ -38,7 +42,7 @@ import {
   structuredMatchEvidence,
   toPublicMatchEvidence,
 } from './j-consumer/evidence.ts';
-import type { PublicMatchGrant } from './j-consumer/evidence.ts';
+import type { PublicMatchGrant, StructuredMatchObservation } from './j-consumer/evidence.ts';
 import { commerceCompleteSetRead } from './j-consumer/complete-read.ts';
 import type { SealedCompleteListing } from './j-consumer/complete-read.ts';
 import { commerceDiscoveryOperation } from './j-consumer/plan.ts';
@@ -47,10 +51,13 @@ import type { SealedClassificationIndex } from './j-consumer/relations.ts';
 import { RELEVANCE, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { QUERY_PARSE_OPTIONS, decodeListing } from './request.ts';
+import { memberPolicy } from './variant-policy.ts';
+import { discoveryMemberKey } from '../projection/document/evidence.ts';
 import type { DiscoveryIntent } from './request.ts';
 import type { StorefrontListingRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 export const productGroup = 'PRODUCTS';
+const DIRECT = 'direct';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
 const decodeHit = Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS);
 
@@ -61,72 +68,147 @@ const decodeReleasedTarget = Schema.decodeUnknownOption(Schema.Struct({ target: 
 });
 const decodeRevision = Schema.decodeUnknownOption(RetrievalMergedHitSchema.fields.revision, QUERY_PARSE_OPTIONS);
 
-/** Public reasons of one page row from the occurrence evidence Core decided for it. */
-export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[]) => {
-  const choices = structuredHitObservations(hit).map((observation) => {
+/**
+ * The public mechanism of a text reason. Core ranks a word-prefix match as `direct`; its slot
+ * evidence names the roles that needed the prefix, and the reason of such a role says `prefix`.
+ */
+const publicMechanism = (
+  hit: CoreSearchStructuredHit,
+  { match }: StructuredMatchObservation['witness'],
+  reason: string,
+) => {
+  if (reason === EXACT_PUBLIC_TITLE) {
+    return 'exact_title';
+  }
+  const wordPrefix =
+    reason === DIRECT && match.kind !== 'code' && hit.slots?.[match.slot]?.prefixRoles?.includes(match.role) === true;
+  return wordPrefix ? 'prefix' : reason;
+};
+
+/** The public reason of one displayable match, if its evidence may be disclosed at all. */
+const publicReason = (
+  hit: CoreSearchStructuredHit,
+  { binding, locus, witness }: StructuredMatchObservation,
+  slots: readonly string[],
+) => {
+  const evidence = structuredMatchEvidence(hit, witness, slots);
+  const revision = decodeRevision(witness.documentRevision);
+  if (evidence === undefined || Option.isNone(revision)) {
+    return Option.none();
+  }
+  const grant: PublicMatchGrant = {
+    evidence,
+    productRef: witness.productRef,
+    productRevision: witness.documentRevision,
+  };
+  const { target } = binding ?? {};
+  const disclosedGrant = binding?.display === true && target !== undefined ? { ...grant, target } : grant;
+  const membership = evidence.kind;
+  const explanation = toPublicMatchEvidence(
+    {
+      codeTargets: binding === undefined ? [] : [{ display: binding.display, evidence, target: binding.target }],
+      evidence: [evidence],
+      membership,
+      paths: [{ coherentSubject: witness.coherentSubject, evidence: [evidence], membership, satisfiedPredicates: [] }],
+      ref: witness.productRef,
+      revision: revision.value,
+    },
+    [disclosedGrant],
+  );
+  if (explanation.kind !== 'explained') {
+    return Option.none();
+  }
+  const [entry] = explanation.entries;
+  const releasedTarget = Option.getOrUndefined(decodeReleasedTarget(entry))?.target;
+  if (entry.reason === CURRENT_EXACT_CODE && evidence.kind === CURRENT_EXACT_CODE) {
+    const reason = { codeKind: evidence.codeKind, kind: 'current_code' };
+    return decodeReason(releasedTarget === undefined ? reason : { ...reason, target: releasedTarget });
+  }
+  if (entry.reason === HISTORICAL_CODE) {
+    return decodeReason({ codeKind: 'sku', kind: 'historical_code', originalTarget: releasedTarget });
+  }
+  // A code the query only starts is a match, not a disclosed reason.
+  if (entry.reason === CODE_PREFIX) {
+    return Option.none();
+  }
+  return decodeReason({
+    ...locus,
+    field: witness.basis.field,
+    kind: 'text',
+    mechanism: publicMechanism(hit, witness, entry.reason),
+  });
+};
+
+/**
+ * The public reason of each match Core decided for one page row, with the query slot of a text match.
+ * `none` is a match that is never disclosed.
+ */
+const publicReasonChoices = (hit: CoreSearchStructuredHit, slots: readonly string[]) =>
+  structuredHitObservations(hit).map((observation) => {
     if (Option.isNone(observation) || !observation.value.display) {
       return Option.none();
     }
-    const { binding, locus, witness } = observation.value;
-    const evidence = structuredMatchEvidence(hit, witness, slots);
-    const revision = decodeRevision(witness.documentRevision);
-    if (evidence === undefined || Option.isNone(revision)) {
-      return Option.none();
-    }
-    const grant: PublicMatchGrant = {
-      evidence,
-      productRef: witness.productRef,
-      productRevision: witness.documentRevision,
-    };
-    const { target } = binding ?? {};
-    const disclosedGrant = binding?.display === true && target !== undefined ? { ...grant, target } : grant;
-    const membership = evidence.kind;
-    const explanation = toPublicMatchEvidence(
-      {
-        codeTargets: binding === undefined ? [] : [{ display: binding.display, evidence, target: binding.target }],
-        evidence: [evidence],
-        membership,
-        paths: [
-          { coherentSubject: witness.coherentSubject, evidence: [evidence], membership, satisfiedPredicates: [] },
-        ],
-        ref: witness.productRef,
-        revision: revision.value,
-      },
-      [disclosedGrant],
-    );
-    if (explanation.kind !== 'explained') {
-      return Option.none();
-    }
-    const [entry] = explanation.entries;
-    const releasedTarget = Option.getOrUndefined(decodeReleasedTarget(entry))?.target;
-    if (entry.reason === CURRENT_EXACT_CODE && evidence.kind === CURRENT_EXACT_CODE) {
-      const reason = { codeKind: evidence.codeKind, kind: 'current_code' };
-      return decodeReason(releasedTarget === undefined ? reason : { ...reason, target: releasedTarget });
-    }
-    if (entry.reason === HISTORICAL_CODE) {
-      return decodeReason({ codeKind: 'sku', kind: 'historical_code', originalTarget: releasedTarget });
-    }
-    // A code the query only starts is a match, not a disclosed reason.
-    if (entry.reason === CODE_PREFIX) {
-      return Option.none();
-    }
-    return decodeReason({
-      ...locus,
-      field: witness.basis.field,
-      kind: 'text',
-      mechanism: entry.reason === EXACT_PUBLIC_TITLE ? 'exact_title' : entry.reason,
-    });
+    const { match } = observation.value.witness;
+    const slot = match.kind === 'code' ? undefined : match.slot;
+    return publicReason(hit, observation.value, slots).pipe(Option.map((reason) => ({ reason, slot })));
   });
+
+/** Public reasons of one page row from the occurrence evidence Core decided for it. */
+export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly string[]) => {
+  const choices = publicReasonChoices(hit, slots);
   return {
     reasons: [
       ...new Map(
         choices.flatMap((choice) =>
-          Option.isSome(choice) ? [[coreSearchStableJson(choice.value), choice.value] as const] : [],
+          Option.isSome(choice) ? [[coreSearchStableJson(choice.value.reason), choice.value.reason] as const] : [],
         ),
       ).values(),
     ],
     undisclosed: choices.some(Option.isNone),
   };
+};
+
+type ProductRef = (typeof DiscoveryProductHitSchema.Type)['identity']['productRef'];
+
+/**
+ * Where one Product stands in a released page and which of its public reasons matched which query
+ * words, read from the same Core evidence as the page's match reasons. It reads nothing; a Product
+ * absent from the page is `not_in_answer` whatever the reason. `query` is the text the page was
+ * asked for: a text reason names its slot's words, a code reason the whole input it was probed by.
+ */
+export const explainProduct = (
+  hits: readonly CoreSearchStructuredHit[],
+  { query, slots }: { readonly query: string; readonly slots: Observation['slots'] },
+  productRefs: readonly ProductRef[],
+  target: ProductRef,
+) => {
+  const key = discoveryRefKey(target);
+  const index = productRefs.findIndex((ref) => discoveryRefKey(ref) === key);
+  const hit = hits.find(({ document }) => discoveryRefKey(document.ref) === key);
+  if (index === -1 || hit === undefined) {
+    return { kind: 'not_in_answer' } as const;
+  }
+  const words = slots.map(({ alternatives }) => alternatives.map(({ text }) => text));
+  // Core matches a code against the whole trimmed input (`detectCodes`), never against one word of it.
+  const codeInput = [query.trim()];
+  const matches = new Map<string, { readonly queryTerms: readonly string[]; readonly reason: MatchReason }>();
+  for (const choice of publicReasonChoices(
+    hit,
+    slots.map(({ id }) => id),
+  )) {
+    if (Option.isSome(choice)) {
+      const { reason, slot } = choice.value;
+      const reasonKey = coreSearchStableJson(reason);
+      const terms = slot === undefined ? codeInput : (words[slot] ?? []);
+      matches.set(reasonKey, { queryTerms: [...(matches.get(reasonKey)?.queryTerms ?? []), ...terms], reason });
+    }
+  }
+  return {
+    kind: 'in_answer',
+    matches: [...matches.values()].map(({ queryTerms, reason }) => ({ queryTerms: [...new Set(queryTerms)], reason })),
+    pinned: hit.pinned,
+    position: index + 1,
+  } as const;
 };
 
 export const assembleProducts: (
@@ -169,12 +251,7 @@ export const assembleProducts: (
 export const ensureGroupRelease: (observation: Observation) => Effect.Effect<void, Unavailable> = Effect.fnUntraced(
   function* checkRelease(observation: Observation) {
     const at = yield* DateTime.now;
-    const pricing = observation.retailPricing;
-    if (
-      !observation.proof.allowsReleaseAt(at) ||
-      (pricing !== undefined &&
-        (!DateTime.isLessThan(at, pricing.validUntil) || !catalogRetailSearchPricingCurrent(pricing.catalog, at)))
-    ) {
+    if (!releaseCurrent(observation.proof, at, observation.retailPricing)) {
       return yield* unavailableCoreQuery();
     }
     return yield* Effect.void;
@@ -435,6 +512,72 @@ export const runCompleteListingPage: <E, R>(
 );
 
 type ProductListingResponse = GroupResponse & { readonly retailPricing?: RetailListingPricing };
+type Ref = Parameters<typeof catalogSearchRefKey>[0];
+interface PricedSelection {
+  readonly packageOption?: { readonly optionRef: Ref };
+  readonly variantRef: Ref;
+}
+interface ExactSelection {
+  readonly packageDefinitionRef?: Ref;
+  readonly variantRef: Ref;
+}
+
+/**
+ * Whether Core matched this Variant. Core returns its stored member keys, which carry whether the Variant's identity
+ * may be shown; either kind is a matching member.
+ */
+const matchedVariant = (members: ReadonlySet<string>, variantRef: Ref) =>
+  members.has(discoveryMemberKey(variantRef, ['DISPLAY'])) || members.has(discoveryMemberKey(variantRef, []));
+
+/** Whether a Catalog selection is the exact target a code match released: the Variant itself, or that package. */
+const isExactSelection = ({ packageOption, variantRef }: PricedSelection, exact: ExactSelection) =>
+  catalogSearchRefKey(variantRef) === catalogSearchRefKey(exact.variantRef) &&
+  (packageOption === undefined
+    ? exact.packageDefinitionRef === undefined
+    : exact.packageDefinitionRef !== undefined &&
+      catalogSearchRefKey(packageOption.optionRef) === catalogSearchRefKey(exact.packageDefinitionRef));
+
+/**
+ * The Catalog selections whose prices make each Product's price metric (E-PRICE-BASIS/A, I4-PRICE #1767). Under
+ * MATCHING_SELECTIONS only the Variants Core matched after every other condition count, and under
+ * STRICT_COMPATIBILITY an exact code match narrows them to that one target; PRODUCT_LEVEL keeps every selection.
+ * A Product whose relevant selections cannot be named gets none, so its metric stays unknown. Products are keyed by
+ * id: the listing contract binds every roster Product to a hit of the one admitted Tenant.
+ */
+export const retailPriceCohorts = <Product extends Ref, Selection extends PricedSelection>(
+  options: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'>,
+  pageHits: readonly {
+    readonly document: { readonly ref: { readonly resourceId: string } };
+    readonly matchedMembers: readonly string[];
+  }[],
+  hits: readonly {
+    readonly exactTarget?: ExactSelection;
+    readonly identity: { readonly productRef: { readonly resourceId: string } };
+  }[],
+  roster: readonly {
+    readonly productRef: Product;
+    readonly selections: readonly { readonly selection: Selection }[];
+  }[],
+) => {
+  const { compatibility, members } = memberPolicy(options);
+  const matched = new Map<string, ReadonlySet<string>>(
+    pageHits.map(({ document, matchedMembers }) => [document.ref.resourceId, new Set(matchedMembers)]),
+  );
+  const exact = new Map<string, ExactSelection | undefined>(
+    hits.map(({ exactTarget, identity }) => [identity.productRef.resourceId, exactTarget]),
+  );
+  return roster.map(({ productRef, selections }) => {
+    const variants = matched.get(productRef.resourceId);
+    const exactTarget = exact.get(productRef.resourceId);
+    const relevant = selections.flatMap(({ selection }) =>
+      (members === 'all' || (variants !== undefined && matchedVariant(variants, selection.variantRef))) &&
+      (compatibility === 'broad' || exactTarget === undefined || isExactSelection(selection, exactTarget))
+        ? [selection]
+        : [],
+    );
+    return { productRef, selections: relevant };
+  });
+};
 
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
@@ -471,9 +614,24 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
-      return observation.retailPricing === undefined || response.state !== 'results'
-        ? response
-        : { ...response, retailPricing: observation.retailPricing };
+      const { retailPricing } = observation;
+      if (retailPricing === undefined || response.state !== 'results') {
+        return response;
+      }
+      return asksForPrice(intent)
+        ? {
+            ...response,
+            retailPricing: {
+              ...retailPricing,
+              priceCohorts: retailPriceCohorts(
+                binding.configuration.options,
+                observation.page.hits,
+                hits,
+                retailPricing.catalog.selections.products,
+              ),
+            },
+          }
+        : { ...response, retailPricing };
     });
     if (context.retail !== undefined) {
       // Neither anonymous memoization nor speculative Guest admission may run for an identified question.

@@ -64,14 +64,22 @@ import {
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
+import { changeStorefrontAddressActionApiLive } from './change-storefront-address-action-server.ts';
+import { changeStorefrontLanguageActionApiLive } from './change-storefront-language-action-server.ts';
+import { claimStorefrontHostActionApiLive } from './claim-storefront-host-action-server.ts';
 import { currentStorefrontApplicationReadApiLive } from './current-storefront-application-read-server.ts';
 import { listStorefrontApplicationsReadApiLive } from './list-storefront-applications-read-server.ts';
+import { manageStorefrontReaderActionApiLive } from './manage-storefront-reader-action-server.ts';
 import { registerStorefrontApplicationActionApiLive } from './register-storefront-application-action-server.ts';
 import { registerStorefrontClientBindingActionApiLive } from './register-storefront-client-binding-action-server.ts';
+import { releaseStorefrontHostActionApiLive } from './release-storefront-host-action-server.ts';
 import { resolveStorefrontClientBindingReadApiLive } from './resolve-storefront-client-binding-read-server.ts';
 import { reviseStorefrontApplicationActionApiLive } from './revise-storefront-application-action-server.ts';
 import { revokeStorefrontClientBindingActionApiLive } from './revoke-storefront-client-binding-action-server.ts';
+import { storefrontAddressesReadApiLive } from './storefront-addresses-read-server.ts';
+import { storefrontApplicationHostsReadApiLive } from './storefront-application-hosts-read-server.ts';
 import { storefrontApplicationsReadApiLive } from './storefront-applications-read-server.ts';
+import { transferStorefrontHostActionApiLive } from './transfer-storefront-host-action-server.ts';
 import { verifyCurrentStorefrontApplicationV1ReadApiLive } from './verify-current-storefront-application-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
 import {
@@ -269,14 +277,22 @@ export const makeStorefrontRegistryApiRuntime = (
       GovernedReadLayer.provide(governedActionRuntimeLive),
     ),
     // <generated-governed-http-handler-layers>
+    changeStorefrontAddressActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    changeStorefrontLanguageActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    claimStorefrontHostActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     currentStorefrontApplicationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     listStorefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    manageStorefrontReaderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    releaseStorefrontHostActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveStorefrontClientBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     reviseStorefrontApplicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     revokeStorefrontClientBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    storefrontAddressesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontApplicationHostsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    transferStorefrontHostActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

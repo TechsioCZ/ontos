@@ -1,7 +1,7 @@
 import type { CoreSearchProjectionUnavailable, OutboxWorkerLegalEntityScopeError } from '@app/core-runtime';
 import { Clock, Effect, Option, Result } from 'effect';
 
-import { rebuildDiscoveryLane } from '../run/rebuild.ts';
+import { resumeDiscoveryRun } from '../run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryRebuildPorts } from '../run/rebuild.ts';
 import type { RunState } from '../run/run-state.ts';
 
@@ -17,7 +17,7 @@ interface RecoveryInput {
 type Scope = Parameters<Parameters<StepInput['withLease']>[0]>[0];
 type RecoveryFailure = Effect.Error<ReturnType<RunState['recoverSeller']>>;
 type LeaseFailure = InstanceType<typeof CoreSearchProjectionUnavailable> | OutboxWorkerLegalEntityScopeError;
-type Failure = Effect.Error<ReturnType<typeof rebuildDiscoveryLane>>;
+type Failure = Effect.Error<ReturnType<typeof resumeDiscoveryRun>>;
 
 export interface DiscoveryRecoveryPorts {
   /** Request a fresh claimable lane if needed; resume only a claim at the current seller epoch. */
@@ -69,7 +69,7 @@ export const recoverDiscoveryScope: (
       return false;
     }
     const work = run.value;
-    if (work.phase === 'BUILD' && (yield* rebuildDiscoveryLane(work.run, ports.rebuild)) !== 'ACTIVATED') {
+    if (work.phase === 'BUILD' && (yield* resumeDiscoveryRun(work.run, ports.rebuild)) !== 'ACTIVATED') {
       return false;
     }
     return yield* withLease((scope) => ports.publish(scope, { run: work.run, sliceId }));

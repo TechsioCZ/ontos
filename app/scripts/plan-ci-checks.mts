@@ -202,8 +202,7 @@ const migrationProofInputs = [
   'app/scripts/postgres/**',
   'app/scripts/run-zerops-migrator.mjs',
   'app/scripts/migration-convergence*',
-  'app/scripts/access-release-activation*',
-  'app/scripts/activate-access-catalog-release.mts',
+  'app/scripts/authorization-catalog-publish.mts',
   'app/scripts/application-migration-pending.mts',
   'app/verticals/commerce-customer-context/scripts/**',
   'app/scripts/run-optional-commerce-portal-auth-db.mts',
@@ -242,6 +241,10 @@ const migrationProofTasks = new Map([
   ['whole:customer-context-migrations', 'verticals/commerce-customer-context'],
   ['whole:party-migrations', 'verticals/party-registry'],
 ]);
+
+/** The workspace directories whose browser suites the browser checks run. */
+const shellDirectory = 'apps/shell-super-app';
+const browserDirectories = [shellDirectory, 'apps/storefront-reference'];
 
 /** Whether a path is one of the scope's paths: some glob matches it and no `!` glob does. */
 export const inScope = (scope: CiScope, changedPath: string) =>
@@ -329,7 +332,6 @@ interface PlanInput {
   readonly templates: Templates;
 }
 /** How much of the suite a plan runs: everything, the changed owners and their consumers, or the rows of scopes. */
-/** How much of the suite a plan runs: everything, the changed owners and their consumers, or the rows of scopes. */
 const PLAN_MODES = ['affected', 'full', 'scoped'] as const;
 type PlanMode = (typeof PLAN_MODES)[number];
 
@@ -375,7 +377,11 @@ const packageWholeTasks = new Map([
   ['whole:pricing', 'verticals/pricing'],
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
-  ['whole:shell-agent-entities-replay', 'apps/shell-super-app'],
+  ['whole:shell-agent-entities-replay', shellDirectory],
+  ['whole:storefront-acceptance', shellDirectory],
+  ['whole:storefront-price-availability', shellDirectory],
+  ['whole:storefront-price-markets', shellDirectory],
+  ['whole:storefront-price-outcomes', shellDirectory],
 ]);
 
 export const planCiChecks = (input: PlanInput) => {
@@ -414,8 +420,10 @@ export const planCiChecks = (input: PlanInput) => {
     if (entry.suite !== 'integration' && entry.suite !== 'browser') {
       return [entry];
     }
+    // The browser checks run the Shell's browser suites and the reference Storefront Application's
+    // (`@app/storefront-reference test:browser`); its shared storefront packages reach it through the consumer closure.
     if (entry.suite === 'browser') {
-      return affectedDirectories.has('apps/shell-super-app') ? [entry] : [];
+      return browserDirectories.some((directory) => affectedDirectories.has(directory)) ? [entry] : [];
     }
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     // A whole-owner task runs one file of its owner's suite on its own; it follows that owner exactly as the file did
@@ -682,14 +690,18 @@ export const CI_WORKSPACE_FIELDS = {
     owners: requiredField({
       list: { closed: false, fields: { package: requiredField(CI_TEXT), path: requiredField(CI_TEXT) } },
     }),
+    // Storefront applications are owned beside the OntOS modules (ADR-0040).
+    storefrontApplications: optionalField({
+      list: { closed: false, fields: { package: requiredField(CI_TEXT), path: requiredField(CI_TEXT) } },
+    }),
   },
   topology: { shell: requiredField(topologyUnit), verticals: requiredField({ list: topologyUnit }) },
 } satisfies Readonly<Record<string, CiAuthoredFields>>;
 
 /**
  * The planner's view of the workspace from the manifests of the declared directories, the OntOS module map
- * (topology/ownership.json `owners`) and the deployment topology. A package the module map does not name, outside the
- * matrices' root-level packages, is uncertain.
+ * (topology/ownership.json `owners` and `storefrontApplications`) and the deployment topology. A package the module
+ * map does not name, outside the matrices' root-level packages, is uncertain.
  */
 export const ciWorkspacePackages = (input: {
   readonly manifests: readonly { readonly directory: string; readonly manifest: CiPackageManifest }[];

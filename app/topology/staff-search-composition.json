@@ -928,9 +928,9 @@
             "body": [],
             "identifiers": [],
             "secondary": [
-              "postal-address"
+              "address.origin.postalAddress"
             ],
-            "title": "label"
+            "title": "address.label"
           },
           "listRead": {
             "accessDeclaration": {
@@ -968,13 +968,13 @@
             ],
             "fieldGates": [
               {
-                "field": "label",
+                "field": "address.label",
                 "gates": [
                   "commerce.customer-context.saved-address-detail.personal.read"
                 ]
               },
               {
-                "field": "postal-address",
+                "field": "address.origin.postalAddress",
                 "gates": [
                   "commerce.customer-context.saved-address-detail.personal.read"
                 ]

@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // From app/: node scripts/search-dev-proof/content.mts --apply --sha <DEV storefront edge SHA>
 // A fresh run owns exactly one subjectless article and a new page use. Never adopt an existing record or retry a refusal.
-import { Console, Effect, Exit, Option, Schema } from 'effect';
+import { Console, Effect, Exit, Option } from 'effect';
 import { Command } from 'effect/cli';
 
 import {
-  StorefrontSearchContentSchema,
   StorefrontSearchResponseSchema,
   StorefrontSearchSuggestionsResponseSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
@@ -33,15 +32,19 @@ import { STOREFRONT_LOCALE as language } from './seed.mts';
 import { typedPrefix } from './staff.mts';
 
 const scope = { kind: 'TENANT' } as const;
-const sameArticle = Schema.toEquivalence(StorefrontSearchContentSchema);
+/** The run's article as published; its `link` is whatever address the storefront confirms, so it is not compared. */
+type Article = Omit<StorefrontSearchContent, 'link'>;
+const sameArticle = (hit: StorefrontSearchContent, expected: Article) =>
+  hit.contentId === expected.contentId &&
+  hit.language === expected.language &&
+  hit.name === expected.name &&
+  hit.useKey === expected.useKey;
 
 // Only a valid, ready answer with unexpected hits permits guarded cleanup. A failed read stops all writes.
 const verifyGuest = Effect.fn('ContentProof.verifyGuest')(function* verifyGuest(
   { progress, read }: Pick<GuestProof, 'progress' | 'read'>,
   word: string,
-  ...[stage, expected]:
-    | [stage: 'baseline' | 'draft' | 'withdrawn']
-    | [stage: 'published', expected: StorefrontSearchContent]
+  ...[stage, expected]: [stage: 'baseline' | 'draft' | 'withdrawn'] | [stage: 'published', expected: Article]
 ) {
   const matches = (items: readonly StorefrontSearchContent[]) =>
     expected === undefined

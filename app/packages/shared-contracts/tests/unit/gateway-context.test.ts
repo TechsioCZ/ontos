@@ -17,6 +17,7 @@ import {
   GatewayReloadRequiredProblemSchema,
   GatewayTrustedPrincipalContextSchema,
   GatewayUnavailableProblemSchema,
+  STOREFRONT_ACCESS_TOKEN_USE,
   STOREFRONT_SEARCH_READ_AUDIENCE,
   STOREFRONT_SEARCH_READ_TTL_SECONDS,
   STOREFRONT_SEARCH_READ_USE,
@@ -604,5 +605,40 @@ it.effect('keeps version 1 and version 2 assertions decodable and refuses an act
     expect(yield* decodeSupportedGatewayContextClaims(external)).toEqual(external);
     expect(yield* Effect.flip(decodeSupportedGatewayContextClaims({ ...claims, act: actor }))).toBeDefined();
     expect(yield* Effect.flip(decodeSupportedGatewayContextClaims({ ...external, act: actor }))).toBeDefined();
+  }),
+);
+
+const storefrontPrincipal = {
+  ...principal,
+  authenticationNamespaceId: 'ontos.identity.better-auth.v1',
+  authMethod: 'api_key' as const,
+  legalEntityId: '20000000-0000-4000-8000-000000000001',
+  trustedStorefrontId: 'storefront-a',
+  trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
+};
+
+it.effect('refuses a storefront access token that names no Storefront registration', () =>
+  Effect.gen(function* registrationRequired() {
+    const token = {
+      ...claims,
+      aud: 'commerce-storefront-api',
+      principal: storefrontPrincipal,
+      tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+      ver: 2 as const,
+    };
+    expect((yield* decodeSupportedGatewayContextClaims(token)).principal).toEqual(storefrontPrincipal);
+    const { trustedStorefrontResourceId: _registration, ...unregistered } = storefrontPrincipal;
+    expect(
+      yield* Effect.flip(decodeSupportedGatewayContextClaims({ ...token, principal: unregistered })),
+    ).toBeDefined();
+  }),
+);
+
+it.effect('holds a Storefront registration only beside its Storefront', () =>
+  Effect.gen(function* registrationBesideStorefront() {
+    const { trustedStorefrontId: _storefront, ...registrationOnly } = storefrontPrincipal;
+    expect(
+      yield* Effect.flip(Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(registrationOnly)),
+    ).toBeDefined();
   }),
 );

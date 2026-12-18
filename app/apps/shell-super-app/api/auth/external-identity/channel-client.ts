@@ -93,7 +93,7 @@ export const admitChannelClient = Effect.fn('ExternalIdentityChannelClient.admit
     requestedCompositionRevision: input.compositionRevision,
   });
   const token = yield* admitStorefrontAccessToken(source, now);
-  const { legalEntityId, trustedStorefrontId, ...principal } = token;
+  const { legalEntityId, trustedStorefrontId, trustedStorefrontResourceId: _registration, ...principal } = token;
   if (legalEntityId === undefined || trustedStorefrontId === undefined || legalEntityId !== input.legalEntityId) {
     return yield* delegationForbidden('legal_entity_scope_mismatch')();
   }

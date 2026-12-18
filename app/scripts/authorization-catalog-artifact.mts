@@ -7,33 +7,44 @@ import type { PlatformError } from 'effect/PlatformError';
 import { Command, Flag } from 'effect/cli';
 
 import {
-  AccessCatalogDescriptorSchema,
-  AccessCatalogModuleSchema,
+  ACCESS_CATALOG_ARTIFACT_SCHEMA_VERSION,
+  AccessCatalogArtifactModulesSchema,
+  AccessCatalogArtifactSchema,
 } from '../packages/core-runtime/src/access/catalog/module-schema.ts';
-import {
-  HostBoundRightsActorSchema,
-  RECEIVING_HOST_CALLER_BINDING,
-  StaticAccessActorSchema,
-  WorkloadKeySchema,
-  isGovernedReadCarrier,
-} from '../packages/core-runtime/src/authorization/access-declaration.ts';
+import type {
+  AccessCatalogArtifact,
+  AccessCatalogArtifactDescriptor,
+  AccessCatalogArtifactModule,
+} from '../packages/core-runtime/src/access/catalog/module-schema.ts';
+import { RECEIVING_HOST_CALLER_BINDING } from '../packages/core-runtime/src/authorization/access-declaration.ts';
 import type { WorkloadKey } from '../packages/core-runtime/src/authorization/access-declaration.ts';
+
 import { loadStageAccessModules } from './stage-access-catalog.mts';
 import type { StageAccessCatalogError } from './stage-access-catalog.mts';
+
+export {
+  ACCESS_CATALOG_ARTIFACT_SCHEMA_VERSION,
+  AccessCatalogArtifactDescriptorSchema,
+  AccessCatalogArtifactModulesSchema,
+  AccessCatalogArtifactSchema,
+} from '../packages/core-runtime/src/access/catalog/module-schema.ts';
+export type {
+  AccessCatalogArtifact,
+  AccessCatalogArtifactDescriptor,
+  AccessCatalogArtifactModule,
+} from '../packages/core-runtime/src/access/catalog/module-schema.ts';
 
 /**
  * `authorization:catalog:artifact` — the pinned catalog artifact (O69).
  *
- * Core never scans source code. A stage or local bootstrap compiles a tenant's release from the
- * declarations of the installed modules, so it needs that declaration set as data. This command
+ * Core never scans source code. Each build pins its declarations from this inventory. Bootstrap and
+ * publication select only the approved Composition's pins, including retained owners. This command
  * derives it with the repository catalog scan and writes one deterministic, committed JSON document
  * that deployments ship beside the workspace; `--check` proves the committed document is current.
  *
  * The document is canonical: modules in module-key order and each module's descriptors in
  * declaration-key order, so a scan-order change never rewrites the artifact.
  */
-
-export const ACCESS_CATALOG_ARTIFACT_SCHEMA_VERSION = 2 as const;
 
 /** The shipped document, relative to the workspace root (`app/`). */
 export const AUTHORIZATION_CATALOG_ARTIFACT_PATH = 'topology/authorization-catalog.json';
@@ -62,55 +73,6 @@ export interface RegisteredWorkloadCallSource {
   readonly calls: string;
   readonly manifest: string;
 }
-
-/**
- * The caller policy a descriptor pins (D5), without its review prose. Only the explicit receiving-host variant
- * has no callers; static callers remain non-empty, unique and well-formed.
- */
-const ArtifactActorSchema = Schema.Union([
-  // Keep the field order of the committed static representation.
-  Schema.Struct({
-    callerBinding: StaticAccessActorSchema.fields.callerBinding,
-    callers: StaticAccessActorSchema.fields.callers,
-    subject: StaticAccessActorSchema.fields.subject,
-    subjectWorkloadCallers: StaticAccessActorSchema.fields.subjectWorkloadCallers,
-    subjectWorkloads: StaticAccessActorSchema.fields.subjectWorkloads,
-  }),
-  Schema.Struct({
-    callerBinding: HostBoundRightsActorSchema.fields.callerBinding,
-    callers: HostBoundRightsActorSchema.fields.callers,
-    subject: HostBoundRightsActorSchema.fields.subject,
-    subjectWorkloadCallers: HostBoundRightsActorSchema.fields.subjectWorkloadCallers,
-    subjectWorkloads: HostBoundRightsActorSchema.fields.subjectWorkloads,
-  }),
-]);
-
-export const AccessCatalogArtifactDescriptorSchema = Schema.Struct({
-  ...AccessCatalogDescriptorSchema.fields,
-  actor: Schema.optionalKey(ArtifactActorSchema),
-}).check(
-  Schema.makeFilter((descriptor) =>
-    descriptor.actor?.callerBinding === RECEIVING_HOST_CALLER_BINDING && !isGovernedReadCarrier(descriptor.entrypoint)
-      ? 'A receiving-host actor requires a governed read'
-      : undefined,
-  ),
-);
-export type AccessCatalogArtifactDescriptor = typeof AccessCatalogArtifactDescriptorSchema.Type;
-
-export const AccessCatalogArtifactModulesSchema = Schema.Array(
-  Schema.Struct({
-    ...AccessCatalogModuleSchema.fields,
-    descriptors: Schema.Array(AccessCatalogArtifactDescriptorSchema),
-  }),
-);
-export type AccessCatalogArtifactModule = (typeof AccessCatalogArtifactModulesSchema.Type)[number];
-
-export const AccessCatalogArtifactSchema = Schema.Struct({
-  declaredWorkloadKeys: Schema.Array(WorkloadKeySchema).check(Schema.isUnique()),
-  modules: AccessCatalogArtifactModulesSchema,
-  schemaVersion: Schema.Literal(ACCESS_CATALOG_ARTIFACT_SCHEMA_VERSION),
-});
-export type AccessCatalogArtifact = typeof AccessCatalogArtifactSchema.Type;
 
 export class AccessCatalogArtifactError extends Schema.TaggedError<AccessCatalogArtifactError>()(
   'AccessCatalogArtifactError',
@@ -168,6 +130,7 @@ export const sortAccessCatalogModules = (
 ): readonly AccessCatalogArtifactModule[] =>
   sortedBy(modules, (left, right) => compareText(left.moduleId, right.moduleId)).map(
     (module): AccessCatalogArtifactModule => ({
+      ...module,
       descriptors: sortedBy(module.descriptors, (left, right) =>
         compareText(declarationKeyOf(left), declarationKeyOf(right)),
       ).map((descriptor): AccessCatalogArtifactDescriptor => {
@@ -185,7 +148,6 @@ export const sortAccessCatalogModules = (
           actor: sortedActorOf(descriptor.actor),
         };
       }),
-      moduleId: module.moduleId,
     }),
   );
 

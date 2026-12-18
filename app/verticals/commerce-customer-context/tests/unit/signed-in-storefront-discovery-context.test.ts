@@ -35,6 +35,7 @@ import {
   readDiscoverySession,
   readDiscoveryBinding,
 } from '../../src/portal-auth/storefront-discovery-proof.ts';
+import { counterpartyDiscoveryServices } from '../../src/services/counterparty-discovery-subject.ts';
 import { retailDiscoveryServices } from '../../src/services/retail-discovery-subject.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -115,6 +116,9 @@ const tuple = {
   supportedLocales: ['cs-CZ'],
 } as const;
 
+/** An owner change a test may set later; none at the start. */
+const noChange = <Change extends string>(): Change | undefined => undefined;
+
 const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
   yield* TestClock.setTime(millis);
   const state = {
@@ -131,12 +135,16 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
     granted: true,
     grantRevision: 1,
     marketBoundary: millis + 120_000,
+    /** Market Catalog no longer lists the tuple: the Market retired, or the Storefront's association ended. */
+    marketGone: noChange<'MARKET_NOT_ACTIVE' | 'MARKET_NOT_ALLOWED_FOR_STOREFRONT'>(),
     marketMismatch: false,
     marketRevision: 1,
     profileActive: true,
     profileRevision: 1,
     providerSubjectId: 'owner-subject',
     registryBoundary: millis + 120_000,
+    /** Storefront Registry no longer admits the application: retired, or its Channel removed. */
+    registryGone: noChange<'RETIRED' | 'CHANNEL_REMOVED'>(),
     registryMismatch: false,
     registryRevision: 1,
     session: true,
@@ -208,7 +216,10 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
         return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([row]);
       }),
   };
-  const owner = retailDiscoveryServices(transaction, { legalEntityId, tenantId });
+  const owner = {
+    ...retailDiscoveryServices(transaction, { legalEntityId, tenantId }),
+    ...counterpartyDiscoveryServices(transaction, { legalEntityId, tenantId }),
+  };
   const cipher = yield* makeDiscoveryCipher(Redacted.make('offline unit cipher material only')).pipe(
     Effect.provide(SecureRandom.layerWebCrypto),
   );
@@ -314,6 +325,27 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
       answers: {
         currentStorefront: (input) => {
           legs += 1;
+          const reason = 'The Storefront application no longer admits this Channel';
+          if (state.registryGone === 'RETIRED') {
+            const value = {
+              ...input,
+              lifecycle: 'RETIRED',
+              outcome: 'NOT_CURRENT',
+              ownerRevision: 'store:2',
+              reason,
+            } as const;
+            return Effect.succeed({ _tag: 'Ok', value } as const);
+          }
+          if (state.registryGone === 'CHANNEL_REMOVED') {
+            const value = {
+              ...input,
+              allowedChannels: ['B2B'],
+              outcome: 'CHANNEL_NOT_ALLOWED',
+              ownerRevision: 'store:2',
+              reason,
+            } as const;
+            return Effect.succeed({ _tag: 'Ok', value } as const);
+          }
           return Effect.succeed({
             _tag: 'Ok',
             value: {
@@ -338,13 +370,17 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture() {
             value: {
               ...snapshot(input.effectiveAt, state.marketRevision),
               outcome: 'ELIGIBLE_MARKET_TUPLES',
-              tuples: [tuple],
+              tuples: state.marketGone === undefined ? [tuple] : [],
             },
           });
         },
         resolveMarket: (input) => {
           expect(input.explicitSelection?.marketRef).toEqual(tuple.marketRef);
           expect(input.subject).toBeUndefined();
+          if (state.marketGone !== undefined) {
+            const value = { outcome: state.marketGone, reason: 'The selected Market is not eligible now' };
+            return Effect.succeed({ _tag: 'Ok', value } as const);
+          }
           return Effect.succeed({
             _tag: 'Ok',
             value: {
@@ -413,7 +449,6 @@ it.effect('issues only for the original channel portal person and never accepts 
     const decode = Schema.decodeUnknownOption(SignedInStorefrontDiscoveryContextRequestSchema);
     for (const attempt of [
       { ...issueInput, discoveryProof: token },
-      { ...requested, channel: 'B2B', discoveryProof: token },
       { ...requested, discoveryProof: 'pricing-reference' },
     ]) {
       expect(Option.isNone(decode(attempt))).toBe(true);
@@ -485,6 +520,7 @@ it.effect(
         expect(yield* verify(token, scope)).toEqual({ outcome: 'DENIED' });
       }
       for (const changed of [
+        { channel: 'B2B' as const },
         { marketId: tenantId },
         { languageTag: 'en' },
         { storefrontAppId: 'other' },
@@ -528,6 +564,23 @@ it.effect('loses admission on session, Core, binding, grant, profile or either c
     for (const change of [{ registryMismatch: true }, { marketMismatch: true }]) {
       Object.assign(state, original, change);
       expect(yield* verify(token)).toEqual({ outcome: 'UNAVAILABLE', retryable: true });
+    }
+  }),
+);
+
+it.effect('denies the next signed-in admission once the Market or the Storefront application stops admitting it', () =>
+  Effect.gen(function* ownerChanges() {
+    const { state, token, verify } = yield* fixture();
+    expect(yield* verify(token)).toMatchObject({ outcome: 'ADMITTED' });
+    const original = { ...state };
+    for (const change of [
+      { marketGone: 'MARKET_NOT_ACTIVE' },
+      { marketGone: 'MARKET_NOT_ALLOWED_FOR_STOREFRONT' },
+      { registryGone: 'RETIRED' },
+      { registryGone: 'CHANNEL_REMOVED' },
+    ] as const) {
+      Object.assign(state, original, change);
+      expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
     }
   }),
 );

@@ -29,7 +29,7 @@ import { expect, it } from 'effect-rstest';
 
 import { PROJECTION_RECONCILIATION_INTERVAL_MS } from '../../src/configuration/lifecycle/status.ts';
 import type { DiscoveryPageReceipt } from '../../src/projection/run/checkpoint.ts';
-import { rebuildDiscoveryLane } from '../../src/projection/run/rebuild.ts';
+import { resumeDiscoveryRun } from '../../src/projection/run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryRebuildPorts } from '../../src/projection/run/rebuild.ts';
 import type {
   DiscoveryActivationEvidence,
@@ -163,6 +163,7 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
     validUntilMs: 20_000,
   };
   const ports: DiscoveryReconciliationPorts = {
+    maintainCompanies: Effect.void,
     owners: {
       catalog: (request) => {
         if (Predicate.isTagged(request, 'BY_REFS')) {
@@ -1144,7 +1145,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
   };
   const seed = Effect.fnUntraced(function* seed(generationKey: string, version: string, activate: boolean) {
     if (activate) {
-      expect(yield* rebuildDiscoveryLane(claim(generationKey, version), ports)).toBe('ACTIVATED');
+      expect(yield* resumeDiscoveryRun(claim(generationKey, version), ports)).toBe('ACTIVATED');
       return;
     }
     const generation = { ...unit, generationKey };

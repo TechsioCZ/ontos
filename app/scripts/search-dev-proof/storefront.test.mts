@@ -13,8 +13,10 @@ const answer = (status: number | null) => ({ body: '{"state":"suggestions","grou
 const listing = (value: JsonBody) => ({ ...answer(200), body: JSON.stringify(value) });
 
 const productId = '10000000-0000-4000-8000-000000000001';
+// Every hit carries the address its storefront confirmed; none is confirmed here.
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 const results = { items: [], sort: 'RELEVANCE', state: 'results', total: 0 };
-const servedPage = listing({ ...results, items: [{ matches: [], name: 'Product', productId }], total: 1 });
+const servedPage = listing({ ...results, items: [{ link, matches: [], name: 'Product', productId }], total: 1 });
 const isServed = (ids: readonly string[]) => ids.includes(productId);
 const step = 'after the category rename the listing serves "orchid" again';
 const scripted = (replies: ReturnType<typeof answer>[]) => {
@@ -36,7 +38,7 @@ it.effect('proves old-name removal only from a complete listing without a rename
     for (const first of [
       answer(503),
       listing(empty),
-      listing({ ...empty, items: [{ matches: [], name: 'Previous', productId }], total: 1 }),
+      listing({ ...empty, items: [{ link, matches: [], name: 'Previous', productId }], total: 1 }),
     ]) {
       let calls = 0;
       const fiber = yield* pollSearch('listing', oldNameGone(productId), Duration.seconds(2), issue, () => {
@@ -135,6 +137,7 @@ it.effect('one-shot reads retain latency without a freshness deadline or a retry
           ? JSON.stringify({
               categories: { state: 'disabled' },
               content: { state: 'disabled' },
+              groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
               products: { items: [] },
               state: 'results',
             })
@@ -410,7 +413,7 @@ it.effect('retries a valid miss but never lets a later match hide a malformed 20
             calls > 1
               ? {
                   ...page,
-                  items: [{ matches: [], name: 'Product', productId }],
+                  items: [{ link, matches: [], name: 'Product', productId }],
                 }
               : first;
           return Effect.succeed({ ...answer(200), body: JSON.stringify(body) });

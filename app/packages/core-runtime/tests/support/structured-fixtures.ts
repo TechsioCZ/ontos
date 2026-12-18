@@ -62,8 +62,6 @@ const profileInput = {
     { key: 'variant-label', typo: false, weightClass: 'C' },
   ],
 } as const;
-const profile = Schema.decodeSync(CoreSearchStructuredProfileSchema)(profileInput);
-const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
 
 const sofa = 'sofa';
 const couch = 'couch';
@@ -73,7 +71,11 @@ const slot = (text: string, index: number): LexicalRequestInput['slots'][number]
   id: `slot-${index}`,
 });
 interface FixtureConstructors {
+  /** Index each word of a connector-joined title token too (`connectorWords` on the title role). */
+  readonly connectorWords?: boolean | undefined;
   readonly facetDictionaryBinding?: string | undefined;
+  /** Rank a title that begins with the query first inside its tier (`leadingTitle`). */
+  readonly leadingTitle?: boolean | undefined;
   readonly makeCoreSearchProjectionStoreLive: (
     registrations: readonly CoreSearchProjectionRegistration[],
   ) => Layer.Layer<CoreSearchProjectionStore, never, CoreDatabase | DatabaseIdentityEnrollmentContext>;
@@ -86,7 +88,9 @@ interface FixtureConstructors {
 }
 
 export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(function* makeStructuredFixture({
+  connectorWords,
   facetDictionaryBinding,
+  leadingTitle,
   makeCoreSearchProjectionStoreLive,
   makeCoreSearchStructuredStoreLive,
   makeInMemoryCoreSearchProjectionStore,
@@ -152,7 +156,15 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     const storefrontId = switched ? 'store-two' : lexicalScopeInput.storefrontId;
     lexicalScope = Schema.decodeSync(LexicalScopeSchema)({ ...lexicalScopeInput, storefrontId });
   };
-  const slice = { lexicalScope: () => lexicalScope, profile: () => profile };
+  const leadingInput = { ...profileInput, leadingTitle: true } as const;
+  const fixtureProfile = yield* Schema.decodeEffect(CoreSearchStructuredProfileSchema)({
+    ...(leadingTitle === true ? leadingInput : profileInput),
+    roles: [
+      connectorWords === true ? { ...profileInput.roles[0], connectorWords } : profileInput.roles[0],
+      profileInput.roles[1],
+    ],
+  });
+  const slice = { lexicalScope: () => lexicalScope, profile: () => fixtureProfile };
   const registration: CoreSearchProjectionRegistration = {
     projectionKey: projection.projectionKey,
     sources: [{ moduleId, resourceType }],
@@ -269,7 +281,7 @@ export const structuredFixture = Effect.fn('StructuredSearchTest.fixture')(funct
     include: { matchedMembers: 5, total: true },
     order: { kind: 'name' },
     pageSize: 20,
-    profileFingerprint,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(fixtureProfile),
     unit,
     ...overrides,
   });

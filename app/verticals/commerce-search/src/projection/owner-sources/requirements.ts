@@ -1,13 +1,32 @@
+import { sealCounterpartyDiscoveryCoverageOperation } from '@app/assortment-contracts/seal-counterparty-discovery-coverage';
 import { sealGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/seal-guest-discovery-coverage';
 import { catalogSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { catalogSearchSelectionsOperation } from '@app/catalog-selection-contracts/catalog-search-selections';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
+import { b2bDiscoveryCounterpartiesOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-counterparties';
+import { b2bDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
 import { guestDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import type { OntosOperationRequirementSchema, OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 
 import { discoveryProjectionWorker } from '../run/registration.ts';
 
+const customerContextAudience = 'commerce-customer-context';
+
 export const discoveryBuildDestinations = {
+  b2bEnrolment: {
+    audience: customerContextAudience,
+    declarationKey: 'commerce.customer-context.b2b-discovery-counterparties.read',
+    evidence: 'commerce.customer-context.evidence.b2b-discovery-counterparties',
+    operationRequirementKey: 'commerce.search.requirement.b2b-discovery-counterparties',
+    provider: b2bDiscoveryCounterpartiesOperation.provider,
+  },
+  b2bSliceBasis: {
+    audience: customerContextAudience,
+    declarationKey: 'commerce.customer-context.b2b-discovery-slice-basis.read',
+    evidence: 'commerce.customer-context.evidence.b2b-discovery-slice-basis',
+    operationRequirementKey: 'commerce.search.requirement.b2b-discovery-slice-basis',
+    provider: b2bDiscoverySliceBasisOperation.provider,
+  },
   catalog: {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.catalog-search-source.read',
@@ -29,6 +48,13 @@ export const discoveryBuildDestinations = {
     operationRequirementKey: 'commerce.search.requirement.catalog-search-selections',
     provider: catalogSearchSelectionsOperation.provider,
   },
+  companyCoverage: {
+    audience: 'assortment',
+    declarationKey: 'commerce.assortment.seal-counterparty-discovery-coverage.read',
+    evidence: 'commerce.assortment.evidence.seal-counterparty-discovery-coverage',
+    operationRequirementKey: 'commerce.search.requirement.seal-counterparty-discovery-coverage',
+    provider: sealCounterpartyDiscoveryCoverageOperation.provider,
+  },
   coverage: {
     audience: 'assortment',
     declarationKey: 'commerce.assortment.seal-guest-discovery-coverage.read',
@@ -37,7 +63,7 @@ export const discoveryBuildDestinations = {
     provider: sealGuestDiscoveryCoverageOperation.provider,
   },
   sliceBasis: {
-    audience: 'commerce-customer-context',
+    audience: customerContextAudience,
     declarationKey: 'commerce.customer-context.guest-discovery-slice-basis.read',
     evidence: 'commerce.customer-context.evidence.guest-discovery-slice-basis',
     operationRequirementKey: 'commerce.search.requirement.guest-discovery-slice-basis',

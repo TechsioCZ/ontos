@@ -19,7 +19,6 @@ import { Cause, Config, Console, DateTime, Duration, Effect, Exit, Layer, Predic
 import { FetchHttpClient } from 'effect/http';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { CoreAuthorizationProjectionCompilerLive } from '../../packages/core-runtime/src/access/compiler/spice-db-compiler.ts';
 import { AccessProjectionWriterLive } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
 import { TenantIntentLoaderLive } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
@@ -55,7 +54,7 @@ export class ReleaseTenantModulesFailure extends Schema.TaggedError<ReleaseTenan
 ) {}
 const failure = (reason: string) => new ReleaseTenantModulesFailure({ reason });
 
-/** The runtime identity, the engine and the one projection writer, as the access release activation composes them. */
+/** The runtime identity, the engine and the one projection writer; the database ensures the release actor itself. */
 const ReleaseRuntimeLive = Layer.unwrap(
   Effect.gen(function* releaseModulesRuntime() {
     const url = yield* Config.Redacted('DATABASE_URL').pipe(Effect.mapError(() => failure('DATABASE_URL is required')));
@@ -71,7 +70,7 @@ const ReleaseRuntimeLive = Layer.unwrap(
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     const engine = CoreAuthorizationProjectionCompilerLive.pipe(Layer.provide(Layer.succeed(SpiceDbConfig, spiceDb)));
-    const stores = Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive, AccessReleaseStoreLive).pipe(
+    const stores = Layer.mergeAll(TenantIntentLoaderLive, AccessWriteJournalStoreLive).pipe(
       Layer.provideMerge(Layer.merge(database, engine)),
     );
     const composition = ActiveApplicationCompositionConfigLive.pipe(

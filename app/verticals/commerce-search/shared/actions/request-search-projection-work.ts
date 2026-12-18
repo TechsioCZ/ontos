@@ -28,4 +28,3 @@ export const RequestSearchProjectionWorkResultSchema = Schema.Struct({
     Schema.makeFilter((value) => value === value.toLowerCase()),
   ).pipe(Schema.brand('ProjectionWorkRequestId')),
 });
-export type RequestSearchProjectionWorkResult = typeof RequestSearchProjectionWorkResultSchema.Type;

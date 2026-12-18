@@ -30,7 +30,9 @@ done
 
 topology_units="$(node -e '
   const topology = require("./topology/reference-topology.json");
-  for (const unit of [topology.shell, ...topology.verticals]) console.log(unit.path);
+  for (const unit of [topology.shell, ...topology.verticals, ...(topology.storefrontApplications ?? [])]) {
+    console.log(unit.path);
+  }
 ')"
 required=("$@")
 if [ "${#required[@]}" -eq 0 ]; then

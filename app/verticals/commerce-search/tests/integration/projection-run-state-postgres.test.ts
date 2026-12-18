@@ -10,6 +10,7 @@ import {
   findPostgresFailure,
   loadDatabaseConnectionPair,
   makeCoreSearchProjectionStoreLive,
+  resolveCoreSearchStructuredProfile,
   scopedRoutineInvokerFromTransaction,
   DATABASE_POOLS,
 } from '@app/core-runtime';
@@ -17,7 +18,10 @@ import type { CoreSearchProjectionRegistration, ScopedRoutineInvoker } from '@ap
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { LexicalScopeSchema } from '@app/core-runtime/search/lexical/contracts';
+import { CoreSearchCatchUpStore } from '@app/core-runtime/search/catch-up/contracts';
+import { makeCoreSearchCatchUpLive } from '@app/core-runtime/search/catch-up/live';
 import {
+  CORE_SEARCH_TIER_MECHANISMS,
   CoreSearchStructuredProfileSchema,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
@@ -25,9 +29,23 @@ import { makeCoreSearchStructuredStoreLive } from '@app/core-runtime/search/stru
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
+import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
+import { buildGroupUnits } from '../../src/projection/groups/build.ts';
+import type { GroupBuildPorts } from '../../src/projection/groups/build.ts';
+import { catchUpGroupUnits } from '../../src/projection/groups/catch-up.ts';
+import type { GroupCatchUpPorts } from '../../src/projection/groups/catch-up.ts';
+import {
+  groupRegistration,
+  groupUnavailable,
+  GroupUnitIdSchema,
+  groupUnitState,
+} from '../../src/projection/groups/units.ts';
+import type { DesiredGroupUnit, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import {
   acknowledgeProjectionRequests,
@@ -43,6 +61,7 @@ import {
   rotateProjectionRequests,
   writeReconcilePass,
 } from '../../src/projection/run/run-state.ts';
+import { catalogOf, changesAnswer, inventoryOf } from '../support/group-unit-fakes.ts';
 
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
 const owner = 'runner-first';
@@ -160,7 +179,7 @@ const fixture = Effect.gen(function* projectionFixture() {
     return {
       enroll: (slice: string) =>
         run(client<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
-        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb)`),
+        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb, null::uuid)`),
       promote: (lane: string, binding: string | null, fingerprint = profile) =>
         run(client`select * from commerce_search.commerce_search_promote_lane(
         ${tenant}, ${seller}, ${lane}, ${binding}::jsonb, 0, ${fingerprint})`),
@@ -1251,6 +1270,95 @@ it.live('serializes first runner claims across commit and rollback of an uncommi
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
+it.live('keeps one slice per company of a tuple beside its Guest slice, and the Guest slice names no company', () =>
+  Effect.gen(function* verifyCompanySlices() {
+    const { first, tenant } = yield* fixture;
+    const seller = crypto.randomUUID();
+    const companyA = crypto.randomUUID();
+    const companyB = crypto.randomUUID();
+    const enroll = (slice: string, company: string | null) =>
+      scope(
+        first,
+        tenant,
+        seller,
+        first<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
+        ${tenant}, ${seller}, ${slice}, 'sample-store', 'sample-market', 'cs', ${knownLayout}::jsonb, ${company}::uuid)`,
+      );
+    const [guest] = yield* enroll(crypto.randomUUID(), null);
+    const [a] = yield* enroll(crypto.randomUUID(), companyA);
+    const [b] = yield* enroll(crypto.randomUUID(), companyB);
+    // Planning a company again keeps its own slice identity; the Guest slice stays one per tuple.
+    const [aAgain] = yield* enroll(crypto.randomUUID(), companyA);
+    const [guestAgain] = yield* enroll(crypto.randomUUID(), null);
+    expect(new Set([guest?.sliceId, a?.sliceId, b?.sliceId]).size).toBe(3);
+    expect(aAgain?.sliceId).toBe(a?.sliceId);
+    expect(guestAgain?.sliceId).toBe(guest?.sliceId);
+    const stored = yield* scope(
+      first,
+      tenant,
+      seller,
+      first<{ channel: string; counterpartyId: string | null; subjectClass: string }>`select channel,
+        counterparty_id::text as "counterpartyId", subject_class as "subjectClass"
+        from commerce_search.discovery_slices where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}
+        order by counterparty_id nulls first`,
+    );
+    expect(stored).toEqual([
+      { channel: 'B2C', counterpartyId: null, subjectClass: 'GUEST' },
+      ...[companyA, companyB].toSorted().map((counterpartyId) => ({
+        channel: 'B2B',
+        counterpartyId,
+        subjectClass: 'COUNTERPARTY',
+      })),
+    ]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('remembers each enrolled tuple of a seller once, without any slice, and only for that seller', () =>
+  Effect.gen(function* verifyEnrolledTuples() {
+    const { admin, first, tenant } = yield* fixture;
+    const seller = crypto.randomUUID();
+    const otherSeller = crypto.randomUUID();
+    const record = (tupleSeller: string, storefront: string, market: string) =>
+      scope(
+        first,
+        tenant,
+        tupleSeller,
+        first<{ applied: boolean }>`select * from commerce_search.commerce_search_record_discovery_tuple(
+        ${tenant}, ${tupleSeller}, ${storefront}, ${market}, 'cs')`,
+      );
+    const read = (tupleSeller: string) =>
+      scope(
+        first,
+        tenant,
+        tupleSeller,
+        first`select * from commerce_search.commerce_search_read_discovery_tuples(${tenant}, ${tupleSeller})`,
+      );
+    // A seller without a runner row has no queue an ENROLL could have been acknowledged from.
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([]);
+    for (const runnerSeller of [seller, otherSeller]) {
+      yield* admin`insert into commerce_search.projection_runners
+        (tenant_id, selling_legal_entity_id, lease_owner, lease_expires_at, heartbeat_at)
+        values (${tenant}, ${runnerSeller}, '', '-infinity', clock_timestamp())`;
+    }
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([{ applied: true }]);
+    expect(yield* record(seller, 'b2b-store', 'market-a')).toEqual([{ applied: true }]);
+    expect(yield* record(seller, 'a-store', 'market-b')).toEqual([{ applied: true }]);
+    expect(yield* read(seller)).toEqual([
+      { languageTag: 'cs', marketId: 'market-b', storefrontAppId: 'a-store' },
+      { languageTag: 'cs', marketId: 'market-a', storefrontAppId: 'b2b-store' },
+    ]);
+    expect(yield* read(otherSeller)).toEqual([]);
+    expect(
+      yield* scope(
+        first,
+        tenant,
+        seller,
+        first`select count(*)::int as slices from commerce_search.discovery_slices where selling_legal_entity_id = ${seller}`,
+      ),
+    ).toEqual([{ slices: 0 }]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
 it.live('preserves opaque Market spellings and rejects invalid stored enrollment shapes', () =>
   Effect.gen(function* verifyEnrollment() {
     const { first, tenant } = yield* fixture;
@@ -1261,7 +1369,7 @@ it.live('preserves opaque Market spellings and rejects invalid stored enrollment
         tenant,
         seller,
         first<{ sliceId: string }>`select * from commerce_search.commerce_search_upsert_slice_plan(
-        ${tenant}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${market}, 'cs', ${knownLayout}::jsonb)`,
+        ${tenant}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${market}, 'cs', ${knownLayout}::jsonb, null::uuid)`,
       );
     const [upper] = yield* enroll('sample-store', 'OpaqueMarket');
     const [lower] = yield* enroll('sample-store', 'opaquemarket');
@@ -1850,5 +1958,450 @@ it.live('replays write-ahead records exactly and refuses a wrong expected value 
       where tenant_id = ${tenant} and selling_legal_entity_id = ${seller}`;
     expect(yield* write('retirement', { retired: 1 }, { retired: 2 })).toBe(false);
     expect(yield* records()).toEqual({ base: advanced, retirement: { retired: 1 }, serving: { served: 1 } });
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
+ * D26 design section 4: a slice's group pointer only ever names a unit that serves. While the unit of the wanted
+ * profile builds, the slice keeps the unit it has (or none); a group the configuration no longer asks for loses its
+ * pointer; a unit retires only once nothing asks for it and no live slice points at it.
+ */
+it.live('points a serving slice only at a serving group unit and retires a unit only once nothing names it', () =>
+  Effect.gen(function* groupPointerProof() {
+    const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const seller = crypto.randomUUID();
+    const slice = crypto.randomUUID();
+    const lane = crypto.randomUUID();
+    const ops = laneOperations(first, seller);
+    expect(yield* ops.enroll(slice)).toEqual([{ sliceId: slice }]);
+    expect(yield* runner(first, seller, owner)).toEqual(applied);
+    expect(yield* ops.request(slice, lane, emptyBinding)).toEqual(applied);
+    expect(yield* claim(first, seller, lane, lane, owner)).toEqual([{ runId: lane }]);
+    expect(yield* ops.seal(lane, emptyBinding, owner, 0, 'groups')).toEqual(applied);
+    expect(yield* ops.promote(lane, emptyBinding)).toEqual(applied);
+
+    const desired = Effect.fnUntraced(function* desired(typo: boolean) {
+      const groupProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+        analyzer: { kind: 'none' },
+        exactTitle: true,
+        formatVersion: 2,
+        language: 'cs',
+        metrics: [],
+        roles: [{ key: 'c', typo, weightClass: 'A' }],
+      });
+      return {
+        analyzerIdentity: 'none',
+        group: 'CATEGORIES',
+        languageTag: 'cs',
+        profile: groupProfile,
+        profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+        storefrontAppId: 'sample-store',
+      } satisfies DesiredGroupUnit;
+    });
+    const current = yield* desired(false);
+    const successorProfile = yield* desired(true);
+    const [currentUnit, successorUnit] = [crypto.randomUUID(), crypto.randomUUID()];
+    const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>, runnerId = owner) =>
+      governed(seller, (invoker) => work(groupUnitState(invoker, runnerId)));
+    const serve = (unitId: string) =>
+      units((state) =>
+        state.serveUnit(
+          unitId,
+          {
+            coreActiveRevision: '1',
+            coreInvalidationRevision: '1',
+            coveredAtMs: DateTime.toEpochMillis(DateTime.makeUnsafe('2026-12-17T12:00:00.000Z')),
+            coveredPosition: '0',
+            nextEdgeMs: Option.none(),
+          },
+          Option.none(),
+          0,
+        ),
+      );
+    const pointer = () =>
+      admin<{ category: string | null }>`select category_unit_id::text as category
+        from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
+
+    // A requested unit that does not serve yet is never pointed at.
+    expect(yield* units((state) => state.requestUnit(current, currentUnit))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    yield* serve(currentUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
+
+    // A new group profile: the slice keeps the serving unit while the successor builds, and it does not retire.
+    expect(yield* units((state) => state.requestUnit(successorProfile, successorUnit))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
+    yield* serve(successorUnit);
+    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([currentUnit]);
+
+    // Only the live runner moves pointers; a group no longer asked for loses its pointer, then its unit retires.
+    expect(yield* units((state) => state.attachUnits([]), successor)).toEqual([]);
+    expect(yield* units((state) => state.retireUnits([]), successor)).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit }]);
+    expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
+
+    // A pointer never outlives its unit's serving (finding 4): attach keeps a current pointer only while it serves.
+    const [retiredUnit, lastUnit] = [crypto.randomUUID(), crypto.randomUUID()];
+    expect(yield* units((state) => state.requestUnit(current, retiredUnit))).toBe(true);
+    yield* serve(retiredUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    yield* admin`update commerce_search.discovery_group_units set state = 'RETIRED', build = null
+      where tenant_id = ${tenant} and unit_id = ${retiredUnit}`;
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    // Nor its slice: a retired slice keeps no pointer, so a revived one starts without.
+    expect(yield* units((state) => state.requestUnit(current, lastUnit))).toBe(true);
+    yield* serve(lastUnit);
+    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: lastUnit }]);
+    expect(yield* ops.retire(slice)).toEqual(applied);
+    expect(yield* pointer()).toEqual([{ category: null }]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([lastUnit]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
+ * D26 review finding 1, against PostgreSQL Core and the seller's PostgreSQL unit rows: Core accepts a covered change
+ * only above the unit's rebuild version, a delete only above the live row's version, and a change key only once, so
+ * group versions are the unit's own line, not owner positions. One Category unit of one seller, built and caught up by
+ * the runner's own build and catch-up over Core's projection and catch-up stores, under a live runner lease; Catalog
+ * answers as scripted. A keyed change leaves the active generation and the rebuild version as they were and never
+ * marks the unit to rebuild.
+ */
+const groupCoreHarness = Effect.fn('CommerceSearchTest.groupCoreHarness')(function* groupCoreHarness() {
+  const { admin, connections, first, laneOperations, runner, tenant } = yield* fixture;
+  const compositionRevision = yield* installCoreAuthority(admin);
+  const slug = `group-test-${tenant}`;
+  yield* admin`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+    values (${tenant}, ${slug}, 'Group version test', 'active', 'cs')`;
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* cleanCoreFixture() {
+      yield* admin`delete from core.search_projection_invalidations where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_projection_rebuilds where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_index_entries where tenant_id = ${tenant}`;
+      yield* admin`delete from core.search_structured_scopes where tenant_id = ${tenant}`;
+      yield* admin`delete from core.tenants where tenant_id = ${tenant}`;
+    }).pipe(Effect.orDie),
+  );
+  // The seller's runner holds its lease; the unit rows are written only through the leased runner routines.
+  const seller = crypto.randomUUID();
+  expect(yield* laneOperations(first, seller).enroll(crypto.randomUUID())).toHaveLength(1);
+  expect(yield* runner(first, seller, owner)).toEqual(applied);
+  const governed = yield* governedRoutines(connections, tenant);
+  const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>) =>
+    governed(seller, (invoker) => work(groupUnitState(invoker, owner)));
+
+  const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+  const groupProfile = yield* discoveryStructuredProfile({
+    analyzer: { kind: 'none' },
+    group: 'CATEGORIES',
+    language: 'cs',
+    metrics: [],
+    options,
+  });
+  const desired: DesiredGroupUnit = {
+    analyzerIdentity: 'none',
+    group: 'CATEGORIES',
+    languageTag: 'cs',
+    profile: groupProfile,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+    storefrontAppId: 'sample-store',
+  };
+  const unitId = yield* Schema.decodeUnknownEffect(GroupUnitIdSchema)(crypto.randomUUID());
+  expect(yield* units((state) => state.requestUnit(desired, unitId))).toBe(true);
+  const { registration, unit } = yield* groupRegistration(
+    { groupKind: 'CATEGORIES', languageTag: 'cs', profile: groupProfile, storefrontAppId: 'sample-store', unitId },
+    tenant,
+  );
+  const binding = yield* Effect.fromNullishOr(
+    Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+  );
+  const database = Layer.succeed(
+    CoreDatabase,
+    yield* makeCoreDatabase(connections.runtime, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 }),
+  );
+  const built = yield* Layer.build(
+    Layer.mergeAll(
+      makeCoreSearchProjectionStoreLive([registration]),
+      makeCoreSearchCatchUpLive([registration]),
+      makeCoreSearchStructuredStoreLive([registration]),
+    ).pipe(
+      Layer.provide(database),
+      Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([]))),
+    ),
+  );
+  const projection = Context.get(built, CoreSearchProjectionStore);
+  const catchUpStore = Context.get(built, CoreSearchCatchUpStore);
+  const structured = Context.get(built, CoreSearchStructuredStore);
+  const worker = attestOutboxWorkerHandlerContext({
+    attemptNumber: 1,
+    claimId: unitId,
+    compositionRevision,
+    consumerModuleKey: unit.projection.writerModuleKey,
+    deliveryId: unitId,
+    domainEventId: unitId,
+    legalEntityScope: 'required',
+    messageId: unitId,
+    ...discoveryProjectionWorker,
+    tenantId: tenant,
+    tenantSequenceNo: 1n,
+  });
+  const operational = {
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: crypto.randomUUID(),
+      authContextRef: 'better-auth-session:group-versions',
+      authMethod: 'session',
+      principalId: crypto.randomUUID(),
+      tenantId: tenant,
+    })),
+    correlationId: unitId,
+  };
+
+  const inventory = inventoryOf(3);
+  const keys = [...inventory.keys()];
+  const answers: unknown[] = [];
+  const catalog = catalogOf(inventory, answers);
+  const ports: GroupBuildPorts & GroupCatchUpPorts = {
+    context: worker,
+    leased: (work) =>
+      governed(seller, (invoker) => work({ owners: catalog.owners, state: groupUnitState(invoker, owner) })).pipe(
+        Effect.mapError((cause) => groupUnavailable('The leased seller transaction failed', cause)),
+      ),
+    newId: Effect.sync(() => crypto.randomUUID()),
+    storeFor: () => Effect.succeed({ binding, catchUp: catchUpStore, projection, unit }),
+  };
+  // Every Catalog answer is read at a later instant than the one before: the edges it covers end there.
+  let reads = 0;
+  const nextInstant = () => {
+    reads += 1;
+    return `2026-12-17T11:${String(reads).padStart(2, '0')}:00.000000Z`;
+  };
+  /** One rebuild turn of the unit, starting from Catalog `epoch`. */
+  const build = (epoch: string) => {
+    answers.push(changesAnswer({ edgesAt: nextInstant(), sourceEpoch: epoch }));
+    return buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [desired] });
+  };
+  /** One catch-up turn: Catalog answers `categoryIds` up to `epoch`, at a later instant. */
+  const catchUp = (
+    categoryIds: readonly string[],
+    epoch: string,
+    fields: NonNullable<Parameters<typeof changesAnswer>[0]> = {},
+  ) => {
+    answers.push(
+      changesAnswer({
+        categoryIds: [...categoryIds],
+        edgesAt: nextInstant(),
+        sourceEpoch: epoch,
+        watermark: epoch,
+        ...fields,
+      }),
+    );
+    return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+  };
+  const generation = () => projection.readGenerationForWorker(unit, worker);
+  const unitRow = () =>
+    units((state) => state.readUnits()).pipe(
+      Effect.flatMap((rows) => Effect.fromNullishOr(rows.find((row) => row.unitId === unitId))),
+    );
+  /** The Core index row of one Category in the unit's generation `generationKey`. */
+  const entry = (resourceId: string, generationKey: string) =>
+    admin<{ deleted: boolean; version: string }>`select deleted, projection_version::text as version
+      from core.search_index_entries where tenant_id = ${tenant} and slice_key = ${unitId}
+      and generation_key = ${generationKey} and source_resource_id = ${resourceId}`;
+  const total = (query: string) =>
+    structured
+      .queryPage(
+        {
+          binding: 'configuration-1',
+          counts: [],
+          filters: [],
+          include: { matchedMembers: 0, total: true },
+          lexical: {
+            query,
+            request: {
+              policy: {
+                morphology: { kind: 'disabled' },
+                prefix: false,
+                synonyms: false,
+                typo: { kind: 'disabled' },
+              },
+              rules: [],
+              scope: {
+                actualLanguage: 'cs',
+                consumer: 'commerce-search',
+                storefrontId: 'sample-store',
+                tenantId: tenant,
+              },
+              slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+            },
+          },
+          order: {
+            adjustments: [],
+            classWeights: { A: 1000, B: 300, C: 100, D: 10 },
+            kind: 'relevance',
+            priorities: CORE_SEARCH_TIER_MECHANISMS,
+          },
+          pageSize: 5,
+          profileFingerprint: binding.fingerprint,
+          unit,
+        },
+        operational,
+      )
+      .pipe(Effect.map((page) => page.total));
+  type Generation = Effect.Success<ReturnType<typeof generation>>;
+  /**
+   * The catch-up just run applied exactly one covered change in Core, and only that: Core's invalidation revision moved
+   * by one and wrote a version above the rebuild version, while the active generation and the rebuild version stayed;
+   * the unit row was never marked to rebuild and covers `position` at Core's new fence.
+   */
+  const keyedChange = Effect.fnUntraced(function* keyedChange(before: Generation, position: string) {
+    const after = yield* generation();
+    expect({
+      activeGenerationKey: after.activeGenerationKey,
+      invalidationRevision: BigInt(after.invalidationRevision),
+      rebuildVersion: after.rebuildVersion,
+    }).toEqual({
+      activeGenerationKey: before.activeGenerationKey,
+      invalidationRevision: BigInt(before.invalidationRevision) + 1n,
+      rebuildVersion: before.rebuildVersion,
+    });
+    expect(BigInt(after.latestProjectionVersion)).toBeGreaterThan(BigInt(after.rebuildVersion));
+    expect(yield* unitRow()).toMatchObject({
+      build: Option.none(),
+      coreActiveRevision: Option.some(after.activeRevision),
+      coreInvalidationRevision: Option.some(after.invalidationRevision),
+      coveredPosition: Option.some(position),
+      state: 'SERVING',
+    });
+    return after;
+  });
+  /** The unit serves a newly activated generation from `position`, above every version the unit held before. */
+  const rebuilt = Effect.fnUntraced(function* rebuilt(before: Generation, position: string) {
+    const after = yield* generation();
+    expect(after.activeGenerationKey).not.toBe(before.activeGenerationKey);
+    expect(BigInt(after.rebuildVersion)).toBeGreaterThan(BigInt(before.latestProjectionVersion));
+    expect(yield* unitRow()).toMatchObject({ build: Option.none(), coveredPosition: Option.some(position) });
+    return after;
+  });
+  /** The first build of the unit from Catalog epoch 7: three Categories serve. */
+  const firstBuild = Effect.fnUntraced(function* firstBuild() {
+    const before = yield* generation();
+    yield* build('7');
+    const served = yield* rebuilt(before, '7');
+    expect(yield* unitRow()).toMatchObject({ state: 'SERVING' });
+    expect(yield* total('kategorie')).toBe(3);
+    return served;
+  });
+  return {
+    build,
+    catchUp,
+    entry,
+    firstBuild,
+    generation,
+    inventory,
+    keyedChange,
+    keys,
+    rebuilt,
+    total,
+    unitRow,
+    units,
+  };
+});
+
+it.live('applies Category effective edges at an unchanged Catalog epoch as keyed changes in Core', () =>
+  Effect.gen(function* groupEdgeProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
+
+    // A grant takes effect with no Catalog epoch since the build, then a second one at the same epoch.
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '7');
+    const firstEdge = yield* group.keyedChange(served, '7');
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '7');
+    yield* group.keyedChange(firstEdge, '7');
+    expect([yield* group.total('zidle'), yield* group.total('stoly'), yield* group.total('kategorie')]).toEqual([
+      1, 1, 1,
+    ]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('applies the first change after a rebuild activates as a keyed change in Core', () =>
+  Effect.gen(function* groupAfterRebuildProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
+
+    // The first change right after the first activation.
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '8');
+    const changed = yield* group.keyedChange(served, '8');
+
+    // Catalog restarts its history: the unit rebuilds from empty at the epoch it covers, then serves again.
+    yield* group.catchUp([], '8', { restart: true });
+    expect((yield* group.unitRow()).build).toEqual(Option.some({}));
+    yield* group.build('8');
+    const restarted = yield* group.rebuilt(changed, '8');
+
+    // The first one-epoch change after that activation is a keyed change, not another rebuild.
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '9');
+    yield* group.keyedChange(restarted, '9');
+    expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('applies the first change after a RECOVER rebuild as a keyed change in Core', () =>
+  Effect.gen(function* groupAfterRecoverProof() {
+    const group = yield* groupCoreHarness();
+    const [chairs = '', tables = ''] = group.keys;
+    const served = yield* group.firstBuild();
+    group.inventory.set(chairs, { label: 'Židle', labelRevision: 2 });
+    yield* group.catchUp([chairs], '8');
+    const changed = yield* group.keyedChange(served, '8');
+
+    // RECOVER marks every live unit to rebuild through the runner routine; the unit rebuilds at the epoch it covers.
+    const [unitId] = yield* group.units((state) => state.rebuildUnits());
+    expect(unitId).toBe((yield* group.unitRow()).unitId);
+    yield* group.build('8');
+    const recovered = yield* group.rebuilt(changed, '8');
+
+    group.inventory.set(tables, { label: 'Stoly', labelRevision: 2 });
+    yield* group.catchUp([tables], '9');
+    yield* group.keyedChange(recovered, '9');
+    expect([yield* group.total('zidle'), yield* group.total('stoly')]).toEqual([1, 1]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('withdraws a hidden Category by a keyed delete in Core, never by a rebuild', () =>
+  Effect.gen(function* groupWithdrawalProof() {
+    const group = yield* groupCoreHarness();
+    const [, second = '', third = ''] = group.keys;
+    const served = yield* group.firstBuild();
+
+    // The grant that made the third Category public expires with no Catalog epoch: a keyed delete, a tombstone.
+    group.inventory.delete(third);
+    yield* group.catchUp([third], '7');
+    const lapsed = yield* group.keyedChange(served, '7');
+    const [tombstone] = yield* group.entry(third, lapsed.activeGenerationKey);
+    expect(tombstone?.deleted).toBe(true);
+    expect(BigInt(tombstone?.version ?? '0')).toBeGreaterThan(BigInt(served.rebuildVersion));
+
+    // A Catalog write hides the second one at the next epoch: a keyed delete as well.
+    group.inventory.delete(second);
+    yield* group.catchUp([second], '8');
+    const hidden = yield* group.keyedChange(lapsed, '8');
+    expect(yield* group.entry(second, hidden.activeGenerationKey)).toMatchObject([{ deleted: true }]);
+    expect(yield* group.total('kategorie')).toBe(1);
   }).pipe(Effect.provide(Reactivity.layer)),
 );

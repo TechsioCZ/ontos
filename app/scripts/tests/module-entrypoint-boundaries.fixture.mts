@@ -46,7 +46,6 @@ export const CATALOG_VERTICAL_PATH = 'verticals/catalog';
 export const CATALOG_SELECTION_CONTRACT_SUBPATH = 'catalog-selection-evidence';
 
 const CATALOG_SELECTION_PACKAGE_PATH = 'packages/catalog-selection-contracts';
-const CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH = 'packages/catalog-customer-product-contracts';
 const CUSTOMER_CONTEXT_VALUE_PACKAGES = [CATALOG_SELECTION_PACKAGE_PATH] as const;
 
 /**
@@ -227,6 +226,9 @@ const resolvedIn =
       : bundlerCandidates(target).find((candidate) => libraries.sources.has(candidate) || exists(candidate));
   };
 
+// Drizzle snapshots describe database history, not module entrypoints or a client import graph.
+const migrationSnapshot = /(?:^|\/)drizzle\/[^/]+\/snapshot\.json$/u;
+
 /** Every source file of a workspace directory, read, and copied read-only into `copy`. */
 const copyReadOnly = (copy: string, directory: string): Effect.Effect<readonly (readonly [string, string])[]> =>
   Effect.gen(function* copyReadOnlyDirectory() {
@@ -241,7 +243,7 @@ const copyReadOnly = (copy: string, directory: string): Effect.Effect<readonly (
         if (entry.isDirectory() && !BUILD_DIRECTORIES.has(entry.name)) {
           return copyReadOnly(copy, file);
         }
-        return entry.isFile() && SOURCE_FILE.test(entry.name)
+        return entry.isFile() && SOURCE_FILE.test(entry.name) && !migrationSnapshot.test(file)
           ? Effect.promise(async () => {
               const source = await readFile(path.join(WORKSPACE_ROOT, file), 'utf-8');
               await writeFile(path.join(copy, file), source, { mode: 0o444 });
@@ -1268,8 +1270,9 @@ export const readPricingSourceTree = (root: string, folder: string) => {
         if (file.isDirectory() && !excluded.has(file.name)) {
           return await readSources(absolute);
         }
-        return file.isFile() && /\.(?:ts|json)$/u.test(file.name)
-          ? [[path.relative(root, absolute).split(path.sep).join('/'), await readFile(absolute, 'utf-8')]]
+        const relative = path.relative(root, absolute).split(path.sep).join('/');
+        return file.isFile() && /\.(?:ts|json)$/u.test(file.name) && !migrationSnapshot.test(relative)
+          ? [[relative, await readFile(absolute, 'utf-8')]]
           : [];
       }),
     );
@@ -1689,37 +1692,6 @@ export const makeActualPartyClientFixture = Effect.fn(function* actualPartyClien
       ),
   );
   yield* writeLinkedCoreSdk(root, workspace);
-  return root;
-});
-
-export const makeActualQuantityClientFixture = Effect.fn(function* actualQuantityClientFixture() {
-  const root = yield* makeActualCatalogSelectionFixture();
-  const workspace = path.resolve(import.meta.dirname, '../..');
-  const sources = yield* readPricingSourceTree(workspace, CATALOG_VERTICAL_PATH);
-  for (const [file, source] of sources) {
-    yield* write(root, file, source);
-  }
-  // This fixture judges Catalog's actual API runtime, including its package read and declared foreign calls.
-  for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_SELECTION_PACKAGE_PATH)) {
-    yield* write(root, file, source);
-  }
-  // Catalog's API seam also mounts the customer Product reads from its second contracts package.
-  for (const [file, source] of yield* readPricingSourceTree(workspace, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)) {
-    yield* write(root, file, source);
-  }
-  yield* Effect.promise(
-    async () =>
-      await symlink(
-        path.join(root, CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH),
-        path.join(root, APP_PACKAGE_LINK_DIRECTORY, path.basename(CATALOG_CUSTOMER_PRODUCT_PACKAGE_PATH)),
-        'dir',
-      ),
-  );
-  yield* writeNamedModuleManifests(root, [INVENTORY_VERTICAL_PATH, CATALOG_VERTICAL_PATH]);
-  // The Catalog selection fixture already links @app/shared-contracts; the generated client needs these leaves.
-  for (const file of [SHARED_PROBLEM_DETAILS_SOURCE_PATH, SHARED_CLIENT_RUNTIME_SOURCE_PATH]) {
-    yield* write(root, file, yield* Effect.promise(async () => await readFile(path.join(workspace, file), 'utf-8')));
-  }
   return root;
 });
 

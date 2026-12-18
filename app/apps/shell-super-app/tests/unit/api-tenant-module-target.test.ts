@@ -21,7 +21,7 @@ import {
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { Effect, Exit, Layer, Schema } from 'effect';
-import { HttpServerRequest } from 'effect/http';
+import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { describe, expect, it, rs } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../api/auth/gateway-issuer.ts';
@@ -410,6 +410,8 @@ describe('tenant-only module target admission', () => {
             Layer.mergeAll(
               Layer.succeed(ReadRuntime, harness.runtime),
               Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
+              FetchHttpClient.layer,
+              FetchHttpClient.layer,
               Layer.succeed(ContextAccess, access),
               Layer.succeed(TenantModuleStateService, moduleStates),
               Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
@@ -527,6 +529,7 @@ const dispatch = Effect.fn('TenantModuleTarget.dispatch')(function* dispatch(
       Layer.mergeAll(
         Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
         Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
+        FetchHttpClient.layer,
         Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
         Layer.mock(LegalEntityContext, {}),
         Layer.succeed(
@@ -602,6 +605,8 @@ describe('resolveModuleTarget dispatch', () => {
               makeAuthenticationServiceDouble({ resolveShellContext: () => Effect.succeed(tenantSession) }),
             ),
             Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
+            FetchHttpClient.layer,
+            FetchHttpClient.layer,
             Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
             Layer.mock(LegalEntityContext, {}),
             Layer.succeed(

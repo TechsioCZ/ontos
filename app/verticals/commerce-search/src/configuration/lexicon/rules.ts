@@ -5,13 +5,7 @@ import { LexiconRuleIdSchema, LexiconRuleSchema, LexiconSectionSchema } from '..
 import { ConfigurationScopeSchema } from '../policy/schema.ts';
 
 export type { LexiconChange, LexiconLayer, LexiconRule } from '../../../shared/configuration/lexicon.ts';
-export {
-  LexiconChangeSchema,
-  LexiconLayerSchema,
-  LexiconRuleIdSchema,
-  LexiconRuleSchema,
-  LexiconSectionSchema,
-} from '../../../shared/configuration/lexicon.ts';
+export { LexiconRuleSchema, LexiconSectionSchema } from '../../../shared/configuration/lexicon.ts';
 
 const ADD = 'ADD';
 const RETIRE = 'RETIRE';

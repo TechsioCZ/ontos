@@ -7,7 +7,10 @@ import {
   CurrentSessionSchema,
   OntosSearchResponseSchema,
   OntosSearchSuggestionsResponseSchema,
+  ShellAuthenticationRequiredProblemSchema,
   ShellCompositionSchema,
+  ShellSelectionRequiredProblemSchema,
+  ShellTargetForbiddenProblemSchema,
   SignInResponseSchema,
   SignOutResponseSchema,
   ShellAuthenticationApi,
@@ -15,6 +18,7 @@ import {
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import type {
   OntosSearchResponse,
+  OntosSearchResult,
   OntosSearchSuggestionsResponse,
   SafeTenantIdentity,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
@@ -53,8 +57,6 @@ import type { ListAccess, ProofRecord, SeededProduct, SeedResult } from './seed.
 const SIGN_IN = 'sign-in';
 const ACCESS = 'access';
 const SEARCH = 'staff-search';
-/** A refusal that reveals nothing: the request was not answered with search results at all. */
-const REFUSAL_STATUSES: ReadonlySet<number> = new Set([401, 403]);
 
 /** One account signed in through the Shell, as its browser would be. */
 export interface StaffBrowser {
@@ -85,7 +87,7 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerC
           Option.isNone(decodeAnswer(SignOutResponseSchema, result.value))
         ) {
           yield* record(
-            check(SIGN_IN, `${account.email} signs out`, 'FAIL', { expected: 'confirmed session sign-out' }),
+            check('cleanup', `${account.email} signs out`, 'FAIL', { expected: 'confirmed session sign-out' }),
           );
         }
       }),
@@ -146,10 +148,14 @@ export const signInAccount = (shellOrigin: string, account: ProofAccount, ownerC
       (account.expectedState === 'access_blocked' || Option.isSome(compositionRevision));
     yield* record(
       check(SIGN_IN, step, passes ? 'PASS' : 'FAIL', {
-        expected: `${account.expectedState} in tenant ${account.tenantId}`,
+        expected: `${account.expectedState} in tenant ${account.tenantId} as the configured principal`,
         fields: {
           composition: compositionState,
           legalEntityId: Option.getOrNull(legalEntityId),
+          principalMatches: Option.exists(
+            session,
+            (current) => 'identity' in current && current.identity.principalId === account.principalId,
+          ),
           state,
           tenantId,
         },
@@ -296,7 +302,12 @@ export const staffQuestion = (mode: StaffSearchMode, compositionRevision: string
     : ({ body: { compositionRevision, query }, path: '/shell/search' } as const);
 
 /** A session without a composition uses the owner's revision. */
-const search = (staff: StaffBrowser, ownerRevision: string, mode: StaffSearchMode, query: string) => {
+export const staffSearchRequest = (
+  staff: StaffBrowser,
+  ownerRevision: string,
+  query: string,
+  mode: StaffSearchMode,
+) => {
   const revision = Option.getOrElse(staff.compositionRevision, () => ownerRevision);
   const { body, path } = staffQuestion(mode, revision, query);
   return shellPost(staff.browser, path, body);
@@ -310,6 +321,16 @@ const suggestionsAnswer = Schema.decodeUnknownOption(
   Schema.fromJsonString(OntosSearchSuggestionsResponseSchema),
   strict,
 );
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Union([
+      ShellAuthenticationRequiredProblemSchema,
+      ShellTargetForbiddenProblemSchema,
+      ShellSelectionRequiredProblemSchema,
+    ]),
+  ),
+  strict,
+);
 export const decodeStaffAnswer = (
   mode: StaffSearchMode,
   answer: Exchange,
@@ -320,16 +341,13 @@ export const decodeStaffAnswer = (
   return mode === 'suggestions' ? suggestionsAnswer(answer.body) : fullAnswer(answer.body);
 };
 
-const refusedSearch = (answer: Exchange) =>
-  (answer.status !== null && REFUSAL_STATUSES.has(answer.status)) ||
-  (answer.status === 409 && problemOf(answer) === 'Legal-entity selection required');
-
 const noReportedHits = (page: OntosSearchResponse) =>
   (page.total ?? 0) === 0 && page.results.length === 0 && page.next === undefined;
 
 const VISIBLE = 'visible';
 const NOT_VISIBLE = 'not-visible';
-const ExpectationSchema = Schema.Literals([NOT_VISIBLE, VISIBLE]);
+const ABSENT = 'absent';
+const ExpectationSchema = Schema.Literals([NOT_VISIBLE, VISIBLE, ABSENT]);
 type Expectation = typeof ExpectationSchema.Type;
 
 interface SearchJudgement {
@@ -337,9 +355,65 @@ interface SearchJudgement {
   readonly passes: boolean;
 }
 
+/** A refusal reveals nothing only as one of the Shell's own refusal problems, at its status, naming no record. */
+const denied = (answer: Exchange, target: RecordKey): SearchJudgement => {
+  const refusal = decodeRefusal(answer.body);
+  return {
+    fields: { problem: Option.isSome(refusal) ? refusal.value._tag : 'invalid refusal' },
+    passes:
+      Option.isSome(refusal) &&
+      refusal.value.status === answer.status &&
+      (answer.status !== 409 || refusal.value.type === 'https://ontos.dev/problems/legal-entity-selection-required') &&
+      !answer.body.includes(target.resourceId),
+  };
+};
+
+/** Decode an answer in the given mode; only a claimed visible hit needs `fullAnswer`'s consistent count. */
+const decodeJudgedAnswer = (
+  mode: StaffSearchMode,
+  expectation: Expectation,
+  body: string,
+): Option.Option<OntosSearchResponse | OntosSearchSuggestionsResponse> => {
+  if (mode === 'suggestions') {
+    return suggestionsAnswer(body);
+  }
+  return expectation === VISIBLE ? fullAnswer(body) : decodeFull(body);
+};
+
+/** The first row naming the target; a visible expectation also requires the target's module to be the row's. */
+const findTargetHit = (rows: readonly OntosSearchResult[], target: SearchedRecord, expectation: Expectation) =>
+  rows.find(
+    ({ ref }) =>
+      (expectation !== VISIBLE || ref.moduleId === target.moduleId) &&
+      ref.resourceId === target.resourceId &&
+      ref.resourceType === target.resourceType,
+  );
+
+/** Whether an absent expectation's page reports that the target's module searched it (or did not search). */
+const targetSearched = (page: OntosSearchResponse | OntosSearchSuggestionsResponse, target: SearchedRecord) =>
+  'reports' in page &&
+  page.reports.some(
+    (report) =>
+      report.moduleId === target.moduleId &&
+      (report.resourceType === undefined || report.resourceType === target.resourceType),
+  );
+
+/** The judgement of a typeahead answer: hit or no hit, and no row at all when `exactCount` denies the word. */
+const suggestionsJudgement = (
+  rows: readonly OntosSearchResult[],
+  hit: OntosSearchResult | undefined,
+  expectation: Expectation,
+  exactCount: boolean,
+): SearchJudgement => ({
+  fields: { hit: hit !== undefined, suggestions: rows.length, title: hit?.title ?? null },
+  passes: expectation === VISIBLE ? hit !== undefined : hit === undefined && (!exactCount || rows.length === 0),
+});
+
 /**
- * A visible record is a hit of the answer. A not-visible one is no hit and, when `exactCount`, no count either (the
- * word is the run's own, so any count at all would be this record); a 401/403 refusal also reveals nothing.
+ * A visible record is a hit of the answer, on a page whose count agrees with its rows. A not-visible one is no hit
+ * and, when `exactCount`, no count either (the word is the run's own, so any count at all would be this record); a
+ * Shell refusal also reveals nothing. An absent one is the owner's answered search after a change: a refusal or an
+ * answer whose owner module did not search proves nothing.
  */
 export const judgeStaffAnswer = (
   mode: StaffSearchMode,
@@ -349,29 +423,27 @@ export const judgeStaffAnswer = (
   exactCount: boolean,
   tenantId: string,
 ): SearchJudgement => {
-  const decoded = decodeStaffAnswer(mode, answer);
+  if (answer.status !== 200) {
+    return expectation === NOT_VISIBLE
+      ? denied(answer, target)
+      : { fields: { problem: problemOf(answer) }, passes: false };
+  }
+  // Only a claimed hit needs a consistent count; a denied account's count is judged by `exactCount` alone.
+  const decoded = decodeJudgedAnswer(mode, expectation, answer.body);
   if (Option.isNone(decoded)) {
-    return {
-      fields: { problem: problemOf(answer) },
-      passes: expectation === NOT_VISIBLE && refusedSearch(answer) && !answer.body.includes(target.resourceId),
-    };
+    return { fields: { problem: problemOf(answer) }, passes: false };
   }
   const page = decoded.value;
   const rows = 'suggestions' in page ? page.suggestions : page.results;
   if (rows.some(({ ref }) => ref.tenantId !== tenantId)) {
     return { fields: { foreignReference: true }, passes: false };
   }
-  const hit = rows.find(
-    ({ ref }) =>
-      (expectation === NOT_VISIBLE || ref.moduleId === target.moduleId) &&
-      ref.resourceId === target.resourceId &&
-      ref.resourceType === target.resourceType,
-  );
+  if (expectation === ABSENT && targetSearched(page, target)) {
+    return { fields: { problem: 'target not searched' }, passes: false };
+  }
+  const hit = findTargetHit(rows, target, expectation);
   if ('suggestions' in page) {
-    return {
-      fields: { hit: hit !== undefined, suggestions: rows.length, title: hit?.title ?? null },
-      passes: expectation === VISIBLE ? hit !== undefined : hit === undefined && (!exactCount || rows.length === 0),
-    };
+    return suggestionsJudgement(rows, hit, expectation, exactCount);
   }
   const fields = {
     hit: hit !== undefined,
@@ -398,13 +470,13 @@ const searchCheck = (
   exactCount: boolean,
 ) =>
   Effect.gen(function* searchOnce() {
-    const answer = yield* search(staff, ownerRevision, mode, query);
+    const answer = yield* staffSearchRequest(staff, ownerRevision, query, mode);
     const { fields, passes } = judgeStaffAnswer(mode, answer, target, expectation, exactCount, staff.account.tenantId);
     yield* record(
       check(SEARCH, step, passes ? 'PASS' : 'FAIL', {
         expected:
           expectation === VISIBLE ? `${target.resourceId} among the hits` : 'no hit or suggestion of that record',
-        fields: { ...fields, query },
+        fields: { ...fields, mode, query },
         ...statusField(answer),
       }),
     );
@@ -494,19 +566,20 @@ const partyRoleChecks = (config: DevProofConfig, oracle: AccessOracle, records: 
   });
 
 interface VisibilityInput extends SearchedRecord {
-  /** Whether a not-visible answer must also have no count: true for the run's own words. */
-  readonly exactCount: boolean;
   readonly label: string;
   readonly oracle: AccessOracle;
   readonly ownerRevision: string;
   /** The query a person types for the full search; its prefix is the suggestions query. */
   readonly query: string;
+  /** The other tenant can have unrelated matches for ordinary words, but never for this run's own markers. */
+  readonly seeded: boolean;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
 }
 
-/** Full search and suggestions of one record for every signed-in account. */
-const visibilityChecks = (input: VisibilityInput) =>
+/** Check all accounts. Only two positive owner hits establish a baseline for a subsequent change. */
+export const visibilityChecks = (input: VisibilityInput) =>
   Effect.gen(function* visibility() {
+    let ownerFound = false;
     for (const key of PROOF_ACCOUNT_KEYS) {
       const staff = input.signedIn[key];
       const expectation = expectationOf(input.oracle, key, input);
@@ -520,8 +593,9 @@ const visibilityChecks = (input: VisibilityInput) =>
         );
         continue;
       }
+      const exactCount = key === 'norole' || (key === 'otherTenant' && input.seeded);
       const verb = expectation.value === VISIBLE ? 'finds' : 'does not find';
-      yield* searchCheck(
+      const full = yield* searchCheck(
         staff,
         input.ownerRevision,
         'full',
@@ -529,9 +603,9 @@ const visibilityChecks = (input: VisibilityInput) =>
         input.query,
         input,
         expectation.value,
-        input.exactCount && key === 'otherTenant',
+        exactCount,
       );
-      yield* searchCheck(
+      const suggestions = yield* searchCheck(
         staff,
         input.ownerRevision,
         'suggestions',
@@ -539,9 +613,13 @@ const visibilityChecks = (input: VisibilityInput) =>
         typedPrefix(input.query),
         input,
         expectation.value,
-        input.exactCount && key === 'otherTenant',
+        exactCount,
       );
+      if (key === 'owner') {
+        ownerFound = expectation.value === VISIBLE && full && suggestions;
+      }
     }
+    return ownerFound;
   });
 
 /** One record already in the OntOS Demo tenant: demo-owner's first hit of the query. */
@@ -582,7 +660,7 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
   Effect.gen(function* existing() {
     const found: ExistingRecord[] = [];
     for (const query of queries) {
-      const answer = yield* search(owner, ownerRevision, 'full', query);
+      const answer = yield* staffSearchRequest(owner, ownerRevision, query, 'full');
       const { hit, problem } = existingHit(answer, owner.account.tenantId);
       yield* record(
         check(SEARCH, `existing record for "${query}"`, hit === undefined ? 'FAIL' : 'PASS', {
@@ -614,7 +692,7 @@ const findExisting = (queries: readonly string[], owner: StaffBrowser, ownerRevi
 
 export interface StaffProofInput {
   readonly config: DevProofConfig;
-  readonly enter: (stage: ProofPhase | 'timing' | 'cleanup') => void;
+  readonly enter: (stage: ProofPhase) => void;
   readonly existingQueries: readonly string[];
   readonly runId: string;
   readonly signedIn: Partial<Record<ProofAccountKey, StaffBrowser>>;
@@ -628,7 +706,7 @@ export interface StaffProofResult {
   readonly ownerRevision: string;
   readonly product: Option.Option<SeededProduct>;
   readonly renameCategory: SeedResult['renameCategory'];
-  /** The record the timings search for (the run's Product, else any run record). */
+  /** The run Product's base name remains indexed after the storefront's localized rename. */
   readonly timedRecord: Option.Option<ProofRecord & SearchedRecord>;
 }
 
@@ -684,7 +762,6 @@ export const runStaffProof = (input: StaffProofInput) =>
     input.enter(SEARCH);
     for (const existingRecord of existing) {
       yield* visibilityChecks({
-        exactCount: false,
         label: `existing ${existingRecord.resourceType} "${existingRecord.query}"`,
         moduleId: existingRecord.moduleId,
         oracle,
@@ -692,12 +769,13 @@ export const runStaffProof = (input: StaffProofInput) =>
         query: existingRecord.query,
         resourceId: existingRecord.resourceId,
         resourceType: existingRecord.resourceType,
+        seeded: false,
         signedIn: input.signedIn,
       });
     }
+    const witnessed = new Set<(typeof records)[number]>();
     for (const proofRecord of records) {
-      yield* visibilityChecks({
-        exactCount: true,
+      const ownerFound = yield* visibilityChecks({
         label: `run ${proofRecord.kind} "${proofRecord.marker}"`,
         moduleId: proofRecord.moduleId,
         oracle,
@@ -705,14 +783,22 @@ export const runStaffProof = (input: StaffProofInput) =>
         query: proofRecord.marker,
         resourceId: proofRecord.resourceId,
         resourceType: proofRecord.resourceType,
+        seeded: true,
         signedIn: input.signedIn,
       });
+      if (ownerFound) {
+        witnessed.add(proofRecord);
+      }
     }
 
     // Rename in the same commit: the Party's new word finds it at once, its old word no longer does.
     const party = records.find(({ kind }) => kind === 'party');
-    if (party === undefined || Option.isNone(seeded.renameParty)) {
-      yield* record(check(SEARCH, 'rename reaches staff search', 'BLOCKED', { expected: 'the run Party' }));
+    if (party === undefined || !witnessed.has(party) || Option.isNone(seeded.renameParty)) {
+      yield* record(
+        check(SEARCH, 'rename reaches staff search', 'BLOCKED', {
+          expected: 'the owner finds the run Party in both reads before rename',
+        }),
+      );
     } else {
       const renamed = recordMarker(input.token, 0, true);
       const done = yield* ownerStep(
@@ -748,10 +834,20 @@ export const runStaffProof = (input: StaffProofInput) =>
           owner,
           revision,
           'full',
-          `old title "${party.marker}" no longer finds the party`,
+          `old title "${party.marker}" no longer finds the party (full search)`,
           party.marker,
           party,
-          NOT_VISIBLE,
+          ABSENT,
+          false,
+        );
+        yield* searchCheck(
+          owner,
+          revision,
+          'suggestions',
+          `old title "${typedPrefix(party.marker)}" no longer finds the party (suggestions)`,
+          typedPrefix(party.marker),
+          party,
+          ABSENT,
           false,
         );
       }
@@ -759,8 +855,12 @@ export const runStaffProof = (input: StaffProofInput) =>
 
     // Archive in the same commit: the Project leaves staff search with its owner's commit.
     const project = records.find(({ kind }) => kind === 'project');
-    if (project === undefined || Option.isNone(seeded.archiveProject)) {
-      yield* record(check(SEARCH, 'archive leaves staff search', 'BLOCKED', { expected: 'the run Project' }));
+    if (project === undefined || !witnessed.has(project) || Option.isNone(seeded.archiveProject)) {
+      yield* record(
+        check(SEARCH, 'archive leaves staff search', 'BLOCKED', {
+          expected: 'the owner finds the run Project in both reads before archive',
+        }),
+      );
     } else {
       const done = yield* ownerStep(SEARCH, `archive project "${project.marker}"`, seeded.archiveProject.value, () => ({
         resourceId: project.resourceId,
@@ -773,7 +873,7 @@ export const runStaffProof = (input: StaffProofInput) =>
           `archived project gone for "${project.marker}" (full search)`,
           project.marker,
           project,
-          NOT_VISIBLE,
+          ABSENT,
           false,
         );
         yield* searchCheck(
@@ -783,7 +883,7 @@ export const runStaffProof = (input: StaffProofInput) =>
           `archived project gone for "${typedPrefix(project.marker)}" (suggestions)`,
           typedPrefix(project.marker),
           project,
-          NOT_VISIBLE,
+          ABSENT,
           false,
         );
       }
@@ -873,9 +973,7 @@ export const runStaffProof = (input: StaffProofInput) =>
         false,
       );
     }
-    const timedRecord = Option.orElse(Option.fromUndefinedOr(records.find(({ kind }) => kind === 'product')), () =>
-      Option.fromUndefinedOr(records.find(({ kind }) => kind !== 'project' && kind !== 'party')),
-    );
+    const timedRecord = Option.fromUndefinedOr(records.find(({ kind }) => kind === 'product'));
     return Option.some<StaffProofResult>({
       actor,
       owner,
@@ -885,5 +983,3 @@ export const runStaffProof = (input: StaffProofInput) =>
       timedRecord,
     });
   });
-
-export { search as staffSearchRequest };

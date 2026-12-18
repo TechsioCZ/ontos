@@ -52,6 +52,7 @@ import { readCompiledNodeShellIdentity } from '../../../../scripts/ontos-shell-r
 import { OwnedAuthRuntimeContract, OwnedAuthRuntimeContractLive } from '../support/api-key-gateway-auth-runtime.ts';
 import type { ShellNativeOwnedDatabase } from '../support/api-key-gateway-auth-runtime.ts';
 import { allocateLoopbackPort, startCompiledSymmyShell } from '../support/server-owner-relay-native-fixture.ts';
+import type { ExternalIdentityProviderConfigurationSchema } from '../../api/auth/external-identity-provider.ts';
 import { GatewayIssuerError } from '../../api/auth/gateway-issuer.ts';
 import { GatewayIssuer } from '../../api/auth/gateway-issuer-service.ts';
 import type { GatewayIssuerService } from '../../api/auth/gateway-issuer-service.ts';
@@ -81,10 +82,16 @@ const issuerDiagnosticsTag = 'issuer-diagnostics';
 const requestDiagnosticsTag = 'request-diagnostics';
 const releaseDiagnosticsTag = 'release-diagnostics';
 const systemWorkloadEnrollmentTag = 'system-workload-enrollment';
+const searchAppId = 'commerce-search';
 const marketAppId = 'commerce-market-catalog';
 const customerContextAppId = 'commerce-customer-context';
 export interface ApiKeyGatewayNativeFixtureOptions {
   readonly additionalRelaySources?: readonly Pick<typeof ShellNativeAdditionalRelaySourceSchema.Type, 'sourceAppId'>[];
+  /**
+   * The external identity provider deployment the production Shell decodes (`ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`);
+   * the module that declares its namespace in the fixture composition supplies the provider. Never an identity override.
+   */
+  readonly commerceExternalIdentityDeployment?: typeof ExternalIdentityProviderConfigurationSchema.Encoded;
   readonly ownedDatabase: ShellNativeOwnedDatabase;
   /** Exercise the actual Core/SpiceDB gate and both production Shell prefixes. */
   readonly productionGate?: true;
@@ -101,6 +108,7 @@ export const ShellNativeRelaySourceSchema = Schema.Struct({
 });
 export const ShellNativeModuleAppIdSchema = Schema.Literals([
   'assortment',
+  searchAppId,
   'party-registry',
   customerContextAppId,
   'privacy',
@@ -197,13 +205,22 @@ export const ShellNativeSessionGatewayResponseSchema = Schema.TaggedStruct(sessi
   gateway: GatewayContextResponseSchema,
 });
 export const ShellNativeTenantSetupGatewayRequestSchema = Schema.Struct({
-  audience: Schema.Literals(['catalog', 'inventory', 'pricing']),
+  audience: Schema.Literals(['assortment', 'catalog', searchAppId, 'inventory', 'pricing']),
   legalEntityId: Schema.optionalKey(Schema.Never),
 });
 export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
   ShellNativeTenantSetupGatewayRequestSchema,
   Schema.Struct({
-    audience: Schema.Literals([marketAppId, 'catalog', 'pricing', 'privacy', 'party-registry', customerContextAppId]),
+    audience: Schema.Literals([
+      marketAppId,
+      'assortment',
+      'catalog',
+      searchAppId,
+      'pricing',
+      'privacy',
+      'party-registry',
+      customerContextAppId,
+    ]),
     legalEntityId: SwitchLegalEntityPayloadSchema.fields.legalEntityId,
   }),
 ]);
@@ -237,6 +254,16 @@ export const ShellNativeSystemWorkloadEnrollmentResponseSchema = Schema.TaggedSt
 });
 /** The signed-in fixture human's own session, for the Shell routes that accept only a browser session. */
 export const ShellNativeHumanSessionCommandSchema = Schema.TaggedStruct(humanSessionTag, {});
+/** A second fixture person, signed up in a Tenant of its own; the parent seeds its Principal and grants. */
+export const ShellNativeCreateSecondOperatorCommandSchema = Schema.TaggedStruct('create-second-operator', {});
+export const ShellNativeSecondOperatorResponseSchema = Schema.TaggedStruct('second-operator', {
+  providerUserId: ProviderSubjectIdSchema,
+});
+/** The second person's own browser session, once it resolves to exactly the Principal the parent seeded for it. */
+export const ShellNativeSecondHumanSessionCommandSchema = Schema.TaggedStruct('second-human-session', {
+  principalId: PrincipalIdSchema,
+  tenantId: TenantIdSchema,
+});
 export const ShellNativeHumanSessionResponseSchema = Schema.TaggedStruct(humanSessionTag, {
   cookie: Schema.String,
   origin: Schema.String,
@@ -430,6 +457,8 @@ export const ShellNativeChildCommandSchema = Schema.Union([
   ShellNativeTenantSetupGatewayCommandSchema,
   ShellNativeSystemWorkloadEnrollmentCommandSchema,
   ShellNativeHumanSessionCommandSchema,
+  ShellNativeCreateSecondOperatorCommandSchema,
+  ShellNativeSecondHumanSessionCommandSchema,
   Schema.TaggedStruct('enabled', { enabled: Schema.Boolean }),
 ]);
 export const ShellNativeIssuedResponseSchema = Schema.TaggedStruct('issued', {
@@ -494,6 +523,7 @@ export const ShellNativeChildResponseSchema = Schema.Union([
   ShellNativeSetupGatewayResponseSchema,
   ShellNativeSystemWorkloadEnrollmentResponseSchema,
   ShellNativeHumanSessionResponseSchema,
+  ShellNativeSecondOperatorResponseSchema,
   Schema.TaggedStruct('ack', {}),
   ShellNativeUnavailableResponseSchema,
 ]);
@@ -513,6 +543,22 @@ const requestTimeout = Effect.timeoutOrElse({
 interface FixtureProviderKeyTarget extends Pick<TrustedPrincipalContext, 'principalId' | 'tenantId'> {
   readonly issuerPrincipalId?: TrustedPrincipalContext['principalId'];
 }
+
+/** The production Shell decodes this deployment itself; only a production-gate child may carry one. */
+const commerceIdentityEnvironment = Effect.fn('ShellNativeFixture.commerceIdentityEnvironment')(
+  function* commerceIdentityEnvironment({
+    commerceExternalIdentityDeployment,
+    productionGate,
+  }: ApiKeyGatewayNativeFixtureOptions) {
+    if (commerceExternalIdentityDeployment === undefined) {
+      return {};
+    }
+    if (productionGate !== true) {
+      return yield* unavailable();
+    }
+    return { ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT: JSON.stringify(commerceExternalIdentityDeployment) };
+  },
+);
 
 /** Only the child receives this schema-checked owner configuration. */
 export const decodeShellNativeRegionsEnvironment = Effect.fn('ShellNativeFixture.regionsEnvironment')(
@@ -822,6 +868,7 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
     )(options.snapshotJson).pipe(Effect.mapError(unavailable));
     yield* validateActiveApplicationCompositionSnapshot(snapshot).pipe(Effect.mapError(unavailable));
     const regionsEnvironment = yield* decodeShellNativeRegionsEnvironment(options.regionsProjectionJson);
+    const identityEnvironment = yield* commerceIdentityEnvironment(options);
     const additionalRelaySources = yield* resolveAdditionalRelaySources(options, snapshot);
     const { artifact, receiverDeployment } = yield* bundleChild(snapshot.composition.shell.deployment.buildMarker);
     if (
@@ -901,6 +948,7 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
     yield* authRuntime.assertCurrent().pipe(Effect.mapError(unavailable));
     const childEnvironment = {
       ...regionsEnvironment,
+      ...identityEnvironment,
       BETTER_AUTH_SECRET: secret,
       // The Shell's MCP resource accepts only HTTPS or a loopback development origin.
       BETTER_AUTH_URL: 'http://localhost',
@@ -1066,6 +1114,19 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         },
       ),
       compositionSourceUrl: sourceUrl,
+      /** Signs up a second person; its provider user id is what the parent seeds a Principal of another Tenant for. */
+      createSecondFixtureOperator: Effect.fn('ApiKeyGatewayNativeFixture.createSecondFixtureOperator')(
+        function* createSecondFixtureOperator() {
+          yield* ensureOpen;
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ _tag: 'create-second-operator' });
+          return Schema.is(ShellNativeSecondOperatorResponseSchema)(response)
+            ? response.providerUserId
+            : yield* unavailable();
+        },
+      ),
       fixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.fixtureHumanSession')(function* fixtureHumanSession() {
         yield* ensureOpen;
         if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
@@ -1212,6 +1273,21 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
           : yield* unavailable();
       }),
       providerUserId: ready.providerUserId,
+      /** The second person's browser session; the child refuses it unless it resolves to exactly this actor. */
+      secondFixtureHumanSession: Effect.fn('ApiKeyGatewayNativeFixture.secondFixtureHumanSession')(
+        function* secondFixtureHumanSession(
+          input: Omit<typeof ShellNativeSecondHumanSessionCommandSchema.Encoded, '_tag'>,
+        ) {
+          yield* ensureOpen;
+          if (options.productionGate !== true || Option.isNone(yield* Ref.get(fixtureBoundActor))) {
+            return yield* unavailable();
+          }
+          const response = yield* exchange({ ...input, _tag: 'second-human-session' });
+          return Schema.is(ShellNativeHumanSessionResponseSchema)(response)
+            ? Object.freeze({ cookie: Redacted.make(response.cookie), origin: response.origin })
+            : yield* unavailable();
+        },
+      ),
       /** An additional source module's platform-provisioned credential: its service principal, key id and key. */
       provisionModuleSource: Effect.fn('ApiKeyGatewayNativeFixture.provisionModuleSource')(
         function* provisionModuleSource(sourceAppId: typeof ShellNativeModuleAppIdSchema.Type) {

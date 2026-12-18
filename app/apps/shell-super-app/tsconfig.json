@@ -25,7 +25,8 @@
     "shared/ultramodern-build.json",
     "server",
     "api",
-    "*.config.ts"
+    "*.config.ts",
+    "*.config.mts"
   ],
   "files": [
     "../../topology/reference-topology.json"

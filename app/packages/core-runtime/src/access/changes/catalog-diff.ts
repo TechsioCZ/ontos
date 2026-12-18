@@ -2,6 +2,7 @@ import { Result } from 'effect';
 
 import type { CapabilityKey } from '../ids.ts';
 import type { AccessChangeKind, AccessRisk, CatalogSnapshot, CatalogSnapshotEntry, RecordSelector } from '../model.ts';
+import { retiredKeysOf } from '../model.ts';
 import { compareText, highestRisk } from './compare.ts';
 import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
@@ -27,7 +28,9 @@ export interface CatalogChangeDraft {
 }
 
 /** Every key a descriptor claims continuity from: a rename predecessor or a split parent (D11). */
-export const lineageParents = (entry: CatalogSnapshotEntry): readonly CapabilityKey[] => {
+export const lineageParents = <Key extends string>(entry: {
+  readonly lineage?: { readonly renamedFrom?: readonly Key[]; readonly splitFrom?: Key } | undefined;
+}): readonly Key[] => {
   const renamedFrom = entry.lineage?.renamedFrom ?? [];
   const { splitFrom } = entry.lineage ?? {};
   return splitFrom === undefined ? renamedFrom : [...renamedFrom, splitFrom];
@@ -116,12 +119,30 @@ const predecessorEntries = (
 const predecessorSelectors = (entry: CatalogSnapshotEntry): readonly RecordSelector[] =>
   entry.selectors.length === 0 ? ['all'] : entry.selectors;
 
-/** A successor that offers modes or record reaches no predecessor offered is not like-for-like. */
-const widensSurface = (entry: CatalogSnapshotEntry, predecessors: readonly CatalogSnapshotEntry[]): boolean => {
-  const modes = new Set(predecessors.flatMap((before) => before.modes));
-  const selectors = new Set(predecessors.flatMap((before) => predecessorSelectors(before)));
-  return entry.modes.some((mode) => !modes.has(mode)) || entry.selectors.some((selector) => !selectors.has(selector));
+export const sameOperation = (left: CatalogSnapshotEntry, right: CatalogSnapshotEntry): boolean =>
+  left.moduleKey === right.moduleKey &&
+  left.kind === right.kind &&
+  left.amountInput === right.amountInput &&
+  left.fieldClass === right.fieldClass &&
+  left.parentKey === right.parentKey &&
+  left.ephemeral === right.ephemeral &&
+  left.meaningVersion === right.meaningVersion;
+
+const hasAddition = (before: readonly string[], after: readonly string[]): boolean => {
+  const prior = new Set(before);
+  return after.some((value) => !prior.has(value));
 };
+
+/** A rename must not widen the grant of any individual predecessor. */
+export const widensSurface = (entry: CatalogSnapshotEntry, predecessors: readonly CatalogSnapshotEntry[]): boolean =>
+  predecessors.some(
+    (before) =>
+      before.risk !== entry.risk ||
+      !sameOperation(before, entry) ||
+      hasAddition(before.modes, entry.modes) ||
+      hasAddition(predecessorSelectors(before), predecessorSelectors(entry)) ||
+      hasAddition(before.fields ?? [], entry.fields ?? []),
+  );
 
 /**
  * A rename keeps its predecessor's access only when it is like-for-like (R2-M9, §3, D11): the same
@@ -158,36 +179,81 @@ const renameDraft = (
       };
 };
 
-const currentDraft = (
-  entry: CatalogSnapshotEntry,
-  previous: ReadonlyMap<CapabilityKey, CatalogSnapshotEntry>,
-): CatalogChangeDraft | undefined => {
-  const before = previous.get(entry.key);
-  if (before !== undefined) {
-    return before.risk === entry.risk
-      ? undefined
-      : {
-          capabilityKey: entry.key,
-          carriesCells: false,
-          entry,
-          kind: 'risk_changed',
-          lineageFrom: [],
-          previousRisk: before.risk,
-        };
-  }
-  const renames = renamedParentsInWindow(entry, previous);
-  if (renames.length > 0) {
-    return renameDraft(entry, renames, previous);
-  }
-  const splitFrom = splitParentInWindow(entry, previous);
-  return {
+const FIELD_SEPARATOR = '\u001F';
+
+/**
+ * What a capability means, apart from its risk and from where the editor lists it. Order of modes and
+ * record scopes carries no meaning, so a reordered declaration is the same declaration.
+ */
+const declarationFacts = (entry: CatalogSnapshotEntry): string =>
+  [
+    entry.moduleKey,
+    entry.meaningVersion ?? '',
+    entry.kind,
+    [...entry.modes].toSorted(compareText).join(','),
+    [...entry.selectors].toSorted(compareText).join(','),
+    entry.fieldClass ?? '',
+    entry.amountInput ?? '',
+    entry.parentKey ?? '',
+    [...(entry.fields ?? [])].toSorted(compareText).join(','),
+    entry.ephemeral === true ? 'ephemeral' : '',
+  ].join(FIELD_SEPARATOR);
+
+/**
+ * A release that did not record the administration admission says nothing about it, so only two recorded
+ * answers can differ. It is compared here and not in `sameOperation`: it is structural and ends no grant.
+ */
+const sameDeclaration = (left: CatalogSnapshotEntry, right: CatalogSnapshotEntry): boolean =>
+  declarationFacts(left) === declarationFacts(right) &&
+  (left.admitsAdminSurface === undefined ||
+    right.admitsAdminSurface === undefined ||
+    left.admitsAdminSurface === right.admitsAdminSurface);
+
+export const sameCatalogEffect = (left: CatalogSnapshotEntry, right: CatalogSnapshotEntry): boolean =>
+  left.key === right.key && left.risk === right.risk && sameDeclaration(left, right);
+
+/**
+ * A capability both releases declare. A risk change and a change of meaning are separate items, so
+ * neither one hides behind a decision taken on the other.
+ */
+const keptKeyDrafts = (entry: CatalogSnapshotEntry, before: CatalogSnapshotEntry): readonly CatalogChangeDraft[] => {
+  const draft = (kind: 'declaration_changed' | 'risk_changed'): CatalogChangeDraft => ({
     capabilityKey: entry.key,
     carriesCells: false,
     entry,
-    kind: splitFrom === undefined ? 'new' : 'split',
-    lineageFrom: splitFrom === undefined ? [] : [splitFrom],
-    previousRisk: splitFrom === undefined ? null : previousRiskOf(previous, splitFrom),
-  };
+    kind,
+    lineageFrom: [],
+    previousRisk: before.risk,
+  });
+  return [
+    ...(sameDeclaration(before, entry) ? [] : [draft('declaration_changed')]),
+    ...(before.risk === entry.risk ? [] : [draft('risk_changed')]),
+  ];
+};
+
+const currentDrafts = (
+  entry: CatalogSnapshotEntry,
+  previous: ReadonlyMap<CapabilityKey, CatalogSnapshotEntry>,
+): readonly CatalogChangeDraft[] => {
+  const before = previous.get(entry.key);
+  if (before !== undefined) {
+    return keptKeyDrafts(entry, before);
+  }
+  const renames = renamedParentsInWindow(entry, previous);
+  if (renames.length > 0) {
+    return [renameDraft(entry, renames, previous)];
+  }
+  const splitFrom = splitParentInWindow(entry, previous);
+  return [
+    {
+      capabilityKey: entry.key,
+      carriesCells: false,
+      entry,
+      kind: splitFrom === undefined ? 'new' : 'split',
+      lineageFrom: splitFrom === undefined ? [] : [splitFrom],
+      previousRisk: splitFrom === undefined ? null : previousRiskOf(previous, splitFrom),
+    },
+  ];
 };
 
 const removedDraft = (
@@ -209,8 +275,8 @@ const draftOrder = (left: CatalogChangeDraft, right: CatalogChangeDraft): number
   compareText(left.capabilityKey, right.capabilityKey) || compareText(left.kind, right.kind);
 
 /**
- * The Novinky source: what a published release brought, as new, renamed, split, removed and
- * risk-changed capabilities. Both snapshots are published by definition (O1), so a descriptor a
+ * The Novinky source: what a published release brought, as new, renamed, split, removed, risk-changed
+ * and declaration-changed capabilities. Both snapshots are published by definition (O1), so a descriptor a
  * module has not published can never become an item here.
  */
 export const diffCatalogSnapshots = (
@@ -223,18 +289,17 @@ export const diffCatalogSnapshots = (
   }
   const previousIndex = snapshotIndex(previous);
   const currentIndex = snapshotIndex(current);
+  const retired = retiredKeysOf(current);
   const successors = new Set(current.entries.flatMap((entry) => lineageParents(entry)));
   const drafts = [
     ...current.entries
       .toSorted((left, right) => compareText(left.key, right.key))
-      .flatMap((entry) => {
-        const draft = currentDraft(entry, previousIndex);
-        return draft === undefined ? [] : [draft];
-      }),
+      .flatMap((entry) => currentDrafts(entry, previousIndex)),
     ...previous.entries
       .toSorted((left, right) => compareText(left.key, right.key))
       .flatMap((entry) => {
-        const draft = currentIndex.has(entry.key) ? undefined : removedDraft(entry, successors);
+        const draft =
+          currentIndex.has(entry.key) || retired.has(entry.key) ? undefined : removedDraft(entry, successors);
         return draft === undefined ? [] : [draft];
       }),
   ];

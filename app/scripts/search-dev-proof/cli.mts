@@ -9,8 +9,11 @@ import { runToken } from '../search-local/seed-data.mts';
 import { runConfigurationProof } from './configuration.mts';
 import { loadConfig } from './config.mts';
 import { runGuestRecords } from './guest-records.mts';
+import { runOutageProof } from './outage.mts';
 import type { DevProofConfig } from './config.mts';
+import { runFilterChecks } from './filters.mts';
 import { httpStatusField } from './http.mts';
+import type { GuestRead } from './outcomes.mts';
 import { devOrigin, devEdge, observeRelease, withShellPin, withPinnedRelease } from './readiness.mts';
 import type { ProofPhase, ProofReport, ProofRunId } from './report.mts';
 import {
@@ -26,7 +29,7 @@ import {
 } from './report.mts';
 import type { StaffProofInput, StaffProofResult } from './staff.mts';
 import { runStaffProof, signInAll } from './staff.mts';
-import { runStorefrontProof } from './storefront.mts';
+import { runStorefrontProof, withGuestReader } from './storefront.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -93,7 +96,7 @@ const measuredProof = (
     const owner = staff.pipe(Option.flatMap(timingOwner));
     if (Option.isNone(owner)) {
       yield* record(
-        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'a run record to search for' }),
+        check('staff-search', 'staff search timings', 'BLOCKED', { expected: 'the seeded run Product to search for' }),
       );
     }
     if (Option.isNone(storefront)) {
@@ -125,6 +128,32 @@ const measuredProof = (
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });
+    // Filters, paging and disclosure change Catalog and Assortment, so they too run after the timings.
+    enter('storefront');
+    yield* runFilterChecks({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config: { ...config, pin },
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    });
+    // Last, so the rebuild it brings about runs under no timed read, configuration change or other check. The Guest
+    // reader uses the release-pinned bearer of every other storefront read.
+    enter('storefront');
+    const outage = (read: Option.Option<GuestRead>) =>
+      runOutageProof({
+        product: storefront.pipe(Option.map(({ productId, query }) => ({ productId, query }))),
+        read,
+        renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
+        timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+        token,
+      });
+    const outageDone = Option.isSome(storefront)
+      ? yield* withGuestReader({ ...config, pin }, storefront.value.client, (read) => outage(Option.some(read)))
+      : Option.none();
+    if (Option.isNone(outageDone)) {
+      yield* outage(Option.none());
+    }
     enter('release');
   });
 
@@ -309,8 +338,7 @@ if (Schema.is(Schema.Struct({ main: Schema.Literal(true) }))(import.meta)) {
       const publicStep =
         item.phase === 'config' ||
         item.phase === 'release' ||
-        item.step === 'Owner API key cleanup unconfirmed' ||
-        item.step === 'Owner API key revocation not confirmed';
+        (item.phase === 'cleanup' && item.step === 'owner api key revoke');
       const step = publicStep ? item.step : `check ${String(index)}`;
       return checkLine(check(item.phase, step, item.verdict, httpStatusField(item.httpStatus ?? null)));
     }),

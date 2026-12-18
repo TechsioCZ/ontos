@@ -67,6 +67,31 @@ export function gatewayKeySecrets() {
   };
 }
 
+/**
+ * Owner keys the repository generates and never rotates: init writes them into a new bundle, and every DEV app install
+ * adds the ones the stored owner secrets lack (gha-bootstrap.mjs owner-keys). COMMERCE_SEARCH_PREVIEW_KEYS is Commerce
+ * Search's Staff preview keyring, `[{ id, key }]` with the first entry active and each key 32 random bytes in unpadded
+ * base64url (verticals/commerce-search/api/preview-keys.ts); without it Staff preview answers unavailable.
+ */
+export const generatedOwnerKeys = () => ({
+  'commerce-search': {
+    COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([
+      { id: `preview-${randomUUID()}`, key: randomBytes(32).toString('base64url') },
+    ]),
+  },
+});
+
+/** The entries of `generated` that `owners` does not hold yet; an owner's stored setting is never replaced. */
+export const missingOwnerKeys = (owners, generated) =>
+  Object.fromEntries(
+    Object.entries(generated)
+      .map(([owner, values]) => [
+        owner,
+        Object.fromEntries(Object.entries(values).filter(([key]) => owners[owner]?.[key] === undefined)),
+      ])
+      .filter(([, values]) => Object.keys(values).length > 0),
+  );
+
 /** Generate once. Rerunning init never rotates existing credentials. */
 export async function initializeSecrets({ config, generateTls = generateTlsMaterial, output }) {
   const directory = await mkdtemp(path.join(tmpdir(), 'ontos-stable-tls-'));
@@ -77,6 +102,7 @@ export async function initializeSecrets({ config, generateTls = generateTlsMater
     const gateway = gatewayKeySecrets();
     const ownerSecrets = {
       ...gateway.owners,
+      ...generatedOwnerKeys(),
       // The storefront customer realm (sign-in, account read, checkout); without it every shop's account read and order
       // placement fails with a malformed-configuration 500.
       // The purchasing context key (32 random bytes in base64) seals the display purchasing context references the

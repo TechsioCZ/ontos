@@ -175,7 +175,11 @@ const effectNativeRules: NonNullable<Parameters<typeof defineConfig>[0]['rules']
     },
   ],
   'effect-native/no-manual-config-in-scaffold-templates': 'error',
-  'effect-native/no-manual-cookie-serialization': 'error',
+  // The one module that names `__Host-` cookies; approved by the product owner on 13 December 2026 (open item 6).
+  'effect-native/no-manual-cookie-serialization': [
+    'error',
+    { allowPaths: ['packages/storefront-foundation/src/bff/cookie-names.ts'] },
+  ],
   'effect-native/no-manual-error-handling-in-scaffold-templates': 'error',
   'effect-native/no-manual-identity-annotations': [
     'error',

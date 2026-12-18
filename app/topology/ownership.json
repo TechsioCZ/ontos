@@ -1277,6 +1277,62 @@
           ]
         }
       }
+    },
+    {
+      "id": "storefront-url-contracts",
+      "package": "@app/storefront-url-contracts",
+      "path": "packages/storefront-url-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/storefront/storefront-applications.md",
+        "adrRef": "docs/adr/0040-storefront-applications-are-separate-delivery-units.md",
+        "blastRadius": {
+          "tier": "tier-1-storefront-shared",
+          "references": [
+            "docs/adr/0040-storefront-applications-are-separate-delivery-units.md"
+          ]
+        }
+      }
+    },
+    {
+      "id": "storefront-foundation",
+      "package": "@app/storefront-foundation",
+      "path": "packages/storefront-foundation",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/storefront/storefront-applications.md",
+        "adrRef": "docs/adr/0040-storefront-applications-are-separate-delivery-units.md",
+        "blastRadius": {
+          "tier": "tier-1-storefront-shared",
+          "references": [
+            "docs/adr/0040-storefront-applications-are-separate-delivery-units.md"
+          ]
+        }
+      }
+    }
+  ],
+  "storefrontApplications": [
+    {
+      "id": "storefront-reference",
+      "package": "@app/storefront-reference",
+      "path": "apps/storefront-reference",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/storefront/storefront-applications.md",
+        "adrRef": "docs/adr/0040-storefront-applications-are-separate-delivery-units.md",
+        "blastRadius": {
+          "tier": "tier-2-storefront",
+          "references": [
+            "docs/adr/0040-storefront-applications-are-separate-delivery-units.md"
+          ]
+        }
+      }
     }
   ]
 }

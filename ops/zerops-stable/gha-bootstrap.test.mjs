@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import { buildAccountsFile, loadCatalog, storefrontServiceVariables } from './bootstrap.mjs';
 import { validateStableConfig } from './config.mjs';
+import { applySecrets } from './secrets.mjs';
 import {
+  REMOTE_COMPOSITION_URL,
+  accessReleaseScript,
   accountsRunScript,
   accountsScript,
   afterApp,
@@ -20,10 +23,12 @@ import {
   reconcileAccounts,
   beforeApp,
   ensureCommercePortal,
+  ensureOwnerKeys,
   ensureStorefrontSecrets,
   modulesScript,
   parseBootstrapBundle,
   portalOwnerSecrets,
+  publishAccessRelease,
   runRemote,
   salesDataInput,
   seededId,
@@ -285,6 +290,36 @@ test('the remote steps are POSIX sh, and a failed workload dry run stops the scr
   assert.doesNotMatch(result.stdout, /reached/u);
 });
 
+test('the access release publishes on the app container, then writes the ERP editor grants; a failed publication stops it', async () => {
+  const applied = accessReleaseScript(true);
+  assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: applied }).status, 0);
+  const lines = applied.split('\n');
+  const publish = lines.indexOf('node scripts/authorization-catalog-publish.mts --keep-superseded --application-live');
+  assert.ok(publish > lines.indexOf(`export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`));
+  assert.equal(lines[publish + 1], 'node scripts/demo/erp-editor-grants.mts');
+  const checked = accessReleaseScript(false).split('\n');
+  assert.ok(checked.includes('node scripts/authorization-catalog-publish.mts --check --keep-superseded'));
+  assert.ok(checked.includes('node scripts/demo/erp-editor-grants.mts --dry-run'));
+  assert.ok(!checked.some((line) => line.includes('--application-live')));
+  const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
+  writeFileSync(`${bin}/node`, '#!/bin/sh\necho "$*" >&2\nexit 4\n', { mode: 0o755 });
+  const result = spawnSync('sh', ['-c', ['set -eu', ...lines.slice(publish), 'echo reached'].join('\n')], {
+    encoding: 'utf8',
+    env: { PATH: `${bin}:${process.env.PATH}` },
+  });
+  assert.equal(result.status, 4);
+  assert.doesNotMatch(result.stdout, /reached/u);
+  const ran = [];
+  const live = (status) => ({
+    assertServices: async () => ({ app: { status } }),
+    remote: (script) => ran.push(script),
+  });
+  assert.deepEqual(await publishAccessRelease({ apply: true, config, deps: live('ACTIVE'), log: () => {} }), { applied: true });
+  assert.deepEqual(ran, [applied]);
+  await assert.rejects(publishAccessRelease({ apply: true, config, deps: live('STOPPED'), log: () => {} }), /must be active/u);
+  assert.equal(ran.length, 1);
+});
+
 test('the workload plan fingerprint is read from the dry run output', () => {
   const fingerprint = 'ab'.repeat(32);
   const line = workloadsScript({ schemaVersion: 1, tenants: [] }, true)
@@ -420,6 +455,39 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
     registrations.tenants[0].workloads.map(({ workloadKey }) => workloadKey),
     ['commerce.storefront-client', 'core.identity-provider'],
   );
+});
+
+test('owner-keys adds only the generated keys the stored owner secrets lack and never prints or replaces one', async () => {
+  const stored = { 'commerce-storefront-api': { ONTOS_STOREFRONT_CURSOR_KEY: 'kept-cursor' } };
+  let entries = [{ content: JSON.stringify(stored), id: 'o', key: 'ONTOS_OWNER_SECRETS_JSON' }];
+  const store = {
+    create: async (_service, key, content) => { entries = [{ content, id: 'n', key }]; },
+    list: async () => entries.map((entry) => ({ ...entry })),
+    remove: async (id) => { entries = entries.filter((entry) => entry.id !== id); },
+  };
+  const proven = [];
+  const assertServices = async (checked) => { proven.push(checked.projectId); };
+  const lines = [];
+  const run = (apply) =>
+    ensureOwnerKeys({
+      apply,
+      config,
+      deps: { applySecrets: (input) => applySecrets({ ...input, assertServices, store }), assertServices, store },
+      log: (line) => lines.push(line),
+    });
+  assert.deepEqual(await run(false), { added: ['commerce-search.COMMERCE_SEARCH_PREVIEW_KEYS'], applied: false });
+  assert.equal(entries[0].content, JSON.stringify(stored), 'a dry run writes nothing');
+  assert.deepEqual(await run(true), { added: ['commerce-search.COMMERCE_SEARCH_PREVIEW_KEYS'], applied: true });
+  const owners = JSON.parse(entries[0].content);
+  assert.equal(owners['commerce-storefront-api'].ONTOS_STOREFRONT_CURSOR_KEY, 'kept-cursor');
+  const preview = owners['commerce-search'].COMMERCE_SEARCH_PREVIEW_KEYS;
+  assert.equal(JSON.parse(preview).length, 1);
+  assert.deepEqual(await run(true), { added: [], applied: false });
+  assert.equal(JSON.parse(entries[0].content)['commerce-search'].COMMERCE_SEARCH_PREVIEW_KEYS, preview, 'a stored key is kept');
+  assert.ok(proven.length >= 3 && proven.every((id) => id === config.projectId), 'the project is proven before every read');
+  assert.ok(!lines.join('\n').includes(JSON.parse(preview)[0].key), 'no key value is logged');
+  entries = [];
+  await assert.rejects(run(true), /exactly once/u);
 });
 
 test('a Commerce portal key issued before a failure is stored, so the rerun goes on instead of refusing it', async () => {

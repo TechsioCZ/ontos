@@ -3,6 +3,7 @@
  * a reason, so the edge decides by status. Nothing Content did not answer is ever an empty selection.
  */
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontContentScope } from '@app/commerce-storefront-api-contracts/contents';
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { Schema } from 'effect';
 
@@ -46,10 +47,24 @@ const statusCauses = {
   ]),
 };
 
+/**
+ * A Channel or Storefront context is answered only while Storefront Registry's owner confirms the application for the
+ * Channel, which Content asks on every page. On a discovery page and on the change feed its 404 says it no longer does,
+ * and nothing else tells the storefront to stop serving the scope, so it is the public `STOREFRONT_NOT_CURRENT`. The
+ * Tenant context has no such answer, and a published read's 404 stays `CONTENT_NOT_FOUND`.
+ */
+const scopedNotCurrent = { code: 'STOREFRONT_NOT_CURRENT' } as const satisfies StorefrontProblemCause;
+const scopedStatusCauses = {
+  ...statusCauses,
+  changes: causes([...statusCauses.changes, [404, scopedNotCurrent]]),
+  set: causes([...statusCauses.set, [404, scopedNotCurrent]]),
+};
+
 export const mapContentReadFailure =
-  (read: keyof typeof statusCauses) =>
+  (read: keyof typeof statusCauses, scope: StorefrontContentScope = 'TENANT') =>
   <Failure>(failure: Failure): OwnerCause => {
-    const definite = isStatusProblem(failure) ? statusCauses[read].get(failure.status) : undefined;
+    const byStatus = scope === 'TENANT' ? statusCauses : scopedStatusCauses;
+    const definite = isStatusProblem(failure) ? byStatus[read].get(failure.status) : undefined;
     if (definite !== undefined) {
       return definite;
     }

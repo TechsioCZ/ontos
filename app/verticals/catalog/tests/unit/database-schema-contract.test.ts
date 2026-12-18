@@ -91,6 +91,7 @@ import {
   setCompositionComponents,
   setCompositionRevisions,
   setCompositions,
+  standardSymbolConversions,
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../../src/database/schema.ts';
@@ -229,15 +230,20 @@ it('owns tenant-scoped Catalog tables plus the global gateway replay table, with
     'set_composition_revisions',
     'set_compositions',
     'size_equivalence_assertions',
+    'standard_symbol_conversions',
     'variant_localized_fact_revisions',
     'variant_localized_facts',
     'variant_unit_divisibility',
     'variant_unit_divisibility_revisions',
   ]);
   expect(qualifiedNames).toEqual(CATALOG_TABLE_INVENTORY.map((name) => `catalog.${name}`));
-  for (const table of CATALOG_TABLES.filter(
-    (candidate) => getTableConfig(candidate).name !== 'gateway_assertion_redemptions',
-  )) {
+  // Global tables without Tenant rows: replay identity before scope, and Catalog's standard symbol facts.
+  const tenantFree = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
+  const reference = getTableConfig(standardSymbolConversions);
+  expect(reference.enableRLS).toBe(false);
+  expect(reference.columns.some((column) => column.name === 'tenant_id')).toBe(false);
+  expect(reference.policies).toEqual([]);
+  for (const table of CATALOG_TABLES.filter((candidate) => !tenantFree.has(getTableConfig(candidate).name))) {
     const config = getTableConfig(table);
     expect(config.enableRLS, `${config.name} must enable RLS`).toBe(true);
     expect(config.columns.some((column) => column.name === 'tenant_id' && column.notNull)).toBe(true);
@@ -822,9 +828,13 @@ it('checks migration hardening for force-RLS, append-only history, and stable id
     .join('\n');
 
   // The replay-identity table is global pre-authentication state without Tenant rows, so it carries no RLS.
-  for (const table of CATALOG_TABLE_INVENTORY.filter((name) => name !== 'gateway_assertion_redemptions')) {
+  for (const table of CATALOG_TABLE_INVENTORY.filter(
+    (name) => name !== 'gateway_assertion_redemptions' && name !== 'standard_symbol_conversions',
+  )) {
     expect(combined).toContain(`ALTER TABLE "catalog"."${table}" FORCE ROW LEVEL SECURITY`);
   }
+  expect(combined).not.toContain('ALTER TABLE "catalog"."standard_symbol_conversions" ENABLE ROW LEVEL SECURITY');
+  expect(combined).toContain('GRANT SELECT ON TABLE "catalog"."standard_symbol_conversions" TO ontos_runtime');
   expect(combined).toContain('catalog_gateway_redemptions_identity_uk');
   expect(combined).toContain(
     'GRANT SELECT, INSERT, DELETE ON TABLE "catalog"."gateway_assertion_redemptions" TO ontos_runtime',
@@ -1204,6 +1214,7 @@ it('keeps the source epoch and its impact ledger read-only for the runtime role'
     'catalog_search_source_impacts_statement_idx',
     'catalog_search_source_impacts_pending_idx',
     'catalog_search_source_impacts_epoch_idx',
+    'catalog_search_source_impacts_category_epoch_idx',
   ]);
   // Catch-up reads settled rows of one tenant above an epoch in ledger order.
   const epochIndex = impacts.indexes.find((item) => item.config.name === 'catalog_search_source_impacts_epoch_idx');

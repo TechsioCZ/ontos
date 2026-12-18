@@ -175,7 +175,8 @@
         "./verticals/commerce-customer-context#40/56",
         "./verticals/communications",
         "root:32/47",
-        "root:45/47"
+        "root:45/47",
+        "whole:storefront-price-markets"
       ]
     },
     {
@@ -338,7 +339,8 @@
         "./verticals/payment-term-catalog#2/3",
         "root:38/47",
         "root:39/47",
-        "root:40/47"
+        "root:40/47",
+        "whole:storefront-price-availability"
       ]
     },
     {
@@ -447,7 +449,8 @@
         "./verticals/tax#3/4",
         "./verticals/price-group-catalog#3/4",
         "whole:stage-recovery",
-        "./verticals/commerce-customer-context#48/56"
+        "./verticals/commerce-customer-context#48/56",
+        "whole:storefront-price-outcomes"
       ]
     },
     {

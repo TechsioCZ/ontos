@@ -3,6 +3,8 @@ import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/pro
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import { Schema } from 'effect';
 
+import { StorefrontSearchLinkSchema } from './storefront-link.ts';
+
 const nonemptyText = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
 
 export const CommerceSearchLanguageSchema = nonemptyText;
@@ -23,18 +25,15 @@ export const CommerceSearchCategoryIdentitySchema = Schema.Struct({
 });
 export type CommerceSearchCategoryIdentity = typeof CommerceSearchCategoryIdentitySchema.Type;
 
-/**
- * Content has no published owner identity/selection schema in this checkout. Retain its complete
- * owner-qualified reference instead of inventing a Content module ID. This is a consumer handoff
- * shape only: a Content adapter must establish the actual owner, Current publication and exact
- * language/use selection. Decoding it proves none of those facts.
- */
+/** The Content reader establishes the publication and language; decoding a reference alone proves neither. */
 export const CommerceSearchContentIdentitySchema = Schema.Struct({
   contentRef: CoreSearchResourceRefSchema,
   kind: Schema.Literal('content'),
   language: CommerceSearchLanguageSchema,
   pageUse: nonemptyText,
   publicationRevision: nonemptyText,
+  /** Explicit subjectless Tenant selection. Absence establishes no scope. */
+  publicationScope: Schema.optionalKey(Schema.Literal('TENANT')),
   representationId: CommerceSearchContentRepresentationIdSchema,
 });
 export type CommerceSearchContentIdentity = typeof CommerceSearchContentIdentitySchema.Type;
@@ -55,12 +54,14 @@ export type CommerceSearchProductHit = typeof CommerceSearchProductHitSchema.Typ
 
 export const CommerceSearchCategoryHitSchema = Schema.Struct({
   identity: CommerceSearchCategoryIdentitySchema,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   title: nonemptyText,
 });
 export type CommerceSearchCategoryHit = typeof CommerceSearchCategoryHitSchema.Type;
 
 export const CommerceSearchContentHitSchema = Schema.Struct({
   identity: CommerceSearchContentIdentitySchema,
+  link: Schema.optionalKey(StorefrontSearchLinkSchema),
   title: nonemptyText,
 });
 export type CommerceSearchContentHit = typeof CommerceSearchContentHitSchema.Type;

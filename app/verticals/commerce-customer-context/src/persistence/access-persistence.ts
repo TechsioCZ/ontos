@@ -562,6 +562,13 @@ const readOwnerGrantRows = (
     ])
     .pipe(Effect.result);
 
+/** One Principal's own grant rows for one Counterparty, unlocked, exactly as the owner rule reads them. */
+export const listPrincipalCounterpartyGrants = (
+  transaction: CounterpartyAccessScopedRoutineInvoker,
+  counterpartyId: string,
+  principalId: string,
+) => transaction.invoke(listAccessGrantsRoutine, [counterpartyId, principalId]);
+
 /**
  * Decide a Counterparty-scoped capability from the owner-local grant rows alone. Only an ACTIVE
  * grant allows; historical revoked rows never restore authority.

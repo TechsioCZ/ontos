@@ -1,6 +1,6 @@
 import { CardChoiceField, FormBuilder, FormReact, FormRoot, useAtomSet } from '@app/core-runtime/ui/form';
 import { Helmet } from '@modern-js/runtime/head';
-import { Link as LocalizedLink, useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { Link as LocalizedLink, useLocalizedPaths, useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate, useRouter, useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { ActionIcon } from '@techsio/ui-kit/atoms/action-icon';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
@@ -21,15 +21,18 @@ import type { SidebarExpandedChangeDetails, SidebarSide } from '@techsio/ui-kit/
 import { useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
-import { Effect, Schema } from 'effect';
+import { Effect, Fiber, Schema, Semaphore } from 'effect';
+import { constVoid } from 'effect/Function';
 
 import { browserAtomRuntime, browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import { withoutRecordedPageReads } from './browser-request-cache.ts';
+import { loadRemotePage } from './remote-page-loader.ts';
 import { staffRoutePreloads } from './route-preload-scheduler.ts';
 import type { RoutePreloadPriority } from './route-preload-scheduler.ts';
 
 import { AccessAdministrationPageSchema } from '../../shared/access-admin-api.ts';
 import type { AccessAdministrationPage } from '../../shared/access-admin-api.ts';
+import { ResolvedModuleTargetSchema } from '../../shared/browser-api.ts';
 import type { ShellLabel, ShellUnavailableDeployment } from '../../shared/browser-api.ts';
 import { useAccessAdministrationPages } from './access-administration-pages.ts';
 import { DemoGuidePanel, DemoGuideToggleButton, demoGuidePageAttribute } from '../demo-guide/demo-guide-panel.tsx';
@@ -171,9 +174,8 @@ export interface ShellNavigationModel {
 type Translate = (key: string) => string;
 
 /**
- * Staff links prepare their destination (its module code and primary data) on intent only: pointer, focus or touch.
- * Preparing every rendered link in the background loaded the code and reads of modules the page does not show, about
- * fifty reads of other modules on each full page load.
+ * Staff links prepare their destination (its module code and primary data) on intent: pointer, focus or touch, ahead
+ * of the menu's background preload, which prepares one destination at a time only while the router is idle.
  */
 export const ShellRouteLink = ({
   href: _unusedHref,
@@ -1082,6 +1084,85 @@ const usePendingNavigationHref = (language: string): string | undefined => {
   return pendingPath === undefined ? undefined : navigationHrefFromPath(pendingPath, language);
 };
 
+/** Where a menu destination opens, or nothing while it cannot be opened. */
+const moduleDestination = (module: DashboardNavigationItem) =>
+  module.enabled && !module.unavailable ? module.href : undefined;
+
+// Pages remount the frame. A router preload already in flight keeps the single background
+// slot until it settles; link intent and navigation never wait for that slot.
+const resolvedPage = Schema.is(
+  Schema.Struct({ state: Schema.Literal('resolved'), target: ResolvedModuleTargetSchema }),
+);
+const backgroundPreload = Semaphore.makeUnsafe(1);
+
+/**
+ * Prepares every authorized menu destination in the background, one at a time, once the page's own reads are done
+ * (main's sidebar preload, fed by the app switch's destinations and the access pages the person may open).
+ */
+const SidebarPreload = ({ hrefs }: { readonly hrefs: readonly string[] }) => {
+  const router = useRouter();
+  const current = useRouterState({
+    select: ({ location, status }) => (status === 'idle' ? location.pathname : undefined),
+  });
+  const { language } = useModernI18n();
+  const { localizePath } = useLocalizedPaths();
+  // Demo's staff preparation gate: open only once the current page has settled and its primary reads are done.
+  const { enabled } = useContext(StaffRoutePreloadContext);
+  const destinationKey = hrefs.join('\n');
+
+  useEffect(() => {
+    if (current === undefined || !enabled) {
+      return constVoid;
+    }
+    const destinations = new Set([localizePath('/', language)]);
+    for (const href of destinationKey.split('\n')) {
+      if (href !== '') {
+        destinations.add(localizePath(href, language));
+      }
+    }
+    destinations.delete(current.replace(/\/$/u, ''));
+
+    const preload = browserRuntime.runFork(
+      Effect.forEach(
+        destinations,
+        (to) =>
+          withoutRecordedPageReads(() => router.preloadRoute({ to })).pipe(
+            Effect.flatMap((matches) => {
+              const model: unknown = matches?.at(-1)?.loaderData;
+              return resolvedPage(model) ? Effect.asVoid(loadRemotePage(model.target)) : Effect.void;
+            }),
+            Effect.timeout('30 seconds'),
+            Effect.ignore({ log: 'Debug', message: `Sidebar preload failed: ${to}` }),
+            Effect.uninterruptible,
+            Effect.when(Effect.sync(() => router.state.status === 'idle')),
+          ),
+        { concurrency: 1, discard: true },
+      ).pipe(Semaphore.withPermit(backgroundPreload)),
+    );
+    return () => {
+      void browserRuntime.runPromise(Fiber.interrupt(preload));
+    };
+  }, [current, destinationKey, enabled, language, localizePath, router]);
+
+  return null;
+};
+
+/** Signing out or switching the tenant or company: the menu's destinations are about to change. */
+const isSwitchingSession = (props: AuthenticatedDashboardLayoutProps): boolean =>
+  props.logoutPending || props.tenantSwitchPending || props.legalEntitySwitchPending;
+
+/** Every menu destination that can be opened, and the access pages the person may open. */
+const sidebarPreloadHrefs = (
+  navigation: AuthenticatedDashboardLayoutProps['navigation'],
+  accessPages: readonly string[],
+): readonly string[] => [
+  ...navigation.flatMap((module) => {
+    const href = moduleDestination(module);
+    return href === undefined ? [] : [href];
+  }),
+  ...accessPages.map((page) => `/access/${page}`),
+];
+
 const useDashboardRoutePreload = (props: AuthenticatedDashboardLayoutProps) =>
   useIdleRoutePreload(
     props.navigation,
@@ -1132,6 +1213,8 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
   // A record's page names the tab after the record; other pages after their destination.
   const recordTitle = useDocumentTitle();
   const preload = useDashboardRoutePreload(props);
+  const switching = isSwitchingSession(props);
+  const preloadHrefs = sidebarPreloadHrefs(props.navigation, accessPages);
 
   // Back after sign-out or a tenant switch can restore this page from the back/forward cache with the old session's
   // navigation on screen. Hide it before the browser paints and load the document again, so the server decides.
@@ -1180,6 +1263,7 @@ export const AuthenticatedDashboardLayout = (props: AuthenticatedDashboardLayout
 
   return (
     <StaffRoutePreloadContext value={preload}>
+      {switching ? null : <SidebarPreload hrefs={preloadHrefs} />}
       <Helmet>
         <title>{`${recordTitle ?? frameTitle(props.title, model, t)} | OntOS`}</title>
       </Helmet>

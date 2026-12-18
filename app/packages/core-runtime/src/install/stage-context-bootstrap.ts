@@ -6,6 +6,7 @@ import { TenantAccessBootstrap } from '../access/bootstrap/bootstrap-tenant-acce
 import { administersScope } from '../access/approvals/live-administration.ts';
 import { membershipFactsOf } from '../access/approvals/live-authority.ts';
 import type { LiveMembershipRow, ScopeRow } from '../access/approvals/live-authority.ts';
+import { recordInstallationHandoff } from '../access/changes/installation-handoff.ts';
 import { stableUuid } from '../access/catalog/stable-id.ts';
 import { configureBasesOf } from '../access/changes/authority.ts';
 import type { TenantProjectionIntent } from '../access/compiler/intent.ts';
@@ -542,6 +543,7 @@ const reconcileTenantIdentity = Effect.fn('StageContextBootstrap.reconcileTenant
     yield* reconcileTenantStaffSearch(scoped, { composition: input.composition, tenantId: tenant.tenantId }).pipe(
       Effect.mapError(bootstrapFailureFromCause),
     );
+    yield* recordInstallationHandoff(scoped, tenant.tenantId).pipe(Effect.mapError(bootstrapFailureFromCause));
     return yield* Effect.void;
   },
 );

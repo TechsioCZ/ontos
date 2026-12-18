@@ -84,7 +84,7 @@ it('refuses undeclared members, unrepresentable text and uninstalled sorts in ev
     expect(Option.isNone<unknown>(decode({ ...request, pageSize: 25 }))).toBe(true);
     expect(Option.isNone<unknown>(decode({ ...request, cursor: '' }))).toBe(true);
   }
-  expect(Option.isNone(listing({ ...request, sort: 'PRICE_ASC' }))).toBe(true);
+  expect(Option.isNone(listing({ ...request, sort: 'RATING' }))).toBe(true);
   expect(Option.isSome(listing({ ...request, sort: 'TITLE_DESC' }))).toBe(true);
   expect(Option.isNone(suggestions({ ...request, query: '' }))).toBe(true);
   expect(Option.isNone(suggestions({ ...request, pageSize: 5 }))).toBe(true);
@@ -151,6 +151,31 @@ it('rejects partial, misplaced or extended Retail authority under every default 
   }
 });
 
+it('carries a business buyer on the internal hop of all three reads, never beside a Retail shopper', () => {
+  const b2b = { ...retail, counterpartyId: 'ab444444-4444-4444-8444-444444444444' };
+  for (const schema of [
+    storefrontProductSearchOperation.request,
+    storefrontSearchOperation.request,
+    storefrontSearchSuggestionsOperation.request,
+  ]) {
+    expect(Schema.decodeUnknownOption(schema)({ ...request, b2b })).toEqual(Option.some({ ...request, b2b }));
+    for (const selection of [{}, { ...b2b, counterpartyId: '' }, { ...b2b, discoveryProof: 'not-a-proof' }]) {
+      expect(Schema.decodeUnknownOption(schema)({ ...request, b2b: selection })).toEqual(Option.none());
+    }
+  }
+  // One audience per listing: a buyer acting for a company is never also a Retail shopper.
+  const both = { ...request, b2b, retail };
+  expect(Schema.decodeUnknownOption(storefrontProductSearchOperation.request)(both)).toEqual(Option.none());
+  expect(Schema.encodeUnknownOption(storefrontProductSearchOperation.request)(both)).toEqual(Option.none());
+  for (const decode of [
+    strict(StorefrontListingRequestSchema),
+    strict(StorefrontFullSearchRequestSchema),
+    strict(StorefrontSuggestionsRequestSchema),
+  ]) {
+    expect(Option.isNone<unknown>(decode({ ...request, b2b }))).toBe(true);
+  }
+});
+
 it('answers only the declared result states', () => {
   const full = strict(StorefrontFullSearchResponseSchema);
   const listing = strict(StorefrontListingResponseSchema);
@@ -159,10 +184,16 @@ it('answers only the declared result states', () => {
   const result = {
     categories: { state: 'disabled' },
     content: { hits: [], state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products,
     state: 'results',
   };
   expect(Option.isSome(full(result))).toBe(true);
+  // Every group exactly once, in the configured order; a disabled group keeps its place.
+  expect(Option.isSome(full({ ...result, groupOrder: ['CATEGORIES', 'CONTENT', 'PRODUCTS'] }))).toBe(true);
+  for (const groupOrder of [undefined, ['PRODUCTS', 'CONTENT'], ['PRODUCTS', 'CONTENT', 'CONTENT'], ['STAFF']]) {
+    expect(Option.isNone(full({ ...result, groupOrder }))).toBe(true);
+  }
   // A group is off only by an explicit setting; an unavailable or forced-off group is not a public state.
   expect(Option.isNone(full({ ...result, categories: { state: 'unavailable' } }))).toBe(true);
   expect(Option.isNone(full({ ...result, content: { state: 'forced_off' } }))).toBe(true);
@@ -285,6 +316,32 @@ it('only requests one-unit pricing inside an internal first-page Retail selectio
   }
 });
 
+it('lets only a priced Retail listing ask for a price range or price order, never a Guest one', () => {
+  const listing = strict(StorefrontListingRequestSchema);
+  const schema = storefrontProductSearchOperation.request;
+  const priced = { ...request, retail: { ...retail, pricing: 'one_unit' } };
+  for (const ask of [
+    { sort: 'PRICE_ASC' },
+    { sort: 'PRICE_DESC' },
+    { filters: { price: { max: '500', min: '150' } } },
+  ]) {
+    expect(Option.isSome(listing({ ...request, ...ask })), JSON.stringify(ask)).toBe(true);
+    expect(Option.isSome(Schema.decodeUnknownOption(schema)({ ...priced, ...ask }))).toBe(true);
+    for (const unpriced of [
+      { ...request, ...ask },
+      { ...request, ...ask, retail },
+    ]) {
+      expect(Option.isNone(Schema.decodeUnknownOption(schema)(unpriced)), JSON.stringify(unpriced)).toBe(true);
+    }
+  }
+  expect(Option.isSome(listing({ ...request, filters: { price: { min: '0' } } }))).toBe(true);
+  for (const price of [{}, { min: '-1' }, { max: '-0.5' }, { max: '100', min: '100.01' }, { min: '1e3' }]) {
+    expect(Option.isNone(listing({ ...request, filters: { price } })), JSON.stringify(price)).toBe(true);
+  }
+  // A price range narrows a query or another filter; alone it is no browse.
+  expect(Option.isNone(listing({ filters: { price: { max: '10' } }, languageTag }))).toBe(true);
+});
+
 const pairedCatalog = <Pricing extends ReturnType<typeof makeCatalogSearchPricingWire>['response']>(
   pricing: Pricing,
 ) => ({
@@ -396,5 +453,39 @@ it('binds internal Retail pricing to the entire returned page, context and one-u
     { discoveryProof: retail.discoveryProof },
   ]) {
     expect(Option.isNone(decode({ ...result, retailPricing: { ...retailPricing, ...change } }))).toBe(true);
+  }
+});
+
+it('names only roster selections of each roster Product as its price cohort, in roster order', () => {
+  const { response, result, retailPricing } = pricedPage();
+  const decode = strict(storefrontProductSearchOperation.response);
+  const [group] = response.products;
+  const [bare, packaged] = group?.selections.map(({ selection }) => selection) ?? [];
+  if (group === undefined || bare === undefined || packaged === undefined) {
+    throw new Error('Expected the fixture roster of one Variant and one package');
+  }
+  const { productRef } = group;
+  interface Cohort {
+    readonly productRef: typeof productRef;
+    readonly selections: readonly (typeof bare)[];
+  }
+  const withCohorts = (priceCohorts: readonly Cohort[]) =>
+    decode({ ...result, retailPricing: { ...retailPricing, priceCohorts } });
+  for (const selections of [[], [bare], [bare, packaged]]) {
+    expect(Option.isSome(withCohorts([{ productRef, selections }]))).toBe(true);
+  }
+  const other = response.basis.incarnation;
+  const otherVariant = { ...bare, variantRef: { ...bare.variantRef, resourceId: other } };
+  for (const cohorts of [
+    [],
+    [{ productRef, selections: [bare, bare] }],
+    [{ productRef, selections: [otherVariant] }],
+    [{ productRef: { ...productRef, resourceId: other }, selections: [bare] }],
+    [
+      { productRef, selections: [bare] },
+      { productRef, selections: [packaged] },
+    ],
+  ]) {
+    expect(Option.isNone(withCohorts(cohorts)), JSON.stringify(cohorts)).toBe(true);
   }
 });

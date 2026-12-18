@@ -548,6 +548,10 @@ const readDictionary = (mapped: Mapped) => (binding: string) => {
   });
 };
 const listingRequest = { facets: 'include', languageTag: 'cs-CZ', query: 'table' } as const;
+/** A released lane whose Products carry no FACET value at all, read under any binding. */
+const emptyDictionary = () =>
+  Effect.succeed({ basis: { activeRevision: '3', invalidationRevision: '2', scopeId: '4' }, entries: [] });
+type Attributes = NonNullable<NonNullable<Parameters<typeof resolveLaneListing>[0]['filters']>['attributes']>;
 
 it.effect('resolves descriptive controlled and special filters only from the authorized lane dictionary', () =>
   Effect.gen(function* descriptiveTerms() {
@@ -579,12 +583,90 @@ it.effect('resolves descriptive controlled and special filters only from the aut
       { facet: 'category' },
       { facet: expect.stringMatching(/^attribute[.]/u) },
     ]);
-    const unknown = { attributes: [{ definitionRef, values: [{ kind: 'text', text: 'UNKNOWN' }] }] } as const;
+    // MATCH-only red and an unknown text are not in the dictionary: Core is asked for them and matches nothing.
+    for (const text of ['red', 'UNKNOWN']) {
+      const unseen = { attributes: [{ definitionRef, values: [{ kind: 'text', text }] }] } as const;
+      const answer = yield* resolveLaneListing(
+        { ...listingRequest, filters: unseen },
+        listingPolicy,
+        readDictionary(mapped),
+      );
+      expect(answer).toEqual({
+        ...result,
+        listingTerms: {
+          ...result.listingTerms,
+          filters: [{ key: colorKey, kind: 'terms', values: [{ kind: 'text', text }] }],
+        },
+      });
+    }
+  }),
+);
+
+it.effect('takes an unseen attribute value’s role from the dictionary or the offered facets, never the request', () =>
+  Effect.gen(function* unseenAttributeRoles() {
+    const mapped = yield* mapAuthorizedFacetValues({ ...memberless, productValues: [valueFact(measurement)] }, options);
+    const resolve = (attributes: Attributes, policy = listingPolicy, read = readDictionary(mapped)) =>
+      resolveLaneListing({ ...listingRequest, filters: { attributes } }, policy, read).pipe(
+        Effect.map(({ listingTerms }) => listingTerms.filters),
+      );
+    // An amount no released Product has, in the Unit a released value names: its exact Unit from that value.
+    expect(yield* resolve([{ definitionRef, values: [{ amount: '99', kind: 'measurement', unitRef }] }])).toEqual([
+      { key: colorKey, kind: 'terms', values: [{ ...unit, amount: '99', kind: 'measurement' }] },
+    ]);
+    // A definition no released Product carries: the storefront offers it only through the axes wildcard.
+    expect(yield* resolve([{ definitionRef: sizeRef, values: [{ kind: 'text', text: 'XL' }] }])).toEqual([
+      { key: { definitionRef: sizeRef, kind: 'axis' }, kind: 'terms', values: [{ kind: 'text', text: 'XL' }] },
+    ]);
+    // Only a released value names a Unit's exact identity: a measured term or range without one stays unavailable.
+    const unnamedUnits: readonly Attributes[] = [
+      [{ definitionRef, values: [{ amount: '1', kind: 'measurement', unitRef: otherUnitRef }] }],
+      [{ definitionRef: sizeRef, range: { min: '1', unitRef } }],
+    ];
+    for (const attributes of unnamedUnits) {
+      expect(yield* Effect.flip(resolve(attributes))).toMatchObject({ code: 'commerce_search_unavailable' });
+    }
+    // A definition the storefront offers in no role is an invalid filter, whatever the lane holds.
+    const withoutAxes = {
+      ...listingPolicy,
+      options: {
+        ...listingPolicy.options,
+        facetSelections: listingPolicy.options.facetSelections.map((entry) =>
+          entry.key.kind === 'VARIANT_AXES' ? { ...entry, enabled: false } : entry,
+        ),
+      },
+    };
     expect(
       yield* Effect.flip(
-        resolveLaneListing({ ...listingRequest, filters: unknown }, listingPolicy, readDictionary(mapped)),
+        resolve([{ definitionRef: sizeRef, values: [{ kind: 'text', text: 'XL' }] }], withoutAxes, emptyDictionary),
       ),
-    ).toMatchObject({ code: 'commerce_search_unavailable' });
+    ).toMatchObject({ code: 'commerce_search_invalid' });
+  }),
+);
+
+const withFacet = (kind: 'PRICE' | 'AVAILABILITY') => ({
+  ...listingPolicy,
+  options: {
+    ...listingPolicy.options,
+    facetSelections: listingPolicy.options.facetSelections.map((entry) =>
+      entry.key.kind === kind ? { ...entry, enabled: true } : entry,
+    ),
+  },
+});
+
+it.effect('keeps facet counts where the Price facet only admits a priced range, but not under Availability', () =>
+  Effect.gen(function* priceFacetCounts() {
+    const valueRef = ref('controlled-attribute-value', 'd');
+    const mapped = yield* mapAuthorizedFacetValues(
+      { ...memberless, productValues: [valueFact({ kind: 'CONTROLLED', revision: 1, valueRef })] },
+      options,
+    );
+    // Core holds no customer price: a Guest listing on a storefront that offers the range keeps its counts.
+    const priced = yield* resolveLaneListing(listingRequest, withFacet('PRICE'), readDictionary(mapped));
+    expect(priced.listingTerms.counts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ facet: 'category' })]),
+    );
+    const stocked = yield* resolveLaneListing(listingRequest, withFacet('AVAILABILITY'), readDictionary(mapped));
+    expect(stocked.listingTerms.counts).toBe('unavailable');
   }),
 );
 

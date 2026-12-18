@@ -56,7 +56,7 @@ export const CoreWorkerFenceWait = Context.Reference<{
 
 /**
  * Reconcile the tenant, and while another writer holds its fence (`isFenceBusy`), run the reconcile again every two
- * seconds within the attempt's budget — the rule the release activation follows. Nothing here ever settles a
+ * seconds within the attempt's budget. Nothing here ever settles a
  * wake-up it did not reconcile itself: every retry re-reads the tenant's current intent, so it projects the change
  * behind this message however that change committed. (Not every producer of this topic serialises its intent write
  * with the fence — person invitation acceptance commits memberships without it — so "another writer is projecting"

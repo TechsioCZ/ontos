@@ -11,12 +11,13 @@ import type { AccessProjectionCompiler as AccessProjectionCompilerEngine } from 
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
 import type { TenantId } from '../../src/access/ids.ts';
 import { AccessProjectionWriter } from '../../src/access/intent/projection-writer.ts';
-import { activateCatalogRelease, releaseActorId } from '../../src/access/release/activation.ts';
+import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
 import { PLATFORM_TENANT } from '../../src/auth/module-credentials.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
 import type { AccessCatalogModule, AccessDeclarationInput } from '../../src/authorization/access-declaration.ts';
 import { makeAccessFenceSweepBackoffs, sweepLapsedAccessFences } from '../../src/access/lifecycle/fence-sweeper.ts';
+import { followReleaseFullAccess, releaseActorId } from '../../src/install/release-full-access.ts';
 import {
   deriveReleaseTenantModules,
   installReleaseTenantModules,
@@ -116,6 +117,21 @@ const declared = (tenantId: TenantId): readonly ReleaseTenantModule[] => [
 const stateRow = (index: number, tenantId: string, moduleKey: string, state = 'active') =>
   `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state) values
      ('${scenarioUid(700 + index)}', '${tenantId}', '${moduleKey}', '${state}')`;
+
+/**
+ * The deploy's access release as the operator publishes it (#2249): the deployed catalog becomes the current release,
+ * and the Tenant's untouched "Plný přístup" follows it. Answers the Tenant's follow report.
+ */
+const publishDeployment = (tenantId: TenantId) =>
+  Effect.gen(function* publishDeployedCatalog() {
+    const published = yield* publishAccessCatalogRelease({ modules: deployment }).pipe(Effect.orDie);
+    const { catalogSnapshotId } = published;
+    if (catalogSnapshotId === undefined) {
+      return yield* Effect.die('the bootstrapped Tenant has no current release');
+    }
+    const { report } = yield* followReleaseFullAccess(catalogSnapshotId, [tenantId]).pipe(Effect.orDie);
+    return report.find((entry) => entry.tenantId === tenantId);
+  });
 
 const install = (modules: readonly ReleaseTenantModule[]) =>
   installReleaseTenantModules({ catalog, modules, reconcileRetrySpacing: Duration.zero, runReference: RUN });
@@ -226,9 +242,10 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
     withProjectionTenant({ activeModules: [SELLING] }, (tenantId, admin) =>
       Effect.gen(function* installsOnce() {
         yield* bootstrapOwner(tenantId);
-        // Every deploy's migrator first activates the deployed catalog: "Plný přístup" follows it, tax rights included.
-        const activation = yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
-        expect(activation.tenants.find((entry) => entry.tenantId === tenantId)?.outcome).not.toBe('failed');
+        // Every deploy's access release publishes the deployed catalog: "Plný přístup" follows it, tax rights included.
+        const followed = yield* publishDeployment(tenantId);
+        expect(followed).toMatchObject({ tenantId });
+        expect(followed).not.toHaveProperty('failure');
         const before = yield* decide(tenantId);
 
         const first = yield* install(declared(tenantId));
@@ -323,8 +340,8 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
             runReference: RUN,
           });
           // The install committed; the projection did not, and the run says so. It failed before any engine write, so
-          // the fence is open and the module's rights stay denied until the next reconcile (the next deploy's catalog
-          // activation reconciles every Tenant). Nothing is left in the Outbox.
+          // the fence is open and the module's rights stay denied until the next reconcile (the next release run
+          // reconciles every Tenant it installs into). Nothing is left in the Outbox.
           expect(failed.modules[0]).toMatchObject({ outcome: 'installed' });
           expect(failed.reconciles[0]?.failure).toContain('the projection could not be reconciled');
           expect(yield* wakeUpsOf(admin, tenantId)).toEqual([]);
@@ -340,7 +357,7 @@ it.layer(nativeServices)('release-time Tenant module installation', (suite) => {
       yield* withProjectionTenant({ activeModules: [SELLING], wrapCompiler: failingFirst(left) }, (tenantId) =>
         Effect.gen(function* failedThenRepaired() {
           yield* bootstrapOwner(tenantId);
-          yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
+          yield* publishDeployment(tenantId);
           // The engine refuses the first projection and every retry: the module is installed, its rights are not.
           yield* Ref.set(left, 100);
           const first = yield* install([{ moduleKey: TAX, sellingModuleKeys: [SELLING], tenantId }]);
@@ -651,7 +668,7 @@ it.layer(nativeServices, { excludeTestServices: true })('release-time installati
           (tenantId, admin) =>
             Effect.gen(function* sweptAfterRelease() {
               yield* bootstrapOwner(tenantId);
-              yield* activateCatalogRelease({ modules: deployment, retired: [] }).pipe(Effect.orDie);
+              yield* publishDeployment(tenantId);
               yield* Ref.set(failing, true);
               const run = yield* install([{ moduleKey: TAX, sellingModuleKeys: [SELLING], tenantId }]);
               expect(run.modules[0]).toMatchObject({ outcome: 'installed' });

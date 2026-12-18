@@ -221,15 +221,26 @@ const isListAccessColumn = Schema.is(StaffIndexListAccessColumnSchema);
 /** Whether a field of `role` is an optional member of the generated owner input. */
 const isOptionalRole = (role: StaffIndexFieldRole): boolean => role === 'secondary' || role === 'body';
 
+/** A dotted owner field may contain lower-camel response members. Never rewrite the path used for admission. */
+const requireFieldKey = (key: string, label: string): string => {
+  if (!key.includes('.')) {
+    return requireCanonicalSlug(key, label);
+  }
+  for (const segment of key.split('.')) {
+    requireCanonicalSlug(/^[a-z][A-Za-z0-9]*$/u.test(segment) ? segment.toLowerCase() : segment, label);
+  }
+  return key;
+};
+
 /**
- * The member of the generated owner input that carries the field `key` of `role`: its camel-case
+ * The member of the generated owner input that carries the field `key` of `role`: its leaf's camel-case
  * name, except that an optional member whose name an ordinary object inherits from
  * `Object.prototype` is prefixed with `$` (`to-string` is `$toString`), so the member stays a value
  * or undefined and an owner literal may omit it. `$` is outside the slug alphabet, so the prefixed
- * name collides with no other field. The fact key the corpus stores stays the owner slug.
+ * name collides with no other field. Planning rejects duplicate members. The corpus stores the entire key.
  */
 const fieldProperty = (role: StaffIndexFieldRole, key: string): string => {
-  const camel = toCamelCase(key);
+  const camel = toCamelCase(key.slice(key.lastIndexOf('.') + 1));
   return isOptionalRole(role) && Object.hasOwn(Object.prototype, camel) ? `$${camel}` : camel;
 };
 
@@ -241,7 +252,7 @@ const requireUnique = <Value extends string>(values: readonly Value[], label: st
 /** The text field keys a record lists several values of: each a title, secondary or body key, once. */
 const repeatedFields = (repeated: readonly string[], textKeys: readonly string[]): ReadonlySet<string> => {
   const keys = requireUnique(
-    repeated.map((key) => requireCanonicalSlug(key, 'repeated field')),
+    repeated.map((key) => requireFieldKey(key, 'repeated field')),
     'repeated fields',
   );
   const known = new Set(textKeys);
@@ -312,10 +323,10 @@ const planStaffIndex = (
 ): StaffIndexPlan => {
   const name = requireCanonicalSlug(config.name, 'staff index name');
   const resource = requireCanonicalSlug(config.resource, 'resource');
-  const title = requireCanonicalSlug(config.title, 'title field');
-  const identifiers = config.identifiers.map((key) => requireCanonicalSlug(key, 'identifier field'));
-  const secondary = config.secondary.map((key) => requireCanonicalSlug(key, 'secondary field'));
-  const body = config.body.map((key) => requireCanonicalSlug(key, 'body field'));
+  const title = requireFieldKey(config.title, 'title field');
+  const identifiers = config.identifiers.map((key) => requireFieldKey(key, 'identifier field'));
+  const secondary = config.secondary.map((key) => requireFieldKey(key, 'secondary field'));
+  const body = config.body.map((key) => requireFieldKey(key, 'body field'));
   const fieldKeys = [title, ...identifiers, ...secondary, ...body];
   requireUnique(fieldKeys, 'staff index field keys');
   requireUnique(

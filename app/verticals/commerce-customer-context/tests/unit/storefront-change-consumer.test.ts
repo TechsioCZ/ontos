@@ -50,8 +50,7 @@ import { commerceCustomerContextApi } from '../../shared/api.ts';
 
 /*
  * The Storefront API edge forwards creating, resending and revoking a Counterparty invitation and setting or clearing a
- * Retail payment term preference
- * through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
+ * Retail payment term preference through consumer views kept in `commerce-customer-context-contracts`. Each view must name the owner's own path, send
  * only what the owner accepts and declare every problem the owner can answer.
  */
 

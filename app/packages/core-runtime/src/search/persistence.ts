@@ -1,11 +1,17 @@
-import { and, asc, count, eq, getColumns, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, getColumns, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Clock, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { PrincipalIdSchema } from '../access/ids.ts';
 import { CoreDatabase } from '../db/client.ts';
-import { searchIndexEntries, searchProjectionRebuilds, searchProjectionInvalidations } from '../db/schema.ts';
+import {
+  searchIndexEntries,
+  searchStructuredEntries,
+  searchStructuredScopes,
+  searchProjectionRebuilds,
+  searchProjectionInvalidations,
+} from '../db/schema.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
@@ -39,6 +45,8 @@ import {
   CoreSearchGenerationCommandSchema,
   CoreSearchGenerationKeySchema,
   decodeProjectionUnit,
+  decodeRebuildPageRequest,
+  rebuildPageDocumentCount,
   CoreSearchInvalidationSchema,
   CoreSearchCheckpointSchema,
   coreSearchGenerationPageFingerprint,
@@ -790,21 +798,20 @@ const UNBUILT_GENERATION_STATE: CoreSearchGenerationState = {
   rebuildVersion: '0',
 };
 
+const stateIncludingStage = (active: ProjectionRebuild, stage: StageState): CoreSearchGenerationState => ({
+  ...generationState(active),
+  stage: generationProgress(
+    stage,
+    active.activeRevision,
+    stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
+  ),
+});
 const generationStateWithStage = Effect.fn('CoreSearchPersistence.generationStateWithStage')(
   function* generationStateWithStage(active: ProjectionRebuild) {
-    const state = generationState(active);
     if (active.stagingJson === null) {
-      return state;
+      return generationState(active);
     }
-    const stage = yield* decodeStage(active.stagingJson);
-    return {
-      ...state,
-      stage: generationProgress(
-        stage,
-        active.activeRevision,
-        stage.generationKey === active.activeGenerationKey ? 'active' : 'staging',
-      ),
-    };
+    return stateIncludingStage(active, yield* decodeStage(active.stagingJson));
   },
 );
 
@@ -2670,6 +2677,100 @@ export const makePostgresCoreSearchDeploymentStore = (
       }),
     );
   });
+  const readRebuildPageForWorker: CoreSearchProjectionStoreService['readRebuildPageForWorker'] = Effect.fn(
+    'CoreSearchProjectionStore.readRebuildPageForWorkerPostgres',
+  )(function* readWorkerRebuildPage(input, context) {
+    const request = yield* decodeRebuildPageRequest(input);
+    const { limit, offset, unit } = request;
+    yield* validateCoreSearchProjectionWriter(registrations, unit.projection, unit, context);
+    return yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedWorkerRebuildPage')(function* fencedPage(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
+          Effect.mapError(unavailable),
+        );
+        yield* installTenantScope(transaction, unit.tenantId);
+        const [row] = yield* transaction
+          .select(generationColumns)
+          .from(table)
+          .where(unitPredicate(unit))
+          .for('share')
+          .pipe(Effect.mapError(unavailable));
+        if (row === undefined || row.stagingJson === null) {
+          return yield* unavailable();
+        }
+        const stage = yield* decodeStage(row.stagingJson);
+        const state = stateIncludingStage(row, stage);
+        const documentCount = yield* rebuildPageDocumentCount(
+          request,
+          state,
+          stage.coveredActivation?.activeRevision === state.activeRevision,
+        );
+        const scopes = searchStructuredScopes;
+        const [scope] = yield* transaction
+          .select({ nextEntryOrdinal: scopes.nextEntryOrdinal, scopeId: scopes.scopeId })
+          .from(scopes)
+          .where(
+            and(
+              eq(scopes.tenantId, unit.tenantId),
+              eq(scopes.sourceModuleKey, unit.moduleId),
+              eq(scopes.sourceResourceType, unit.resourceType),
+              eq(scopes.writerModuleKey, unit.projection.writerModuleKey),
+              eq(scopes.projectionKey, unit.projection.projectionKey),
+              eq(scopes.sliceKey, unit.projection.sliceKey),
+              eq(scopes.generationKey, state.activeGenerationKey),
+              eq(scopes.corpusKind, 'public'),
+            ),
+          )
+          .limit(1)
+          .pipe(Effect.mapError(unavailable));
+        if (scope?.nextEntryOrdinal !== documentCount) {
+          return 'drift' as const;
+        }
+        const entries = searchStructuredEntries;
+        const inScope = and(eq(entries.tenantId, unit.tenantId), eq(entries.scopeId, scope.scopeId));
+        // A terminal page must also prove no extra entry sits past the sealed ordinal range.
+        if (offset + limit >= documentCount) {
+          const overflow = yield* transaction
+            .select({ entryOrdinal: entries.entryOrdinal })
+            .from(entries)
+            .where(and(inScope, gte(entries.entryOrdinal, documentCount)))
+            .limit(1)
+            .pipe(Effect.mapError(unavailable));
+          if (overflow.length !== 0) {
+            return 'drift' as const;
+          }
+        }
+        const index = searchIndexEntries;
+        const rows = yield* transaction
+          .select({
+            resourceId: entries.resourceId,
+            sourceRevision: sql<string | null>`${index.facetsJson}->>'sourceRevision'`,
+          })
+          .from(entries)
+          .innerJoin(
+            index,
+            and(
+              eq(index.tenantId, entries.tenantId),
+              eq(index.structuredScopeId, entries.scopeId),
+              eq(index.searchIndexEntryId, entries.entryId),
+              eq(index.sourceResourceId, entries.resourceId),
+              eq(index.deleted, false),
+            ),
+          )
+          .where(
+            and(
+              inScope,
+              gte(entries.entryOrdinal, offset),
+              lt(entries.entryOrdinal, Math.min(documentCount, offset + limit)),
+            ),
+          )
+          .orderBy(asc(entries.entryOrdinal))
+          .limit(limit)
+          .pipe(Effect.mapError(unavailable));
+        return rows.length === Math.min(limit, Math.max(0, documentCount - offset)) ? rows : ('drift' as const);
+      }),
+    );
+  });
   return Object.freeze({
     apply,
     applyChange,
@@ -2679,6 +2780,7 @@ export const makePostgresCoreSearchDeploymentStore = (
     queryPage,
     readGeneration,
     readGenerationForWorker,
+    readRebuildPageForWorker,
     rebuildGeneration,
     replace,
   });

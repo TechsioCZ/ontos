@@ -5,4 +5,6 @@
 export interface StorefrontClientBinding {
   readonly sellingLegalEntityIds: readonly string[];
   readonly storefrontAppId: string;
+  /** Registry's own identity of the application the client is bound to: the same id registered again is another one. */
+  readonly storefrontApplicationId: string;
 }

@@ -61,13 +61,13 @@ interface Asked extends AdmittedContext {
 
 /** The determinations of one use at the context's exact target, decided by the only rules that decide them. */
 const resolved = Effect.fnUntraced(function* resolved(
-  { input, storefront, target }: Asked,
+  { input, storefront, storefrontApplicationId, target }: Asked,
   services: PublishedContentQueries,
 ) {
   const { expectedContentRef, language, use } = input;
   const subjectKey = subjectKeyOf(use.subject);
   const rows = yield* answerableOrUnavailable(
-    services.determinations({ language, subjectKey, target, useKeys: [use.useKey] }),
+    services.determinations({ language, storefrontApplicationId, subjectKey, target, useKeys: [use.useKey] }),
   );
   const stated = { determinations: rows.map(({ determination }) => determination), language, storefront, target };
   if (expectedContentRef === undefined) {
@@ -98,6 +98,7 @@ const publishedText = Effect.fnUntraced(function* publishedText(
           determinations: yield* answerableOrUnavailable(
             services.determinations({
               language: input.language,
+              storefrontApplicationId: asked.storefrontApplicationId,
               subjectKey: noSubject,
               target: asked.target,
               useKeys: targets.contentLinks.map(({ useKey }) => useKey),
@@ -224,13 +225,14 @@ export const publishedContentRead = defineRead(
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason:
-        'The Commerce Storefront API edge relays the read of the Tenant published Content by the storefront client. The delegated credential names the Tenant alone, with no Legal Entity, which is the one context the client may read; the client is admitted by its workload binding, not by the rights of a person.',
+        "The Commerce Storefront API edge relays the storefront client's read of published Content: Tenant context with the Tenant alone, channel or Storefront context with the company and trusted Storefront of the verified client. Admitted by workload binding, not by a person's rights.",
       subject: 'identity',
       subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
     accessDeclaration: {
       key: 'commerce.content.published.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'published', level: 'basic' },
       risk: 'routine',
@@ -245,7 +247,7 @@ export const publishedContentRead = defineRead(
       policyKey: 'commerce.content.api.published-content.evidence.v1',
     },
     inputSchema: PublishedContentRequestSchema,
-    legalEntityScope: 'forbidden',
+    legalEntityScope: 'optional',
     owningModuleKey: OWNER,
     policies: [],
     readKey: 'commerce.content.api.published-content',

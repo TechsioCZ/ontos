@@ -185,6 +185,9 @@ export const publicSubject = (subject: ProductSubject): StorefrontContentSubject
 export const subjectShown = (subject: ProductSubject | undefined, shown: ShownCatalog): boolean =>
   subject === undefined || namesOnlyShown(subject, shown);
 
+/** Whether a use is about a Variant, whose Product the edge cannot decide from the use alone. */
+export const namesVariant = (subject: ProductSubject | undefined): boolean => subject?.resourceType === VARIANT;
+
 const shownSeo = (seo: NonNullable<PublishedContent['seo']>, shown: ShownCatalog) => {
   const entries = { entries: seo.entries.filter((entry) => namesOnlyShown(entry, shown)) };
   return seo.publisher !== undefined && namesOnlyShown(seo.publisher, shown)

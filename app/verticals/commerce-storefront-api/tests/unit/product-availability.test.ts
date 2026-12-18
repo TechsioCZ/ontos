@@ -53,7 +53,7 @@ const answerOf = (outcome: string, currentness: string, amount = '2', authority 
         invalidationConditions: ['SOURCE_CHANGED'],
         observedAt: instant,
         owner,
-        sourceRevisionRefs: owner === 'COMMERCE_PURCHASING_CONTEXT' ? ['1', '1'] : [`${owner}:1`],
+        sourceRevisionRefs: owner === 'COMMERCE_PURCHASING_CONTEXT' ? ['1', '7'] : [`${owner}:1`],
         validFrom: owner === 'COMMERCE_PURCHASING_CONTEXT' ? issuedAt : instant,
         validUntil: expiresAt,
       })),
@@ -177,7 +177,8 @@ const issuedView = (actor: typeof guest) =>
     sellingLegalEntityId: legalEntityId,
     validUntil: expiresAt,
   });
-const view = issuedView({
+const view = issuedView(guest);
+const anonymousView = issuedView({
   guestEvidenceRef: 'ccc:display-only:no-owner-evidence:nonce',
   guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
   kind: 'GUEST',
@@ -196,6 +197,7 @@ const read = (
   budget = 3000,
   context = view,
   selectedMarket: string = marketId,
+  anonymous = false,
 ) =>
   Effect.gen(function* readAnswer() {
     const clock = yield* Clock.Clock;
@@ -222,7 +224,7 @@ const read = (
       tenantId,
     };
     const answer = yield* readProductAvailability(
-      channel,
+      anonymous ? channel : { ...channel, guestSessionRef: guest.guestSessionRef },
       Effect.succeed(context),
       { ...question, marketId: selectedMarket },
       now + budget,
@@ -239,7 +241,7 @@ const read = (
       }),
     );
     const response = served(projectProductAvailability(question, answer));
-    if (context !== view || selectedMarket !== marketId) {
+    if (context !== (anonymous ? anonymousView : view) || selectedMarket !== marketId) {
       expect(requests).toHaveLength(0);
       return { answer, response };
     }
@@ -278,7 +280,9 @@ describe('Guest Product Availability owner read', () => {
   );
   it.effect('binds anonymous reads to the display-only Guest', () =>
     Effect.gen(function* anonymous() {
-      expect(Option.isNone((yield* read({}, 1, 3000, issuedView(guest))).answer)).toBe(true);
+      expect(Option.isSome((yield* read({}, 1, 3000, anonymousView, marketId, true)).answer)).toBe(true);
+      expect(Option.isNone((yield* read({}, 1, 3000, view, marketId, true)).answer)).toBe(true);
+      expect(Option.isNone((yield* read({}, 1, 3000, anonymousView)).answer)).toBe(true);
     }),
   );
   it.effect('drops answers for another context, scope, selection, unit or use', () =>
@@ -387,12 +391,8 @@ describe('Guest Product Availability owner read', () => {
   it.effect('does not ask with a different selected market, unbound reference or malformed issuance window', () =>
     Effect.gen(function* invalidContext() {
       expect(Option.isNone((yield* read({}, 1, 3000, view, tenantId)).answer)).toBe(true);
-      for (const guestEvidenceRef of [`ccc:guest-evidence:${marketId}`, 'ccc:display-only:no-owner-evidence:other']) {
-        const mismatched = issuedView({
-          ...guest,
-          guestEvidenceRef,
-          guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
-        });
+      for (const guestEvidenceRef of [`ccc:guest-evidence:${marketId}`, 'ccc:display-only:no-owner-evidence:nonce']) {
+        const mismatched = issuedView({ ...guest, guestEvidenceRef });
         expect(Option.isNone((yield* read({}, 1, 3000, mismatched)).answer)).toBe(true);
       }
       if (view.outcome !== 'ISSUED') {

@@ -29,17 +29,20 @@ export interface StaffCredentials {
   readonly password: Redacted.Redacted;
 }
 
-const makeShellClient = (shellOrigin: string, cookies: Ref.Ref<readonly Cookies.Cookie[]>) =>
-  HttpApiClient.make(ShellAuthenticationApi, {
-    baseUrl: `${shellOrigin}${shellAuthenticationApiContract.apiPrefix}`,
-    transformClient: (http) =>
-      http.pipe(
-        HttpClient.mapRequest(HttpClientRequest.setHeader('origin', shellOrigin)),
-        HttpClient.withCookiesRef(cookies),
-      ),
+export const openShellClient = (shellOrigin: string) =>
+  Effect.gen(function* openClient() {
+    const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
+    return yield* HttpApiClient.make(ShellAuthenticationApi, {
+      baseUrl: `${shellOrigin}${shellAuthenticationApiContract.apiPrefix}`,
+      transformClient: (http) =>
+        http.pipe(
+          HttpClient.mapRequest(HttpClientRequest.setHeader('origin', shellOrigin)),
+          HttpClient.withCookiesRef(cookies),
+        ),
+    });
   });
 
-export type ShellClient = Effect.Success<ReturnType<typeof makeShellClient>>;
+export type ShellClient = Effect.Success<ReturnType<typeof openShellClient>>;
 
 export interface StaffSession {
   readonly client: ShellClient;
@@ -69,11 +72,14 @@ export const decodePayload = <T, RD, Candidate>(
     Effect.mapError((issue) => payloadRefused(phase, step, owner, issue.message)),
   );
 
-export const signIn = (phase: HarnessPhase, shellOrigin: string, credentials: StaffCredentials) =>
+export const signInWithClient = (
+  client: ShellClient,
+  phase: HarnessPhase,
+  shellOrigin: string,
+  credentials: StaffCredentials,
+) =>
   Effect.gen(function* signInStaff() {
     const step = `sign in ${credentials.email}`;
-    const cookies = yield* Ref.make<readonly Cookies.Cookie[]>([]);
-    const client = yield* makeShellClient(shellOrigin, cookies);
     const { identity } = yield* client.authentication
       .signIn({ payload: { email: credentials.email, password: credentials.password } })
       .pipe(Effect.mapError((error) => ownerRefused(phase, step, SHELL, describeFailure(error))));
@@ -100,6 +106,11 @@ export const signIn = (phase: HarnessPhase, shellOrigin: string, credentials: St
       tenantId: identity.tenantId,
     } satisfies StaffSession;
   });
+
+export const signIn = (phase: HarnessPhase, shellOrigin: string, credentials: StaffCredentials) =>
+  openShellClient(shellOrigin).pipe(
+    Effect.flatMap((client) => signInWithClient(client, phase, shellOrigin, credentials)),
+  );
 
 /** A fresh gateway context of this session for one owner audience (the owner's topology app id). */
 export const ownerCallContext = (

@@ -1,6 +1,7 @@
 import {
   AccessDeclarationSchema,
   AccessFieldGroupSchema,
+  AccessKeySchema,
   ReadHandlerUnavailable,
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
@@ -9,8 +10,19 @@ import { StaffAccessFenceRefused } from '@app/core-runtime/search/foundation/sta
 import type { StaffSearchEvidenceRow } from '@app/core-runtime/search/foundation/staff-access-fence';
 import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
-import { makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
-import type { AccessDecisionService, TestGateAnswer } from '@app/core-runtime/access/enforcement';
+import { CapabilityKeySchema } from '@app/core-runtime/access/ids';
+import {
+  accessDecisionUnavailable,
+  unknownReleasedFieldPaths,
+  governedFieldGroups,
+  otherReadGates,
+  makeTestAccessDecision,
+} from '@app/core-runtime/access/enforcement';
+import type {
+  AccessDecisionService,
+  ReleasedSearchPathsService,
+  TestGateAnswer,
+} from '@app/core-runtime/access/enforcement';
 import type {
   CoreSearchStaffEntryWriteInput,
   CoreSearchStaffUnitInput,
@@ -22,11 +34,20 @@ import { compareCoreSearchText } from '@app/core-runtime/search/structured/contr
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { InMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import type { TransactionAborted, TransactionFacts } from '@app/core-runtime/sdk';
-import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Schema } from 'effect';
+import { Cause, DateTime, Deferred, Duration, Effect, Exit, Fiber, Logger, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
-import { FOREIGN_UNIT, NO_LIST_READ, NO_REGISTRATION, ontosSearchAdoption } from '../../api/ontos-search/adoption.ts';
+import {
+  FOREIGN_UNIT,
+  NO_LIST_READ,
+  NO_REGISTRATION,
+  UNKNOWN_FIELD_PATHS,
+  UNISOLATED_FIELD_GATES,
+  UNKNOWN_LIST_READ,
+  UNRECORDED_SEARCH_ALIASES,
+  ontosSearchAdoption,
+} from '../../api/ontos-search/adoption.ts';
 import {
   OntosSearchRequestRejected,
   ontosSearchReadResult,
@@ -39,6 +60,16 @@ import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-c
 import { ontosSearchFastPathOver } from '../../api/ontos-search/fast-path.ts';
 import type { OntosSearchAccessFence, OntosSearchFastRequest } from '../../api/ontos-search/fast-path.ts';
 import { makeOntosSearchAdmission, makeOntosSearchPages } from '../../api/ontos-search/service.ts';
+import {
+  STAFF_SEARCH_TIMING_MESSAGE,
+  StaffSearchMemoKeptSchema,
+  StaffSearchMemoSchema,
+  StaffSearchMissReasonSchema,
+  StaffSearchOperationSchema,
+  StaffSearchOutcomeSchema,
+  StaffSearchPhaseSchema,
+  withStaffSearchTiming,
+} from '../../api/ontos-search/staff-timing.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { OntosSearchResponseSchema } from '../../shared/browser-api.ts';
 import type { OntosSearchGovernedResult, OntosSearchRequest, OntosSearchResponse } from '../../shared/browser-api.ts';
@@ -453,12 +484,22 @@ const onlyActive = (...active: readonly string[]): ModuleStates => {
   };
 };
 
+/** The release seam of a scenario; without releases of its own, no other read ever gated anything. */
+type ReleaseDouble = Pick<ReleasedSearchPathsService, 'governed'> &
+  Partial<Pick<ReleasedSearchPathsService, 'otherReadGates'>>;
+
+const currentFieldPaths: ReleasedSearchPathsService = {
+  governed: (_parent, groups) => Effect.succeed(groups),
+  otherReadGates: () => Effect.succeed({ everyField: false, paths: [] }),
+};
+
 /** What a scenario replaces in the recording world: the gate, the catalog, the module states or Core's page. */
 interface WorldOptions {
   readonly access?: Pick<AccessDecisionService, 'listMany'>;
   readonly catalog?: OntosSearchAdmissionDependencies['catalog'];
   readonly moduleStates?: ModuleStates;
   readonly queryReferencePage?: CoreSearchStaffCorpusService['queryReferencePage'];
+  readonly releasedFieldPaths?: ReleaseDouble;
 }
 
 /**
@@ -504,6 +545,7 @@ const recordingWorld = (
         }),
     },
     release: ontosSearchRelease,
+    releasedFieldPaths: { ...currentFieldPaths, ...options.releasedFieldPaths },
   });
   const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
   const search = {
@@ -750,6 +792,81 @@ it.effect('an expired composition authority searches nothing despite granted lis
   }),
 );
 
+const publishedPartyGroup = (path: string) => ({
+  ...identityGroup,
+  fields: [path] as const,
+  key: CapabilityKeySchema.make(PARTY_IDENTITY),
+  modes: ['run'] as const,
+  parentKey: CapabilityKeySchema.make(PARTY_LIST),
+  searchAliasesRecorded: true as const,
+});
+
+/** The report of the Party unit withheld for what its released history cannot prove. */
+const partyWithheld = (reason: string) => ({
+  moduleId: PARTY,
+  reason,
+  resourceType: PARTY_TYPE,
+  state: 'blocked' as const,
+});
+
+const releasedPartyFields = (path: string): ReleaseDouble => ({
+  governed: (parent, groups) =>
+    Effect.succeed(parent === PARTY_LIST ? governedFieldGroups(parent, groups, [publishedPartyGroup(path)]) : groups),
+});
+
+it.effect('a Party name still governed by the release stays out of matches, counts and suggestions after deploy', () =>
+  Effect.gen(function* droppedFieldGate() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: releasedPartyFields('name'),
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+    expect((yield* discover(world, scope, 'novak')).total).toBe(0);
+    expect((yield* world.search.suggest({ now, scope }, 'nova')).suggestions).toEqual([]);
+  }),
+);
+
+it.effect('a gate covering an exact identifier excludes only that unit from the searchable population', () =>
+  Effect.gen(function* governedIdentifier() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: releasedPartyFields('code'),
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+    expect(answer.reports).toEqual([partyWithheld(UNISOLATED_FIELD_GATES)]);
+  }),
+);
+
+it.effect('an unknown legacy mapping excludes only the affected unit before retrieval', () =>
+  Effect.gen(function* unknownLegacyPaths() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: {
+        governed: (parent, groups) =>
+          parent === PARTY_LIST ? Effect.fail(unknownReleasedFieldPaths()) : Effect.succeed(groups),
+      },
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(hitIds(answer.results)).toEqual(['product-visible']);
+    expect(answer.total).toBe(1);
+    expect((yield* world.search.suggest({ now, scope }, 'nova')).suggestions).toEqual([]);
+    expect(answer.partial).toBe(true);
+    expect(answer.reports).toEqual([partyWithheld(UNKNOWN_FIELD_PATHS)]);
+  }),
+);
+
+it.effect('a release lookup failure makes discovery unavailable without querying the corpus', () =>
+  Effect.gen(function* unavailableRelease() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: { governed: () => Effect.fail(accessDecisionUnavailable('catalog unavailable')) },
+    });
+    const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(world.counts.pageStatements).toBe(0);
+  }),
+);
+
 it.effect('a module without a tenant state record is hidden, not an authorization uncertainty', () =>
   Effect.gen(function* missingModuleStateIsHidden() {
     const store = yield* staffCorpus;
@@ -819,6 +936,120 @@ const PAGE_ENTRIES: readonly EntrySpec[] = Array.from({ length: 25 }, (_entry, i
   unit: partyUnit,
 }));
 const pagedCorpus = corpusOf(gatedSlots, [partyUnit], PAGE_ENTRIES);
+
+it.effect('a declared field group ending in .pending-release remains grantable', () =>
+  Effect.gen(function* legitimateSuffix() {
+    const key = `${PARTY_IDENTITY}.pending-release`;
+    const group = { ...identityGroup, key: AccessKeySchema.make(key) };
+    const slots: Slots = new Map([[PARTY, [registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [group])]]]);
+    const world = recordingWorld(
+      yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES),
+      { ...allowedLists, [key]: { outcome: 'ALLOWED' } },
+      { catalog: installedCatalogOf(installedModules.slice(0, 2), slots) },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+  }),
+);
+
+it.effect('Party search rechecks release and actor on every admission before matching or exposing a title', () =>
+  Effect.gen(function* adoptedTitle() {
+    const store = yield* pagedCorpus;
+    const allowed = { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } } as const;
+    // The deployed group now protects the title. Holding its old meaning cannot match the new name.
+    const before = recordingWorld(store, allowed, {
+      catalog: gatedCatalog,
+      releasedFieldPaths: releasedPartyFields('old'),
+    });
+    expect((yield* discover(before, scope, 'smlouva')).total).toBe(0);
+    const safe = yield* discover(before, scope, QUERY);
+    expect(safe.total).toBe(25);
+    expect(safe.results.every(({ title }) => title === undefined)).toBe(true);
+    const published = { catalog: gatedCatalog, releasedFieldPaths: releasedPartyFields('name') };
+    const pending = recordingWorld(store, allowedLists, published);
+    expect((yield* discover(pending, scope, 'smlouva')).total).toBe(0);
+    const adopted = recordingWorld(store, allowed, published);
+    expect((yield* discover(adopted, scope, 'smlouva')).total).toBe(25);
+    const revoked = recordingWorld(store, { ...allowed, [PARTY_IDENTITY]: { outcome: 'DENIED' } }, published);
+    expect((yield* revoked.search.suggest({ now, scope }, 'smlou')).suggestions).toEqual([]);
+  }),
+);
+
+it.effect('an explicit title alias requires the whole group including its pending paths', () =>
+  Effect.gen(function* pendingAlias() {
+    const group = { ...identityGroup, fields: ['old', 'new'] };
+    const slots: Slots = new Map([[PARTY, [registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [group])]]]);
+    const world = recordingWorld(
+      yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES),
+      { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } },
+      {
+        catalog: installedCatalogOf(installedModules.slice(0, 2), slots),
+        releasedFieldPaths: releasedPartyFields('old'),
+      },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(0);
+    expect((yield* discover(world, scope, QUERY)).total).toBe(25);
+  }),
+);
+
+it.effect('an old pin can still match the original Party name without gaining its newly gated place', () =>
+  Effect.gen(function* pinnedPartyName() {
+    const allowed = makeTestAccessDecision({ answers: { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } } });
+    const denied = makeTestAccessDecision({ answers: {} });
+    const world = recordingWorld(
+      yield* pagedCorpus,
+      {},
+      {
+        access: {
+          listMany: (inputs) =>
+            Effect.forEach(
+              inputs,
+              (input) => {
+                const group = input.carrier.accessDeclaration;
+                const held = !Schema.is(AccessFieldGroupSchema)(group) || group.fields.every((path) => path === 'name');
+                return (held ? allowed : denied).listMany([input]);
+              },
+              { concurrency: 1 },
+            ).pipe(Effect.map((answers) => answers.flat())),
+        },
+        catalog: gatedCatalog,
+        releasedFieldPaths: {
+          governed: () => Effect.succeed([{ ...identityGroup, fields: ['name', 'place'] }]),
+        },
+      },
+    );
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+    expect((yield* discover(world, scope, QUERY)).total).toBe(0);
+  }),
+);
+
+it.effect('retiring paths of the same group over two releases keeps unrelated Party fields usable', () =>
+  Effect.gen(function* retiredAcrossReleases() {
+    const store = yield* corpusOf(registrations, [partyUnit, productUnit], PAGE_ENTRIES);
+    const world = recordingWorld(store, allowedLists, {
+      releasedFieldPaths: {
+        governed: (parent, groups) =>
+          Effect.succeed(
+            parent === PARTY_LIST
+              ? ['name', 'old'].flatMap((path) => governedFieldGroups(parent, [], [publishedPartyGroup(path)]))
+              : groups,
+          ),
+      },
+    });
+    const answer = yield* discover(world, scope, QUERY);
+    expect(answer.total).toBe(25);
+    expect(answer.results.every(({ title }) => title === undefined)).toBe(true);
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(0);
+  }),
+);
+
+it.effect('a removed field gate over a secondary class prevents inferring a Party from its place', () =>
+  Effect.gen(function* governedPlace() {
+    const store = yield* corpusOf(registrations, [partyUnit, productUnit], PAGE_ENTRIES);
+    const world = recordingWorld(store, allowedLists, { releasedFieldPaths: releasedPartyFields('place') });
+    expect((yield* discover(world, scope, QUERY)).total).toBe(0);
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+  }),
+);
 
 it.effect(
   'twenty-five authorized hits page 24 then 1 through the shared wire schema, hidden titles and coverage kept',
@@ -1508,7 +1739,7 @@ it.effect('a connected agent of another tenant finds nothing of this one', () =>
 /**
  * A world of the fast path over the in-memory corpus: the access gate's answers and the tenant's access intent
  * generation can change between searches, as an access write changes both in one commit. The fence port observes the
- * generation and refuses a warm settlement under any other; the governed read is the module's own `{ run }` read.
+ * generation and global publication and refuses settlement if either changes; the governed read is the module's own `{ run }` read.
  */
 /** What a fast path world records and lets a test change between searches. */
 interface FastWorldState {
@@ -1516,6 +1747,10 @@ interface FastWorldState {
   decisions: number;
   readonly evidence: StaffSearchEvidenceRow[];
   generation: number;
+  /** Core pages and suggestions read, warm or cold. */
+  pages: number;
+  /** Warm evidence settlements attempted, refused ones included. */
+  settles: number;
 }
 
 type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecision>[0]>['answers']>;
@@ -1523,9 +1758,16 @@ type GateAnswers = NonNullable<NonNullable<Parameters<typeof makeTestAccessDecis
 /** The runtime's own answer to an aborted transaction is a retryable unavailable read. */
 const unavailableRead = () => new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'aborted' });
 
-const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
+const fastWorld = (
+  store: InMemoryCoreSearchStaffCorpus,
+  revision: string,
+  catalog: OntosSearchAdmissionDependencies['catalog'] = installedCatalog,
+) => {
   const evidence: StaffSearchEvidenceRow[] = [];
-  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1 };
+  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1, pages: 0, settles: 0 };
+  let release: ReleaseDouble = currentFieldPaths;
+  let publication = 0;
+  const digest = () => `${state.generation}:${publication}`;
   const access: Pick<AccessDecisionService, 'listMany'> = {
     listMany: (input) =>
       Effect.suspend(() => {
@@ -1535,25 +1777,38 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
   };
   const admission = makeOntosSearchAdmission({
     access,
-    catalog: installedCatalog,
+    catalog,
     moduleStates: allActive,
     release: ontosSearchRelease,
+    releasedFieldPaths: {
+      ...currentFieldPaths,
+      governed: (parent, groups) => release.governed(parent, groups),
+    },
   });
-  const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(store) });
+  const pages = makeOntosSearchPages({
+    forTenant: () =>
+      Effect.sync(() => {
+        state.pages += 1;
+        return store;
+      }),
+  });
   const fence: OntosSearchAccessFence = {
     read: () =>
       Effect.sync(() => ({
-        digest: String(state.generation),
+        digest: digest(),
         nextEdge: Option.none(),
         observedAt: DateTime.fromDateUnsafe(now),
         ready: true,
       })),
     settle: ({ basis, row }) =>
-      basis.digest === String(state.generation)
-        ? Effect.sync(() => {
-            state.evidence.push(row);
-          })
-        : Effect.fail(new StaffAccessFenceRefused({ reason: 'stale' })),
+      Effect.suspend(() => {
+        state.settles += 1;
+        return basis.digest === digest()
+          ? Effect.sync(() => {
+              state.evidence.push(row);
+            })
+          : Effect.fail(new StaffAccessFenceRefused({ reason: 'moved' }));
+      }),
   };
   const fast = ontosSearchFastPathOver(fence, pages);
   const governed = (
@@ -1595,6 +1850,10 @@ const fastWorld = (store: InMemoryCoreSearchStaffCorpus, revision: string) => {
       : { ...caller, purpose: input.purpose, query: input.query };
   };
   return {
+    publish: (next: Pick<ReleaseDouble, 'governed'>) => {
+      release = next;
+      publication += 1;
+    },
     searchWithPausedAdmission: (before: Effect.Effect<void>, after: Effect.Effect<void>) =>
       fast.search(request({ query: QUERY }), (cold) =>
         before.pipe(
@@ -1708,6 +1967,230 @@ it.effect('a connection never answers from the kept admission of its person or o
   }),
 );
 
+/* The staff search timing line ------------------------------------------------------------------ */
+
+/** Captures the staff timing lines a test's searches write: their annotations only. */
+const timingLines = () => {
+  const lines: ReturnType<typeof Logger.formatStructured.log>['annotations'][] = [];
+  const logger = Logger.make((options) => {
+    const { annotations, message } = Logger.formatStructured.log(options);
+    if (message === STAFF_SEARCH_TIMING_MESSAGE) {
+      lines.push(annotations);
+    }
+  });
+  return { capture: Effect.provideService(Logger.CurrentLoggers, new Set([logger])), lines };
+};
+type TimingLine = ReturnType<typeof timingLines>['lines'][number];
+
+const FIXED_TIMING_KEYS = new Set([
+  'correlationId',
+  'memo',
+  'memoKept',
+  'missReason',
+  'operation',
+  'outcome',
+  'pid',
+  'spanOverflow',
+  'sqlSlowestPhase',
+]);
+const MEASUREMENT_KEY = /^[a-z][A-Za-z]*(?:Millis|SqlTrips|SpicedbCalls|Transactions|Connects|Trips|Calls)$/u;
+const TimingValue = Schema.Union([
+  Schema.Number,
+  Schema.Boolean,
+  StaffSearchMemoSchema,
+  StaffSearchMemoKeptSchema,
+  StaffSearchMissReasonSchema,
+  StaffSearchOperationSchema,
+  StaffSearchOutcomeSchema,
+  StaffSearchPhaseSchema,
+  Schema.String.check(Schema.isUUID(), Schema.isLowercased()),
+]);
+
+/** A line holds only its fixed words, numbers and a canonical correlation id: nothing a caller typed or reads. */
+const expectPrivateLine = (line: TimingLine, privateValues: readonly string[]) => {
+  for (const [key, value] of Object.entries(line)) {
+    expect(FIXED_TIMING_KEYS.has(key) || MEASUREMENT_KEY.test(key)).toBe(true);
+    expect(Schema.is(TimingValue)(value)).toBe(true);
+  }
+  const json = JSON.stringify(line);
+  for (const value of privateValues) {
+    expect(json).not.toContain(value);
+  }
+};
+
+const PRIVATE_VALUES = [QUERY, 'kanc', 'Kancelář', 'Novák', me, colleague, tenantId, firstEntity];
+
+it.effect('every staff search and suggestion writes one timing line with its memo outcome and nothing private', () =>
+  Effect.gen(function* timingLine() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const { capture, lines } = timingLines();
+    const first = yield* world.search({ query: QUERY }).pipe(capture);
+    const second = yield* world.search({ query: QUERY }).pipe(capture);
+    const hints = yield* world.search({ purpose: 'suggestions', query: 'kanc' }).pipe(capture);
+    world.state.generation += 1;
+    const afterMove = yield* world.search({ query: QUERY }).pipe(capture);
+
+    expect(lines).toHaveLength(4);
+    const [cold, warm, suggestion, moved] = lines;
+    expect(cold).toMatchObject({
+      memo: 'miss',
+      memoKept: 'kept',
+      missReason: 'absent',
+      operation: 'full',
+      outcome: 'answered',
+      pid: process.pid,
+    });
+    expect(warm).toMatchObject({ memo: 'hit', operation: 'full', outcome: 'answered' });
+    expect(suggestion).toMatchObject({ memo: 'hit', operation: 'suggestions', outcome: 'answered' });
+    expect(moved).toMatchObject({ memo: 'miss', memoKept: 'kept', missReason: 'moved', operation: 'full' });
+    for (const hit of [warm, suggestion]) {
+      expect(hit).not.toHaveProperty('missReason');
+      expect(hit).not.toHaveProperty('memoKept');
+      expect(hit).not.toHaveProperty('coldMillis');
+    }
+    // The cold line names every phase of the governed admission; the warm one its page and its settlement.
+    expect(Object.keys(cold ?? {})).toEqual(
+      expect.arrayContaining([
+        'accessDecisionMillis',
+        'admissionMillis',
+        'admissionTransactionMillis',
+        'coldMillis',
+        'fenceReadMillis',
+        'moduleStatesMillis',
+        'pageMillis',
+        'releasedPathsMillis',
+        'totalMillis',
+      ]),
+    );
+    expect(cold).not.toHaveProperty('warmMillis');
+    expect(Object.keys(warm ?? {})).toEqual(expect.arrayContaining(['pageMillis', 'warmMillis', 'warmSettleMillis']));
+    expect(Object.keys(suggestion ?? {})).toEqual(expect.arrayContaining(['suggestionsMillis', 'warmMillis']));
+    // A moved fence: the warm attempt, then the cold read, both measured on the one line.
+    expect(Object.keys(moved ?? {})).toEqual(expect.arrayContaining(['coldMillis', 'warmMillis', 'warmSettleMillis']));
+    for (const line of lines) {
+      // The world's correlation ids are not canonical UUIDs: the line keeps none of them.
+      expect(line).not.toHaveProperty('correlationId');
+      expectPrivateLine(line, PRIVATE_VALUES);
+    }
+    // No timing reaches an answer.
+    for (const result of [first, second, hints, afterMove]) {
+      const json = JSON.stringify(result);
+      for (const field of ['Millis', 'memo', 'pid', 'SqlTrips', 'outcome']) {
+        expect(json).not.toContain(field);
+      }
+    }
+    expect(second).toEqual(yield* world.cold({ query: QUERY }));
+  }),
+);
+
+it.effect('a memo this process already sees ended runs cold without a warm page or settlement', () =>
+  Effect.gen(function* endedMemo() {
+    const store = yield* staffCorpus;
+    const { revision } = (yield* installedCatalog).composition;
+    const world = fastWorld(store, revision);
+    const { capture, lines } = timingLines();
+    yield* world.search({ query: QUERY });
+    yield* world.search({ query: QUERY });
+    expect(world.state).toMatchObject({ decisions: 1, pages: 2, settles: 1 });
+
+    // The memo's lifetime (15 minutes from the fence observed before its admission) has passed.
+    yield* TestClock.setTime(now.getTime() + Duration.toMillis(Duration.minutes(15)));
+    const ended = yield* world.search({ query: QUERY }).pipe(capture);
+    // Before: a warm page and a refused settlement, then the cold read (4 pages, 2 settles). Now only the cold read.
+    expect(world.state).toMatchObject({ decisions: 2, pages: 3, settles: 1 });
+    expect(ended).toEqual(yield* world.cold({ query: QUERY }));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ memo: 'miss', memoKept: 'kept', missReason: 'ended' });
+    expect(lines[0]).not.toHaveProperty('warmMillis');
+  }),
+);
+
+const sqlStatement = (text: string, millis: number) =>
+  TestClock.adjust(millis).pipe(
+    Effect.withSpan('postgresql', {
+      attributes: { 'db.query.text': text, 'db.system.name': 'postgresql' },
+      kind: 'client',
+    }),
+  );
+const sqlControl = (operation: string, millis: number) =>
+  TestClock.adjust(millis).pipe(
+    Effect.withSpan(operation, {
+      attributes: { 'db.operation.name': operation, 'db.system.name': 'postgresql' },
+      kind: 'client',
+    }),
+  );
+
+it.effect('the timing line counts SQL round trips, commits and SpiceDB calls in the phase that made them', () =>
+  Effect.gen(function* phaseWork() {
+    const { capture, lines } = timingLines();
+    const page = Effect.all([
+      sqlControl('BEGIN', 1),
+      sqlStatement(`select hits where text = '${QUERY}'`, 40),
+      sqlControl('COMMIT', 2),
+    ]).pipe(Effect.withSpan('sql.transaction'), Effect.withSpan('OntosSearch.page'));
+    const decision = TestClock.adjust(7).pipe(
+      Effect.withSpan('SpiceDB.checkBulkPermissions', { kind: 'client' }),
+      Effect.withSpan('OntosSearch.decideUnits'),
+    );
+    const correlationId = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    const answer = yield* Effect.all([decision, page, sqlStatement('select 1', 3)]).pipe(
+      Effect.as({ title: 'Kancelář Novák' }),
+      withStaffSearchTiming({ correlationId }, 'full'),
+      capture,
+    );
+    expect(answer).toEqual({ title: 'Kancelář Novák' });
+    yield* Effect.void.pipe(withStaffSearchTiming({ correlationId: 'missing' }, 'suggestions'), capture);
+    expect(lines).toEqual([
+      {
+        accessDecisionMillis: 7,
+        accessDecisionSpicedbCalls: 1,
+        correlationId,
+        operation: 'full',
+        otherSqlTrips: 1,
+        outcome: 'answered',
+        pageCommitMillis: 2,
+        pageMillis: 43,
+        pageSqlTrips: 3,
+        pid: process.pid,
+        spicedbCalls: 1,
+        spicedbMillis: 7,
+        sqlMillis: 46,
+        sqlSlowestMillis: 40,
+        sqlSlowestPhase: 'page',
+        sqlTransactions: 1,
+        sqlTrips: 4,
+        totalMillis: 53,
+      },
+      { operation: 'suggestions', outcome: 'answered', pid: process.pid, totalMillis: 0 },
+    ]);
+    for (const line of lines) {
+      expectPrivateLine(line, [QUERY, 'Kancelář', 'Novák', 'select']);
+    }
+  }),
+);
+
+it.effect('a failed search still writes its line, and a failing logger changes no answer', () =>
+  Effect.gen(function* failedSearch() {
+    const { capture, lines } = timingLines();
+    const failure = unavailableRead();
+    const observe = withStaffSearchTiming({ correlationId: 'missing' }, 'full');
+    expect(yield* Effect.fail(failure).pipe(observe, capture, Effect.flip)).toBe(failure);
+    expect(lines).toEqual([{ operation: 'full', outcome: 'failed', pid: process.pid, totalMillis: 0 }]);
+    const broken = Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([
+        Logger.make(() => {
+          throw new Error('unavailable logger');
+        }),
+      ]),
+    );
+    expect(yield* Effect.succeed(42).pipe(observe, broken)).toBe(42);
+    expect(yield* Effect.fail(failure).pipe(observe, broken, Effect.flip)).toBe(failure);
+  }),
+);
+
 it.effect('a waiting search settles its own evidence before the first admitted search runs its page', () =>
   Effect.gen(function* releaseAfterAdmission() {
     const store = yield* staffCorpus;
@@ -1766,3 +2249,454 @@ it.effect('concurrent cold searches with the same trace keep only their own gran
     expect(world.state.evidence.map(({ scope: decided }) => decided.principalId)).toEqual([colleague, me]);
   }),
 );
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Search aliases across releases: a registration change never drops a released gate (#2251 C1)     */
+/* ------------------------------------------------------------------------------------------------ */
+
+/** The identity group governs `privateName`; the unit's title `name` is derived from it. */
+const privateNameGroup = { ...identityGroup, fields: ['privateName'] as const };
+
+/** The registration after its title gate was removed: the group is still declared, no field names it. */
+const unlinkedSlots: Slots = new Map([
+  [
+    PARTY,
+    [
+      {
+        ...registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [privateNameGroup]),
+        listRead: {
+          accessDeclaration: listDeclaration(PARTY_LIST),
+          accessFieldGroups: [privateNameGroup],
+          fieldGates: [
+            { field: 'name', gates: [] },
+            { field: 'place', gates: [] },
+            { field: 'code', gates: [] },
+          ],
+          readKey: PARTY_LIST,
+        },
+      },
+    ],
+  ],
+]);
+const unlinkedCatalog = installedCatalogOf(installedModules.slice(0, 2), unlinkedSlots);
+/** The index still holds the protected values as titles. */
+const unlinkedCorpus = corpusOf(unlinkedSlots, [partyUnit], PAGE_ENTRIES);
+
+/** A release published before alias bindings were recorded: it names field paths only. */
+const unrecordedRelease: ReleaseDouble = {
+  governed: (parent, groups) => {
+    const { searchAliasesRecorded: _recorded, ...legacy } = publishedPartyGroup('privateName');
+    return Effect.succeed(parent === PARTY_LIST ? governedFieldGroups(parent, groups, [legacy]) : groups);
+  },
+};
+
+it.effect('a title alias whose gate the registration dropped is never matched, counted, suggested or ranked', () =>
+  Effect.gen(function* droppedAliasGate() {
+    const world = recordingWorld(yield* unlinkedCorpus, allowedLists, {
+      catalog: unlinkedCatalog,
+      releasedFieldPaths: unrecordedRelease,
+    });
+    const byTitle = yield* discover(world, scope, 'smlouva');
+    expect({ results: byTitle.results, total: byTitle.total }).toEqual({ results: [], total: 0 });
+    // The missing coverage is stated, never answered as a complete empty result.
+    expect(byTitle.partial).toBe(true);
+    expect(byTitle.reports).toEqual([partyWithheld(UNRECORDED_SEARCH_ALIASES)]);
+    expect((yield* world.search.suggest({ now, scope }, 'smlou')).suggestions).toEqual([]);
+    // Nothing of the unit is matched by its other fields either, so no hit order can reveal the title.
+    const byPlace = yield* discover(world, scope, QUERY);
+    expect(byPlace.results.every(({ title }) => title === undefined)).toBe(true);
+    expect(
+      (yield* world.search.suggest({ now, scope }, 'kanc')).suggestions.filter(({ title }) => title !== undefined),
+    ).toEqual([]);
+  }),
+);
+
+it.effect('a unit withheld for unrecorded aliases is reported to nobody who cannot list its records', () =>
+  Effect.gen(function* withheldUnitStaysUndisclosed() {
+    const world = recordingWorld(
+      yield* unlinkedCorpus,
+      { [CATALOG_LIST]: { outcome: 'ALLOWED' } },
+      { catalog: unlinkedCatalog, releasedFieldPaths: unrecordedRelease },
+    );
+    const answer = yield* discover(world, scope, 'smlouva');
+    expect({ partial: answer.partial, reports: answer.reports }).toEqual({ partial: false, reports: [] });
+  }),
+);
+
+/** The same release as the current builder publishes it: it attests that `fields` name every alias. */
+const recordedRelease = (...paths: readonly [string, ...string[]]): ReleaseDouble => ({
+  governed: (parent, groups) =>
+    Effect.succeed(
+      parent === PARTY_LIST
+        ? governedFieldGroups(parent, groups, [{ ...publishedPartyGroup(paths[0]), fields: paths }])
+        : groups,
+    ),
+});
+
+const identityHeld = { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'ALLOWED' } } as const;
+const identityRevoked = { ...allowedLists, [PARTY_IDENTITY]: { outcome: 'DENIED' } } as const;
+
+/** What a query answers as a title search, a count, a typeahead and the order of the place hits. */
+const disclosureOf = (world: ReturnType<typeof recordingWorld>) =>
+  Effect.gen(function* disclosure() {
+    const byTitle = yield* discover(world, scope, 'smlouva');
+    const byPlace = yield* discover(world, scope, QUERY);
+    return {
+      placeOrder: byPlace.results.map(({ ref }) => ref.resourceId),
+      shownTitles: byPlace.results.filter(({ title }) => title !== undefined).length,
+      suggestions: (yield* world.search.suggest({ now, scope }, 'smlou')).suggestions.length,
+      titleMatches: byTitle.total,
+    };
+  });
+
+const aliasGroup = { ...identityGroup, fields: ['privateName', 'name'] as const };
+const aliasSlots: Slots = new Map([
+  [PARTY, [registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [aliasGroup])]],
+]);
+
+it.effect('publication fences warm titles, suggestions and counts before tenant adoption', () =>
+  Effect.gen(function* publicationBeforeAdoption() {
+    const { revision } = (yield* unlinkedCatalog).composition;
+    const world = fastWorld(yield* unlinkedCorpus, revision, unlinkedCatalog);
+    world.publish(recordedRelease('privateName'));
+    const hints = { purpose: 'suggestions', query: 'smlou' } as const;
+    expect(yield* world.search({ query: 'smlouva' })).toMatchObject({ total: 25 });
+    expect(resultsOf(yield* world.search(hints)).length).toBeGreaterThan(0);
+    expect(world.state.decisions).toBe(1);
+    const evidence = world.state.evidence.length;
+    world.publish(recordedRelease('privateName', 'name'));
+    expect(yield* world.search(hints)).toEqual({ suggestions: [] });
+    expect(world.state.evidence).toHaveLength(evidence);
+    expect(world.state.decisions).toBeGreaterThan(1);
+    expect(yield* world.search({ query: 'smlouva' })).toMatchObject({ results: [], total: 0 });
+    const place = resultsOf(yield* world.search({ query: QUERY }));
+    expect(place.length).toBeGreaterThan(0);
+    expect(place.every(({ title }) => title === undefined)).toBe(true);
+    expect(world.state.generation).toBe(1);
+  }),
+);
+
+it.effect('a recorded alias stays gated before publication and after revocation when the deploy drops its gate', () =>
+  Effect.gen(function* recordedAlias() {
+    const store = yield* unlinkedCorpus;
+    const release = recordedRelease('privateName', 'name');
+    const world = (answers: Readonly<Record<string, TestGateAnswer>>) =>
+      recordingWorld(store, answers, { catalog: unlinkedCatalog, releasedFieldPaths: release });
+    // The deploy no longer names `name` anywhere; the release that did is still the published one.
+    for (const answers of [allowedLists, identityRevoked]) {
+      expect(yield* disclosureOf(world(answers))).toMatchObject({ shownTitles: 0, suggestions: 0, titleMatches: 0 });
+    }
+    expect((yield* disclosureOf(world(identityHeld))).titleMatches).toBe(25);
+  }),
+);
+
+it.effect('an alias the deploy adds stays dark until published, then needs the holder’s own adoption', () =>
+  Effect.gen(function* newAlias() {
+    const store = yield* corpusOf(aliasSlots, [partyUnit], PAGE_ENTRIES);
+    const catalog = installedCatalogOf(installedModules.slice(0, 2), aliasSlots);
+    const unpublished = recordingWorld(store, identityHeld, {
+      catalog,
+      releasedFieldPaths: recordedRelease('privateName'),
+    });
+    expect(yield* disclosureOf(unpublished)).toMatchObject({ shownTitles: 0, suggestions: 0, titleMatches: 0 });
+
+    // Published. A pin from before the alias holds `privateName` only, so it does not reach `name`.
+    const published = { catalog, releasedFieldPaths: recordedRelease('privateName', 'name') };
+    const held = makeTestAccessDecision({ answers: identityHeld });
+    const lacking = makeTestAccessDecision({ answers: {} });
+    const unadopted = recordingWorld(store, identityHeld, {
+      ...published,
+      access: {
+        listMany: (inputs) =>
+          Effect.forEach(
+            inputs,
+            (input) => {
+              const group = input.carrier.accessDeclaration;
+              const pinned = !Schema.is(AccessFieldGroupSchema)(group) || !group.fields.includes('name');
+              return (pinned ? held : lacking).listMany([input]);
+            },
+            { concurrency: 1 },
+          ).pipe(Effect.map((answers) => answers.flat())),
+      },
+    });
+    expect(yield* disclosureOf(unadopted)).toMatchObject({ shownTitles: 0, suggestions: 0, titleMatches: 0 });
+    expect((yield* disclosureOf(recordingWorld(store, identityHeld, published))).titleMatches).toBe(25);
+    expect(yield* disclosureOf(recordingWorld(store, identityRevoked, published))).toMatchObject({
+      shownTitles: 0,
+      suggestions: 0,
+      titleMatches: 0,
+    });
+  }),
+);
+
+/** The order of the place hits when the hidden titles read as `titleOf` says. */
+const placeOrderUnder = (titleOf: (index: number) => string) =>
+  Effect.gen(function* rankedDisclosure() {
+    const written = PAGE_ENTRIES.map((spec, index) => ({ ...spec, title: titleOf(index) }));
+    const store = yield* corpusOf(aliasSlots, [partyUnit], written);
+    const world = recordingWorld(store, allowedLists, {
+      catalog: installedCatalogOf(installedModules.slice(0, 2), aliasSlots),
+      releasedFieldPaths: recordedRelease('privateName', 'name'),
+    });
+    return (yield* disclosureOf(world)).placeOrder;
+  });
+
+it.effect('a hidden alias title changes no order among the hits found by other fields', () =>
+  Effect.gen(function* hiddenAliasRanking() {
+    // A title matching the query would rank its record first if the hidden text still weighed.
+    const matching = yield* placeOrderUnder((index) => (index % 2 === 0 ? `Kancelář ${index}` : `Smlouva ${index}`));
+    expect(matching).toEqual(yield* placeOrderUnder((index) => `Smlouva ${index}`));
+  }),
+);
+
+/** The shape of the real Party unit: the title is its one mapped field, and the gate governs it by path. */
+const titleOnlySlots = (title: string, gates: readonly string[]): Slots => {
+  const base = registrationOf(partyUnit, PARTY_LIST, INDEXED_DECLARATION, [identityGroup]);
+  return new Map([
+    [
+      PARTY,
+      [
+        {
+          ...base,
+          fields: { body: [], identifiers: [], secondary: [], title },
+          listRead: {
+            accessDeclaration: listDeclaration(PARTY_LIST),
+            accessFieldGroups: [identityGroup],
+            fieldGates: [{ field: title, gates: gates.map((key) => AccessKeySchema.make(key)) }],
+            readKey: PARTY_LIST,
+          },
+        },
+      ],
+    ],
+  ]);
+};
+
+const titleOnlyWorld = (slots: Slots, releasedFieldPaths: ReleaseDouble) =>
+  Effect.gen(function* titleOnly() {
+    const store = yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES);
+    return recordingWorld(store, identityHeld, {
+      catalog: installedCatalogOf(installedModules.slice(0, 2), slots),
+      releasedFieldPaths,
+    });
+  });
+
+const unrecordedName: ReleaseDouble = {
+  governed: (parent, groups) => {
+    const { searchAliasesRecorded: _recorded, ...legacy } = publishedPartyGroup('name');
+    return Effect.succeed(parent === PARTY_LIST ? governedFieldGroups(parent, groups, [legacy]) : groups);
+  },
+};
+
+it.effect('a release without alias records keeps a unit whose every mapped field its group still gates', () =>
+  Effect.gen(function* upgradedPartyUnit() {
+    const world = yield* titleOnlyWorld(titleOnlySlots('name', [PARTY_IDENTITY]), unrecordedName);
+    expect((yield* discover(world, scope, 'smlouva')).total).toBe(25);
+  }),
+);
+
+it.effect('remapping the title to an ungoverned field removes the alias only once releases record aliases', () =>
+  Effect.gen(function* sanctionedRemoval() {
+    const remapped = titleOnlySlots('publicLabel', []);
+    const recorded = yield* titleOnlyWorld(remapped, recordedRelease('name'));
+    expect((yield* discover(recorded, scope, 'smlouva')).total).toBe(25);
+    // An older release cannot say that `publicLabel` was never gated by a registration alone.
+    const unknown = yield* titleOnlyWorld(remapped, unrecordedName);
+    expect((yield* discover(unknown, scope, 'smlouva')).total).toBe(0);
+  }),
+);
+
+const PARTY_BROWSE = 'party.registry.party.browse';
+const PARTY_DETAIL = 'party.registry.party.read';
+type Release = Parameters<typeof governedFieldGroups>[2];
+
+/** Releases, newest first, read by Core's own rules. */
+const releaseHistory = (...releases: readonly Release[]): ReleaseDouble => ({
+  governed: (parent, groups) => Effect.succeed(governedFieldGroups(parent, groups, releases[0] ?? [])),
+  otherReadGates: (unit) => Effect.succeed(otherReadGates(unit, releases)),
+});
+
+const releasedRead = (key: string): Release[number] => ({
+  key: CapabilityKeySchema.make(key),
+  kind: 'read',
+  modes: ['run'],
+  placement: { group: 'staff-search', level: 'basic' },
+  risk: 'sensitive',
+});
+
+/** A released field group of one read; before alias records it named its paths only. */
+const releasedGroup = (parent: string, path: string, aliases: 'recorded' | 'unrecorded' = 'recorded') => {
+  const { searchAliasesRecorded, ...group } = publishedPartyGroup(path);
+  const entry = {
+    ...group,
+    key: CapabilityKeySchema.make(`${parent}.${path.replaceAll('.', '-').toLowerCase()}`),
+    parentKey: CapabilityKeySchema.make(parent),
+  };
+  return aliases === 'recorded' ? { ...entry, searchAliasesRecorded } : entry;
+};
+
+const listedBy = (listKey: string, gates: readonly (typeof identityGroup)[] = []) => {
+  const slots: Slots = new Map([[PARTY, [registrationOf(partyUnit, listKey, INDEXED_DECLARATION, gates)]]]);
+  return { catalog: installedCatalogOf(installedModules.slice(0, 2), slots), slots };
+};
+
+/** What the unit listed by `listKey` answers over these releases to a caller who may list it under that read. */
+const listedUnder = (
+  listKey: string,
+  releasedFieldPaths: ReleaseDouble,
+  gates: readonly (typeof identityGroup)[] = [],
+) =>
+  Effect.gen(function* listedUnderEffect() {
+    const { catalog, slots } = listedBy(listKey, gates);
+    const store = yield* corpusOf(slots, [partyUnit], PAGE_ENTRIES);
+    const answers = { ...identityHeld, [listKey]: { outcome: 'ALLOWED', predicate: assignedToMe } } as const;
+    const world = recordingWorld(store, answers, { catalog, releasedFieldPaths });
+    return {
+      ...(yield* disclosureOf(world)),
+      reports: (yield* discover(world, scope, 'smlouva')).reports,
+    };
+  });
+
+const WITHHELD = {
+  placeOrder: [],
+  reports: [partyWithheld(UNKNOWN_LIST_READ)],
+  shownTitles: 0,
+  suggestions: 0,
+  titleMatches: 0,
+};
+
+for (const aliases of ['recorded', 'unrecorded'] as const) {
+  const searchGate = releasedGroup(PARTY_LIST, 'name', aliases);
+
+  it.effect(`a move to a sibling read without the group keeps no title of a ${aliases} release searchable`, () =>
+    Effect.gen(function* siblingMove() {
+      const release = [releasedRead(PARTY_LIST), releasedRead(PARTY_BROWSE), searchGate];
+      expect(yield* listedUnder(PARTY_BROWSE, releaseHistory(release))).toEqual(WITHHELD);
+    }),
+  );
+
+  it.effect(`a list read renamed without lineage keeps no title of a ${aliases} release searchable`, () =>
+    Effect.gen(function* renamedRead() {
+      const old = [releasedRead(PARTY_LIST), searchGate];
+      // Before the renamed read is published, and after.
+      expect(yield* listedUnder(PARTY_BROWSE, releaseHistory(old))).toEqual(WITHHELD);
+      expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([releasedRead(PARTY_BROWSE)], old))).toEqual(WITHHELD);
+    }),
+  );
+}
+
+it.effect('a title gated only in the registration does not survive a rename without lineage', () =>
+  Effect.gen(function* renamedAlias() {
+    const old = [releasedRead(PARTY_LIST), releasedGroup(PARTY_LIST, 'privateName', 'unrecorded')];
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([releasedRead(PARTY_BROWSE)], old))).toEqual(WITHHELD);
+  }),
+);
+
+it.effect('a moved list read that still gates the title by path is searched', () =>
+  Effect.gen(function* movedWithGate() {
+    const release = [
+      releasedRead(PARTY_LIST),
+      releasedRead(PARTY_BROWSE),
+      releasedGroup(PARTY_LIST, 'name'),
+      { ...releasedGroup(PARTY_BROWSE, 'name'), key: CapabilityKeySchema.make(PARTY_IDENTITY) },
+    ];
+    const answer = yield* listedUnder(PARTY_BROWSE, releaseHistory(release), [identityGroup]);
+    expect({ reports: answer.reports, titleMatches: answer.titleMatches }).toEqual({ reports: [], titleMatches: 25 });
+  }),
+);
+
+it.effect('Party Search stays searchable beside its detail read on releases that record no fact', () =>
+  Effect.gen(function* upgradedParty() {
+    const release = [
+      releasedRead(PARTY_LIST),
+      releasedRead(PARTY_DETAIL),
+      { ...releasedGroup(PARTY_LIST, 'name', 'unrecorded'), key: CapabilityKeySchema.make(PARTY_IDENTITY) },
+      releasedGroup(PARTY_DETAIL, 'party.displayName', 'unrecorded'),
+    ];
+    // The real Party unit maps its title alone.
+    const world = yield* titleOnlyWorld(titleOnlySlots('name', [PARTY_IDENTITY]), releaseHistory(release));
+    const answer = yield* discover(world, scope, 'smlouva');
+    expect({ reports: answer.reports, total: answer.total }).toEqual({ reports: [], total: 25 });
+  }),
+);
+
+/** The shape of Projects: an ungated list read beside a detail read whose group names other fields. */
+it.effect('an ungated unit stays searchable when a detail read of its resource has a field group', () =>
+  Effect.gen(function* detailGroupBeside() {
+    for (const aliases of ['recorded', 'unrecorded'] as const) {
+      const detail = [releasedRead(PARTY_DETAIL), releasedGroup(PARTY_DETAIL, 'ownerPrincipalId', aliases)];
+      const current = [releasedRead(PARTY_LIST), ...detail];
+      // The older release predates the list read altogether.
+      const answer = yield* listedUnder(PARTY_LIST, releaseHistory(current, detail));
+      expect({ reports: answer.reports, titleMatches: answer.titleMatches }).toEqual({ reports: [], titleMatches: 25 });
+    }
+  }),
+);
+
+const FORMER_LIST = 'party.registry.contact.search';
+const FORMER_BROWSE = 'party.registry.contact.list';
+
+const renamedRead = (key: string, former: string): Release[number] => ({
+  ...releasedRead(key),
+  lineage: { renamedFrom: [releasedRead(former).key] },
+});
+
+it.effect('a sibling read of a release without field paths keeps no ungated title searchable', () =>
+  Effect.gen(function* unknownSiblingPaths() {
+    const { fields: _paths, ...unknown } = releasedGroup(PARTY_LIST, 'privateName');
+    const old = [releasedRead(PARTY_LIST), releasedRead(PARTY_BROWSE), unknown];
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([releasedRead(PARTY_BROWSE)], old))).toEqual(WITHHELD);
+  }),
+);
+
+it.effect('an unrecorded alias gate of a retired read survives the move to a read released beside it', () =>
+  Effect.gen(function* retiredSiblingAlias() {
+    const old = [
+      releasedRead(PARTY_LIST),
+      releasedRead(PARTY_BROWSE),
+      releasedGroup(PARTY_LIST, 'privateName', 'unrecorded'),
+    ];
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([releasedRead(PARTY_BROWSE)], old))).toEqual(WITHHELD);
+  }),
+);
+
+it.effect('a resource renamed with lineage keeps the gates of the other reads of its former name', () =>
+  Effect.gen(function* renamedResource() {
+    const old = [releasedRead(FORMER_LIST), releasedRead(FORMER_BROWSE), releasedGroup(FORMER_LIST, 'name')];
+    const renamed = renamedRead(PARTY_BROWSE, FORMER_BROWSE);
+    // Both renames published at once, and the sibling already retired before the rename.
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([renamed], old))).toEqual(WITHHELD);
+    const moved = [releasedRead(FORMER_BROWSE)];
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory([renamed], moved, old))).toEqual(WITHHELD);
+  }),
+);
+
+it.effect('a group on part of a field does not stand for a sibling group on the whole of it', () =>
+  Effect.gen(function* narrowerGroup() {
+    const release = [
+      releasedRead(PARTY_LIST),
+      releasedRead(PARTY_BROWSE),
+      releasedGroup(PARTY_LIST, 'name'),
+      releasedGroup(PARTY_BROWSE, 'name.suffix'),
+    ];
+    expect(yield* listedUnder(PARTY_BROWSE, releaseHistory(release))).toEqual(WITHHELD);
+  }),
+);
+
+it('reads a former resource the running list read declares before any release knows the new one', () => {
+  const release = [releasedRead(PARTY_LIST), releasedGroup(PARTY_LIST, 'name')];
+  const unit = {
+    moduleId: PARTY,
+    parentKey: 'party.registry.partner.list',
+    resourceType: `${PARTY}.partner`,
+  };
+  expect(otherReadGates(unit, [release]).paths).toEqual([]);
+  const lineage = { renamedFrom: [CapabilityKeySchema.make(PARTY_LIST)] };
+  expect(otherReadGates({ ...unit, lineage }, [release]).paths).toEqual(['name']);
+});
+
+it('the former key of a renamed list read is the same read, not another one', () => {
+  const old = [releasedRead(PARTY_LIST), releasedGroup(PARTY_LIST, 'name', 'unrecorded')];
+  const renamed = renamedRead(PARTY_BROWSE, PARTY_LIST);
+  const unit = { moduleId: PARTY, parentKey: PARTY_BROWSE, resourceType: partyUnit.resourceType };
+  expect(otherReadGates(unit, [[renamed], old])).toEqual({ everyField: false, paths: [] });
+});

@@ -12,13 +12,31 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { CurrentPricingAlternativesRequestSchema } from '@app/pricing-contracts/current-pricing-alternatives';
-import { Array as Arr, DateTime, Effect, Layer, Option, Queue, Redacted, Ref, Result, Schema, Struct } from 'effect';
+import {
+  Array as Arr,
+  Clock,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Ref,
+  Result,
+  Schema,
+  Struct,
+  Tracer,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
+import { answeredOutcome, ownerFactsOf } from '../../api/ingress/channel-telemetry.ts';
+import type { OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
 import { AdmittedRouteDeadline } from '../../api/ingress/channel-routes.ts';
-import { readVerifiedRetailListing } from '../../api/ingress/search-ingress.ts';
+import { answerSearchList, readVerifiedRetailListing } from '../../api/ingress/search-ingress.ts';
 import { readRetailPricingAlternatives } from '../../api/ingress/retail-pricing-alternatives.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -61,10 +79,12 @@ const {
   expectedBasis,
   group,
   id,
+  optionRef,
   pack,
   productRef,
   response: responseWire,
   unitRef,
+  variantRef,
 } = makeCatalogSearchPricingWire({
   amount: '1',
   assessedAt: DateTime.makeUnsafe('2026-12-01T07:59:59.000Z'),
@@ -187,6 +207,7 @@ const prices = alternatives.map(({ occurrenceId }, index) => priceFor(occurrence
 const issued = { ...scope, purchasingContext };
 const provideListingDeadline = Effect.provideService(AdmittedRouteDeadline, {
   deadlineMillis: 5000,
+  maxOwnerAttempts: 8,
   routeKey: 'search.list',
 });
 const delegateFor = (grants: Ref.Ref<readonly string[]>, kind: string) => (audience: string) => {
@@ -346,30 +367,34 @@ it.effect('uses one customer context and one customer Pricing grant for the enti
   }),
 );
 
+const emptyRef = { ...productRef, resourceId: id(20) };
+const emptyProductFirst = (source: typeof pageWire | typeof initialPage) => {
+  const products = [group, { productRef: emptyRef, productRevision: 1, selections: [] }];
+  const { retailPricing } = source;
+  const { catalog } = retailPricing;
+  return {
+    ...source,
+    products: {
+      hits: [
+        { ...source.products.hits[0], identity: { kind: 'product', productRef: emptyRef }, title: 'Saw' },
+        ...source.products.hits,
+      ],
+      total: { kind: 'exact', value: 2 },
+    },
+    retailPricing: {
+      ...retailPricing,
+      catalog: {
+        ...catalog,
+        pricing: { ...catalog.pricing, products },
+        selections: { ...catalog.selections, products },
+      },
+    },
+  };
+};
+
 it.effect('prices the Catalog roster even when Search ranks the product without selections first', () =>
   Effect.gen(function* reverseRank() {
-    const emptyRef = { ...productRef, resourceId: id(20) };
-    const products = [group, { productRef: emptyRef, productRevision: 1, selections: [] }];
-    const { retailPricing } = pageWire;
-    const { catalog } = retailPricing;
-    const input = decodePage({
-      ...pageWire,
-      products: {
-        hits: [
-          { ...pageWire.products.hits[0], identity: { kind: 'product', productRef: emptyRef }, title: 'Saw' },
-          ...pageWire.products.hits,
-        ],
-        total: { kind: 'exact', value: 2 },
-      },
-      retailPricing: {
-        ...retailPricing,
-        catalog: {
-          ...catalog,
-          pricing: { ...catalog.pricing, products },
-          selections: { ...catalog.selections, products },
-        },
-      },
-    });
+    const input = decodePage(emptyProductFirst(pageWire));
     const { result } = yield* run(issued, undefined, catalogResponse, prices, validUntil, undefined, input);
     const verifiedAnswer = Result.getOrThrow(result);
     expect(verifiedAnswer.listing).toStrictEqual(input);
@@ -741,11 +766,17 @@ const listingGrants = [
   'workload:commerce-search',
 ];
 const listingDelegate =
-  (grants: Ref.Ref<readonly string[]>, deadlines: Ref.Ref<readonly Option.Option<number>[]>, kind: string) =>
+  (
+    grants: Ref.Ref<readonly string[]>,
+    deadlines: Ref.Ref<readonly Option.Option<number>[]>,
+    owners: Ref.Ref<OwnerTrail>,
+    kind: string,
+  ) =>
   (audience: string) =>
     Effect.gen(function* issueGrant() {
       const deadline = yield* RequestDeadline;
       yield* Ref.update(deadlines, (prior) => [...prior, deadline]);
+      yield* Ref.update(owners, (trail) => ({ ...trail, called: [...trail.called, audience] }));
       return yield* Ref.modify(grants, (prior) => {
         const token = `${kind}:${audience}:${prior.length}`;
         return [
@@ -759,34 +790,75 @@ const listingDelegate =
       });
     });
 
-const verifyListing = (
-  recheck: typeof renewedPage | 'denied' = renewedPage,
-  expire = false,
-  mismatch?: {
-    readonly page: object;
-    readonly request: { readonly sort: 'TITLE_ASC' } | { readonly facets: true } | { readonly limit: 1 };
-  },
-  proofAt = 1000,
-  receiptAt = expire ? 2000 : proofAt,
-  {
-    discovery = initialPage,
-    rejectedPrices,
-  }: { readonly discovery?: typeof initialPage; readonly rejectedPrices?: typeof listingPrices } = {},
+const exactVariant = { kind: 'variant', variantRef } as const;
+const exactPackage = { kind: 'package_option', packageDefinitionRef: optionRef, variantRef } as const;
+type ListingTarget = typeof exactVariant | typeof exactPackage | 'empty_first' | 'price_desc';
+/** Search ranks the unpriced Saw first and names each roster Product's relevant selections for a price order. */
+const priceOrdered = (source: typeof initialPage) => {
+  const ranked = emptyProductFirst(source);
+  const { retailPricing } = ranked;
+  const priceCohorts = retailPricing.catalog.selections.products.map((product) => ({
+    productRef: product.productRef,
+    selections: product.selections.map(({ selection }) => selection),
+  }));
+  return { ...ranked, appliedSort: 'PRICE_DESC', retailPricing: { ...retailPricing, priceCohorts } };
+};
+const targetedPage = (source: typeof initialPage, exactTarget?: ListingTarget) => {
+  if (exactTarget === undefined) {
+    return source;
+  }
+  if (exactTarget === 'empty_first') {
+    return emptyProductFirst(source);
+  }
+  if (exactTarget === 'price_desc') {
+    return priceOrdered(source);
+  }
+  const hits = source.products.hits.map((hit) => ({
+    ...hit,
+    exactTarget,
+    matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }],
+  }));
+  return { ...source, products: { ...source.products, hits } };
+};
+
+type ListingOverrides = { readonly sort: 'TITLE_ASC' } | { readonly facets: true } | { readonly limit: 1 };
+const listingFixture = <A, E, R>(
+  read: (channel: StorefrontCustomerChannelContext, overrides?: ListingOverrides) => Effect.Effect<A, E, R>,
+  target?: ListingTarget,
 ) =>
-  Effect.gen(function* verifyListingRead() {
+  Effect.fnUntraced(function* verifyListingRead(
+    recheck: typeof renewedPage | 'denied' | 'replay' = renewedPage,
+    {
+      discovery = initialPage,
+      expire = false,
+      mismatch,
+      proofAt = 1000,
+      receiptAt = expire ? 2000 : proofAt,
+      rejectedPrices,
+    }: {
+      readonly discovery?: typeof initialPage;
+      readonly expire?: boolean;
+      readonly mismatch?: { readonly page: object; readonly request: ListingOverrides };
+      readonly proofAt?: number;
+      readonly receiptAt?: number;
+      readonly rejectedPrices?: typeof listingPrices;
+    } = {},
+  ) {
     yield* TestClock.setTime(now);
     const grants = yield* Ref.make<readonly string[]>([]);
     const deadlines = yield* Ref.make<readonly Option.Option<number>[]>([]);
-    const first = mismatch?.page ?? discovery;
+    const first = mismatch?.page ?? targetedPage(discovery, target);
+    const second = recheck === 'denied' || recheck === 'replay' ? undefined : targetedPage(recheck, target);
+    const owners = yield* Ref.make<OwnerTrail>({ called: [] });
     decodePage(first);
-    if (recheck !== 'denied') {
-      decodePage(recheck);
+    if (second !== undefined) {
+      decodePage(second);
     }
     const channel: StorefrontCustomerChannelContext = {
       channel: 'B2C',
       correlationId: 'listing',
-      customer: { delegate: listingDelegate(grants, deadlines, 'customer') },
-      delegate: listingDelegate(grants, deadlines, 'workload'),
+      customer: { delegate: listingDelegate(grants, deadlines, owners, 'customer') },
+      delegate: listingDelegate(grants, deadlines, owners, 'workload'),
       refuse: (cause) => makeStorefrontProblem(cause, 'listing').pipe(Effect.flatMap(Effect.fail)),
       sellingLegalEntityId,
       startedAtMillis: now,
@@ -798,6 +870,8 @@ const verifyListing = (
       expiresAt: isoAfter(discoveryProof === firstProof ? 30_000 : 20_000),
       outcome: 'ISSUED',
     });
+    const renewedProof = () =>
+      recheck === 'denied' ? { outcome: 'DENIED' } : proof(recheck === 'replay' ? firstProof : secondProof);
     const script = [
       [proofPath, proof(firstProof)],
       [searchPath, first],
@@ -821,8 +895,8 @@ const verifyListing = (
             : (rejectedPrices ?? pricesForPage(discovery).toReversed()),
         },
       ],
-      [proofPath, recheck === 'denied' ? { outcome: 'DENIED' } : proof(secondProof)],
-      [searchPath, recheck],
+      [proofPath, renewedProof()],
+      [searchPath, second],
     ] as const;
     const requests = yield* Queue.unbounded<Request>();
     const returning = yield* Queue.unbounded<() => void>();
@@ -847,18 +921,19 @@ const verifyListing = (
       }
       return Response.json(step[1]);
     };
-    const result = yield* readVerifiedRetailListing(
-      { locale: languageTag, query: 'drill', retail, ...mismatch?.request },
-      channel,
-      DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)),
-    ).pipe(
+    const state = ChannelRequestState.of({
+      answered: yield* Ref.make(answeredOutcome({})),
+      owners,
+    });
+    const result = yield* read(channel, mismatch?.request).pipe(
+      Effect.provideService(ChannelRequestState, state),
       Effect.updateService(RequestDeadline, () => Option.some(now + 40_000)),
       provideListingDeadline,
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.result,
     );
     const sent = yield* Queue.clear(requests);
-    const recheckEnd = recheck === 'denied' ? listingGrants.length - 1 : listingGrants.length;
+    const recheckEnd = second === undefined ? listingGrants.length - 1 : listingGrants.length;
     const pricingEnd = rejectedPrices === undefined ? recheckEnd : 5;
     const expected = listingGrants
       .slice(0, mismatch === undefined ? pricingEnd : 2)
@@ -866,8 +941,109 @@ const verifyListing = (
     expect(yield* Ref.get(grants)).toStrictEqual(expected);
     expect(sent.map((request) => request.headers.get('authorization'))).toStrictEqual(expected);
     const bodies = yield* Effect.forEach((request: Request) => Effect.promise(() => request.json()))(sent);
-    return { bodies, deadlines: yield* Ref.get(deadlines), result };
+    return { bodies, deadlines: yield* Ref.get(deadlines), result, trail: yield* Ref.get(owners) };
   });
+
+const listingPayload = { locale: languageTag, query: 'drill', retail };
+const verifyListing = listingFixture((channel, overrides) =>
+  readVerifiedRetailListing(
+    { ...listingPayload, ...overrides },
+    channel,
+    DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)),
+  ),
+);
+const askForPrices = (channel: StorefrontCustomerChannelContext) =>
+  answerSearchList({ payload: { ...listingPayload, retail: { ...retail, pricing: 'one_unit' } } }, channel);
+const customerListing = (target?: ListingTarget) => listingFixture(askForPrices, target);
+const verifyCustomerListing = customerListing();
+
+const displayed = {
+  authority: 'DISPLAY_ONLY',
+  currencyCode: 'CZK',
+  evaluatedAt: operationTime,
+  outcome: 'PRICED',
+  quantity: '1',
+  taxBasis: 'PRE_TAX',
+  unitId: unitRef.resourceId,
+  variantId: variantRef.resourceId,
+};
+
+it.effect('releases only customer fields and pairs reversed prices with the bare Variant and package', () =>
+  Effect.gen(function* customerPrices() {
+    const { deadlines, result } = yield* customerListing('empty_first')();
+    expect(deadlines).toStrictEqual(listingGrants.map(() => Option.some(now + 5000)));
+    expect(Result.getOrThrow(result)).toStrictEqual({
+      items: [
+        {
+          link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+          matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+          name: 'Saw',
+          prices: [],
+          productId: emptyRef.resourceId,
+        },
+        {
+          link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+          matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+          name: 'Drill',
+          prices: [
+            { ...displayed, amount: '12.50' },
+            { ...displayed, amount: '25.75', packageId: optionRef.resourceId },
+          ],
+          productId: productRef.resourceId,
+        },
+      ],
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 2,
+    });
+  }),
+);
+
+const askForPriceOrder = (channel: StorefrontCustomerChannelContext) =>
+  answerSearchList(
+    { payload: { ...listingPayload, retail: { ...retail, pricing: 'one_unit' }, sort: 'PRICE_DESC' } },
+    channel,
+  );
+interface SearchedProducts {
+  readonly hits: readonly unknown[];
+  readonly next?: string;
+  readonly total: { readonly kind: 'exact'; readonly value: number };
+}
+const searchedPage = (products: SearchedProducts) => ({ appliedSort: 'RELEVANCE', products, state: 'results' });
+
+it.effect('orders by the cohort Search named only after Pricing released every price, unpriced last', () =>
+  Effect.gen(function* priceOrder() {
+    const { result } = yield* listingFixture(askForPriceOrder, 'price_desc')();
+    // Search ranked the Saw first; its relevant selections have no price, so it goes last.
+    expect(Result.getOrThrow(result)).toMatchObject({
+      items: [
+        { name: 'Drill', prices: [{ amount: '12.50' }, { amount: '25.75' }] },
+        { name: 'Saw', prices: [] },
+      ],
+      sort: 'PRICE_DESC',
+      total: 2,
+    });
+  }),
+);
+
+it.effect('answers a verified empty priced listing as no results and too many matches as a declared refusal', () =>
+  Effect.gen(function* unpricedAnswers() {
+    const { hits } = pageWire.products;
+    const empty = yield* verifyCustomerListing(renewedPage, {
+      mismatch: { page: searchedPage({ hits: [], total: { kind: 'exact', value: 0 } }), request: { limit: 1 } },
+    });
+    expect(Result.getOrThrow(empty.result)).toStrictEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+    for (const products of [
+      { hits, next: 'more', total: { kind: 'exact', value: 2 } },
+      { hits, total: { kind: 'exact', value: 30 } },
+    ] as const) {
+      const broad = yield* verifyCustomerListing(renewedPage, {
+        mismatch: { page: searchedPage(products), request: { limit: 1 } },
+      });
+      expect(Option.getOrThrow(Result.getFailure(broad.result))).toMatchObject({ code: 'REQUEST_TOO_LARGE' });
+    }
+  }),
+);
 
 it.effect('reissues discovery and repeats one-unit Search after pricing the original roster once', () =>
   Effect.gen(function* renewedEvidence() {
@@ -909,6 +1085,9 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
       search(secondProof),
     ]);
     const verifiedAnswer = Result.getOrThrow(result);
+    if (verifiedAnswer.kind !== 'priced') {
+      throw new Error('Expected a priced listing');
+    }
     expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
     expect(verifiedAnswer.pairs).toStrictEqual([
       { price: listingPrices[0], purchase: purchases[0] },
@@ -924,19 +1103,135 @@ const unavailableListing = { code: 'CUSTOMER_DATA_UNAVAILABLE' };
 it.effect('refuses verified prices from another simultaneous discovery but accepts reordered matching prices', () =>
   Effect.gen(function* crossRequest() {
     const discovery = observedPage(0, 25_000, 0, 2000);
-    const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, {
+    const foreign = yield* verifyCustomerListing(renewedPage, {
       discovery,
       rejectedPrices: listingPrices.toReversed(),
     });
-    const failure = Option.getOrThrow(Result.getFailure(result));
+    const failure = Option.getOrThrow(Result.getFailure(foreign.result));
     expect(failure).toMatchObject(unavailableListing);
-    for (const { occurrenceId } of [...pricesForPage(discovery), ...listingPrices]) {
-      expect(JSON.stringify(failure)).not.toContain(occurrenceId);
+    const matching = Result.getOrThrow((yield* verifyCustomerListing(renewedPage, { discovery })).result);
+    expect(matching.state === 'results' ? matching.items[0]?.prices : undefined).toStrictEqual([
+      { ...displayed, amount: '12.50' },
+      { ...displayed, amount: '25.75', packageId: optionRef.resourceId },
+    ]);
+    for (const { occurrenceId } of [...listingPrices, ...pricesForPage(discovery), ...pricesForPage(renewedPage)]) {
+      expect(JSON.stringify({ failure, matching })).not.toContain(occurrenceId);
     }
-    const matching = Result.getOrThrow(
-      (yield* verifyListing(renewedPage, false, undefined, 1000, 1000, { discovery })).result,
+  }),
+);
+
+it.effect('returns only the exact bare Variant or package price after renewal', () =>
+  Effect.gen(function* exactPrices() {
+    for (const [target, expected] of [
+      [exactVariant, { ...displayed, amount: '12.50' }],
+      [exactPackage, { ...displayed, amount: '25.75', packageId: optionRef.resourceId }],
+    ] as const) {
+      const { result } = yield* customerListing(target)();
+      const answer = Result.getOrThrow(result);
+      expect(answer.state === 'results' ? answer.items[0]?.prices : undefined).toStrictEqual([expected]);
+    }
+  }),
+);
+
+it.effect('refuses a missing exact Variant or package instead of pricing an adjacent selection', () =>
+  Effect.gen(function* missingTarget() {
+    const otherVariant = { ...variantRef, resourceId: id(40) };
+    for (const target of [
+      { ...exactVariant, variantRef: otherVariant },
+      { ...exactPackage, variantRef: otherVariant },
+      { ...exactPackage, packageDefinitionRef: { ...optionRef, resourceId: id(40) } },
+    ]) {
+      const { result } = yield* customerListing(target)();
+      expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
+    }
+  }),
+);
+
+it.effect('refuses a replayed proof before renewed Search and identifies the failing owner operation', () =>
+  Effect.gen(function* replayedProof() {
+    const { result, trail } = yield* verifyCustomerListing('replay');
+    expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
+    expect(ownerFactsOf(trail, { outcomeCode: 'CUSTOMER_DATA_UNAVAILABLE', routeKey: 'search.list' })).toStrictEqual({
+      failedOwner: 'commerce-customer-context',
+      ownerCapability: 'commerce.customer-context.api.issue-storefront-discovery-proof',
+      ownersCalled: ['commerce-customer-context', 'commerce-search', 'pricing'],
+    });
+  }),
+);
+
+it.effect('withholds prices when renewed Search reaches the shorter route deadline', () =>
+  Effect.gen(function* routeDeadline() {
+    const { result } = yield* verifyCustomerListing(renewedPage, { receiptAt: 5000 });
+    expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
+  }),
+);
+
+it.effect('checks the route cutoff again after both observations succeed, immediately before release', () =>
+  Effect.gen(function* releaseDeadline() {
+    const clock = yield* Clock.Clock;
+    for (const releaseAt of [4999, 5000, 999]) {
+      const observations: Tracer.NativeSpan[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          if (span.name === 'StorefrontSearch.verifiedRetailListing') {
+            observations.push(span);
+          }
+          return span;
+        },
+      });
+      // Move only the release clock. No dependence on the number of clock samples inside an owner call.
+      const succeeded = () => observations.some(({ status }) => 'exit' in status && Exit.isSuccess(status.exit));
+      const time = () => (succeeded() ? now + releaseAt : clock.currentTimeMillisUnsafe());
+      const read = listingFixture((channel) =>
+        askForPrices(channel).pipe(
+          Effect.withTracer(tracer),
+          Effect.provideService(Clock.Clock, {
+            currentTimeMillis: Effect.sync(time),
+            currentTimeMillisUnsafe: time,
+            currentTimeNanos: clock.currentTimeNanos,
+            currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+            monotonicTimeNanos: clock.monotonicTimeNanos,
+            monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+            sleep: (duration) => clock.sleep(duration),
+          }),
+        ),
+      );
+      const { result } = yield* read();
+      expect(succeeded()).toBe(true);
+      if (releaseAt === 4999) {
+        expect(Result.isSuccess(result)).toBe(true);
+      } else {
+        expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
+      }
+    }
+  }),
+);
+
+it.effect('refuses denied renewal, a removed package or a substituted price without Guest fallback', () =>
+  Effect.gen(function* customerRefusals() {
+    const denied = yield* verifyCustomerListing('denied');
+    expect(Option.getOrThrow(Result.getFailure(denied.result))).toMatchObject({ code: 'PROFILE_ACCESS_DENIED' });
+    const { retailPricing } = renewedPage;
+    const { catalog } = retailPricing;
+    const products = [{ ...group, selections: [bare.choice] }];
+    const changed = yield* verifyCustomerListing({
+      ...renewedPage,
+      retailPricing: {
+        ...retailPricing,
+        catalog: {
+          ...catalog,
+          pricing: { ...catalog.pricing, handoffs: catalog.pricing.handoffs.slice(0, 1), products },
+          selections: { ...catalog.selections, products },
+        },
+      },
+    });
+    expect(Option.getOrThrow(Result.getFailure(changed.result))).toMatchObject(unavailableListing);
+    const substituted = listingPrices.map((price, index) =>
+      index === 1 ? { ...price, occurrenceId: id(999) } : price,
     );
-    expect(matching.pairs.map(({ price }) => price.amount)).toStrictEqual(['12.50', '25.75']);
+    const mismatch = yield* verifyCustomerListing(renewedPage, { rejectedPrices: substituted });
+    expect(Option.getOrThrow(Result.getFailure(mismatch.result))).toMatchObject(unavailableListing);
   }),
 );
 
@@ -946,7 +1241,7 @@ it.effect('stops before renewed discovery for malformed or unknown Pricing occur
       const response = listingPrices
         .toReversed()
         .map((price, index) => (index === 0 ? { ...price, occurrenceId } : price));
-      const { result } = yield* verifyListing(renewedPage, false, undefined, 1000, 1000, { rejectedPrices: response });
+      const { result } = yield* verifyListing(renewedPage, { rejectedPrices: response });
       expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject(unavailableListing);
     }
   }),
@@ -969,12 +1264,12 @@ it.effect('requires fresh membership IDs even when both Search observations shar
     const fresh = observedPage(0, 15_000, 0, 1000);
     const duplicate = observedPage(0, 15_000, 0, 'duplicate');
     expect(
-      Option.getOrThrow(Result.getFailure((yield* verifyListing(duplicate, false, undefined, 0)).result)),
+      Option.getOrThrow(Result.getFailure((yield* verifyListing(duplicate, { proofAt: 0 })).result)),
     ).toMatchObject(unavailableListing);
-    expect(
-      Option.getOrThrow(Result.getFailure((yield* verifyListing(replay, false, undefined, 0)).result)),
-    ).toMatchObject(unavailableListing);
-    expect(Result.isSuccess((yield* verifyListing(fresh, false, undefined, 0)).result)).toBe(true);
+    expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(replay, { proofAt: 0 })).result))).toMatchObject(
+      unavailableListing,
+    );
+    expect(Result.isSuccess((yield* verifyListing(fresh, { proofAt: 0 })).result)).toBe(true);
   }),
 );
 
@@ -984,7 +1279,7 @@ it.effect('accepts a Catalog assessment at renewed Search receipt but not one mi
     expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(future)).result))).toMatchObject(
       unavailableListing,
     );
-    expect(Result.isSuccess((yield* verifyListing(future, false, undefined, 1000, 1001)).result)).toBe(true);
+    expect(Result.isSuccess((yield* verifyListing(future, { receiptAt: 1001 })).result)).toBe(true);
   }),
 );
 
@@ -1028,9 +1323,9 @@ it.effect('withholds computed prices when renewed discovery is denied or listing
     expect(Option.getOrThrow(Result.getFailure((yield* verifyListing('denied')).result))).toMatchObject({
       code: 'PROFILE_ACCESS_DENIED',
     });
-    expect(Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, true)).result))).toMatchObject(
-      unavailableListing,
-    );
+    expect(
+      Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, { expire: true })).result)),
+    ).toMatchObject(unavailableListing);
   }),
 );
 
@@ -1064,7 +1359,7 @@ it.effect('rejects wrong sort, missing facets and oversized results before Prici
       { page: oversized, request: { limit: 1 } },
     ] as const) {
       expect(
-        Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, false, mismatch)).result)),
+        Option.getOrThrow(Result.getFailure((yield* verifyListing(renewedPage, { mismatch })).result)),
       ).toMatchObject(unavailableListing);
     }
   }),

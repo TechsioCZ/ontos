@@ -8,14 +8,12 @@ import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { expect, it } from 'effect-rstest';
 
-import { accessReleaseActivationArguments } from '../access-release-activation-child.mts';
-
 /*
- * The two release steps that project tenants through the access writer are stopped with SIGTERM (the migrator's or
- * the app host's budget, a container stop). Each must take the signal as an interrupt — its finalizers run, so a
- * projection that holds a tenant's access fence finishes and gives it back — and say so, instead of dying at once.
- * Each step is started against a local server that accepts its connection and never answers, and is stopped the
- * moment it connects.
+ * The release step that projects tenants through the access writer is stopped with SIGTERM (the migrator's or the
+ * app host's budget, a container stop). It must take the signal as an interrupt — its finalizers run, so a projection
+ * that holds a tenant's access fence finishes and gives it back — and say so, instead of dying at once. The step is
+ * started against a local server that accepts its connection and never answers, and is stopped the moment it
+ * connects.
  */
 const appDirectory = fileURLToPath(new URL('../../', import.meta.url));
 const PEM = '-----BEGIN CERTIFICATE-----\nMIIBsilent\n-----END CERTIFICATE-----';
@@ -61,23 +59,6 @@ const stopOnConnect = (
     const code = yield* exited;
     return { code, output: chunks.join('') };
   });
-
-it.live('the access release activation takes SIGTERM as an interrupt and reports the stop', () =>
-  Effect.scoped(
-    Effect.gen(function* activationStops() {
-      const { connected, port } = yield* silentServer;
-      const { code, output } = yield* stopOnConnect(
-        [...accessReleaseActivationArguments(appDirectory), '--dry-run'],
-        { DATABASE_URL: `postgresql://ontos_runtime:silent@127.0.0.1:${String(port)}/ontos` },
-        connected,
-      );
-      expect(output).toContain(
-        '[access-release] ACCESS CATALOG RELEASE ACTIVATION FAILED: stopped by a signal; a projection already under way was finished first',
-      );
-      expect(code).not.toBe(0);
-    }),
-  ),
-);
 
 it.live('the release module step takes SIGTERM as an interrupt and reports the stop', () =>
   Effect.scoped(

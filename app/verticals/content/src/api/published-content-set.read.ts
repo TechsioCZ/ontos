@@ -5,7 +5,6 @@ import {
   PublishedContentSetResponseSchema,
 } from '@app/content-contracts/published-content-set';
 import type { PublishedContentSetRequest } from '@app/content-contracts/published-content-set';
-import type { ContentScope } from '@app/content-contracts/scope';
 import { SubjectKeySchema, subjectOfKey } from '@app/content-contracts/subject';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
@@ -59,12 +58,16 @@ interface Asked extends AdmittedContext {
 
 type Row = Effect.Success<ReturnType<PublishedContentQueries['setRows']>>[number];
 
-const predicateRefOf = ({ language, useKey }: PublishedContentSetRequest, target: ContentScope) =>
+const predicateRefOf = (
+  { language, useKey }: PublishedContentSetRequest,
+  { storefrontApplicationId, target }: AdmittedContext,
+) =>
   [
     'commerce.content.published:v1',
     target.kind,
     target.kind === 'TENANT' ? '' : target.channel,
-    target.kind === 'STOREFRONT' ? target.storefrontAppId : '',
+    // A cursor of an earlier registration of the same application id continues no set of this one.
+    target.kind === 'STOREFRONT' ? `${target.storefrontAppId}@${storefrontApplicationId ?? ''}` : '',
     language ?? '*',
     useKey ?? '*',
   ].join('|');
@@ -168,9 +171,11 @@ const answerAt = Effect.fnUntraced(function* answerAt(
   services: PublishedContentQueries,
   changePosition: number,
 ) {
-  const { input, predicateRef, target } = asked;
+  const { input, predicateRef, storefrontApplicationId, target } = asked;
   const { cursor, language, limit = PUBLISHED_SET_PAGE_LIMIT, useKey } = input;
-  const rows = yield* answerableOrUnavailable(services.setRows({ after: cursor, language, target, useKey }, limit + 1));
+  const rows = yield* answerableOrUnavailable(
+    services.setRows({ after: cursor, language, storefrontApplicationId, target, useKey }, limit + 1),
+  );
   const { chosen, dependenciesOf } = yield* pageOf(services, rows.slice(0, limit).map(resolvedRow(asked)));
   const built = yield* Effect.forEach(chosen, entryFor(asked, dependenciesOf), { concurrency: 1 });
   // Entries that show the same text repeat its dependencies, so what is answered is bounded too, not only what is read.
@@ -222,7 +227,7 @@ const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function
   const admitted = yield* admittedCollectionContext(input.context, context, (request) =>
     context.call('storefrontCurrent', request),
   );
-  const predicateRef = predicateRefOf(input, admitted.target);
+  const predicateRef = predicateRefOf(input, admitted);
   // A cursor continues only the context and filter it names. The proof of the last page still rests on the caller
   // sending each cursor back as received, as the contract says.
   if (input.cursor !== undefined && input.cursor.predicateRef !== predicateRef) {
@@ -238,13 +243,14 @@ export const publishedContentSetRead = defineRead(
     accessActor: {
       callers: ['commerce-storefront-api'],
       reason:
-        'The Commerce Storefront API edge relays the rebuild of the copy of the Tenant published Content that the storefront client holds. The delegated credential names the Tenant alone, with no Legal Entity; the client is admitted by its workload binding, not by the rights of a person.',
+        "The Commerce Storefront API edge relays the rebuild of the storefront client's published copy: Tenant context with the Tenant alone, channel or Storefront context with the company and trusted Storefront of the verified client. Admitted by workload binding, not by a person's rights.",
       subject: 'identity',
       subjectWorkloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
     accessDeclaration: {
       key: 'commerce.content.published-set.read',
       kind: 'read',
+      meaningVersion: 'scope.optional',
       modes: ['run'],
       placement: { group: 'published-set', level: 'basic' },
       risk: 'routine',
@@ -259,7 +265,7 @@ export const publishedContentSetRead = defineRead(
       policyKey: 'commerce.content.api.published-content-set.evidence.v1',
     },
     inputSchema: PublishedContentSetRequestSchema,
-    legalEntityScope: 'forbidden',
+    legalEntityScope: 'optional',
     owningModuleKey: OWNER,
     policies: [],
     readKey: 'commerce.content.api.published-content-set',

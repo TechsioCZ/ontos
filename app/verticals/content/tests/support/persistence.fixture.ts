@@ -217,6 +217,7 @@ export const seedTenant = Effect.fn('ContentTest.seedTenant')(function* seed(dat
         contentId: ids.contentId,
         kind: 'SELECTION_CHANGED',
         language: 'cs',
+        storefrontApplicationId: null,
         target: { kind: 'TENANT' },
         useKey: 'about-us',
         variantId: ids.variantId,

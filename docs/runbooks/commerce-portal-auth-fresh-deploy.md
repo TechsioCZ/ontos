@@ -30,13 +30,15 @@ not all** is treated as a misconfiguration, not a partial opt-in, and fails conf
 
 ## Core identity transport and the authentication namespace
 
-Two further deployment inputs sit beside the realm. Neither is an admission key of the realm itself:
-the realm can be live without them, and they are rotated independently.
+The realm can be live without the Core identity transport. **Signed-in Retail listing needs both
+inputs** on Commerce Customer Context (CCC): `COMMERCE_CORE_IDENTITY_BASE_URL` and the realm Tenant's
+entry in `COMMERCE_TENANT_CREDENTIALS`. Neither is an admission key of the realm, and they are rotated
+independently.
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `COMMERCE_CORE_IDENTITY_BASE_URL` | no | `http`/`https` base URL of the Core identity API (no userinfo/query/hash). Read in `api/portal-auth/provider/core-identity-client-config.ts`. |
-| `COMMERCE_TENANT_CREDENTIALS` | no | Per-Tenant server-owned workload keys, `{ "<tenant id>": { "coreIdentityApiKey", "gatewayApiKey" } }`, each ≥16 characters, `Redacted` from the moment they are read. A Tenant without an entry fails closed. Add a Tenant with `scripts/demo/commerce-portal.mts --workload <name>` (key, then `--bundle`). |
+| `COMMERCE_CORE_IDENTITY_BASE_URL` | for Retail listing | Shell API base (`https://<shell>/shell-super-app-api`, no userinfo/query/hash). The client appends `/auth/identity/external/bindings/read`. Read in `api/portal-auth/provider/core-identity-client-config.ts`. |
+| `COMMERCE_TENANT_CREDENTIALS` | for Retail listing | Per-Tenant server-owned workload keys, `{ "<tenant id>": { "coreIdentityApiKey", "gatewayApiKey" } }`, each ≥16 characters, `Redacted` from the moment they are read. A Tenant without an entry fails closed. Add a Tenant with `scripts/demo/commerce-portal.mts --workload <name>` (key, then `--bundle`). |
 
 Naming neither is a supported opt-out: enrollment commit convergence stays the fail-closed
 `commerceEnrollmentCommitResolutionUnavailableLive` and refuses retryably instead of reporting an
@@ -55,6 +57,33 @@ assertion is answered `503 operation_context_unavailable`. The only registered a
 vertical's own action-boundary audience, `commerce-customer-context`, so an assertion minted for
 another receiver is refused rather than accepted because the namespace matched. Admission-time
 re-verification remains Shell's; this runtime installs no external operation authentication port.
+
+### Signed-in Retail listing preflight
+
+Set `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` on the CCC request service to the realm's reviewed Tenant
+UUID, never a request value. An absent or malformed UUID makes signed-in discovery unavailable; a
+different Tenant is denied. CCC needs both the realm and the Core transport (the base URL and that
+Tenant's `coreIdentityApiKey` in `COMMERCE_TENANT_CREDENTIALS`) to issue and verify proofs.
+
+CCC rechecks the portal subject's active Principal Auth Binding through Shell. Its service Principal
+needs the `core.identity-provider` workload and this matching entry in Shell's
+`ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`:
+
+```json
+{
+  "operation": "read",
+  "receivingAudience": "commerce-customer-context",
+  "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
+  "tenantId": "<trusted tenant uuid>",
+  "workloadAuthenticationNamespaceId": "ontos.staff.better-auth.v1",
+  "workloadPrincipalId": "<CCC identity service principal uuid>"
+}
+```
+
+Omit `targetAudience` for `read`. The Storefront Client's `gateway-context` grant cannot replace it,
+and the client's token-only key cannot make this call. Listing needs no binding writes or customer
+delegation between owners. Readiness and sign-in do not test this lookup: complete the
+[Retail listing checks](./commerce-storefront-client-credentials.md#signed-in-retail-listing) before rollout.
 
 ## Migration order
 

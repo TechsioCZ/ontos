@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
+
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import {
   Cause,
@@ -9,6 +11,7 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Layer,
   Option,
   Path,
   Ref,
@@ -24,26 +27,42 @@ import { judgeCapacity } from './acceptance.mts';
 import { readPasswords } from './accounts.mts';
 import { cpuMarkdown, layoutOf, segmentCpu, takeSnapshot } from './cpu.mts';
 import type { SegmentCpu } from './cpu.mts';
-import { CAPACITY_CLIENT_LIMITS, capacityClientLimitsConfiguration } from './fixture.mts';
-import { capacityClasses, decodeCapacityFixtureManifest } from './manifest.mts';
+import { confirmDeployment, installationProbe } from './deployment.mts';
+import type { DeploymentPin, InstallationProbe } from './deployment.mts';
+import { CAPACITY_CLIENT_LIMITS } from './fixture.mts';
+import { capacityClasses, catalogEvidence, decodeCapacityFixtureManifest } from './manifest.mts';
 import type { CapacityClass, CapacityFixtureManifest } from './manifest.mts';
 import { failuresOf, verdictMarkdown } from './measure.mts';
+import type { CapacityStop, MeasuredAttempt } from './measure.mts';
 import { observeProbeStep, probeRecord, probeRoutes } from './probe.mts';
 import type { ProbeObservation, ProbeProgress } from './probe.mts';
-import type { MeasuredAttempt } from './measure.mts';
-import { CAPACITY_FAILURE_STOP, CAPACITY_IN_FLIGHT, CAPACITY_WINDOWS, buildCapacitySchedule } from './schedule.mts';
+import {
+  CAPACITY_FAILURE_STOP,
+  CAPACITY_IN_FLIGHT,
+  CAPACITY_MINIMUM,
+  CAPACITY_WINDOWS,
+  buildCapacitySchedule,
+} from './schedule.mts';
 import type { CapacitySchedule } from './schedule.mts';
 import {
   CapacityTargetError,
   issueStorefrontToken,
   capacityDispatcher,
   measureNetworkFloor,
+  observeEdge,
   readDeployedMarker,
   routeOf,
   runAttempt,
   signInStaff,
+  withStaffSessions,
 } from './targets.mts';
-import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCredentials } from './targets.mts';
+import type {
+  CapacityClients,
+  CapacityTarget,
+  RegisterSignOut,
+  StaffSession,
+  StorefrontClientCredentials,
+} from './targets.mts';
 
 /*
  * The DEV capacity job of the Core Search foundation (P-8 G-CAPACITY, F-7 T4). It replaces the outdated
@@ -56,7 +75,7 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  *   failures of their class and rank above every latency.
  * - Pinned and recorded: the expected SHA against what DEV reports, the schema heads of this checkout, the fixture
  *   (seed, digest, population), the schedule digest, the pool limits and the edge's client limits the run needs.
- * - Verify the timed peak for every mixed and sustained segment. A safety stop drains only work already in flight.
+ * - Verify full-load overlap for every timed request. A safety stop drains only work already in flight.
  * - p50/p95/p99/max per phase, class, route, window and cohort, PASS only when the class failed no attempt and every
  *   p99 is inside the owner's bound: 800 ms full search and listing, 300 ms suggestions, under 1 s for operators.
  * - App CPU per request of every process per segment, when the operator gives a snapshot command (`--cpu-snapshot`).
@@ -66,7 +85,7 @@ import type { CapacityClients, CapacityTarget, StaffSession, StorefrontClientCre
  * question text enters the report: attempts are reported by question identifier.
  */
 
-const STOREFRONT_READINESS = '/commerce-storefront-api-api/commerce-storefront-api/readiness';
+const DEV_ORIGIN = 'https://ontos.web-revolution.cz';
 /** The storefront access token lives 300 s; it is renewed well inside that, beside the schedule. */
 const TOKEN_RENEWAL = Duration.seconds(120);
 
@@ -120,7 +139,9 @@ const pinnedPools = () => {
 
 interface RunOptions {
   readonly accountsPath: string;
+  readonly catalogProof: Option.Option<string>;
   readonly cpuSnapshot: Option.Option<string>;
+  readonly deploymentSshDir: Option.Option<string>;
   readonly dryRun: boolean;
   readonly expectedSha: string;
   readonly interleaveSeed: number;
@@ -152,7 +173,15 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
+  manifestDigest: string,
 ) {
+  const fs = yield* FileSystem.FileSystem;
+  const catalog = Option.isNone(options.catalogProof)
+    ? null
+    : yield* fs.readFileString(options.catalogProof.value).pipe(
+        Effect.flatMap((text) => catalogEvidence(text, manifest)),
+        Effect.mapError(() => new CapacityTargetError({ reason: 'invalid Catalog owner readback for this tenant' })),
+      );
   return {
     attemptsPerClass: schedule.attemptsPerClass,
     cachePolicy: {
@@ -161,19 +190,19 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
       requestDirective: 'cache-control: no-store',
       warmUp: 'none',
     },
+    catalog,
     edgeClientLimits: {
       ...CAPACITY_CLIENT_LIMITS,
-      configuration: yield* capacityClientLimitsConfiguration(manifest.storefront),
       reason:
         'The dedicated capacity Storefront Client keeps up to 50 requests in flight: its ONTOS_STOREFRONT_CLIENT_LIMITS entry on the edge must admit that, or its 429 refusals count as failures. Every other client keeps the deployment defaults.',
     },
     expectedSha: options.expectedSha,
     fixture: {
-      fixtureId: manifest.fixtureId,
-      population: manifest.population,
+      digest: manifestDigest,
+      population: { ...manifest.population, locales: manifest.population.locales.length },
       questions: manifest.questions.length,
-      seed: manifest.seed,
-      unmeasured: manifest.unmeasured,
+      seed: { digest: manifest.seed.digest, seed: manifest.seed.seed },
+      unmeasured: manifest.unmeasured.length,
     },
     inFlight: CAPACITY_IN_FLIGHT,
     pools: pinnedPools(),
@@ -195,24 +224,8 @@ const recordedPins = Effect.fn('SearchCapacity.pins')(function* recordedPins(
   };
 });
 
-/**
- * DEV must run exactly the SHA the job was dispatched for; anything else measures other code. Every unit of the app
- * container is one release, and the storefront edge is the unit that publishes its marker without a session.
- */
-const requireDeployedSha = Effect.fn('SearchCapacity.requireDeployedSha')(function* requireDeployedSha(
-  target: CapacityTarget,
-  expectedSha: string,
-) {
-  const marker = yield* readDeployedMarker(target, STOREFRONT_READINESS);
-  if (marker.sourceRevision !== expectedSha) {
-    return yield* new CapacityTargetError({
-      reason: `${marker.path} reports source revision ${marker.sourceRevision}, not ${expectedSha}`,
-    });
-  }
-  return marker;
-});
-
 const signInAll = (
+  register: RegisterSignOut,
   target: CapacityTarget,
   manifest: CapacityFixtureManifest,
   passwords: ReadonlyMap<string, Redacted.Redacted>,
@@ -222,7 +235,7 @@ const signInAll = (
       const password = passwords.get(account.email);
       return password === undefined
         ? Effect.fail(new CapacityTargetError({ reason: `the accounts file has no password for ${account.key}` }))
-        : signInStaff(target, account, password);
+        : signInStaff(register, target, account, password, manifest.storefront.tenantId);
     }),
   ).pipe(Effect.map((sessions) => new Map(sessions.map((session) => [session.account.key, session] as const))));
 
@@ -244,47 +257,74 @@ const renewTokens = (
 
 /**
  * Runs the windows, each segment after the previous one drained, with the app's CPU snapshotted around each segment.
- * A redeploy during the run would mix two releases into one report, so the deployed SHA is checked after every window.
+ * Check the installed release and edge before and after each window. A gap or a rebuild of the same SHA can change what runs.
  */
 export const runWindows = (
   target: CapacityTarget,
   clients: CapacityClients,
   schedule: CapacitySchedule,
-  options: Pick<RunOptions, 'cpuSnapshot' | 'expectedSha' | 'windowGapSeconds'>,
+  options: Pick<RunOptions, 'cpuSnapshot' | 'windowGapSeconds'>,
+  deployed: DeploymentPin,
+  installation: InstallationProbe,
 ) =>
   Effect.gen(function* windows() {
+    const unverified = Effect.isFailure(confirmDeployment(target, deployed, installation));
     const dispatch = capacityDispatcher(target, clients);
     const records: MeasuredAttempt[] = [];
     const cpu: SegmentCpu[] = [];
+    const throughput: {
+      readonly answeredPerSecond: number | null;
+      readonly attemptsPerSecond: number | null;
+      readonly elapsedMs: number;
+      readonly label: string;
+      readonly window: number;
+    }[] = [];
+    const finish = (stop: CapacityStop | null) => ({ cpu, records, stop, throughput });
     for (const [window, segments] of schedule.windows.entries()) {
       if (window > 0) {
         yield* Effect.sleep(Duration.seconds(options.windowGapSeconds));
+      }
+      if (yield* unverified) {
+        return finish({ boundary: 'before', outcome: 'edge-unverified', window });
       }
       for (const segment of segments) {
         yield* Console.log(
           `window ${String(window + 1)} ${segment.label}: ${String(segment.attempts.length)} planned, target ${String(CAPACITY_IN_FLIGHT)} in flight`,
         );
         const before = yield* takeSnapshot(options.cpuSnapshot);
+        const started = yield* Clock.monotonicTimeNanos;
         const { records: answered, stop } = yield* dispatch(segment);
+        const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+        const perSecond = (count: number) => (elapsedMs > 0 ? (count * 1000) / elapsedMs : null);
+        throughput.push({
+          answeredPerSecond: perSecond(answered.filter(({ outcome }) => outcome.kind === 'answered').length),
+          attemptsPerSecond: perSecond(answered.length),
+          elapsedMs,
+          label: segment.label,
+          window,
+        });
         records.push(...answered);
         if (stop !== null) {
-          // Do not contact the target again or publish CPU for an incomplete segment.
-          return { cpu, records, stop };
+          // No further probes or CPU snapshots after the stop. Session cleanup still runs.
+          return finish(stop);
         }
         const after = yield* takeSnapshot(options.cpuSnapshot);
         if (Option.isSome(before) && Option.isSome(after)) {
-          cpu.push(
-            segmentCpu(
-              { label: segment.label, phase: segment.phase, requests: answered.length, window },
-              before.value,
-              after.value,
-            ),
+          const sample = segmentCpu(
+            { label: segment.label, phase: segment.phase, requests: answered.length, window },
+            before.value,
+            after.value,
           );
+          if (sample !== null) {
+            cpu.push(sample);
+          }
         }
       }
-      yield* requireDeployedSha(target, options.expectedSha);
+      if (yield* unverified) {
+        return finish({ boundary: 'after', outcome: 'edge-unverified', window });
+      }
     }
-    return { cpu, records, stop: null };
+    return finish(null);
   });
 
 type CapacityPins = Effect.Success<ReturnType<typeof recordedPins>>;
@@ -303,8 +343,9 @@ interface CapacityPlan {
 
 interface CapacityReport {
   readonly cpu: readonly SegmentCpu[];
-  readonly deployed: Effect.Success<ReturnType<typeof requireDeployedSha>>;
+  readonly deployed: DeploymentPin & { readonly path: string };
   readonly endedAtEpochMs: number;
+  readonly failedSignOuts: number;
   readonly failedTokenRenewals: number;
   readonly kind: 'ontos.search-capacity.report';
   readonly layout: ReturnType<typeof layoutOf> | null;
@@ -318,6 +359,7 @@ interface CapacityReport {
   readonly startedAtEpochMs: number;
   readonly stop: ReturnType<typeof judgeCapacity>['stop'];
   readonly target: string;
+  readonly throughput: Effect.Success<ReturnType<typeof runWindows>>['throughput'];
   readonly verdicts: ReturnType<typeof judgeCapacity>['verdicts'];
   readonly windows: ReturnType<typeof judgeCapacity>['windows'];
 }
@@ -349,7 +391,8 @@ interface ProbeReport {
   readonly timeoutMs: number;
 }
 
-export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
+const probeOnce = Effect.fn('SearchCapacity.probeOnce')(function* probeOnce(
+  register: RegisterSignOut,
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   inFlight: number,
@@ -364,7 +407,16 @@ export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
   const progress: ProbeProgress = { observations: [], records: [] };
   const observe = <A, E, R>(stage: ProbeObservation['stage'], step: Effect.Effect<A, E, R>) =>
     observeProbeStep(stage, target.timeout, progress, step);
-  const ready = observe('readiness', requireDeployedSha(target, expectedSha));
+  const ready = observe(
+    'readiness',
+    readDeployedMarker(target).pipe(
+      Effect.flatMap((marker) =>
+        marker.sourceRevision === expectedSha
+          ? Effect.succeed(marker)
+          : Effect.fail(new CapacityTargetError({ reason: `${marker.path} does not report ${expectedSha}` })),
+      ),
+    ),
+  );
   const passwords = yield* Effect.cached(observe('staff-accounts', readPasswords(options.accountsPath)));
   const staff = new Map<string, StaffSession>();
   let token = Option.none<CapacityClients['storefrontToken']>();
@@ -389,7 +441,7 @@ export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
               'staff-sign-in',
               account === undefined || password === undefined
                 ? Effect.fail(new CapacityTargetError({ reason: 'missing probe identity' }))
-                : signInStaff(target, account, password),
+                : signInStaff(register, target, account, password, manifest.storefront.tenantId),
             );
             staff.set(question.account, session);
           }
@@ -453,41 +505,95 @@ export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
   }
 });
 
-/** Measures the three windows and writes the report; keeps incomplete evidence distinct from a measured failure. */
-const measure = Effect.fn('SearchCapacity.measure')(function* measure(
+/**
+ * Demo: probe one question per route in bounded batches before an approved load run, stopping at the first failure.
+ * It writes a diagnostic report only and never a capacity verdict; staff sessions close before it returns.
+ */
+export const runProbe = Effect.fn('SearchCapacity.probe')(function* runProbe(
+  options: RunOptions,
+  manifest: CapacityFixtureManifest,
+  inFlight: number,
+) {
+  const { failedSignOuts } = yield* withStaffSessions((register) => probeOnce(register, options, manifest, inFlight));
+  if (failedSignOuts > 0) {
+    return yield* new CapacityTargetError({ reason: 'probe finished but staff sign-out was not confirmed' });
+  }
+  return yield* Effect.void;
+});
+
+const collectMeasurements = Effect.fn('SearchCapacity.collectMeasurements')(function* collectMeasurements(
+  register: RegisterSignOut,
+  target: CapacityTarget,
   options: RunOptions,
   manifest: CapacityFixtureManifest,
   schedule: CapacitySchedule,
-  pins: CapacityPins,
 ) {
-  const target: CapacityTarget = { origin: new URL(options.origin), timeout: Duration.millis(options.timeoutMs) };
-  const deployed = yield* requireDeployedSha(target, options.expectedSha);
+  if (Option.isNone(options.deploymentSshDir)) {
+    return yield* new CapacityTargetError({
+      reason: 'load requires --deployment-ssh-dir for the DEV installation proof',
+    });
+  }
+  const installation = yield* installationProbe(options.deploymentSshDir.value, options.expectedSha);
+  const pin = yield* installation;
+  const { marker } = yield* observeEdge(target, pin);
+  const deployed = { ...pin, path: marker.path };
   const credentials = yield* storefrontCredentials(manifest);
   const passwords = yield* readPasswords(options.accountsPath);
-  const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(target, manifest, passwords);
+  const staff: ReadonlyMap<string, StaffSession> = yield* signInAll(register, target, manifest, passwords);
   const storefrontToken = yield* Ref.make(yield* issueStorefrontToken(target, credentials));
   const failedRenewals = yield* Ref.make(0);
-  const networkFloor = yield* measureNetworkFloor(target, STOREFRONT_READINESS);
+  const networkFloor = yield* measureNetworkFloor(target, deployed);
   const clients: CapacityClients = { http: yield* HttpClient.HttpClient, staff, storefrontToken };
   const layout = Option.match(yield* takeSnapshot(options.cpuSnapshot), {
     onNone: () => null,
     onSome: layoutOf,
   });
   const startedAtEpochMs = yield* Clock.currentTimeMillis;
-  const { cpu, records, stop } = yield* Effect.scoped(
+  const { cpu, records, stop, throughput } = yield* Effect.scoped(
     Effect.forkScoped(renewTokens(target, credentials, storefrontToken, failedRenewals)).pipe(
-      Effect.andThen(runWindows(target, clients, schedule, options)),
+      Effect.andThen(runWindows(target, clients, schedule, options, deployed, installation)),
     ),
   );
-  const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop);
+  const failedTokenRenewals = yield* Ref.get(failedRenewals);
+  return { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput };
+});
+
+/** Measure and close all sessions before publishing a verdict. */
+const measure = Effect.fn('SearchCapacity.measure')(function* measure(
+  options: RunOptions,
+  manifest: CapacityFixtureManifest,
+  schedule: CapacitySchedule,
+  pins: CapacityPins,
+) {
+  if (options.origin !== DEV_ORIGIN) {
+    return yield* new CapacityTargetError({
+      reason: 'the installation proof is only available for the DEV Shell origin',
+    });
+  }
+  const target: CapacityTarget = { origin: new URL(DEV_ORIGIN), timeout: Duration.millis(options.timeoutMs) };
+  const { failedSignOuts, value } = yield* withStaffSessions((register) =>
+    collectMeasurements(register, target, options, manifest, schedule),
+  );
+  const { cpu, deployed, failedTokenRenewals, layout, networkFloor, records, startedAtEpochMs, stop, throughput } =
+    value;
+  const endedAtEpochMs = yield* Clock.currentTimeMillis;
+  const { missing, outcome, verdicts, windows } = judgeCapacity(manifest, schedule, records, stop, {
+    catalog: pins.catalog,
+    endedAtEpochMs,
+    failedSignOuts,
+    failedTokenRenewals,
+  });
   const failed = verdicts.reduce((total, verdict) => total + failuresOf(verdict.overall), 0);
   const markdown = [
     `## Search capacity on ${target.origin.origin}: ${outcome}`,
     '',
-    `DEV SHA ${deployed.sourceRevision} (build ${deployed.buildMarker.slice(0, 12)}), fixture ${manifest.fixtureId}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}.`,
+    `DEV app SHA ${deployed.deploymentSha} (release digest ${deployed.releaseDigest}), storefront edge SHA ${deployed.sourceRevision} (build ${deployed.buildMarker}, ${deployed.path}), fixture ${pins.fixture.digest.slice(0, 12)}, schedule ${schedule.digest.slice(0, 12)}, target ${String(CAPACITY_IN_FLIGHT)} in flight, ${String(CAPACITY_WINDOWS)} planned windows, no retries, no answer caching. Failed attempts: ${String(failed)}. Failed token renewals: ${String(failedTokenRenewals)}. Unconfirmed staff sign-outs: ${String(failedSignOuts)}.`,
+    'D24 p95: use the sustained storefront rows (suggestions ≤300 ms, full and filtered listing with facets ≤800 ms). The uncached p99 gate is stricter.',
     ...windows.map(({ complete, completed, omitted, segments, window }) => {
-      const peaks = segments.map(({ label, peakInFlight }) => `${label} ${String(peakInFlight ?? 'unknown')}`);
-      return `Window ${String(window + 1)} ${complete ? 'complete' : 'INCOMPLETE'}: ${String(completed)} measured, ${String(omitted)} omitted. Timed peaks: ${peaks.join(', ')}.`;
+      const overlap = segments.map(
+        ({ atFullLoad, completed: count, label }) => `${label} ${String(atFullLoad ?? 'unknown')}/${String(count)}`,
+      );
+      return `Window ${String(window + 1)} ${complete ? 'complete' : 'INCOMPLETE'}: ${String(completed)} measured, ${String(omitted)} omitted. Requests overlapping full load: ${overlap.join(', ')}.`;
     }),
     layout === null
       ? 'Layout: not sampled.'
@@ -506,8 +612,9 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
     {
       cpu,
       deployed,
-      endedAtEpochMs: yield* Clock.currentTimeMillis,
-      failedTokenRenewals: yield* Ref.get(failedRenewals),
+      endedAtEpochMs,
+      failedSignOuts,
+      failedTokenRenewals,
       kind: 'ontos.search-capacity.report',
       layout,
       missing,
@@ -520,6 +627,7 @@ const measure = Effect.fn('SearchCapacity.measure')(function* measure(
       startedAtEpochMs,
       stop,
       target: target.origin.origin,
+      throughput,
       verdicts,
       windows,
     },
@@ -539,11 +647,17 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
   const manifestText = yield* fs
     .readFileString(options.manifestPath)
     .pipe(Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest cannot be read' })));
-  const manifest = yield* decodeCapacityFixtureManifest(manifestText).pipe(
-    Effect.mapError(
-      (issue) => new CapacityTargetError({ reason: `the fixture manifest is invalid: ${issue.message}` }),
-    ),
+  const privateFixture = yield* decodeCapacityFixtureManifest(manifestText).pipe(
+    Effect.mapError(() => new CapacityTargetError({ reason: 'the fixture manifest is invalid' })),
   );
+  // Even a previously prepared fixture can name its actors inside question IDs. Report only file ordinals.
+  const manifest = {
+    ...privateFixture,
+    questions: privateFixture.questions.map((question, index) => ({
+      ...question,
+      id: `q-${String(index)}`,
+    })),
+  };
   if (Option.isSome(options.probeInFlight)) {
     return yield* runProbe(options, manifest, options.probeInFlight.value);
   }
@@ -553,7 +667,12 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
     questions: manifest.questions,
     sustainedAttemptsPerClass: options.sustainedAttempts,
   });
-  const pins = yield* recordedPins(options, manifest, schedule);
+  const pins = yield* recordedPins(
+    options,
+    manifest,
+    schedule,
+    createHash('sha256').update(manifestText).digest('hex'),
+  );
   if (options.dryRun) {
     const plan: CapacityPlan = {
       attemptsPerWindow: (schedule.windows[0] ?? []).reduce((total, { attempts }) => total + attempts.length, 0),
@@ -575,12 +694,16 @@ const runSearchCapacity = Effect.fn('SearchCapacity.run')(function* runSearchCap
       `dry run: ${String(plan.attemptsPerWindow)} attempts per window, schedule ${schedule.digest}`,
     );
   }
+  const expiry = pins.catalog?.validUntilEpochMs;
+  if (expiry !== undefined && expiry !== null && (yield* Clock.currentTimeMillis) >= expiry) {
+    return yield* new CapacityTargetError({ reason: 'Catalog Search Source evidence expired before load' });
+  }
   const outcome = yield* measure(options, manifest, schedule, pins);
   if (outcome === 'BLOCKED') {
     return yield* new CapacityTargetError({ reason: 'capacity evidence is incomplete; see the report' });
   }
   if (outcome === 'FAIL') {
-    return yield* new CapacityTargetError({ reason: 'at least one class missed its bound' });
+    return yield* new CapacityTargetError({ reason: 'capacity run failed; see the report' });
   }
   return yield* Console.log('every class is inside its bound');
 });
@@ -595,36 +718,48 @@ const cli = Command.make(
         'The DEV account file (accounts.json or the DEV_EXTRA_ACCOUNTS_JSON bundle); read, never printed',
       ),
     ),
+    catalogProof: Flag.String('catalog-proof').pipe(
+      Flag.optional,
+      Flag.withDescription(
+        'Private Catalog identity/revision projection and assembled searchCandidate for the exact-code probes; required for PASS',
+      ),
+    ),
     cpuSnapshot: Flag.String('cpu-snapshot').pipe(
       Flag.optional,
       Flag.withDescription(
         "A shell command printing one proc-cpu.sh snapshot of the app container (CI: ssh app 'sh -l -s' < proc-cpu.sh)",
       ),
     ),
+    deploymentSshDir: Flag.String('deployment-ssh-dir').pipe(
+      Flag.optional,
+      Flag.withDescription('Directory with the DEV app SSH key and pinned known_hosts, required for load'),
+    ),
     dryRun: Flag.Boolean('dry-run').pipe(
       Flag.withDefault(false),
       Flag.withDescription('Decode the manifest, build the schedule and record the pins; send nothing'),
     ),
-    expectedSha: Flag.String('sha').pipe(Flag.withDescription('The commit DEV must be running')),
+    expectedSha: Flag.String('sha').pipe(
+      Flag.withDescription('The expected full DEV installation commit, independent of the storefront build revision'),
+    ),
     interleaveSeed: integerFlag('interleave-seed', 1599),
     load: Flag.Boolean('load').pipe(
       Flag.withDefault(false),
       Flag.withDescription('Explicitly run the approved 50-in-flight workload'),
     ),
     manifestPath: Flag.String('manifest').pipe(Flag.withDescription('The seeded fixture manifest with its oracles')),
-    operatorAttempts: integerFlag('operator-attempts', 300),
-    origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
+    operatorAttempts: integerFlag('operator-attempts', CAPACITY_MINIMUM.operator),
+    origin: Flag.String('origin').pipe(Flag.withDefault(DEV_ORIGIN)),
     probeInFlight: Flag.Int('probe-in-flight').pipe(
       Flag.optional,
       Flag.withDescription('Probe one question per route in batches of 1–5, stopping on failure; no capacity verdict'),
     ),
     reportPath: Flag.String('report').pipe(Flag.withDescription('Where the JSON report is written')),
-    searchAttempts: integerFlag('search-attempts', 1000),
+    searchAttempts: integerFlag('search-attempts', CAPACITY_MINIMUM.search),
     summaryPath: Flag.String('summary').pipe(
       Flag.optional,
       Flag.withDescription('A Markdown file the verdict table is appended to, such as GITHUB_STEP_SUMMARY'),
     ),
-    sustainedAttempts: integerFlag('sustained-attempts', 500).pipe(
+    sustainedAttempts: integerFlag('sustained-attempts', CAPACITY_MINIMUM.sustained).pipe(
       Flag.withDescription('Attempts of each class alone at 50 in flight, per window, after the mixed phase'),
     ),
     timeoutMs: integerFlag('timeout-ms', 10_000),
@@ -635,7 +770,10 @@ const cli = Command.make(
 );
 
 if (import.meta.main) {
-  NodeRuntime.runMain(
-    Command.run(cli, { version: '1.0.0' }).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
+  const services = Layer.mergeAll(
+    NodeServices.layer,
+    FetchHttpClient.layer,
+    Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'error' }),
   );
+  NodeRuntime.runMain(Command.run(cli, { version: '1.0.0' }).pipe(Effect.provide(services)));
 }

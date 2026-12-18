@@ -786,7 +786,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       seller,
       sellerClient`select * from commerce_search.commerce_search_upsert_slice_plan(
       ${tenantId}, ${seller}, ${newSlice}, ${storeOne}, 'new-market', ${languageTag},
-      '{"metricLayout":{"metricBindings":{},"metrics":[]}}'::jsonb)`,
+      '{"metricLayout":{"metricBindings":{},"metrics":[]}}'::jsonb, null::uuid)`,
     );
     const held = yield* Deferred.make<boolean>();
     const release = yield* Deferred.make<boolean>();

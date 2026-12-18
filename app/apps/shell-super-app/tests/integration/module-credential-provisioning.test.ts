@@ -48,7 +48,6 @@ import {
   tenantModuleStates,
   tenants,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
-import { AccessReleaseStoreLive } from '../../../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessWorkloadBindingStoreLive } from '../../../../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { AccessWorkloadCompanyBindingStoreLive } from '../../../../packages/core-runtime/src/access/workloads/company-bindings.ts';
 import { makeDatabaseIdentityEnrollmentLive } from '../../../../packages/core-runtime/src/db/database-identities.ts';
@@ -724,9 +723,7 @@ const releaseRegistration = (
   );
   const runtime = Layer.mergeAll(
     database,
-    Layer.mergeAll(AccessReleaseStoreLive, AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(
-      Layer.provide(database),
-    ),
+    Layer.mergeAll(AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(Layer.provide(database)),
   );
   return (run: string) =>
     registerReleaseInternalWorkloads({ enrollment, executor: coreDatabase }, { declarations, runReference: run }).pipe(

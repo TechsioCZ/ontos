@@ -57,9 +57,10 @@ describe('Commerce Customer Context staff search registration', () => {
       sqlFunction: 'commerce_customer_context.staff_search_visible_saved_addresses',
     });
     // Both indexed texts are personal data: a caller denied the detail read's personal field group sees neither.
-    expect(savedAddress?.listRead?.fieldGates.map(({ gates }) => gates)).toStrictEqual([
-      ['commerce.customer-context.saved-address-detail.personal.read'],
-      ['commerce.customer-context.saved-address-detail.personal.read'],
+    const personal = 'commerce.customer-context.saved-address-detail.personal.read';
+    expect(savedAddress?.listRead?.fieldGates).toStrictEqual([
+      { field: 'address.label', gates: [personal] },
+      { field: 'address.origin.postalAddress', gates: [personal] },
     ]);
   });
 

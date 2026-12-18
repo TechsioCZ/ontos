@@ -221,7 +221,8 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
       claims.routeScope === undefined &&
       claims.principal.authMethod === 'api_key' &&
       claims.principal.legalEntityId !== undefined &&
-      claims.principal.trustedStorefrontId !== undefined)
+      claims.principal.trustedStorefrontId !== undefined &&
+      claims.principal.trustedStorefrontResourceId !== undefined)
       ? []
       : [
           {

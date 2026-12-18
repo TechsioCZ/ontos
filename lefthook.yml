@@ -28,7 +28,9 @@ pre-commit:
       run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}
     # Both access artifacts are derived from production descriptors; never hand-edit them. Regenerate and stage
     # them on every production source commit so the commit cannot carry descriptors with stale artifacts. The CI
-    # drift checks remain the guard for commits that bypass hooks.
+    # drift checks remain the guard for commits that bypass hooks. Git exports GIT_DIR to hooks in a linked
+    # worktree, which makes the job's directory (app/) the work tree for `git rev-parse --show-toplevel`; the
+    # add therefore names the repository root as the parent of the job root.
     - name: generated-access-artifacts
       root: 'app/'
       glob:
@@ -40,5 +42,5 @@ pre-commit:
       run: >-
         pnpm exec node ./scripts/authorization-catalog-artifact.mts &&
         pnpm exec node ./scripts/staff-search-composition-artifact.mts &&
-        git -C "$(git rev-parse --show-toplevel)" add app/topology/authorization-catalog.json
+        git -C .. add app/topology/authorization-catalog.json
         app/scripts/zerops/module-credential-callers.generated.mts app/topology/staff-search-composition.json

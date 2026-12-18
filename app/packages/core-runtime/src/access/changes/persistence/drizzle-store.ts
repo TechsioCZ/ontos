@@ -1,7 +1,16 @@
-import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
-import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
+import type { StoredRoleCell } from '../../catalog/compatibility.ts';
+import type { StoredRelease } from '../../catalog/release.ts';
+import { recordedFieldPaths } from '../../catalog/reviewed-entry.ts';
+import type { AdoptionPlan } from '../adoption.ts';
+import type { AccessConfigureBasis } from '../authority.ts';
+import { configuredCell, releaseForCell } from '../../catalog/compatibility.ts';
+import { joinedTenantIntentLoader } from '../../intent/tenant-intent-loader.ts';
+import { planReleaseRoles } from '../release-roles.ts';
+import { releaseProjectionIssueOf } from '../prospective-projection.ts';
+import { publicationScope } from '../publication-scope.ts';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Predicate, Result, Schema } from 'effect';
 
 import { withOptional } from '../../decision/optional.ts';
 import type { SqlError } from 'effect/sql/SqlError';
@@ -18,8 +27,13 @@ import {
   accessCatalogSnapshots,
   accessChangeDecisions,
   accessChangeItems,
+  accessMemberships,
+  accessScopes,
+  accessDelegations,
   accessRoleRevisions,
   accessRoles,
+  tenants,
+  applicationCompositionAuthority,
   principals,
 } from '../../../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreDbExecutor, CoreTransaction } from '../../../db/types.ts';
@@ -43,12 +57,14 @@ import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AccessChangeDecisionSchema,
   AccessChangeItemSchema,
-  CatalogSnapshotEntrySchema,
-  CatalogSnapshotSchema,
+  CatalogRetirementSchema,
+  StoredCatalogEntrySchema,
+  StoredCatalogSnapshotSchema,
   RoleProvenanceSchema,
   RoleRevisionSchema,
   RoleSchema,
   cellSlotKey,
+  isAccessChangeKind,
   namesRoleTemplate,
 } from '../../model.ts';
 import { roleRevisionIsAgentAssignable } from '../../lifecycle/people-commands.ts';
@@ -57,16 +73,8 @@ import type { RoleCellEdit, RoleWithRevision } from '../role-edits.ts';
 import type { AccessChangesStoreError } from './errors/index.ts';
 import { storeConflict, storeUnavailable } from './errors/index.ts';
 import { isReplayedRole, isReplayedRoleRevision } from './role-replay.ts';
-import { orderCatalogRelease } from '../../catalog/release-ordering.ts';
-import { AccessChangesStore } from './store.ts';
-import { AccessReleaseStore } from './release-store.ts';
 import type {
-  AccessReleaseStoreService,
-  CatalogReleaseActivation,
-  EnsureReleaseActorInput,
-  RecordReleaseFollowInput,
-} from './release-store.ts';
-import type {
+  DecisionReceipt,
   AccessChangesState,
   AccessChangesStoreService,
   CatalogPublication,
@@ -78,6 +86,7 @@ import type {
   RecordRoleRevisionInput,
   RecordUndoInput,
 } from './store.ts';
+import { AccessChangesStore, DecisionReceiptSchema } from './store.ts';
 
 /** The Core executor the store is built over; the caller owns the pool, its scope and its deadlines. */
 export interface AccessChangesDatabase {
@@ -86,8 +95,8 @@ export interface AccessChangesDatabase {
   readonly executor: CoreDatabaseExecutor;
 }
 
-const decodeEntry = Schema.decodeUnknownResult(CatalogSnapshotEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
-const decodeSnapshot = Schema.decodeUnknownResult(CatalogSnapshotSchema, ACCESS_MODEL_PARSE_OPTIONS);
+const decodeEntry = Schema.decodeUnknownResult(StoredCatalogEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
+const decodeSnapshot = Schema.decodeUnknownResult(StoredCatalogSnapshotSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeRole = Schema.decodeUnknownResult(RoleSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeRevision = Schema.decodeUnknownResult(RoleRevisionSchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeItem = Schema.decodeUnknownResult(AccessChangeItemSchema, ACCESS_MODEL_PARSE_OPTIONS);
@@ -145,7 +154,9 @@ const sqlFailure = (failure: SqlError | EffectDrizzleQueryError): AccessChangesS
 type StoreFailure = EffectDrizzleQueryError | SqlError | AccessChangesStoreError;
 
 /** Only the driver failures this store understands are named; a bug stays a defect and is never retried. */
-const durable = <Value>(effect: Effect.Effect<Value, StoreFailure>): Effect.Effect<Value, AccessChangesStoreError> =>
+export const durable = <Value>(
+  effect: Effect.Effect<Value, StoreFailure>,
+): Effect.Effect<Value, AccessChangesStoreError> =>
   effect.pipe(
     Effect.catchTags({
       EffectDrizzleQueryError: (failure) => Effect.fail(sqlFailure(failure)),
@@ -204,6 +215,7 @@ const decisionColumns = {
   decision: accessChangeDecisions.decision,
   decisionId: accessChangeDecisions.decisionId,
   itemId: accessChangeDecisions.itemId,
+  receiptJson: accessChangeDecisions.receiptJson,
   roleRevisionIds: accessChangeDecisions.roleRevisionIds,
   tenantId: accessChangeDecisions.tenantId,
   undoesDecisionId: accessChangeDecisions.undoesDecisionId,
@@ -261,6 +273,11 @@ interface EntryRow {
   readonly entryJson: unknown;
 }
 
+/** One entry of a release, with what an operator recorded beside it. */
+interface ReleaseEntryRow extends EntryRow {
+  readonly recordedPaths: CatalogSnapshotEntry['fields'] | null;
+}
+
 /** The model omits an absent column value while the column stores null; both mean "not declared". */
 const optionalProperty = <Base extends object, Key extends string, Value>(base: Base, key: Key, value: Value | null) =>
   value === null ? base : { ...base, [key]: value };
@@ -299,7 +316,7 @@ const decodeRevisionRow = (row: RevisionRow) =>
   decodeStored(
     decodeRevision({
       catalogSnapshotId: row.catalogSnapshotId,
-      cells: row.cellsJson,
+      cells: row.cellsJson.map(configuredCell),
       createdAt: asDate(row.createdAt),
       createdBy: row.createdBy,
       id: row.roleRevisionId,
@@ -353,7 +370,7 @@ const publishedEntriesIssue = (
   planned: readonly CatalogSnapshotEntry[],
   stored: readonly CatalogSnapshotEntry[],
 ): string | null => {
-  const equivalence = Schema.toEquivalence(CatalogSnapshotEntrySchema);
+  const equivalence = Schema.toEquivalence(StoredCatalogEntrySchema);
   const storedByKey = new Map(stored.map((entry) => [entry.key, entry]));
   const divergent = planned.find((entry) => {
     const found = storedByKey.get(entry.key);
@@ -427,43 +444,11 @@ const derivedProvenance = (source: {
       : { provenance: 'manual' as const, templateKey: null },
   );
 
-/** The removed cells of an edit that are not cells of a retired capability. */
-const unretiredRemovals = (edit: RoleCellEdit, retiredKeys: ReadonlySet<string>) =>
-  edit.removedCells.filter(({ capabilityKey }) => !retiredKeys.has(capabilityKey));
-
-/**
- * A release follow extends an untouched template revision by additions only, dropping nothing but the cells of
- * capabilities the release retires, or it is refused.
- */
-const templateFollowIssue = (
-  current: { readonly provenance: string; readonly roleRevisionId: string; readonly templateKey: string | null },
-  edit: RoleCellEdit,
-  retiredKeys: ReadonlySet<string>,
-): string | null => {
-  if (current.provenance !== 'template' || current.templateKey === null) {
-    return `role revision ${current.roleRevisionId} is no longer an untouched template, so a release does not extend it`;
-  }
-  const removed = unretiredRemovals(edit, retiredKeys);
-  return removed.length === 0
-    ? null
-    : `a release follow of role ${edit.roleId} only adds cells, and this one removes ${String(removed.length)}`;
-};
-
-/** A retirement successor removes only cells of retired capabilities, at least one, and adds nothing. */
-const retirementIssue = (edit: RoleCellEdit, retiredKeys: ReadonlySet<string>): string | null => {
-  if (edit.addedCells.length > 0 || edit.removedCells.length === 0) {
-    return `a retirement successor of role ${edit.roleId} removes retired cells only`;
-  }
-  return unretiredRemovals(edit, retiredKeys).length === 0
-    ? null
-    : `a retirement successor of role ${edit.roleId} removes a capability the release does not retire`;
-};
-
 /* ------------------------------------------------------------------------------------------------
  * One transaction's worth of work, named and defined outside the store
  * ---------------------------------------------------------------------------------------------- */
 
-/** One item moves once: pending to adopted or declined, adopted to undone (O54, L3). */
+/** Compare and swap the reviewed state, including explicit reconsideration of a Decline. */
 const transitionItem = Effect.fn('AccessChangesStore.transitionItem')(function* transitionItemEffect(
   transaction: CoreTransaction,
   tenantId: string,
@@ -520,6 +505,7 @@ const recordDecision = Effect.fn('AccessChangesStore.recordDecision')(function* 
   transaction: CoreTransaction,
   tenantId: string,
   decision: AccessChangeDecision,
+  receipt: DecisionReceipt | null,
 ) {
   const { undoesDecisionId } = decision;
   if (undoesDecisionId !== undefined) {
@@ -553,6 +539,7 @@ const recordDecision = Effect.fn('AccessChangesStore.recordDecision')(function* 
     decision: decision.decision,
     decisionId: decision.id,
     itemId: decision.itemId,
+    receiptJson: receipt,
     roleRevisionIds: [...decision.roleRevisionIds],
     tenantId: decision.tenantId,
     undoesDecisionId: undoesDecisionId ?? null,
@@ -561,30 +548,43 @@ const recordDecision = Effect.fn('AccessChangesStore.recordDecision')(function* 
 });
 
 interface RoleRevisionWrite {
+  readonly batch?: DecisionBatch;
   readonly catalogSnapshotId: CatalogSnapshotId;
   readonly decidedAt: Date;
   readonly decidedBy: string;
   readonly edit: RoleCellEdit;
   readonly expectedHolders?: readonly string[];
-  /**
-   * The platform's release follow of a template preset: the successor keeps the template it follows instead
-   * of becoming `customer_changed`, and it is accepted only over an untouched template revision and only as
-   * pure additions, so a follow can never narrow a role or overwrite what a person changed.
-   */
-  readonly followTemplate?: true;
+  /** The successor is the role's template over a newer release, so it stays `template` (`RecordRoleRevisionInput`). */
+  readonly followsTemplate?: true;
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
-  /**
-   * The capabilities the newest release retires, for the release actor's writes: a follow may drop their cells, and
-   * a retirement successor (`retireOnly`) drops nothing else.
-   */
-  readonly retiredKeys?: ReadonlySet<string>;
-  /**
-   * The release actor's successor of any role that drops only the cells of retired capabilities: it keeps the role's
-   * provenance and template, so retiring a capability neither customizes a preset nor adopts anything for it.
-   */
-  readonly retireOnly?: true;
+  /** The successor only drops cells of retired capabilities, so it keeps the role's provenance (`RecordRoleRevisionInput`). */
+  readonly retiresCapabilities?: true;
   readonly tenantId: string;
 }
+
+/**
+ * The provenance of a successor: what `derivedProvenance` derives, except that a successor that follows the template
+ * of a role nobody has changed keeps naming that template as unchanged. A role a person has changed never follows.
+ */
+const successorProvenance = (
+  current: { readonly provenance: string; readonly templateKey: string | null },
+  followsTemplate: boolean,
+  retiresCapabilities: boolean,
+): Option.Option<{ readonly provenance: RoleProvenance; readonly templateKey: string | null }> => {
+  if (retiresCapabilities) {
+    // Retiring a capability is the platform's, not a person's change: the role stays what it was.
+    return Option.map(decodeProvenance(current.provenance), (provenance) => ({
+      provenance,
+      templateKey: current.templateKey,
+    }));
+  }
+  if (!followsTemplate) {
+    return derivedProvenance(current);
+  }
+  return current.provenance === 'template'
+    ? Option.some({ provenance: 'template' as const, templateKey: current.templateKey })
+    : Option.none();
+};
 
 /**
  * A role revision is written only over the revision it was planned against, forward only, and never
@@ -617,6 +617,8 @@ const requireGrantorAssignments = Effect.fn('AccessChangesStore.requireGrantorAs
           cover.map(({ incarnationId }) => incarnationId),
         ),
         eq(accessAssignments.status, 'active'),
+        lte(accessAssignments.validFrom, sql`clock_timestamp()`),
+        or(isNull(accessAssignments.validUntil), gt(accessAssignments.validUntil, sql`clock_timestamp()`)),
       ),
     )
     .for('share');
@@ -632,6 +634,42 @@ const requireGrantorAssignments = Effect.fn('AccessChangesStore.requireGrantorAs
   }
   return yield* Effect.void;
 });
+
+// Mark only the slots actually renewed for a named decision. Ordinary editor changes and
+// unchanged siblings never advance the meaning of an existing cell.
+const storedCells = (
+  { batch, edit, retiresCapabilities }: RoleRevisionWrite,
+  current: readonly Cell[],
+): readonly Cell[] => {
+  if (retiresCapabilities === true) {
+    // Configured cells omit decision metadata. Retirement must keep surviving JSON intact.
+    const removed = new Set(edit.removedCells.map(cellSlotKey));
+    return current.filter((cell) => !removed.has(cellSlotKey(cell)));
+  }
+  if (batch === undefined) {
+    return edit.cells;
+  }
+  const additions = new Set(edit.addedCells.map(cellSlotKey));
+  return edit.cells.map((cell) => {
+    if (!additions.has(cellSlotKey(cell))) {
+      return cell;
+    }
+    const item = batch.items.find(
+      (candidate) =>
+        candidate.capabilityKey === cell.capabilityKey &&
+        (candidate.kind === 'declaration_changed' || candidate.kind === 'new'),
+    );
+    const decision = batch.decisions.find(
+      (candidate) => candidate.itemId === item?.id && candidate.roleRevisionIds.includes(edit.targetRevisionId),
+    );
+    if (decision === undefined) {
+      return cell;
+    }
+    return decision.undoesDecisionId === undefined
+      ? { ...cell, acceptedDecision: decision.id }
+      : { ...cell, undoneDecision: decision.undoesDecisionId };
+  });
+};
 
 /**
  * A role edit moves every live holder to the successor revision, agents included. An agent may hold a role only while
@@ -730,6 +768,12 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
           or(isNull(accessAssignments.validUntil), gt(accessAssignments.validUntil, decidedAt)),
         ),
       );
+    if (live.length !== checked.size) {
+      return yield* storeConflict(
+        'access_changes_revision_stale',
+        `role ${edit.roleId} no longer has the reviewed holders`,
+      );
+    }
     const unchecked = live.find(({ incarnationId }) => !checked.has(incarnationId));
     if (unchecked !== undefined) {
       return yield* storeConflict(
@@ -738,37 +782,26 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
       );
     }
   }
+  if (write.retiresCapabilities === true && edit.addedCells.length > 0) {
+    return yield* storeConflict('access_changes_record_conflict', 'A retirement cannot add cells');
+  }
   const successorIssue = revisionIssue(current.cellsJson, edit);
   if (successorIssue !== null) {
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
   yield* requireAgentHoldersKeepTheRole(transaction, write);
-  const retiredKeys = write.retiredKeys ?? new Set<string>();
-  let releaseIssue: string | null = null;
-  if (write.followTemplate === true) {
-    releaseIssue = templateFollowIssue(current, edit, retiredKeys);
-  } else if (write.retireOnly === true) {
-    releaseIssue = retirementIssue(edit, retiredKeys);
-  }
-  if (releaseIssue !== null) {
-    return yield* storeConflict('access_changes_record_conflict', releaseIssue);
-  }
-  const derived =
-    write.followTemplate === true || write.retireOnly === true
-      ? Option.map(decodeProvenance(current.provenance), (provenance) => ({
-          provenance: write.followTemplate === true ? ('template' as const) : provenance,
-          templateKey: current.templateKey,
-        }))
-      : derivedProvenance(current);
+  const derived = successorProvenance(current, write.followsTemplate === true, write.retiresCapabilities === true);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
       'access_changes_record_conflict',
-      `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
+      write.followsTemplate === true
+        ? `role revision ${current.roleRevisionId} is ${current.provenance}, so it no longer follows its template`
+        : `role revision ${current.roleRevisionId} names an unknown provenance "${current.provenance}"`,
     );
   }
   yield* transaction.insert(accessRoleRevisions).values({
     catalogSnapshotId,
-    cellsJson: edit.cells,
+    cellsJson: storedCells(write, current.cellsJson),
     createdAt: decidedAt,
     createdBy: decidedBy,
     provenance: derived.value.provenance,
@@ -808,8 +841,9 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
 });
 
 interface DecisionBatch {
+  readonly authority: AccessConfigureBasis;
   /** The release a written revision is pinned to; required as soon as the batch writes a revision. */
-  readonly catalogSnapshotId?: CatalogSnapshotId;
+  readonly catalogSnapshotId: CatalogSnapshotId;
   /** The holders a delegated envelope checked, per edited role; re-checked under each role's lock. */
   readonly checkedHolders?: readonly { readonly incarnationIds: readonly string[]; readonly roleId: string }[];
   readonly decisions: readonly AccessChangeDecision[];
@@ -818,7 +852,10 @@ interface DecisionBatch {
   /** The grantor assignments covering a delegated batch's cells, locked and re-checked as it commits. */
   readonly grantorCover?: readonly { readonly incarnationId: string; readonly roleRevisionId: string }[];
   readonly items: readonly AccessChangeItem[];
+  readonly reconsideredItemIds?: readonly string[];
   readonly roleEdits: readonly RoleCellEdit[];
+  readonly selections?: AdoptionPlan['selections'];
+  readonly skipped?: DecisionReceipt['skipped'];
 }
 
 /**
@@ -885,12 +922,158 @@ const batchIssue = (
   return mismatchedUndo === undefined ? null : `decision ${mismatchedUndo.id} names the wrong undone decision`;
 };
 
+/**
+ * The release fence. Whoever reads the history to write what follows from it takes it shared; the
+ * publisher takes it exclusively before checking live intent.
+ */
+export const lockReleases = (transaction: Pick<CoreTransaction, 'select'>, mode: 'exclusive' | 'shared') => {
+  const held =
+    mode === 'shared'
+      ? sql<string>`pg_advisory_xact_lock_shared(hashtextextended('core.access_catalog_snapshots', 0))`
+      : sql<string>`pg_advisory_xact_lock(hashtextextended('core.access_catalog_snapshots', 0))`;
+  // A select, so an installing transaction that may not execute raw statements takes the fence too.
+  return transaction.select({ held }).from(sql`(select 1) as release_fence`);
+};
+
+const requireCurrentRelease = Effect.fn('AccessChangesStore.requireCurrentRelease')(function* requireCurrentEffect(
+  transaction: CoreTransaction,
+  expected: CatalogSnapshotId | undefined,
+  successor?: CatalogSnapshotId,
+) {
+  yield* lockReleases(transaction, successor === undefined ? 'shared' : 'exclusive');
+  const [current] = yield* transaction
+    .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
+    .from(accessCatalogSnapshots)
+    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .limit(1);
+  if (
+    current?.catalogSnapshotId !== expected &&
+    (successor === undefined || current?.catalogSnapshotId !== successor)
+  ) {
+    return yield* storeConflict(
+      'access_changes_catalog_conflict',
+      'The published release changed. Reload before retrying.',
+    );
+  }
+  return current?.catalogSnapshotId;
+});
+
+const lostDecisionAuthority = () =>
+  storeConflict('access_changes_revision_stale', 'the management authority for this decision has changed');
+
+// A decision may wait behind a role editor or an earlier batch. Hold the live management
+// path until commit, including the grantor's membership when relying on a delegation.
+const requireDecisionAuthority = Effect.fn('AccessChangesStore.requireDecisionAuthority')(
+  function* requireDecisionAuthorityEffect(
+    transaction: CoreTransaction,
+    scope: OperationalScope,
+    basis: AccessConfigureBasis,
+  ) {
+    const actor = scope.principalId;
+    const deciders = Predicate.isTagged(basis, 'DelegatedManager') ? [actor, basis.delegation.grantedBy] : [actor];
+    const rows = yield* transaction
+      .select({
+        company: accessScopes.legalEntityId,
+        kind: accessMemberships.kind,
+        principal: accessMemberships.principalId,
+        scopeId: accessScopes.scopeId,
+        status: accessMemberships.status,
+      })
+      .from(accessMemberships)
+      .innerJoin(
+        accessScopes,
+        and(eq(accessScopes.tenantId, accessMemberships.tenantId), eq(accessScopes.scopeId, accessMemberships.scopeId)),
+      )
+      .where(
+        and(
+          eq(accessMemberships.tenantId, scope.tenantId),
+          inArray(accessMemberships.principalId, deciders),
+          lte(accessMemberships.validFrom, sql`clock_timestamp()`),
+          or(isNull(accessMemberships.validUntil), gt(accessMemberships.validUntil, sql`clock_timestamp()`)),
+        ),
+      )
+      .orderBy(asc(accessMemberships.membershipId))
+      .for('share');
+    const held = (principal: string, company: string | null, kind: string, scopeId?: string) => {
+      const current = rows.filter(
+        (row) =>
+          row.principal === principal && row.company === company && (scopeId === undefined || row.scopeId === scopeId),
+      );
+      return (
+        !current.some((row) => row.status === 'suspended') &&
+        current.some((row) => row.status === 'active' && row.kind === kind)
+      );
+    };
+    if (!deciders.every((principal) => held(principal, null, 'member'))) {
+      return yield* lostDecisionAuthority();
+    }
+    if (Predicate.isTagged(basis, 'Owner') && !held(actor, null, 'owner')) {
+      return yield* lostDecisionAuthority();
+    }
+    if (
+      Predicate.isTagged(basis, 'ScopeAdmin') &&
+      ((basis.tenantContext && !held(actor, null, 'access_admin')) ||
+        !basis.legalEntityIds.every(
+          (company) => held(actor, company, 'member') && held(actor, company, 'access_admin'),
+        ))
+    ) {
+      return yield* lostDecisionAuthority();
+    }
+    if (Predicate.isTagged(basis, 'DelegatedManager')) {
+      const { delegation } = basis;
+      const company = Predicate.isTagged(basis.scope.scope, 'LegalEntity') ? basis.scope.scope.legalEntityId : null;
+      const [live] = yield* transaction
+        .select({ id: accessDelegations.delegationId })
+        .from(accessDelegations)
+        .where(
+          and(
+            eq(accessDelegations.tenantId, scope.tenantId),
+            eq(accessDelegations.managerId, actor),
+            eq(accessDelegations.grantedBy, delegation.grantedBy),
+            eq(accessDelegations.scopeId, delegation.scopeId),
+            eq(accessDelegations.delegationId, delegation.id),
+            eq(accessDelegations.status, 'active'),
+            lte(accessDelegations.validFrom, sql`clock_timestamp()`),
+            gt(accessDelegations.until, sql`clock_timestamp()`),
+          ),
+        )
+        .for('share');
+      if (
+        live === undefined ||
+        !deciders.every((principal) => held(principal, company, 'member', delegation.scopeId))
+      ) {
+        return yield* lostDecisionAuthority();
+      }
+    }
+    return yield* Effect.void;
+  },
+);
+
 /** One decision batch: the items move once, then the revisions it pins, then its decisions. */
 const writeDecisionBatchTransaction = Effect.fn('AccessChangesStore.writeDecisionBatchTransaction')(
   function* writeBatch(transaction: CoreTransaction, scope: OperationalScope, batch: DecisionBatch) {
+    yield* requireCurrentRelease(transaction, batch.catalogSnapshotId);
     const decided = batch.decisions.at(0);
     if (decided === undefined) {
       return yield* storeConflict('access_changes_record_conflict', 'a decision plan carries at least one decision');
+    }
+    // A tenant may retry the same operation concurrently. A key cannot name a second
+    // intention even when both sets of target Roles and items are disjoint.
+    yield* transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${decided.batchId}, 0))`, 'objects');
+    const [existing] = yield* transaction
+      .select({ decisionId: accessChangeDecisions.decisionId })
+      .from(accessChangeDecisions)
+      .where(
+        and(eq(accessChangeDecisions.tenantId, scope.tenantId), eq(accessChangeDecisions.batchId, decided.batchId)),
+      )
+      .limit(1);
+    if (existing !== undefined) {
+      return yield* storeConflict(
+        batch.decisions.some(({ id }) => id === existing.decisionId)
+          ? 'access_changes_item_not_pending'
+          : 'access_changes_record_conflict',
+        'the decision batch was already recorded, read the outcome before retrying',
+      );
     }
     // Every role the batch edits is locked before its items, in role id order, so two batches and an
     // assignment that name the same roles always queue in one order instead of deadlocking.
@@ -902,34 +1085,51 @@ const writeDecisionBatchTransaction = Effect.fn('AccessChangesStore.writeDecisio
     const from: AccessChangeItemStatus = batch.expectedStatus === 'undone' ? 'adopted' : 'pending';
     yield* Effect.forEach(
       batch.items,
-      (item) => transitionItem(transaction, scope.tenantId, item.id, from, batch.expectedStatus),
+      (item) =>
+        transitionItem(
+          transaction,
+          scope.tenantId,
+          item.id,
+          batch.expected === 'adopt' && batch.reconsideredItemIds?.includes(item.id) === true ? 'declined' : from,
+          batch.expectedStatus,
+        ),
       { concurrency: 1, discard: true },
     );
     yield* requireGrantorAssignments(transaction, scope.tenantId, batch.grantorCover ?? []);
     const { catalogSnapshotId } = batch;
-    if (catalogSnapshotId !== undefined) {
-      yield* Effect.forEach(
-        batch.roleEdits,
-        (edit) => {
-          const write = {
-            catalogSnapshotId,
-            decidedAt: decided.decidedAt,
-            decidedBy: decided.decidedBy,
-            edit,
-            tenantId: scope.tenantId,
-          };
-          const checked = batch.checkedHolders?.find(({ roleId }) => roleId === edit.roleId);
-          // A delegated batch that names no holders for an edited role checked nobody there.
-          const expectedHolders = batch.checkedHolders === undefined ? undefined : (checked?.incarnationIds ?? []);
-          return recordRevision(transaction, expectedHolders === undefined ? write : { ...write, expectedHolders });
-        },
-        { concurrency: 1, discard: true },
-      );
-    }
-    yield* Effect.forEach(batch.decisions, (decision) => recordDecision(transaction, scope.tenantId, decision), {
-      concurrency: 1,
-      discard: true,
-    });
+    yield* Effect.forEach(
+      batch.roleEdits,
+      (edit) => {
+        const write = {
+          batch,
+          catalogSnapshotId,
+          decidedAt: decided.decidedAt,
+          decidedBy: decided.decidedBy,
+          edit,
+          tenantId: scope.tenantId,
+        };
+        const checked = batch.checkedHolders?.find(({ roleId }) => roleId === edit.roleId);
+        // A delegated batch that names no holders for an edited role checked nobody there.
+        const expectedHolders = batch.checkedHolders === undefined ? undefined : (checked?.incarnationIds ?? []);
+        return recordRevision(transaction, expectedHolders === undefined ? write : { ...write, expectedHolders });
+      },
+      { concurrency: 1, discard: true },
+    );
+    yield* requireDecisionAuthority(transaction, scope, batch.authority);
+    const outcome = {
+      catalogSnapshotId,
+      decisionIds: batch.decisions.map(({ id }) => id),
+      skipped: batch.skipped ?? [],
+    };
+    const receipt = batch.selections === undefined ? outcome : { ...outcome, selections: batch.selections };
+    yield* Effect.forEach(
+      batch.decisions,
+      (decision) => recordDecision(transaction, scope.tenantId, decision, decision.id === decided.id ? receipt : null),
+      {
+        concurrency: 1,
+        discard: true,
+      },
+    );
     return yield* Effect.void;
   },
 );
@@ -954,9 +1154,9 @@ const pairRoleWithRevision = Effect.fnUntraced(function* pairRoleWithRevisionEff
 });
 
 /** One consistent snapshot of a tenant's intent, read in that tenant's own scope. */
-const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(function* readTenantChangesEffect(
-  transaction: CoreTransaction,
-  scope: OperationalScope,
+export const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(function* readTenantChangesEffect(
+  transaction: Pick<CoreTransaction, 'select'>,
+  scope: Pick<OperationalScope, 'tenantId'>,
 ) {
   const [roleRows, revisionRows, itemRows, decisionRows] = yield* Effect.all(
     [
@@ -988,7 +1188,11 @@ const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(func
     [
       Effect.forEach(roleRows, decodeRoleRow, { concurrency: 1 }),
       Effect.forEach(revisionRows, decodeRevisionRow, { concurrency: 1 }),
-      Effect.forEach(itemRows, decodeItemRow, { concurrency: 1 }),
+      Effect.forEach(
+        itemRows.filter(({ kind }) => isAccessChangeKind(kind)),
+        decodeItemRow,
+        { concurrency: 1 },
+      ),
       Effect.forEach(decisionRows, decodeDecisionRow, { concurrency: 1 }),
     ],
     { concurrency: 1 },
@@ -996,13 +1200,104 @@ const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(func
   const rolesWithRevision = yield* Effect.forEach(roles, (role) => pairRoleWithRevision(role, revisions), {
     concurrency: 1,
   });
+  const receipts = new Map<string, DecisionReceipt>();
+  for (const row of decisionRows) {
+    if (row.receiptJson !== null) {
+      const decoded = Schema.decodeUnknownResult(DecisionReceiptSchema)(row.receiptJson);
+      if (Result.isSuccess(decoded)) {
+        receipts.set(row.batchId, decoded.success);
+      }
+    }
+  }
+  const undone = new Set<string>(
+    decisionRows.flatMap((row) => (row.undoesDecisionId === null ? [] : [row.undoesDecisionId])),
+  );
+  const decisionRevisions = new Map(decisionRows.map((row) => [row.decisionId, new Set(row.roleRevisionIds)]));
+  const acceptedSlots = new Map<string, ReadonlySet<string>>();
+  const history = revisionRows.toReversed();
+  for (const row of revisionRows) {
+    const slots = row.cellsJson.flatMap((cell: StoredRoleCell) =>
+      cell.acceptedDecision !== undefined &&
+      !undone.has(cell.acceptedDecision) &&
+      decisionRevisions.get(cell.acceptedDecision)?.has(row.roleRevisionId) === true
+        ? [cellSlotKey(cell)]
+        : [],
+    );
+    if (slots.length > 0) {
+      acceptedSlots.set(row.roleRevisionId, new Set(slots));
+    }
+  }
   const state: AccessChangesState = Object.freeze({
+    acceptedSlots,
     decisions: Object.freeze(decisions),
     items: Object.freeze(items),
+    receipts,
+    releaseForGrant: (revision: RoleRevision, cell: Cell) =>
+      releaseForCell(history, { ...revision, cellsJson: revision.cells }, cell),
     revisions: Object.freeze(revisions),
     roles: Object.freeze(rolesWithRevision),
   });
   return state;
+});
+
+interface SnapshotHeaderRow {
+  readonly catalogSnapshotId: string;
+  readonly digest: string;
+  readonly publishedAt: Date | string;
+  readonly retiredJson: typeof accessCatalogSnapshots.$inferSelect.retiredJson;
+}
+
+/** One release as the model holds it, from its header and the entry rows pinned to it. */
+const snapshotOf = Effect.fnUntraced(function* snapshotOfRows(
+  header: SnapshotHeaderRow,
+  entryRows: readonly ReleaseEntryRow[],
+) {
+  const publishedEntries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
+  // The paths recorded beside an entry published without them are read as its own.
+  const entries = publishedEntries.map((entry, index) => {
+    const recorded = entryRows[index]?.recordedPaths ?? undefined;
+    return entry.fields === undefined && recorded !== undefined ? { ...entry, fields: recorded } : entry;
+  });
+  const release = yield* decodeStored(
+    decodeSnapshot({
+      ...optionalProperty({}, 'retired', header.retiredJson.length === 0 ? null : header.retiredJson),
+      digest: header.digest,
+      entries,
+      id: header.catalogSnapshotId,
+      publishedAt: asDate(header.publishedAt),
+    }),
+    `catalog snapshot ${header.catalogSnapshotId}`,
+  );
+  const stored: StoredRelease = entries.some((entry, index) => entry !== publishedEntries[index])
+    ? { ...release, publishedEntries }
+    : release;
+  return stored;
+});
+
+const releaseEntryColumns = {
+  capabilityKey: accessCatalogEntries.capabilityKey,
+  entryJson: accessCatalogEntries.entryJson,
+  recordedPaths: recordedFieldPaths,
+} as const;
+
+const snapshotHeaderColumns = {
+  catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
+  digest: accessCatalogSnapshots.digest,
+  publishedAt: accessCatalogSnapshots.publishedAt,
+  retiredJson: accessCatalogSnapshots.retiredJson,
+} as const;
+
+/** One published release with the entries pinned to it. */
+const readRelease = Effect.fn('AccessChangesStore.readRelease')(function* readReleaseEffect(
+  executor: Pick<CoreDbExecutor, 'select'>,
+  header: SnapshotHeaderRow,
+) {
+  const entryRows = yield* executor
+    .select(releaseEntryColumns)
+    .from(accessCatalogEntries)
+    .where(eq(accessCatalogEntries.catalogSnapshotId, header.catalogSnapshotId))
+    .orderBy(asc(accessCatalogEntries.capabilityKey));
+  return yield* snapshotOf(header, entryRows);
 });
 
 /**
@@ -1010,70 +1305,131 @@ const readTenantChanges = Effect.fn('AccessChangesStore.readTenantChanges')(func
  * transaction reads the release there, so the entries it binds are the entries its own transaction
  * sees (O75); every other caller reads the newest committed release through the pool.
  */
-interface ReleaseRow {
-  readonly catalogSnapshotId: string;
-  readonly digest: string;
-  readonly publishedAt: Date | string;
-  readonly retiredJson: unknown;
-}
-
-/** A release's retirements as stored: none is an empty array, and the snapshot omits them. */
-const retiredOf = (row: ReleaseRow) =>
-  Array.isArray(row.retiredJson) && row.retiredJson.length > 0 ? { retired: row.retiredJson } : {};
-
-/** One published release with the entries it carries, decoded exactly as it was published. */
-const readRelease = Effect.fn('AccessChangesStore.readRelease')(function* readReleaseEffect(
-  executor: CoreDbExecutor,
-  snapshot: ReleaseRow,
-) {
-  const entryRows = yield* executor
-    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: accessCatalogEntries.entryJson })
-    .from(accessCatalogEntries)
-    .where(eq(accessCatalogEntries.catalogSnapshotId, snapshot.catalogSnapshotId))
-    .orderBy(asc(accessCatalogEntries.capabilityKey));
-  const entries = yield* Effect.forEach(entryRows, decodeEntryRow, { concurrency: 1 });
-  return yield* decodeStored(
-    decodeSnapshot({
-      digest: snapshot.digest,
-      entries,
-      id: snapshot.catalogSnapshotId,
-      publishedAt: asDate(snapshot.publishedAt),
-      ...retiredOf(snapshot),
-    }),
-    `catalog snapshot ${snapshot.catalogSnapshotId}`,
-  );
-});
-
-/** Every published release, oldest first: the order in which they became the newest release. */
-const readReleaseHistory = (executor: CoreDbExecutor) =>
-  executor
-    .select({
-      catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
-      digest: accessCatalogSnapshots.digest,
-      publishedAt: accessCatalogSnapshots.publishedAt,
-      retiredJson: accessCatalogSnapshots.retiredJson,
-    })
-    .from(accessCatalogSnapshots)
-    .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId));
-
 const readPublishedCatalog = Effect.fn('AccessChangesStore.readPublishedCatalog')(function* readPublishedCatalogEffect(
   executor: CoreDbExecutor,
 ) {
   const snapshotRows = yield* executor
-    .select({
-      catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId,
-      digest: accessCatalogSnapshots.digest,
-      publishedAt: accessCatalogSnapshots.publishedAt,
-      retiredJson: accessCatalogSnapshots.retiredJson,
-    })
+    .select(snapshotHeaderColumns)
     .from(accessCatalogSnapshots)
     .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
     .limit(1);
   const snapshot = snapshotRows.at(0);
   if (snapshot === undefined) {
-    return Option.none<CatalogSnapshot>();
+    return Option.none<StoredRelease>();
   }
   return Option.some(yield* readRelease(executor, snapshot));
+});
+
+/** The releases a diff reads, in publication order. */
+export const readReleaseHistory = Effect.fn('AccessChangesStore.readReleaseHistory')(function* readReleaseHistoryEffect(
+  executor: Pick<CoreDbExecutor, 'select'>,
+  snapshotIds?: readonly string[],
+) {
+  const headers = yield* executor
+    .select(snapshotHeaderColumns)
+    .from(accessCatalogSnapshots)
+    .orderBy(asc(accessCatalogSnapshots.publishedAt), asc(accessCatalogSnapshots.catalogSnapshotId));
+  const named = new Set(snapshotIds);
+  const wanted =
+    snapshotIds === undefined
+      ? headers
+      : headers.filter(
+          (header, index) =>
+            named.has(header.catalogSnapshotId) || named.has(headers[index + 1]?.catalogSnapshotId ?? ''),
+        );
+  if (wanted.length === 0) {
+    return [];
+  }
+  const entryRows = yield* executor
+    .select({ ...releaseEntryColumns, catalogSnapshotId: accessCatalogEntries.catalogSnapshotId })
+    .from(accessCatalogEntries)
+    .where(
+      inArray(
+        accessCatalogEntries.catalogSnapshotId,
+        wanted.map(({ catalogSnapshotId }) => catalogSnapshotId),
+      ),
+    )
+    .orderBy(asc(accessCatalogEntries.capabilityKey));
+  return yield* Effect.forEach(
+    wanted,
+    (header) =>
+      snapshotOf(
+        header,
+        entryRows.filter(({ catalogSnapshotId }) => catalogSnapshotId === header.catalogSnapshotId),
+      ),
+    { concurrency: 1 },
+  );
+});
+
+const requireComposition = Effect.fn('AccessChangesStore.requireComposition')(function* requireCompositionEffect(
+  transaction: CoreTransaction,
+  revision: string,
+) {
+  const authority = applicationCompositionAuthority;
+  const [active] = yield* transaction
+    .select({ revision: authority.revision })
+    .from(authority)
+    .where(
+      and(
+        eq(authority.authorityKey, 'active'),
+        eq(authority.phase, 'active'),
+        eq(authority.revision, revision),
+        gt(authority.validUntil, sql`clock_timestamp()`),
+      ),
+    )
+    .for('share');
+  if (active === undefined) {
+    return yield* storeConflict(
+      'access_changes_catalog_conflict',
+      'The approved Application Composition is no longer active',
+    );
+  }
+  return yield* Effect.void;
+});
+
+/** The operator preflight can race a Role save. Re-plan after taking the publication fence. */
+const requireCompatible = Effect.fn('AccessChangesStore.requireCompatible')(function* requireCompatibleEffect(
+  transaction: CoreTransaction,
+  enrollment: DatabaseIdentityEnrollment,
+  snapshot: CatalogSnapshot,
+  publishing: boolean,
+) {
+  const loader = joinedTenantIntentLoader(transaction, enrollment);
+  const rows = yield* transaction.select({ tenantId: tenants.tenantId }).from(tenants).orderBy(tenants.tenantId);
+  return yield* Effect.forEach(
+    rows,
+    Effect.fnUntraced(function* checkTenant({ tenantId }: { readonly tenantId: string }) {
+      const scope = yield* publicationScope(tenantId).pipe(
+        Effect.mapError((error) => storeConflict('access_changes_catalog_conflict', error.reason)),
+      );
+      const [intent, { roles }] = yield* Effect.all(
+        [
+          loader
+            .loadProjection(scope)
+            .pipe(Effect.mapError((error) => storeUnavailable('Cannot recheck tenant compatibility', error))),
+          readTenantChanges(transaction, scope),
+        ],
+        { concurrency: 1 },
+      );
+      const plan = planReleaseRoles(snapshot, roles, intent);
+      if (Result.isFailure(plan)) {
+        return yield* storeConflict('access_changes_catalog_conflict', `Tenant ${tenantId}: ${plan.failure}`);
+      }
+      const edits = [...plan.success.follows, ...plan.success.retirements].map(({ catalogSnapshotId, edit }) => ({
+        ...edit,
+        catalogSnapshotId,
+      }));
+      const issue = releaseProjectionIssueOf({ catalog: snapshot, edits, intent, publishing });
+      if (issue !== undefined) {
+        return yield* storeConflict(
+          'access_changes_catalog_conflict',
+          `Tenant ${tenantId} cannot reconcile the proposed release: ${issue}`,
+        );
+      }
+      return yield* Effect.void;
+    }),
+    { concurrency: 1, discard: true },
+  );
 });
 
 /**
@@ -1098,13 +1454,29 @@ const publishRelease = Effect.fn('AccessChangesStore.publishRelease')(function* 
   const inserted = insertedRows.at(0);
   if (inserted === undefined) {
     const [existing] = yield* transaction
-      .select({ catalogSnapshotId: accessCatalogSnapshots.catalogSnapshotId })
+      .select(snapshotHeaderColumns)
       .from(accessCatalogSnapshots)
       .where(eq(accessCatalogSnapshots.digest, snapshot.digest));
     if (existing === undefined || existing.catalogSnapshotId !== snapshot.id) {
       return yield* storeConflict(
         'access_changes_catalog_conflict',
         `digest ${snapshot.digest} is already the identity of another release`,
+      );
+    }
+    const planned = snapshot.retired ?? [];
+    const stored = new Map(existing.retiredJson.map((item) => [item.key, item]));
+    const equivalent = Schema.toEquivalence(CatalogRetirementSchema);
+    if (
+      planned.length !== existing.retiredJson.length ||
+      new Set(planned.map(({ key }) => key)).size !== planned.length ||
+      planned.some((item) => {
+        const found = stored.get(item.key);
+        return found === undefined || !equivalent(found, item);
+      })
+    ) {
+      return yield* storeConflict(
+        'access_changes_catalog_conflict',
+        `release ${snapshot.id} stores different retirements`,
       );
     }
   }
@@ -1202,8 +1574,8 @@ const writeRole = Effect.fn('AccessChangesStore.writeRole')(function* writeRoleE
  * item, so a retried publish finds it instead of creating a second one, and a different identity for
  * the same change is refused (D3, guarantee 2).
  */
-const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function* writeChangeItemEffect(
-  transaction: CoreTransaction,
+export const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function* writeChangeItemEffect(
+  transaction: Pick<CoreTransaction, 'insert' | 'select'>,
   item: AccessChangeItem,
 ) {
   const inserted = yield* transaction
@@ -1230,7 +1602,7 @@ const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function
     })
     .returning({ itemId: accessChangeItems.itemId });
   if (inserted.length === 1) {
-    return yield* Effect.void;
+    return true;
   }
   const [existing] = yield* transaction
     .select({ itemId: accessChangeItems.itemId })
@@ -1244,7 +1616,7 @@ const writeChangeItem = Effect.fn('AccessChangesStore.writeChangeItem')(function
       ),
     );
   return existing?.itemId === item.id
-    ? yield* Effect.void
+    ? false
     : yield* storeConflict(
         'access_changes_record_conflict',
         `change ${item.kind}:${item.capabilityKey} of release ${item.catalogSnapshotId} is already item ${existing?.itemId ?? 'unknown'}`,
@@ -1259,26 +1631,20 @@ const tenantIssue = (scope: OperationalScope, tenantIds: readonly string[]): str
     : `the plan writes tenant ${foreign} while the installed scope is tenant ${scope.tenantId}`;
 };
 
-/** One transaction in the request's own tenant scope, which both stores write every tenant row under. */
+/** One transaction in the request's own tenant scope, which the store writes every tenant row under. */
 const scopedTransaction = <Value>(
   database: AccessChangesDatabase,
   scope: OperationalScope,
   body: (transaction: CoreTransaction) => Effect.Effect<Value, StoreFailure>,
-  config?: PgTransactionConfig,
 ): Effect.Effect<Value, AccessChangesStoreError> =>
   durable(
-    database.executor.transaction(
-      (transaction) =>
-        installOperationalScope(transaction, scope, database.enrollment).pipe(
-          Effect.mapError((failure) => storeUnavailable('The tenant scope could not be installed', failure)),
-          Effect.andThen(() => body(transaction)),
-        ),
-      config,
+    database.executor.transaction((transaction) =>
+      installOperationalScope(transaction, scope, database.enrollment).pipe(
+        Effect.mapError((failure) => storeUnavailable('The tenant scope could not be installed', failure)),
+        Effect.andThen(() => body(transaction)),
+      ),
     ),
   );
-
-/** What a dry run reads in: PostgreSQL itself refuses every write in it. */
-const READ_ONLY: PgTransactionConfig = { accessMode: 'read only' };
 
 export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): AccessChangesStoreService => {
   const runScoped = <Value>(
@@ -1292,6 +1658,21 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
     return yield* durable(readPublishedCatalog(transaction ?? database.executor));
   });
 
+  const loadReleaseHistory: AccessChangesStoreService['loadReleaseHistory'] = Effect.fn(
+    'AccessChangesStore.loadReleaseHistory',
+  )(function* loadReleaseHistoryEffect(snapshotIds?: readonly string[], approvedCompositionRevision?: string) {
+    if (approvedCompositionRevision !== undefined) {
+      return yield* durable(
+        database.executor.transaction((transaction) =>
+          requireComposition(transaction, approvedCompositionRevision).pipe(
+            Effect.andThen(readReleaseHistory(transaction, snapshotIds)),
+          ),
+        ),
+      );
+    }
+    return yield* durable(readReleaseHistory(database.executor, snapshotIds));
+  });
+
   const loadTenantChanges: AccessChangesStoreService['loadTenantChanges'] = Effect.fn(
     'AccessChangesStore.loadTenantChanges',
   )(function* loadTenantChangesEffect(scope: OperationalScope) {
@@ -1299,8 +1680,21 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
   });
 
   const publishCatalog: AccessChangesStoreService['publishCatalog'] = Effect.fn('AccessChangesStore.publishCatalog')(
-    function* publishCatalogEffect({ snapshot }: PublishCatalogInput) {
-      return yield* durable(database.executor.transaction((transaction) => publishRelease(transaction, snapshot)));
+    function* publishCatalogEffect({ approvedCompositionRevision, expectedCurrentId, snapshot }: PublishCatalogInput) {
+      return yield* durable(
+        database.executor.transaction(
+          Effect.fnUntraced(function* publishUnderFence(transaction: CoreTransaction) {
+            const currentId = yield* requireCurrentRelease(transaction, expectedCurrentId, snapshot.id);
+            if (expectedCurrentId !== undefined) {
+              yield* requireCompatible(transaction, database.enrollment, snapshot, currentId !== snapshot.id);
+            }
+            if (approvedCompositionRevision !== undefined) {
+              yield* requireComposition(transaction, approvedCompositionRevision);
+            }
+            return yield* publishRelease(transaction, snapshot);
+          }),
+        ),
+      );
     },
   );
 
@@ -1326,7 +1720,11 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
           `role ${role.id} is created with its first revision, not revision ${revision.revision} of role ${revision.roleId}`,
         );
       }
-      return yield* runScoped(scope, (transaction) => writeRole(transaction, { revision, role }));
+      return yield* runScoped(scope, (transaction) =>
+        requireCurrentRelease(transaction, input.expectedCurrentId ?? revision.catalogSnapshotId).pipe(
+          Effect.andThen(writeRole(transaction, { revision, role })),
+        ),
+      );
     },
   );
 
@@ -1347,9 +1745,25 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
       tenantId: scope.tenantId,
     };
     return yield* runScoped(scope, (transaction) =>
-      recordRevision(
-        transaction,
-        withOptional(withOptional(write, 'expectedHolders', input.expectedHolders), 'grantorCover', input.grantorCover),
+      requireCurrentRelease(transaction, input.expectedCurrentId ?? catalogSnapshotId).pipe(
+        Effect.andThen(
+          recordRevision(
+            transaction,
+            withOptional(
+              withOptional(
+                withOptional(
+                  withOptional(write, 'expectedHolders', input.expectedHolders),
+                  'grantorCover',
+                  input.grantorCover,
+                ),
+                'followsTemplate',
+                input.followsTemplate,
+              ),
+              'retiresCapabilities',
+              input.retiresCapabilities,
+            ),
+          ),
+        ),
       ),
     );
   });
@@ -1395,12 +1809,15 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
         withOptional(
           withOptional(
             {
+              authority: plan.authority,
               catalogSnapshotId,
               decisions: plan.decisions,
               expected: 'adopt' as const,
               expectedStatus: 'adopted' as const,
               items: plan.items,
+              reconsideredItemIds: plan.reconsideredItemIds ?? [],
               roleEdits: plan.roleEdits,
+              selections: plan.selections,
             },
             'checkedHolders',
             plan.checkedHolders,
@@ -1413,8 +1830,10 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
   );
 
   const recordDecline: AccessChangesStoreService['recordDecline'] = Effect.fn('AccessChangesStore.recordDecline')(
-    function* recordDeclineEffect({ plan, scope }: RecordDeclineInput) {
+    function* recordDeclineEffect({ catalogSnapshotId, plan, scope }: RecordDeclineInput) {
       return yield* writeDecisionBatch(scope, {
+        authority: plan.authority,
+        catalogSnapshotId,
         decisions: plan.decisions,
         expected: 'decline',
         expectedStatus: 'declined',
@@ -1431,12 +1850,14 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
         withOptional(
           withOptional(
             {
+              authority: plan.authority,
               catalogSnapshotId,
               decisions: plan.decisions,
               expected: 'undo' as const,
               expectedStatus: 'undone' as const,
               items: plan.items,
               roleEdits: plan.roleEdits,
+              skipped: plan.skipped,
             },
             'checkedHolders',
             plan.checkedHolders,
@@ -1450,6 +1871,7 @@ export const makeAccessChangesDrizzleStore = (database: AccessChangesDatabase): 
 
   return Object.freeze({
     loadPublishedCatalog,
+    loadReleaseHistory,
     loadTenantChanges,
     publishCatalog,
     recordAdoption,
@@ -1467,251 +1889,5 @@ export const AccessChangesStoreLive = Layer.effect(
     const database = yield* CoreDatabase;
     const enrollment = yield* DatabaseIdentityEnrollmentContext;
     return makeAccessChangesDrizzleStore({ enrollment, executor: database.executor });
-  }),
-);
-
-/** The one lock every release activation takes, so two overlapping deployments order their catalogs in turn. */
-const RELEASE_ACTIVATION_LOCK = 'ontos.access.catalog-release-activation';
-
-/**
- * A published release must become the newest one: when the clocks of two hosts disagree, the candidate is
- * published one millisecond after the newest release instead of before it.
- */
-const publishedAfter = (candidate: CatalogSnapshot, newest: CatalogSnapshot): CatalogSnapshot => {
-  const after = DateTime.toEpochMillis(DateTime.makeUnsafe(newest.publishedAt)) + 1;
-  return DateTime.toEpochMillis(DateTime.makeUnsafe(candidate.publishedAt)) > after
-    ? candidate
-    : { ...candidate, publishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(after)) };
-};
-
-/** The release published immediately before the newest one: the base the newest release's Novinky compare to. */
-const readPreviousRelease = Effect.fn('AccessReleaseStore.readPreviousRelease')(function* readPreviousReleaseEffect(
-  transaction: CoreTransaction,
-  history: readonly ReleaseRow[],
-) {
-  const previousRow = history.at(-2);
-  return previousRow === undefined
-    ? Option.none<CatalogSnapshot>()
-    : Option.some(yield* readRelease(transaction, previousRow));
-});
-
-/**
- * The ordering of one candidate in one transaction (`orderCatalogRelease`). Only an activation takes the global
- * lock and publishes; a preview takes no lock, so an activation running beside it may publish right after the
- * preview decided, and it writes nothing (its caller runs it read-only).
- */
-const orderRelease = Effect.fn('AccessReleaseStore.orderRelease')(function* orderReleaseEffect(
-  transaction: CoreTransaction,
-  candidate: CatalogSnapshot,
-  publish: boolean,
-) {
-  if (publish) {
-    yield* transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${RELEASE_ACTIVATION_LOCK}, 0))`);
-  }
-  const history = yield* readReleaseHistory(transaction);
-  const newestRow = history.at(-1);
-  const newest = newestRow === undefined ? undefined : yield* readRelease(transaction, newestRow);
-  const ordering = orderCatalogRelease({
-    candidate,
-    newest: Option.fromUndefinedOr(newest),
-    publishedDigests: new Set(history.map(({ digest }) => digest)),
-  });
-  const kept = (current: CatalogSnapshot, previous: Option.Option<CatalogSnapshot>): CatalogReleaseActivation => ({
-    newest: current,
-    ordering,
-    previous,
-  });
-  const keptNewest = (current: CatalogSnapshot | undefined) =>
-    current === undefined
-      ? Effect.fail(
-          storeConflict('access_changes_catalog_conflict', 'a release is superseded although no release exists'),
-        )
-      : Effect.succeed(kept(current, Option.none()));
-  return yield* Match.value(ordering).pipe(
-    Match.tagsExhaustive({
-      Current: () =>
-        newest === undefined
-          ? Effect.fail(storeConflict('access_changes_catalog_conflict', 'the newest release is missing'))
-          : Effect.map(readPreviousRelease(transaction, history), (previous) => kept(newest, previous)),
-      NotASuccessor: () => keptNewest(newest),
-      Publish: () => {
-        const published = newest === undefined ? candidate : publishedAfter(candidate, newest);
-        return (publish ? publishRelease(transaction, published) : Effect.void).pipe(
-          Effect.as(kept(published, Option.fromUndefinedOr(newest))),
-        );
-      },
-      PublishedBefore: () => keptNewest(newest),
-    }),
-  );
-});
-
-/** The tenant's release actor row: created when missing, and refused when the identity is anything else. */
-const writeReleaseActor = Effect.fn('AccessReleaseStore.writeReleaseActor')(function* writeReleaseActorEffect(
-  transaction: CoreTransaction,
-  input: EnsureReleaseActorInput,
-) {
-  yield* transaction
-    .insert(principals)
-    .values({
-      displayName: input.displayName,
-      kind: 'system',
-      platformRole: 'access_release_actor',
-      principalId: input.principalId,
-      status: 'active',
-      tenantId: input.tenantId,
-    })
-    .onConflictDoNothing({ target: principals.principalId });
-  const [stored] = yield* transaction
-    .select({
-      kind: principals.kind,
-      platformRole: principals.platformRole,
-      status: principals.status,
-      tenantId: principals.tenantId,
-    })
-    .from(principals)
-    .where(eq(principals.principalId, input.principalId));
-  // The identity is derived from the tenant, so a row that is anything else was never this actor.
-  if (
-    stored?.kind !== 'system' ||
-    stored.platformRole !== 'access_release_actor' ||
-    stored.status !== 'active' ||
-    stored.tenantId !== input.tenantId
-  ) {
-    return yield* storeConflict(
-      'access_changes_record_conflict',
-      `principal ${input.principalId} is not the active release actor of tenant ${input.tenantId}`,
-    );
-  }
-  return yield* Effect.void;
-});
-
-/** A follow writes pending items of its own tenant and release only. */
-const followIssue = (input: RecordReleaseFollowInput): string | null => {
-  const { catalogSnapshotId, items, scope } = input;
-  const foreign = items.find(
-    (item) => item.tenantId !== scope.tenantId || item.catalogSnapshotId !== catalogSnapshotId,
-  );
-  if (foreign !== undefined) {
-    return `item ${foreign.id} names tenant ${foreign.tenantId} and release ${foreign.catalogSnapshotId}, not this follow`;
-  }
-  const decided = items.find(({ status }) => status !== 'pending');
-  return decided === undefined
-    ? null
-    : `item ${decided.id} is recorded as ${decided.status}; a release creates pending items only`;
-};
-
-/**
- * The items and the preset's successor are one write: a tenant either took the release or it did not. The write
- * holds the activation lock in shared mode and proves its release is still the newest one, so a follow planned
- * against a release that another activation has since superseded writes nothing.
- */
-const writeReleaseFollow = Effect.fn('AccessReleaseStore.writeReleaseFollow')(function* writeReleaseFollowEffect(
-  transaction: CoreTransaction,
-  input: RecordReleaseFollowInput,
-) {
-  yield* transaction.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${RELEASE_ACTIVATION_LOCK}, 0))`);
-  const newestRow = (yield* readReleaseHistory(transaction)).at(-1);
-  if (newestRow?.catalogSnapshotId !== input.catalogSnapshotId) {
-    return yield* storeConflict(
-      'access_changes_catalog_conflict',
-      `release ${input.catalogSnapshotId} is no longer the newest release; the next activation follows the newest one`,
-    );
-  }
-  yield* Effect.forEach(input.items, (item) => writeChangeItem(transaction, item), { concurrency: 1, discard: true });
-  const retiredKeys = new Set(
-    yield* transaction
-      .select({ retiredJson: accessCatalogSnapshots.retiredJson })
-      .from(accessCatalogSnapshots)
-      .where(eq(accessCatalogSnapshots.catalogSnapshotId, input.catalogSnapshotId))
-      .pipe(Effect.map(([row]) => (row?.retiredJson ?? []).map(({ key }) => key))),
-  );
-  if (input.presetEdit !== undefined) {
-    yield* recordRevision(transaction, {
-      catalogSnapshotId: input.catalogSnapshotId,
-      decidedAt: input.decidedAt,
-      decidedBy: input.scope.principalId,
-      edit: input.presetEdit,
-      followTemplate: true,
-      retiredKeys,
-      tenantId: input.scope.tenantId,
-    });
-  }
-  yield* Effect.forEach(
-    input.retirementEdits,
-    ({ catalogSnapshotId, edit }) =>
-      recordRevision(transaction, {
-        catalogSnapshotId,
-        decidedAt: input.decidedAt,
-        decidedBy: input.scope.principalId,
-        edit,
-        retiredKeys,
-        retireOnly: true,
-        tenantId: input.scope.tenantId,
-      }),
-    { concurrency: 1, discard: true },
-  );
-  return yield* Effect.void;
-});
-
-/** The published releases with these identifiers, oldest first, with their entries. */
-const readReleasesNamed = Effect.fn('AccessReleaseStore.readReleasesNamed')(function* readReleasesNamedEffect(
-  transaction: CoreTransaction,
-  ids: readonly string[],
-) {
-  const wanted = new Set<string>(ids);
-  const rows = (yield* readReleaseHistory(transaction)).filter(({ catalogSnapshotId }) =>
-    wanted.has(catalogSnapshotId),
-  );
-  return yield* Effect.all(
-    rows.map((row) => readRelease(transaction, row)),
-    { concurrency: 1 },
-  );
-});
-
-/** The release-activation writes over the same tables, transactions and helpers as the Novinky store. */
-export const makeAccessReleaseDrizzleStore = (database: AccessChangesDatabase): AccessReleaseStoreService => {
-  const inTransaction = <Value>(body: (transaction: CoreTransaction) => Effect.Effect<Value, StoreFailure>) =>
-    durable(database.executor.transaction(body));
-
-  const activateRelease: AccessReleaseStoreService['activateRelease'] = (candidate) =>
-    inTransaction((transaction) => orderRelease(transaction, candidate, true));
-
-  // A preview takes no lock (`orderRelease` locks only to publish) and decides in a transaction that cannot write.
-  const previewRelease: AccessReleaseStoreService['previewRelease'] = (candidate) =>
-    durable(database.executor.transaction((transaction) => orderRelease(transaction, candidate, false), READ_ONLY));
-
-  const previewTenantChanges: AccessReleaseStoreService['previewTenantChanges'] = (scope) =>
-    scopedTransaction(database, scope, (transaction) => readTenantChanges(transaction, scope), READ_ONLY);
-
-  const ensureReleaseActor: AccessReleaseStoreService['ensureReleaseActor'] = (input) =>
-    inTransaction((transaction) => writeReleaseActor(transaction, input));
-
-  const recordReleaseFollow: AccessReleaseStoreService['recordReleaseFollow'] = (input) => {
-    const issue = followIssue(input);
-    return issue === null
-      ? scopedTransaction(database, input.scope, (transaction) => writeReleaseFollow(transaction, input))
-      : Effect.fail(storeConflict('access_changes_scope_mismatch', issue));
-  };
-
-  // Reads only, for the plan and the follow alike.
-  const loadReleases: AccessReleaseStoreService['loadReleases'] = (ids) =>
-    durable(database.executor.transaction((transaction) => readReleasesNamed(transaction, ids), READ_ONLY));
-
-  return Object.freeze({
-    activateRelease,
-    ensureReleaseActor,
-    loadReleases,
-    previewRelease,
-    previewTenantChanges,
-    recordReleaseFollow,
-  });
-};
-
-export const AccessReleaseStoreLive = Layer.effect(
-  AccessReleaseStore,
-  Effect.gen(function* accessReleaseStoreLayer() {
-    const database = yield* CoreDatabase;
-    const enrollment = yield* DatabaseIdentityEnrollmentContext;
-    return makeAccessReleaseDrizzleStore({ enrollment, executor: database.executor });
   }),
 );

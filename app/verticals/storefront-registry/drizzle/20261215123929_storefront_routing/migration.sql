@@ -1,0 +1,1 @@
+ALTER TABLE "storefront_registry"."storefront_application_revisions" ADD COLUMN "routing" jsonb DEFAULT '{"indexable":false,"languages":[]}' NOT NULL;

@@ -1,16 +1,22 @@
-import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
+import { defineOntosMcpContribution } from '@app/core-runtime';
 
 export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
-    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
-    'register-storefront-client-binding': 'hidden',
-    // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
+    'change-storefront-address': 'hidden',
+    'change-storefront-language': 'hidden',
+    // A host decides which public domain reaches which application across every Tenant; no agent tool performs it.
+    'claim-storefront-host': 'hidden',
+    'manage-storefront-reader': 'hidden',
     'register-storefront-application': {
       title: {
         cs: 'Zaregistrovat aplikaci e-shopu',
         en: 'Register a storefront application',
       },
     },
+    // Writes Core workload bindings over the administrative database identity; a human operator runs
+    // `pnpm storefront:client register|revoke` instead.
+    'register-storefront-client-binding': 'hidden',
+    'release-storefront-host': 'hidden',
     'revise-storefront-application': {
       title: {
         cs: 'Upravit registraci aplikace e-shopu',
@@ -18,6 +24,7 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
       },
     },
     'revoke-storefront-client-binding': 'hidden',
+    'transfer-storefront-host': 'hidden',
   },
   approvals: false,
   description: {
@@ -31,11 +38,13 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     en: 'Storefront registry',
   },
   reads: {
-    // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
-    'list-storefront-applications': OntosMcpHidden,
     // Owner-to-owner reads of the Storefront API edge and the owners serving a storefront, never an agent tool.
     'current-storefront-application': 'hidden',
+    // Search uses this narrower list authority; the public MCP list is storefront-applications.
+    'list-storefront-applications': 'hidden',
     'resolve-storefront-client-binding': 'hidden',
+    'storefront-addresses': 'hidden',
+    'storefront-application-hosts': 'hidden',
     'storefront-applications': {
       title: {
         cs: 'Registrované aplikace e-shopů',

@@ -176,7 +176,6 @@ const apiHandlersLive = Layer.mergeAll(
   portalAccountChannelIngressLive,
   portalAccountChangesChannelIngressLive,
   // </generated-governed-http-handler-layers>
-  // Demo divergence: the demo storefronts' owner relay.
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
   Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeedContext(channelOutboundTransport)))),

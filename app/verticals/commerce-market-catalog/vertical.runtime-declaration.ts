@@ -18,6 +18,8 @@ import { associateStorefrontAction } from './src/actions/associate-storefront.ac
 import { AssociateStorefrontActionApi } from './shared/apis/associate-storefront-action.ts';
 import { AssortmentFixtureMarketAssociationApi } from './shared/apis/assortment-fixture-market-association.ts';
 import { assortmentFixtureMarketAssociationRead } from './src/api/assortment-fixture-market-association.read.ts';
+import { B2bProjectionMarketTupleApi } from './shared/apis/b2b-projection-market-tuple.ts';
+import { b2bProjectionMarketTupleRead } from './src/api/b2b-projection-market-tuple.read.ts';
 import { createMarketAction } from './src/actions/create-market.action.ts';
 import { CreateMarketActionApi } from './shared/apis/create-market-action.ts';
 import { CurrentMarketCatalogApi } from './shared/apis/current-market-catalog.ts';
@@ -93,6 +95,7 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
       'activate-market-action': ActivateMarketActionApi,
       'associate-storefront-action': AssociateStorefrontActionApi,
       'assortment-fixture-market-association': AssortmentFixtureMarketAssociationApi,
+      'b2b-projection-market-tuple': B2bProjectionMarketTupleApi,
       'create-market-action': CreateMarketActionApi,
       'current-market-catalog': CurrentMarketCatalogApi,
       'eligible-market-tuples': EligibleMarketTuplesApi,
@@ -128,6 +131,11 @@ export const commerceMarketCatalogRuntimeManifest: VerticalRuntimeRegistrationIn
         apiKey: 'assortment-fixture-market-association',
         operationKey: 'assortmentFixtureMarketAssociation.execute',
         registration: assortmentFixtureMarketAssociationRead,
+      },
+      {
+        apiKey: 'b2b-projection-market-tuple',
+        operationKey: 'b2bProjectionMarketTuple.execute',
+        registration: b2bProjectionMarketTupleRead,
       },
       { apiKey: 'create-market-action', operationKey: 'createMarketAction.execute', registration: createMarketAction },
       {
@@ -414,6 +422,7 @@ export const commerceMarketCatalogRuntimeDeclaration: VerticalRuntimeRegistratio
   reads: [
     // <generated-module-registration-reads>
     assortmentFixtureMarketAssociationRead,
+    b2bProjectionMarketTupleRead,
     currentMarketCatalogRead,
     eligibleMarketTuplesRead,
     guestProjectionMarketTupleRead,

@@ -132,6 +132,7 @@ export interface ScannedCarrier {
   readonly carrier: AccessCatalogCarrier;
   readonly entrypoint: ScannedEntrypoint;
   readonly file: string;
+  readonly legalEntityScope?: string;
 }
 
 export interface ScannedProblem {
@@ -936,6 +937,39 @@ const descriptorProblem = (
   };
 };
 
+// A later spread or computed property can replace an otherwise static scope.
+// Nested values (including arrays and handler bodies) cannot override the descriptor.
+const scopeOf = (
+  { delimiters, tokens }: ScanContext,
+  index: number,
+  scope: TokenSpan | undefined,
+): Pick<ScannedCarrier, 'legalEntityScope'> => {
+  if (scope === undefined) {
+    return {};
+  }
+  const token = tokens[scope.start];
+  const end = tokens[scope.end + 1]?.kind;
+  if (
+    token?.kind !== SyntaxKind.StringLiteral ||
+    (end !== SyntaxKind.CommaToken && end !== SyntaxKind.CloseBraceToken)
+  ) {
+    return {};
+  }
+  const close = delimiters.get(index) ?? index;
+  let cursor = scope.end + 1;
+  while (cursor < close) {
+    const kind = tokens[cursor]?.kind;
+    if (
+      kind === SyntaxKind.DotDotDotToken ||
+      (kind === SyntaxKind.OpenBracketToken && tokens[cursor - 1]?.kind === SyntaxKind.CommaToken)
+    ) {
+      return {};
+    }
+    cursor = (delimiters.get(cursor) ?? cursor) + 1;
+  }
+  return { legalEntityScope: token.value };
+};
+
 const scanObjectLiteral = (context: ScanContext, index: number): CarrierScan | null => {
   const { constants, declarationSources, delimiters, file, sites, tokens } = context;
   const properties = objectEntries(tokens, delimiters, index);
@@ -950,7 +984,11 @@ const scanObjectLiteral = (context: ScanContext, index: number): CarrierScan | n
     if (shared === null || declared.problems.length > 0) {
       return { kind: 'problem', value: { entrypointKey: null, file, moduleId: null, reason: CARRIER_ABSENT } };
     }
-    return { kind: 'carrier', value: { ...declared.carriers, carrier, entrypoint: shared, file } };
+    // The exact engagementLifecycleRegistration contract above pins 'required' as well as the key.
+    return {
+      kind: 'carrier',
+      value: { ...declared.carriers, carrier, entrypoint: shared, file, legalEntityScope: 'required' },
+    };
   }
   const entrypoint = readEntrypoint(properties.get('entrypoint'), tokens, delimiters, constants, sites);
   if (
@@ -963,9 +1001,10 @@ const scanObjectLiteral = (context: ScanContext, index: number): CarrierScan | n
     return 'value' in entrypoint ? { kind: 'entrypoint', value: entrypoint.value } : null;
   }
   const declared = declaredCarriers(properties, tokens, delimiters, constants, declarationSources);
+  const scopeFact = scopeOf(context, index, properties.get('legalEntityScope'));
   return 'problem' in entrypoint || declared.problems.length > 0
     ? { kind: 'problem', value: descriptorProblem(file, entrypoint, declared.problems) }
-    : { kind: 'carrier', value: { ...declared.carriers, carrier, entrypoint: entrypoint.value, file } };
+    : { kind: 'carrier', value: { ...declared.carriers, ...scopeFact, carrier, entrypoint: entrypoint.value, file } };
 };
 
 const scanAccessCatalogSourceWith = ({

@@ -46,6 +46,7 @@ export interface StorefrontClientPorts {
 export interface CurrentStorefrontClient {
   readonly legalEntityId: string;
   readonly storefrontAppId: string;
+  readonly storefrontApplicationId: string;
 }
 
 export interface StorefrontClientAdmissionService {
@@ -65,8 +66,9 @@ export interface StorefrontClientAdmissionService {
   readonly requireCurrent: (
     input: StorefrontClientIdentity & {
       readonly legalEntityId?: string | undefined;
-      /** The Storefront a presented token already names. */
+      /** The Storefront a presented token already names, with the registration it names. */
       readonly storefrontAppId?: string | undefined;
+      readonly storefrontApplicationId?: string | undefined;
     },
   ) => Effect.Effect<CurrentStorefrontClient, StorefrontClientRefused | StorefrontClientUnavailable>;
   /** The credential and client recheck of a presented, already verified access token. */
@@ -168,7 +170,9 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     const bound = yield* bindingOfRequest(input);
     if (
       Option.isNone(bound) ||
-      (input.storefrontAppId !== undefined && input.storefrontAppId !== bound.value.storefrontAppId)
+      (input.storefrontAppId !== undefined && input.storefrontAppId !== bound.value.storefrontAppId) ||
+      (input.storefrontApplicationId !== undefined &&
+        input.storefrontApplicationId !== bound.value.storefrontApplicationId)
     ) {
       return yield* storefrontClientRefused('unbound');
     }
@@ -190,7 +194,8 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
     if (!(yield* ports.edgeModuleReadable(input.tenantId))) {
       return yield* storefrontClientRefused('module_state');
     }
-    return { legalEntityId, storefrontAppId: binding.storefrontAppId };
+    const { storefrontAppId, storefrontApplicationId } = binding;
+    return { legalEntityId, storefrontAppId, storefrontApplicationId };
   });
 
   return {
@@ -238,13 +243,18 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
         ) {
           return yield* storefrontClientRefused('credential');
         }
-        if (principal.legalEntityId === undefined || principal.trustedStorefrontId === undefined) {
+        if (
+          principal.legalEntityId === undefined ||
+          principal.trustedStorefrontId === undefined ||
+          principal.trustedStorefrontResourceId === undefined
+        ) {
           return yield* storefrontClientRefused('unbound');
         }
         yield* requireCurrent({
           legalEntityId: principal.legalEntityId,
           principalId: principal.principalId,
           storefrontAppId: principal.trustedStorefrontId,
+          storefrontApplicationId: principal.trustedStorefrontResourceId,
           tenantId: principal.tenantId,
         });
         return yield* Effect.void;

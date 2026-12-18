@@ -10,7 +10,7 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Effect, Option } from 'effect';
+import { Clock, Duration, Effect, Option, Result } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import type { IssuedPriceContext } from './product-price.ts';
@@ -19,13 +19,17 @@ export const storefrontContextCall = (
   channel: StorefrontChannelRequestContext,
   marketId: string,
   delegation: StorefrontOwnerDelegation,
-) =>
-  executeStorefrontPurchasingContextViewWithAuthorization(
-    { channel: channel.channel, marketId },
+) => {
+  const { guestSessionRef } = channel;
+  return executeStorefrontPurchasingContextViewWithAuthorization(
+    guestSessionRef === undefined
+      ? { channel: channel.channel, marketId }
+      : { channel: channel.channel, guestSessionRef, marketId },
     delegation.authorization,
     channel.correlationId,
     { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
   ).pipe(Effect.provideContext(channelOutboundTransport));
+};
 
 /**
  * Customer Context's display purchasing context of this storefront request, before any Cart (ADR-0036). Every run asks
@@ -60,3 +64,34 @@ export const issuedPriceContext = (
   view.outcome === 'ISSUED' && view.purchasingContext !== undefined
     ? Option.some({ ...view, purchasingContext: view.purchasingContext })
     : Option.none();
+
+/**
+ * The context of a presented Guest session, asked before the price or availability it belongs to. A session the owner
+ * does not hold as Current refuses the request: it is never answered as an anonymous one. Anything else the owner did
+ * not answer is kept as it is, so an unavailable owner leaves the answer unverified as without a session.
+ */
+const guestPurchasingContext = Effect.fnUntraced(function* guestPurchasingContext(
+  channel: StorefrontChannelRequestContext,
+  asked: ReturnType<typeof askStorefrontPurchasingContext>,
+  finishBy: number,
+) {
+  const remaining = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+  const answered = yield* asked.pipe(Effect.timeout(Duration.millis(remaining)), Effect.result);
+  if (Result.isSuccess(answered) && answered.success.outcome === 'GUEST_SESSION_NOT_CURRENT') {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  return answered;
+});
+
+export const purchaseContextFor = Effect.fn('Storefront.purchaseContextFor')(function* purchaseContextFor(
+  channel: StorefrontChannelRequestContext,
+  marketId: string,
+  finishBy: number,
+) {
+  const asked = askStorefrontPurchasingContext(channel, marketId);
+  const purchasingContext =
+    channel.guestSessionRef === undefined
+      ? asked
+      : Effect.fromResult(yield* guestPurchasingContext(channel, asked, finishBy));
+  return { purchasingContext };
+});

@@ -1,5 +1,8 @@
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchSourceOperation } from '@app/catalog-selection-contracts/catalog-search-source';
 import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
+import { b2bDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
 import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
@@ -47,7 +50,6 @@ export const CapabilityDataSchema = Schema.Struct({
   coverage: Schema.Literals(['seed', 'full']),
   version: Schema.NonEmptyString,
 });
-export type CapabilityData = typeof CapabilityDataSchema.Type;
 
 const installedKind = 'installed';
 const notInstalledKind = 'not_installed';
@@ -105,13 +107,47 @@ const csMorphology: DataCapabilityState = {
   kind: installedKind,
 };
 
-const revisionOf = ({ entrypointKey, schemaVersion }: typeof catalogSearchSourceOperation.provider) =>
-  `${entrypointKey}.v${schemaVersion}`;
+/** An owner's published operation, named by its entrypoint and schema version. */
+const revisionOf = ({
+  entrypointKey,
+  schemaVersion,
+}: {
+  readonly entrypointKey: string;
+  readonly schemaVersion: string;
+}) => `${entrypointKey}.v${schemaVersion}`;
 const catalogSearchSourceRevision = revisionOf(catalogSearchSourceOperation.provider);
 
 /** This host builds every lane from Catalog's search source, so that source is installed. */
 const catalogSearchSourceInstalled: CapabilityState = {
   adapterRevision: catalogSearchSourceRevision,
+  kind: installedKind,
+};
+
+/**
+ * Listing prices are the signed-in customer's own: Search reads Catalog's one-unit selection roster of a complete
+ * Retail answer and names each Product's relevant selections; the storefront edge asks Pricing for that customer and
+ * orders or narrows the answer by the same Product minimum. Guests and unpriced answers have no listing price.
+ */
+const listingPriceInstalled: CapabilityState = {
+  adapterRevision: revisionOf(catalogRetailSearchPricingOperation.provider),
+  kind: installedKind,
+};
+
+/**
+ * A signed-in Retail shopper's listing: Customer Context admits the shopper on every request through its signed-in
+ * discovery context, and Assortment discloses only the Products that admission selects.
+ */
+const retailDiscoveryInstalled: CapabilityState = {
+  adapterRevision: revisionOf(signedInStorefrontDiscoveryContextOperation.provider),
+  kind: installedKind,
+};
+
+/**
+ * A business buyer's full Search, listing and suggestions: Search builds one lane per company Customer Context enrols
+ * for B2B discovery, and serves a buyer only the lane of the one company Customer Context admits for that request.
+ */
+const b2bDiscoveryInstalled: CapabilityState = {
+  adapterRevision: revisionOf(b2bDiscoverySliceBasisOperation.provider),
   kind: installedKind,
 };
 
@@ -163,11 +199,11 @@ export const commerceSearchCapabilityStates: CommerceSearchCapabilityStates = {
   'catalog.search-source': catalogSearchSourceInstalled,
   'content.publication': contentPublicationInstalled,
   'cursor.keyring': notInstalled,
-  'customer.b2b-discovery': notInstalled,
-  'customer.retail-discovery': notInstalled,
+  'customer.b2b-discovery': b2bDiscoveryInstalled,
+  'customer.retail-discovery': retailDiscoveryInstalled,
   'morphology.cs': csMorphology,
   'preview.guest-test-scope': notInstalled,
-  'pricing.listing-price': notInstalled,
+  'pricing.listing-price': listingPriceInstalled,
   'representation.text': notInstalled,
   'semantic.rerank': notInstalled,
   'semantic.text-embedding': notInstalled,

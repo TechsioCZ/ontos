@@ -54,6 +54,10 @@ const GATES_WORKFLOW_PATH = '.github/workflows/ultramodern-workspace-gates.yml';
 const NODE_PROOF_COMMAND = 'mise exec -- pnpm node:proof';
 const TYPECHECK_COMMAND = 'pnpm typecheck';
 const PREPROPOSAL_PREFIX = 'whole:preproposal-';
+/** A whitespace list in a matrix shard (units or Storefront Applications), as its entries. */
+const words = (value: string | undefined) => (value ?? '').split(/\s+/u).filter(Boolean);
+const STOREFRONT_ACCEPTANCE_PROOF = 'whole:storefront-acceptance';
+const UNPACK_UNIT_BUILD_OUTPUTS_URL = '../unpack-unit-build-outputs.sh';
 const PRECOMMIT_COMMAND = 'run pre-commit --files-from-stdin --no-auto-install';
 const CLEAN_TREE_COMMAND = 'git diff --exit-code HEAD';
 const CHANGED_PATHS_FILE = 'changed-paths';
@@ -75,8 +79,12 @@ const WEIGHTED_SHARD_SCRIPT = 'scripts/ci/rstest-weighted-shard.sh';
 const INTEGRATION_SCHEDULER = '../ci/run-integration-suites.sh';
 const START_INTEGRATION_WORKERS = 'bash scripts/ci/start-integration-workers.sh';
 const RESTORE_INTEGRATION_WORKERS = 'bash scripts/ci/restore-integration-workers.sh';
+const INTEGRATION_IMAGES_STEP_ID = 'integration-images';
 const INTEGRATION_WORKERS_STEP_ID = 'integration-workers';
 const INTEGRATION_DATABASE_ARTIFACT = 'integration-database';
+const BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e';
+const STOREFRONT_BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront';
+const STOREFRONT_REFERENCE_BROWSER_TEST_COMMAND = 'mise exec -- pnpm --filter @app/storefront-reference test:browser';
 const CUSTOMER_CONTEXT_SELECTOR = './verticals/commerce-customer-context';
 const INSTALL_APP_STEP = 'Install the app workspace';
 const SOURCE_MIGRATIONS_STEP = 'Apply and verify Core, Auth, and Contacts migrations, plus Party Registry';
@@ -254,6 +262,8 @@ const GATE_REPOSITORY = 'TechsioCZ/ontos';
 const FEDERATED_TYPES_STEP = 'Generate federated types and check performance readiness over every unit';
 const BACKEND_FEDERATION_PROOF_STEP = 'Prove Node backend-federation artifacts';
 const DERIVE_BUILT_COMPOSITION_COMMAND = 'node scripts/derive-built-application-composition.mts --snapshot-output';
+/** The integration matrix row that runs the browser checks. */
+const BROWSER_ROW_CONDITION = "matrix.suite == 'browser'";
 const FORMAT_AND_LINT_JOB = 'format-and-lint';
 const STATIC_CONTRACTS_JOB = 'static-contracts';
 /** The gates the plan decides, each one job: its expected result is `success` or `skipped`. */
@@ -566,6 +576,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     >,
   ) => stepPasses(script, { NEEDS_JSON: JSON.stringify(value) });
   expect(passes(needs('full', passed))).toBe(true);
+  expect(passes({ ...needs('full', passed), unexpected: { result: 'success' } })).toBe(false);
   expect(passes(needs('docs', skipped))).toBe(true);
   expect(passes(needs('proven', skipped, 'success', 'true'))).toBe(true);
   expect(passes(needs('proven', skipped))).toBe(false);
@@ -589,6 +600,9 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
       passes({ ...missingRows, [CI_PLAN_JOB]: { outputs: Object.fromEntries(plannedOutputs), result: 'success' } }),
       job,
     ).toBe(false);
+    const inconsistent = needs('docs', skipped);
+    inconsistent[CI_PLAN_JOB].outputs[output] = '[{}]';
+    expect(passes(inconsistent), job).toBe(false);
   }
   // An affected plan may leave test matrices without rows, but never every unit row or the builds.
   const testMatrices: readonly string[] = [WORKSPACE_UNIT_JOB, WORKSPACE_UNIT_ARTIFACTS_JOB, SERVICE_INTEGRATION_JOB];
@@ -672,7 +686,9 @@ const ArtifactBuildJobSchema = Schema.Struct({
   steps: Schema.Array(ArtifactStepSchema),
   strategy: Schema.Struct({
     matrix: Schema.Struct({
-      include: Schema.Array(Schema.Struct({ shard: Schema.Number, units: Schema.String })),
+      include: Schema.Array(
+        Schema.Struct({ shard: Schema.Number, storefronts: Schema.optional(Schema.String), units: Schema.String }),
+      ),
       shard: Schema.Array(Schema.Number),
     }),
   }),
@@ -690,6 +706,7 @@ const ArtifactBuildWorkflowSchema = Schema.Struct({
 });
 const TopologyUnitsSchema = Schema.Struct({
   shell: Schema.Struct({ id: Schema.String, path: Schema.String }),
+  storefrontApplications: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
 });
 
@@ -708,12 +725,25 @@ it('builds every delivery unit of the topology in exactly one build shard', () =
     JSON.parse(readFileSync(new URL('../../topology/reference-topology.json', import.meta.url), 'utf-8')),
   );
   const units = [topology.shell, ...topology.verticals].map((unit) => unit.path);
+  const storefronts = topology.storefrontApplications.map((unit) => unit.path);
   expect(strategy.matrix.include.map(({ shard }) => shard)).toEqual(strategy.matrix.shard);
-  const built = strategy.matrix.include.flatMap(({ units: shardUnits }) => shardUnits.split(/\s+/u).filter(Boolean));
+  const built = strategy.matrix.include.flatMap(({ units: shardUnits }) => words(shardUnits));
   expect(sorted(built)).toEqual(sorted(units));
+  // Storefront Applications are no cached OntOS units: each is built once, in its own list of a shard.
+  expect(
+    sorted(strategy.matrix.include.flatMap(({ storefronts: shardStorefronts }) => words(shardStorefronts))),
+  ).toEqual(sorted(storefronts));
   // A shard with no unit would only pay a runner's setup.
   expect(strategy.matrix.include.filter(({ units: shardUnits }) => shardUnits.trim() === '')).toEqual([]);
   expect(buildStep()).toBeDefined();
+  const { steps } = readArtifactBuildJobs()[NODE_ARTIFACT_BUILD_JOB];
+  const unitBuild = steps.findIndex(({ run }) => run === BUILD_DRIVER_COMMAND);
+  const storefrontBuild = steps.findIndex(({ name }) => name === "Build the shard's Storefront Applications");
+  const pack = steps.findIndex(({ name }) => name === "Pack the shard's build outputs");
+  expect(steps[storefrontBuild]?.if).toBe("matrix.storefronts != ''");
+  expect(unitBuild < storefrontBuild && storefrontBuild < pack).toBe(true);
+  // The packed archive carries the Storefront Applications beside the units, for the topology proof's unpack.
+  expect(steps[pack]?.env?.['SHARD_UNITS']).toBe(`${expression('matrix.units')} ${expression('matrix.storefronts')}`);
 });
 
 /** A job of the expanded gates workflow: what it waits for and, for a matrix job, the lists it runs one job per. */
@@ -1088,6 +1118,19 @@ it('executes every native Node tooling test once in CI and never collects it as 
   }
 });
 
+it('generates module contracts alone, before the parallel group of static contract scanners', () => {
+  const { steps } = readGateCommandJobs()[STATIC_CONTRACTS_JOB];
+  // Module contract generation writes and deletes scratch bundles inside verticals, and every scanner of the job walks
+  // those directories: generation runs alone, before the parallel group of checks.
+  const generation = steps.findIndex(({ name }) => name === 'Module Contract Generation');
+  const group = steps.findIndex(({ parallel }) => parallel !== undefined);
+  expect(generation).toBeGreaterThanOrEqual(0);
+  expect(generation).toBeLessThan(group);
+  expect(steps.filter(({ parallel }) => parallel !== undefined)).toHaveLength(1);
+  const scanners = steps.flatMap(({ parallel }) => parallel ?? []);
+  expect(scanners.some(({ run }) => run.includes('check:module-contracts'))).toBe(false);
+});
+
 it('provisions the stage proof Chromium pin only for the tooling shard that actually collects the checkout test', () => {
   const { steps, strategy } = readGateCommandJobs()[WORKSPACE_GATE_JOB];
   const selector = steps.find(({ id }) => id === 'checkout-browser');
@@ -1387,6 +1430,34 @@ const rootRow = (shard: Pick<IntegrationShard, 'tasks'>) =>
 const integrationRows = () =>
   readIntegrationJobs()[OWNER_INTEGRATION_JOB].strategy.matrix.include.filter(({ suite }) => suite === 'integration');
 
+it('isolates public Docker pulls for the entire integration job before background preparation', () => {
+  const { jobs } = readGateWorkflow();
+  for (const job of [
+    SERVICE_INTEGRATION_JOB,
+    NODE_TOPOLOGY_PROOF_JOB,
+    BROWSER_INTEGRATION_JOB,
+    OWNER_INTEGRATION_JOB,
+  ]) {
+    const { steps } = Schema.decodeUnknownSync(IntegrationRunnerSchema)(jobs[job]);
+    const setup = steps.findIndex(({ run }) => run?.includes('DOCKER_CONFIG=') === true);
+    expect(setup, job).toBeGreaterThan(-1);
+    expect(setup, job).toBeLessThan(steps.findIndex(({ background }) => background === true));
+    expect(steps[setup]?.if, job).toBeUndefined();
+    expect(steps[setup]?.['continue-on-error'], job).toBeUndefined();
+    const pull = steps.find(({ id }) => id === INTEGRATION_IMAGES_STEP_ID);
+    expect(pull?.run, job).toBe('docker compose pull');
+    expect(pull?.if, job).toBeUndefined();
+    expect(pull?.['continue-on-error'], job).toBeUndefined();
+    expect(steps[setup]?.run?.trim(), job).toBe(
+      'config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"\necho "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"',
+    );
+    expect(
+      steps.some(({ env }) => env?.['DOCKER_CONFIG'] !== undefined),
+      job,
+    ).toBe(false);
+  }
+});
+
 it('overlaps independent integration preparations and joins their failures before the first consumer', () => {
   const { steps } = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   const named = (name: string) => steps.findIndex((step) => step.name === name);
@@ -1396,7 +1467,7 @@ it('overlaps independent integration preparations and joins their failures befor
   const workers = steps.findIndex(({ run }) => run === START_INTEGRATION_WORKERS);
   const services = named(START_INTEGRATION_SERVICES_STEP);
   for (const [id, consumer] of [
-    ['integration-images', Math.min(workers, services)],
+    [INTEGRATION_IMAGES_STEP_ID, Math.min(workers, services)],
     [NATIVE_ARTIFACTS_STEP_ID, named('Derive the fresh built Composition for native owner fixtures')],
   ] as const) {
     const launch = steps.findIndex((step) => step.id === id);
@@ -1435,7 +1506,7 @@ it('overlaps independent integration preparations and joins their failures befor
     for (const [id, gh, docker, unpack, status, output] of [
       [NATIVE_ARTIFACTS_STEP_ID, '37', '0', '0', 37, 'gh preparation output'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '43', 43, unpackOutput],
-      ['integration-images', '0', '29', '0', 29, 'docker preparation output'],
+      [INTEGRATION_IMAGES_STEP_ID, '0', '29', '0', 29, 'docker preparation output'],
       [NATIVE_ARTIFACTS_STEP_ID, '0', '0', '0', 0, unpackOutput],
     ] as const) {
       const step = steps.find((candidate) => candidate.id === id);
@@ -1461,6 +1532,34 @@ it('overlaps independent integration preparations and joins their failures befor
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
+});
+
+it('runs the storefront browser project once, in the browser row, after the Shell browser tests', () => {
+  const { steps } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs[
+    BROWSER_INTEGRATION_JOB
+  ];
+  const shell = steps.findIndex(({ run }) => run === BROWSER_TEST_COMMAND);
+  const storefront = steps.filter(({ run }) => run === STOREFRONT_BROWSER_TEST_COMMAND);
+  expect(storefront).toHaveLength(1);
+  expect(steps.findIndex(({ run }) => run === STOREFRONT_BROWSER_TEST_COMMAND)).toBeGreaterThan(shell);
+  expect(storefront[0]?.if).toBe(BROWSER_ROW_CONDITION);
+  const manifest = Schema.decodeUnknownSync(Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) }))(
+    JSON.parse(readFileSync(new URL('../../apps/shell-super-app/package.json', import.meta.url), 'utf-8')),
+  );
+  expect(manifest.scripts['test:e2e:storefront']).toBe('playwright test --config playwright-storefront.config.mts');
+});
+
+it("runs the reference storefront's own browser checks once, in the browser row", () => {
+  const { steps } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow()).jobs[
+    BROWSER_INTEGRATION_JOB
+  ];
+  const checks = steps.filter(({ run }) => run === STOREFRONT_REFERENCE_BROWSER_TEST_COMMAND);
+  expect(checks).toHaveLength(1);
+  expect(checks[0]?.if).toBe(BROWSER_ROW_CONDITION);
+  const manifest = Schema.decodeUnknownSync(PackageScriptsSchema)(
+    JSON.parse(readFileSync(new URL('../../apps/storefront-reference/package.json', import.meta.url), 'utf-8')),
+  );
+  expect(manifest.scripts?.['test:browser']).toBe('playwright test');
 });
 
 it('publishes the verified database from its own producer and restores it only in jobs that need that producer', () => {
@@ -1637,7 +1736,11 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
     .map((entry) => path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)));
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
-  './apps/shell-super-app': ['apps/shell-super-app/tests/integration/agent-entities-replay.test.ts'],
+  './apps/shell-super-app': [
+    'apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
+    'apps/shell-super-app/tests/integration/storefront-e0-acceptance.test.ts',
+    'apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+  ],
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/action-authority-v2-migration.test.ts',
     'packages/core-runtime/tests/integration/application-composition-authority-migration.test.ts',
@@ -1710,6 +1813,10 @@ const MIGRATION_PROOFS = [
 const WHOLE_PROOFS = [
   ...NATIVE_TOPOLOGY_PROOFS,
   ...MIGRATION_PROOFS,
+  STOREFRONT_ACCEPTANCE_PROOF,
+  'whole:storefront-price-markets',
+  'whole:storefront-price-availability',
+  'whole:storefront-price-outcomes',
   'whole:party-worker',
   'whole:shell-agent-entities-replay',
 ];
@@ -1771,6 +1878,17 @@ it('covers every integration file exactly once across the owner rows', () => {
   }
 });
 
+it('isolates the long storefront acceptance proof and distributes the storefront price partitions', () => {
+  const taskGroups = integrationRows().map((row) => row.tasks ?? []);
+  // Demo's CI provisions no Core Media object store, so it runs no whole:core-media row beside this one.
+  expect(taskGroups.find((tasks) => tasks.includes(STOREFRONT_ACCEPTANCE_PROOF))).toEqual([
+    STOREFRONT_ACCEPTANCE_PROOF,
+  ]);
+  expect(taskGroups.filter((tasks) => tasks.some((task) => task.startsWith('whole:storefront-price-')))).toHaveLength(
+    3,
+  );
+});
+
 it('names every package integration suite and keeps native proofs one per runner', () => {
   const run = readIntegrationJobs()[OWNER_INTEGRATION_JOB].steps.find(
     ({ env }) => env?.['INTEGRATION_TASKS'] !== undefined,
@@ -1786,7 +1904,8 @@ it('names every package integration suite and keeps native proofs one per runner
   expect(run?.run?.trim()).toBe('bash scripts/ci/run-integration-suites.sh');
   const rows = integrationRows();
   expect(rows.every(({ lanes }) => lanes === 2)).toBe(true);
-  // Every package whose own manifest defines an integration suite is named by some row.
+  // Every package that has integration test files, or whose own manifest defines an integration suite, is named by
+  // some row: a suite under another script name is otherwise never run.
   const namedPackages = [...new Set(rows.flatMap(shardFilters))];
   const tested = (['apps', 'packages', 'verticals'] as const).flatMap((group) =>
     readdirSync(new URL(`../../${group}`, import.meta.url), { withFileTypes: true })
@@ -1799,7 +1918,11 @@ it('names every package integration suite and keeps native proofs one per runner
         const { scripts: own } = Schema.decodeUnknownSync(PackageScriptsSchema)(
           JSON.parse(readFileSync(manifest, 'utf-8')),
         );
-        return own?.['test:integration'] === undefined ? [] : [`./${group}/${entry.name}`];
+        const directory = `${group}/${entry.name}`;
+        const hasFiles =
+          existsSync(new URL(`../../${directory}/tests/integration`, import.meta.url)) &&
+          integrationFiles(`${directory}/tests/integration`, '.test.ts').length > 0;
+        return own?.['test:integration'] === undefined && !hasFiles ? [] : [`./${directory}`];
       }),
   );
   expect(sorted(tested)).toEqual(sorted(namedPackages));
@@ -2096,7 +2219,7 @@ it('refuses root native integration when the same-run build archives are missing
     // Execute the actual workflow command and unpack helper in an isolated workspace with no archives.
     writeFileSync(
       path.join(scripts, 'unpack-unit-build-outputs.sh'),
-      readFileSync(new URL('../unpack-unit-build-outputs.sh', import.meta.url), 'utf-8'),
+      readFileSync(new URL(UNPACK_UNIT_BUILD_OUTPUTS_URL, import.meta.url), 'utf-8'),
     );
     expect(() =>
       execFileSync('/bin/bash', ['-eo', 'pipefail', '-c', unpack?.run?.split('\n').slice(1).join('\n') ?? 'exit 0'], {
@@ -2105,6 +2228,39 @@ it('refuses root native integration when the same-run build archives are missing
         stdio: ['ignore', 'pipe', 'pipe'],
       }),
     ).toThrow(/No shard build outputs/u);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+it('fails the unpack step when no shard built a storefront application', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-unpack-units-'));
+  try {
+    for (const folder of ['bin', 'scripts', 'topology', 'artifacts/shard-1', 'apps/shell-super-app/.output']) {
+      mkdirSync(path.join(directory, folder), { recursive: true });
+    }
+    writeFileSync(
+      path.join(directory, 'scripts/unpack-unit-build-outputs.sh'),
+      readFileSync(new URL(UNPACK_UNIT_BUILD_OUTPUTS_URL, import.meta.url), 'utf-8'),
+    );
+    writeFileSync(
+      path.join(directory, 'topology/reference-topology.json'),
+      Schema.encodeSync(Schema.fromJsonString(TopologyUnitsSchema))({
+        shell: { id: 'shell-super-app', path: 'apps/shell-super-app' },
+        storefrontApplications: [{ id: 'storefront-reference', path: 'apps/storefront-reference' }],
+        verticals: [],
+      }),
+    );
+    // The archive is already unpacked here, so the check runs without GNU tar or zstd.
+    writeFileSync(path.join(directory, 'artifacts/shard-1/units.tar.zst'), '');
+    writeFileSync(path.join(directory, 'bin/tar'), '#!/bin/sh\n', { mode: 0o755 });
+    expect(() =>
+      execFileSync('/bin/bash', ['scripts/unpack-unit-build-outputs.sh', 'artifacts', '.output'], {
+        cwd: directory,
+        env: { PATH: [path.join(directory, 'bin'), path.dirname(process.execPath), STEP_PATH].join(':') },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).toThrow(/Delivery unit apps\/storefront-reference has no \.output/u);
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -2840,7 +2996,7 @@ it('refuses root native integration when the same-run build archives are missing
     // Execute the actual workflow command and unpack helper in an isolated workspace with no archives.
     writeFileSync(
       path.join(scripts, 'unpack-unit-build-outputs.sh'),
-      readFileSync(new URL('../unpack-unit-build-outputs.sh', import.meta.url), 'utf-8'),
+      readFileSync(new URL(UNPACK_UNIT_BUILD_OUTPUTS_URL, import.meta.url), 'utf-8'),
     );
     expect(() =>
       execFileSync('/bin/bash', ['-eo', 'pipefail', '-c', unpack?.run ?? 'exit 0'], {

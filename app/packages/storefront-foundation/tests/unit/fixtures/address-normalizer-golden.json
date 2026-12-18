@@ -1,0 +1,449 @@
+{
+  "version": 2,
+  "hosts": [
+    {
+      "input": "obchod.example.test",
+      "output": {
+        "host": "obchod.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "Obchod.Example.TEST",
+      "output": {
+        "host": "obchod.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "obchod.example.test.",
+      "output": {
+        "host": "obchod.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "obchod.example.test:443",
+      "output": {
+        "host": "obchod.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "obchod.example.test:65536",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "obchod.example.test:0",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "xn--obod-gqa.example.test",
+      "output": {
+        "host": "xn--obod-gqa.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "obchod.example.test:",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "[::1]",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "127.0.0.1",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "a_b.example.test",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "obchod..example.test",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "-obchod.example.test",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "obchod.example.test/",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "obchod.example.test ",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "obсhod.example.test",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "OBCHOD.EXAMPLE.TEST:80",
+      "output": {
+        "host": "obchod.example.test",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    },
+    {
+      "input": "localhost",
+      "output": {
+        "host": "localhost",
+        "outcome": "NORMALIZED",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test",
+      "output": {
+        "outcome": "MALFORMED"
+      }
+    }
+  ],
+  "paths": [
+    {
+      "input": "/",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "NOT_ABSOLUTE"
+      }
+    },
+    {
+      "input": "cs/produkty",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "NOT_ABSOLUTE"
+      }
+    },
+    {
+      "input": "/cs/produkty/aku-vrtacka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/CS/Produkty/Aku-Vrtacka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/aku-vrtacka/",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/%61ku-vrtacka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/aku%2Dvrtacka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/AKU%2dVRTACKA/",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/aku-vrtacka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/vrta%C4%8Dka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/vrta%C4%8Dka",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/cs/produkty/vrtačka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/vrta%C4%8Dka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/vrta%c4%8dka",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/vrta%C4%8Dka",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/a%2Fb",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a%252Fb",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/a%252fb",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs//produkty",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "EMPTY_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/./produkty",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "DOT_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/../produkty",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "DOT_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/produkty/..",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "DOT_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/produkty/%2e%2e/x",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "DOT_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/produkty/a b",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a%20b",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/a%20b",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/cs/produkty/a\tb",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a%00b",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a\\b",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a;b",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/a%3Bb",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/a?b",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/a#b",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/cs/produkty/%",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "BAD_ESCAPE"
+      }
+    },
+    {
+      "input": "/cs/produkty/%zz",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "BAD_ESCAPE"
+      }
+    },
+    {
+      "input": "/cs/produkty/%E0%A4%A",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "BAD_ESCAPE"
+      }
+    },
+    {
+      "input": "/cs/produkty/\ud800",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "FORBIDDEN_CHARACTER"
+      }
+    },
+    {
+      "input": "/İ/x",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/%C4%B0/x",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/straße",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/stra%C3%9Fe",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/é",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/%C3%A9",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/cs/produkty/é",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/%C3%A9",
+        "spelledCanonically": false
+      }
+    },
+    {
+      "input": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/cs/produkty/-",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/-",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/cs/produkty/_a",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/_a",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "/cs/produkty/a.b",
+      "output": {
+        "outcome": "NORMALIZED",
+        "path": "/cs/produkty/a.b",
+        "spelledCanonically": true
+      }
+    },
+    {
+      "input": "//",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "EMPTY_SEGMENT"
+      }
+    },
+    {
+      "input": "/cs/produkty//",
+      "output": {
+        "outcome": "MALFORMED",
+        "reason": "EMPTY_SEGMENT"
+      }
+    }
+  ]
+}

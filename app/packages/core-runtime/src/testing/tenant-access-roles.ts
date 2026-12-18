@@ -143,7 +143,6 @@ export const makeTestTenantRoleAccess = Effect.fn('TestTenantAccessRoles.make')(
   const principalId = PrincipalIdSchema.make(input.principalId);
   const modules = yield* readCatalogModules();
   const release = yield* Context.get(writers, AccessCatalogSnapshotWriter).ensureInitialRelease({
-    installedModuleKeys: modules.map(({ moduleId }) => moduleId),
     modules,
   });
   const { cells: releaseCells } = yield* Effect.fromResult(compileFullAccessRole(release));

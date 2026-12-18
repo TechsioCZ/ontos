@@ -2,6 +2,7 @@ import { expect, it } from 'effect-rstest';
 
 import type { AdoptionRequest, AdoptionSelection } from '../../src/access/changes/adoption.ts';
 import { planAdoption, planDecline } from '../../src/access/changes/adoption.ts';
+import { withGrantorHistory } from '../../src/access/changes/authority.ts';
 import type { AccessConfigureBasis } from '../../src/access/changes/authority.ts';
 import type { AdoptionPreview } from '../../src/access/changes/preview.ts';
 import { previewAdoption } from '../../src/access/changes/preview.ts';
@@ -36,6 +37,7 @@ import {
   roleState,
   scopeAdminBasis,
   selection,
+  snapshot,
   succeeded,
   TENANT,
   tenantMembership,
@@ -324,10 +326,10 @@ it('bounds a delegated adoption by what the grantor holds now, mode by mode', ()
   expect(adopted.items[0]?.status).toBe('adopted');
   // ... and the plan names the holders the envelope checked, for the store to re-check under its lock.
   expect(adopted.checkedHolders).toEqual([{ incarnationIds: [activePerson().incarnationId], roleId: ROLE_ID }]);
-  // An owner's plan reaches anyone, so it names no holders to re-check.
+  // Even owners must confirm a fresh preview if the role gains a holder before commit.
   expect(
     succeeded(planAdoption(adoptionRequest({ selections: [selection(note.id, [adoptionTarget({})])] }))).checkedHolders,
-  ).toBeUndefined();
+  ).toEqual([{ incarnationIds: [], roleId: ROLE_ID }]);
   // ... one who only proposes them, or reaches only their own assigned records, does not.
   expect(failureOf(adoptWith([cell(NOTE, 'propose')])).code).toBe('access_changes_delegation_out_of_envelope');
   expect(failureOf(adoptWith([cell(NOTE, 'run', 'assigned')])).code).toBe('access_changes_delegation_out_of_envelope');
@@ -625,4 +627,56 @@ it("never lets a person borrow another manager's delegation", () => {
       ),
     ).code,
   ).toBe('access_changes_delegation_out_of_envelope');
+});
+
+it('refuses a shared tenant Role with holders in two companies to a single company administrator', () => {
+  const request = adoptionRequest({
+    assignments: [
+      assignment({ scopeId: fixedId(250) }),
+      assignment({ incarnationId: fixedId(252), scopeId: fixedId(251) }),
+    ],
+    authority: scopeAdminBasis({ legalEntityIds: [LEGAL_ENTITY], tenantContext: false }),
+    selections: [selection(note.id, [adoptionTarget({})])],
+  });
+  expect(failureOf(planAdoption(request)).code).toBe('access_changes_authority_missing');
+});
+
+it('refuses tenant-wide Decline to a delegated manager even for an in-envelope capability', () => {
+  const request = adoptionRequest({
+    actor: principalHolder(MANAGER),
+    authority: delegatedBasis(delegation({ capabilityKeys: [NOTE], managerId: MANAGER, roleIds: [ROLE] })),
+    selections: [selection(note.id, [adoptionTarget({})])],
+  });
+  expect(failureOf(planDecline({ ...request, itemIds: [note.id] })).code).toBe(
+    'access_changes_delegation_out_of_envelope',
+  );
+});
+
+it('refuses to conceal cleanup and new access in one routine batch', () => {
+  const retired = changeItem({ capabilityKey: 'test.party.retired', id: fixedId(74), kind: 'removed' });
+  const request = adoptionRequest({
+    items: [note, retired],
+    selections: [selection(note.id, [adoptionTarget({})]), selection(retired.id, [adoptionTarget({})])],
+  });
+  expect(failureOf(planAdoption(request)).code).toBe('access_changes_sensitive_requires_individual_decision');
+});
+
+it('requires a grantor to hold the reviewed meaning before a manager can delegate it', () => {
+  const prior = snapshot([noteEntry]);
+  const current = snapshot([{ ...noteEntry, meaningVersion: 'v2' }], 2);
+  const request = adoptionRequest({
+    actor: principalHolder(MANAGER),
+    assignments: [activePerson()],
+    authority: delegatedBasis(delegation({ capabilityKeys: [NOTE], people: [PERSON], roleIds: [ROLE] })),
+    entries: current.entries,
+    grantorCells: [cell(NOTE)],
+    selections: [selection(note.id, [adoptionTarget({})])],
+  });
+  const attempt = (pin: string) =>
+    planAdoption({
+      ...request,
+      membership: withGrantorHistory(request.membership, () => pin, [prior, current], current.id),
+    });
+  expect(failureOf(attempt(prior.id)).code).toBe('access_changes_delegation_out_of_envelope');
+  expect(succeeded(attempt(current.id)).grantorCover).toHaveLength(1);
 });

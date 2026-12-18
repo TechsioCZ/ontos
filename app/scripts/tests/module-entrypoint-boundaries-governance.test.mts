@@ -4540,3 +4540,59 @@ it('holds a read above version 1 to the version its published operation referenc
   expect(matches('1', operationContract('1'))).toBe(true);
   expect(matches('1', moduleContractFixture(STOCK_LIST_STEM, 'StockList', 'stockList'))).toBe(true);
 });
+
+it.live('accepts exported shared search contracts without admitting private implementation imports', () =>
+  Effect.gen(function* sharedSearchContractBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/search-contracts.ts';
+    yield* write(
+      root,
+      'packages/search-contracts/package.json',
+      JSON.stringify({
+        exports: {
+          './search/contracts': './src/search/contracts.ts',
+          './search/private': './src/handlers/private.ts',
+        },
+        name: '@app/search-contracts',
+      }),
+    );
+    yield* write(root, 'packages/search-contracts/src/search/contracts.ts', 'export const key = "public";');
+    yield* write(root, 'packages/search-contracts/src/handlers/private.ts', 'export const key = "private";');
+    const source = `export { key } from '@app/search-contracts/search/contracts';`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace('/search/contracts', '/search/private'),
+        source.replace('/search/contracts', '/search/unexported'),
+        source.replace('@app/search-contracts/search/contracts', '@app/other-owner/src/search/private'),
+      ],
+      /cross-vertical private imports/u,
+    );
+  }),
+);
+
+it.live('recognizes hyphenated infrastructure readiness without admitting business endpoints', () =>
+  Effect.gen(function* infrastructureReadinessBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/api.ts';
+    const source = `import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+export const inventoryStockApi = HttpApi.make('InventoryStockApi').add(
+  HttpApiGroup.make('foundation').add(HttpApiEndpoint.get('readiness', '/inventory-stock/readiness', { success: healthSchema })),
+);
+export const inventoryStockApiContract = { ownerId: 'inventory-stock' };`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace("'readiness', '/inventory-stock/readiness'", "'search', '/inventory-stock/search'"),
+        source.replace('HttpApiEndpoint.get', 'HttpApiEndpoint.post'),
+      ],
+      /module APIs require an approved Codesmith generator/u,
+    );
+  }),
+);

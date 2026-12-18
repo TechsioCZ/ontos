@@ -852,6 +852,27 @@ export const structuredTypoLookupStatement = (scope: StructuredSqlScope, keys: r
   return sql`select t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`;
 };
 
+/** The typo probe keys of one group unit's public scope, and the unit's index among the read's groups. */
+export interface StructuredGroupTypoLookup {
+  readonly keys: readonly bigint[];
+  readonly ordinal: number;
+  readonly scope: StructuredSqlScope;
+}
+
+/**
+ * The typo lookups of the group units of one read as one statement: each public scope's dictionary terms sharing
+ * one of its keys, with their slice frequency (`structuredTypoLookupStatement` without a constraint). Columns:
+ * `ordinal`, `term`, `doc_frequency`.
+ */
+export const structuredGroupTypoLookupStatement = (lookups: readonly StructuredGroupTypoLookup[]): SQL =>
+  sql.join(
+    lookups.map(
+      ({ keys, ordinal, scope }) =>
+        sql`select ${ordinal}::integer as ordinal, t.term, t.doc_frequency from core.search_structured_typo_lookup(${structuredTenantParam(scope)}, ${structuredScopeParam(scope)}, ${structuredBigintArray(keys)}) t`,
+    ),
+    sql` union all `,
+  );
+
 /**
  * Whether lexeme `lexeme` has a position of a visible weight class inside the span of a role of
  * `typoRoles` (indexes of `profile.roles`) on one vector, as `structuredRoleSpanTriples` lays the

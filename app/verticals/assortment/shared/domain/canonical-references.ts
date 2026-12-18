@@ -15,6 +15,7 @@ const catalogModule = 'commerce.catalog';
 export const ASSORTMENT_CANONICAL_REFERENCES = {
   category: { moduleId: catalogModule, resourceType: 'commerce.catalog.product-category' },
   channel: { moduleId: 'commerce.channel', resourceType: 'commerce.channel.channel' },
+  counterparty: { moduleId: 'party.registry', resourceType: 'party.registry.counterparty' },
   market: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
   product: { moduleId: catalogModule, resourceType: 'commerce.catalog.product' },
   retailProfile: {
@@ -76,4 +77,44 @@ export const canonicalRetailBindingProfileId = (
   }
   const { profileRef } = audience.subject;
   return profileRef.tenantId === tenantId && isRefOf(profileRef, 'retailProfile') ? profileRef.resourceId : undefined;
+};
+
+/**
+ * The company a Binding is for, when it names one Counterparty of this Tenant in the canonical spelling every company
+ * index and decision compares it in; otherwise none.
+ */
+type BindingCounterpartyRef = Extract<
+  Extract<AssortmentBindingAudience, { readonly kind: 'SUBJECT' }>['subject'],
+  { readonly kind: 'COUNTERPARTY' }
+>['counterpartyRef'];
+
+export const canonicalCounterpartyBindingRef = (
+  audience: AssortmentBindingAudience,
+  tenantId: string,
+): BindingCounterpartyRef | undefined => {
+  if (audience.kind !== 'SUBJECT' || audience.subject.kind !== 'COUNTERPARTY') {
+    return undefined;
+  }
+  const { counterpartyRef } = audience.subject;
+  return counterpartyRef.tenantId === tenantId && isRefOf(counterpartyRef, 'counterparty')
+    ? counterpartyRef
+    : undefined;
+};
+
+/**
+ * The one Channel a Binding of this audience can serve: SHARED either, a Retail profile only B2C, a company only B2B.
+ * Any other audience (a Customer Group, a reference in another spelling or Tenant) serves none provably.
+ */
+export const provableBindingChannel = (
+  audience: AssortmentBindingAudience,
+  channelId: string,
+  tenantId: string,
+): 'B2B' | 'B2C' | undefined => {
+  if (audience.kind === 'SHARED') {
+    return channelId === 'B2C' || channelId === 'B2B' ? channelId : undefined;
+  }
+  if (canonicalRetailBindingProfileId(audience, tenantId) !== undefined) {
+    return channelId === 'B2C' ? 'B2C' : undefined;
+  }
+  return canonicalCounterpartyBindingRef(audience, tenantId) !== undefined && channelId === 'B2B' ? 'B2B' : undefined;
 };

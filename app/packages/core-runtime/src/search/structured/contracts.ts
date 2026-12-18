@@ -323,9 +323,25 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
   exactTitle: Schema.Boolean,
   formatVersion: Schema.Literal(2),
   language: Schema.Literals(STRUCTURED_LANGUAGES),
+  /**
+   * Inside a tier, a hit whose title begins with the query ranks before the weighted field score:
+   * the title's first words equal the query's tokens, the last one by word prefix when the request
+   * enables word prefix (two code points at least). When a role indexes `connectorWords`, a
+   * connector-joined token of the title and of the query counts as its words. Absent (the only
+   * other spelling) leaves the order as it was.
+   */
+  leadingTitle: Schema.optionalKey(Schema.Literal(true)),
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
   roles: Schema.NonEmptyArray(
     Schema.Struct({
+      /**
+       * Each word of a connector-joined token of this role (`Mikiny/svetry`, `Hi-Fi`, `A4/A5`) is
+       * also indexed on its own, at the joined token's position: a letter word with its word forms
+       * and typo vocabulary, any other word as an exact-only surface. A URL stays one token. Absent
+       * (the only other spelling) indexes connector tokens whole, so existing profiles keep their
+       * fingerprints and vectors.
+       */
+      connectorWords: Schema.optionalKey(Schema.Literal(true)),
       key: roleKey,
       /** Tokens of this role enter the slice typo vocabulary. */
       typo: Schema.Boolean,
@@ -695,16 +711,17 @@ const pinsAreDistinct = (adjustments: readonly CoreSearchRankAdjustment[]): bool
  * The resource id, and after it in a staff corpus the unit key, are the last tie-breaks and ascend
  * in every order and direction.
  */
+const CoreSearchStructuredRelevanceOrderSchema = Schema.Struct({
+  adjustments: Schema.Array(CoreSearchRankAdjustmentSchema).check(
+    Schema.isMaxLength(64),
+    Schema.makeFilter(pinsAreDistinct),
+  ),
+  classWeights: Schema.Struct({ A: classWeight, B: classWeight, C: classWeight, D: classWeight }),
+  kind: Schema.Literal(RELEVANCE),
+  priorities: tierPermutation,
+});
 export const CoreSearchStructuredOrderSchema = Schema.Union([
-  Schema.Struct({
-    adjustments: Schema.Array(CoreSearchRankAdjustmentSchema).check(
-      Schema.isMaxLength(64),
-      Schema.makeFilter(pinsAreDistinct),
-    ),
-    classWeights: Schema.Struct({ A: classWeight, B: classWeight, C: classWeight, D: classWeight }),
-    kind: Schema.Literal(RELEVANCE),
-    priorities: tierPermutation,
-  }),
+  CoreSearchStructuredRelevanceOrderSchema,
   Schema.Struct({
     direction: orderDirection,
     kind: Schema.Literal(METRIC),
@@ -841,6 +858,58 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
 export type CoreSearchStructuredPageRequest = typeof CoreSearchStructuredPageRequestSchema.Type;
 export type CoreSearchStructuredPageRequestInput = typeof CoreSearchStructuredPageRequestSchema.Encoded;
 
+/** A read names at most this many group pages beside its page (Categories and Content). */
+export const CORE_SEARCH_MAX_GROUP_PAGES = 2;
+/** The most hits one group page returns. */
+export const CORE_SEARCH_MAX_GROUP_PAGE_SIZE = 24;
+
+/**
+ * One group page read beside a page, in the same snapshot (`CoreSearchStructuredStoreService.queryPage`): a
+ * lexical page of another unit in relevance order, with no cursor, total, counts, filters, codes, rank
+ * adjustments or match details, so its read needs no dictionary lookup and no details statement.
+ * `lexical.request` is compiled against the group unit's own profile and slice.
+ */
+export const CoreSearchStructuredGroupPageRequestSchema = Schema.Struct({
+  binding: Schema.String.check(Schema.isMaxLength(300)),
+  lexical: Schema.Struct({
+    query: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200), representable),
+    request: LexicalRequestSchema,
+  }),
+  /** Relevance without rank adjustments: merchandising applies to the page only. */
+  order: CoreSearchStructuredRelevanceOrderSchema.check(
+    Schema.makeFilter(({ adjustments }) => adjustments.length === 0),
+  ),
+  pageSize: Schema.Int.check(Schema.isBetween({ maximum: CORE_SEARCH_MAX_GROUP_PAGE_SIZE, minimum: 1 })),
+  profileFingerprint: CoreSearchDigestSchema,
+  unit: CoreSearchProjectionUnitSchema,
+});
+export type CoreSearchStructuredGroupPageRequest = typeof CoreSearchStructuredGroupPageRequestSchema.Type;
+export type CoreSearchStructuredGroupPageRequestInput = typeof CoreSearchStructuredGroupPageRequestSchema.Encoded;
+
+/** The group pages of one read, in request order, and each group unit once. */
+export const CoreSearchStructuredGroupPageRequestsSchema = Schema.Array(
+  CoreSearchStructuredGroupPageRequestSchema,
+).check(
+  Schema.isMaxLength(CORE_SEARCH_MAX_GROUP_PAGES),
+  Schema.makeFilter((groups) => hasUniqueTexts(groups.map(({ unit }) => coreSearchStableJson(unit)))),
+);
+
+/** The page request of one group: the group request with no cursor, total, counts, filters or details. */
+export const coreSearchStructuredGroupPageRequest = (
+  group: CoreSearchStructuredGroupPageRequest,
+): CoreSearchStructuredPageRequest => ({
+  ...group,
+  counts: [],
+  filters: [],
+  include: { matchedMembers: 0, total: false },
+});
+
+/** One group page: its basis and its hits, best first, at most the requested page size. */
+export interface CoreSearchStructuredGroupPage {
+  readonly basis: CoreSearchStructuredPageBasis;
+  readonly hits: readonly CoreSearchProjectionHit[];
+}
+
 export type CoreSearchStructuredCodeState = typeof structuredCodeState.Type;
 export type CoreSearchStructuredCodeCompatibility = typeof STRICT | typeof BROAD;
 
@@ -907,10 +976,10 @@ export type CoreSearchStructuredOccurrenceDecision =
 
 /**
  * What matched one lexical slot. `mechanism` is `synonym` for an approved rule edge, otherwise the
- * worst token mechanism of the original edge (word-prefix belongs to `direct`). `roles` are the
- * profile roles whose own field text satisfies that edge, in profile role order, never empty: two
- * roles that share a weight class stay apart. `synonym` names the approved rule and is present
- * exactly when the mechanism is `synonym`.
+ * worst token mechanism of the original edge (word-prefix belongs to `direct`; `prefixRoles` tells
+ * it apart). `roles` are the profile roles whose own field text satisfies that edge, in profile
+ * role order, never empty: two roles that share a weight class stay apart. `synonym` names the
+ * approved rule and is present exactly when the mechanism is `synonym`.
  */
 export interface CoreSearchStructuredSlotEvidence {
   readonly mechanism: LexicalTierMechanism;
@@ -921,6 +990,13 @@ export interface CoreSearchStructuredSlotEvidence {
    * declares occurrences.
    */
   readonly occurrences?: readonly CoreSearchStructuredOccurrenceDecision[];
+  /**
+   * The roles of `roles`, in the same order, whose text satisfies the slot's edge only through a
+   * word prefix of a query token: without the prefix operands the edge does not hold on them.
+   * Present, never empty, only when the mechanism is `direct`. It is evidence only: the mechanism,
+   * the tier and the rank of the hit stay those of `direct`.
+   */
+  readonly prefixRoles?: readonly string[];
   readonly roles: readonly string[];
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
@@ -1004,6 +1080,11 @@ export interface CoreSearchStructuredPage {
   readonly basis: CoreSearchStructuredPageBasis;
   /** One entry per count request, in request order. */
   readonly counts: readonly CoreSearchStructuredCount[];
+  /**
+   * The group pages the read named, in request order, read in the snapshot of the page; absent when the read
+   * named none.
+   */
+  readonly groups?: readonly CoreSearchStructuredGroupPage[];
   readonly hits: readonly CoreSearchStructuredHit[];
   /** Present exactly when a hit follows the last one of this page; equals the cursor after it. */
   readonly next?: CoreSearchStructuredCursorInput;
@@ -1061,11 +1142,14 @@ export interface CoreSearchStructuredStoreService {
   /**
    * Reads one page of the active generation. A closed fence, a profile or analyzer mismatch is
    * `CoreSearchProjectionUnavailable`; a foreign or stale cursor is `CoreSearchProjectionInvalid`.
+   * `groups` names up to two group pages of other units, read in the same snapshot after the page
+   * (`page.groups`); any closed group unit fails the whole read the same way. The constraint binds the page only.
    */
   readonly queryPage: (
     request: CoreSearchStructuredPageRequestInput,
     scope: OperationalScope,
     constraint?: CoreSearchStructuredReadConstraint,
+    groups?: readonly CoreSearchStructuredGroupPageRequestInput[],
   ) => Effect.Effect<
     CoreSearchStructuredPage,
     CoreSearchProjectionInvalid | CoreSearchProjectionUnavailableError | LexicalFailure

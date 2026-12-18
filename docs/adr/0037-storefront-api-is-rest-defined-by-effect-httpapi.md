@@ -4,6 +4,8 @@ status: accepted
 
 # ADR-0037: The Storefront API is standard REST defined by Effect HttpApi
 
+> [ADR-0041](0041-storefront-principle-of-one-endpoint.md) supersedes the caller-side discovery and address lookup sequence. OntOS composes each storefront operation internally.
+
 > **Status, 7 December 2026.** `accepted`: approved by the user as Product Owner on 7 December 2026 (chat
 > instruction in the implementing session: "yes, create the ADR and mark it as accepted"; nothing is posted on
 > GitHub). Partially supersedes [ADR-0034](0034-commerce-storefront-api-edge.md): only its rule that a dedicated
@@ -12,9 +14,23 @@ status: accepted
 > **Amended on 9 December 2026.** An [As built](#as-built) section records what the branch ships. Amendment accepted
 > by the product owner, 2026-12-09.
 >
+> **Addition of 10 December 2026.** One additive [Guest session](#addition-of-10-december-2026-guest-session) route and
+> request header (#1803), made under the product owner's delegation of the open decisions to the implementing session.
+> Its shape and the facts it verifies are decided by the implementing agent and are not approved by a Product Owner.
+>
 > **Amendment proposed on 10 December 2026: [Questions](#amendment-questions-proposed).** Raised by the #1599 delivery
 > (Commerce Search storefront) as a decision for the owner of this ADR; it is `proposed`, not accepted. It adds one
 > form of read, a question, and changes no other rule.
+>
+> **Amendment built on 11 December 2026: [scoped Content and the host binding read](#amendment-of-11-december-2026-scoped-content-and-the-host-binding-read).**
+> Raised by #2231 and #1568 (D25). It adds two additive, baselined changes to `/storefront/v1` and nothing else. The
+> user asked for them to be built without waiting; the exact diff of the contract, OpenAPI and baseline is still for
+> the owner of this ADR to confirm before any pull request, and the `rest:` commits revert as one unit.
+
+> **D25 correction, 15 December 2026.** [#2244](https://github.com/TechsioCZ/ontos/issues/2244)
+> adds the B2C read `GET /storefront/v1/addresses`. It resolves an approved host and path
+> or a typed target in one language after disclosure checks. Private address history and
+> publication inventory remain Registry Reads. The earlier operation counts are historical.
 
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
@@ -205,6 +221,29 @@ decides.
   `app/verticals/commerce-storefront-api/tests/unit/change-semantics.test.ts:336-347`). The catalogue declares both
   statuses for the code (`contracts/error-catalogue.ts:117-123`).
 
+## Addition of 10 December 2026: Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner. The delegation allows exactly
+one additive change of the frozen interface; no existing route, field, status or error code changes, and a request
+without the new header is answered as before. The [As built](#as-built) counts describe the state before this addition
+and before the three [questions](#amendment-questions-proposed): the definition now holds 55 operations, 10 of them
+`POST` (3 of those are questions), and 25 changes.
+
+- **Route.** `POST /storefront/v1/guest-sessions` (route key `guest-sessions.issue`, Channel `B2C`, no customer session,
+  `Idempotency-Key` required, no body fields) runs Customer Context's Action
+  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
+  `issuedAt`, `expiresAt` and `channel`. A repeat with the same key answers the recorded session. Like the others named
+  under [As built](#as-built), its `Location` names no readable resource.
+- **Header.** `ontos-guest-session` is optional and read only on the anonymous Variant price and availability. A value
+  that is not a session reference, or a session Customer Context does not hold current for this Tenant, company and
+  Storefront (unknown, expired or revoked), is `400 REQUEST_INVALID`. Customer Context not answering is not that
+  refusal: the price is `INDETERMINATE`, as without the header.
+- **What is verified.** Tenant, selling Legal Entity (the scope of the record), Storefront, session identity, issue
+  time, expiry time and revision. The record holds no personal data and identifies no person. The session lives as long
+  as the deployment's `ONTOS_GUEST_SESSION_LIFETIME` says; there is no default in a deployment.
+- **Revocation** is Customer Context's Action `commerce.customer-context.revoke-guest-session`, for an operator. It has
+  no Storefront route.
+
 ## Amendment: Questions (proposed)
 
 > **Status.** `proposed` by #1599. Decision 2 says "`GET` reads, `POST` creates on the collection"; this amendment
@@ -271,6 +310,105 @@ purpose says they are questions.
 (no explicit freshness, no `Content-Location`), so any cache of Search answers lives inside OntOS and never counts
 toward the uncached budgets. The gate admits exactly one exception bound to one fact, and it cannot be used for a
 read whose selectors are not typed text.
+
+## Amendment of 11 December 2026: scoped Content and the host binding read
+
+> **Status.** Built, not yet confirmed. Both changes are additive and stay inside `/storefront/v1`: no route, field or
+> answer of the v1 that shipped changes its meaning, and the compatibility baseline accepts both as additive. The
+> owner of this ADR confirms the exact diff before any pull request. Every contract, OpenAPI, baseline, example,
+> document and edge-route change of this amendment is in commits whose subject starts with `rest:`.
+
+**1. `contentScope` on the five Content reads (#2231).** D23 reads Content for the Tenant, a Channel or one Storefront,
+and the frozen v1 reads the Tenant's only (`TENANT_CONTEXT = {}`). The five Content `GET`s gain one optional query
+parameter, `contentScope`: `TENANT`, `CHANNEL` or `STOREFRONT`.
+
+- **Absent means `TENANT`**, so the request an old client repeats is the request it always sent: same context, same
+  delegation, same cursor bytes, same answer. A cursor the v1 sealed still opens.
+- **The client names no application and no Channel.** The Channel is `Ontos-Channel` and the application the token's
+  own; a query parameter that names either is refused as `REQUEST_INVALID`, as is an unknown, empty or repeated
+  `contentScope`. A scope is read as itself: a Channel or Storefront read never falls back to the Tenant's text or to
+  another scope's, and a scope with no selection is the owner's own `CONTENT_NOT_FOUND`.
+- **Delegation follows the scope.** `TENANT` is delegated with the `tenant` scope as before; `CHANNEL` and `STOREFRONT`
+  with the `subject` scope and the context `{channel}` or `{channel, storefrontAppId}`, the application taken from the
+  verified token and the Channel from the header. Registry's Current application and Channel check runs on every
+  request, before any Content call, and is not weakened.
+- **Cursors bind to the scope.** A non-Tenant cursor is sealed for the scope and the Channel as well as the
+  application, company, language, use and Market it already bound; a cursor of another scope, Channel or Storefront is
+  `REQUEST_INVALID`. A cursor the v1 issued carries no scope and opens only for the Tenant.
+- **Change positions bind to the scope too.** Content's change position is one Tenant counter and Content accepts a
+  position in any context (#2230). A position a storefront kept for another Storefront or Channel must nevertheless be
+  refused at the edge. For a non-Tenant scope the edge therefore issues a position as a whole number: the owner's
+  position in the high bits and a 20-bit keyed check of the position, Tenant, application, company, scope and Channel
+  in the low bits, keyed by the edge's cursor key. A position that does not carry the check of its own scope is
+  `REQUEST_INVALID`; `0`, the start of any feed, is accepted everywhere. The Tenant's position stays the plain owner
+  number. This departs from the proposal text, which kept positions plain; it is one module
+  (`content-position.ts`) and one commit, so the owner can veto it without touching the rest. It is stateless: no
+  position is stored. Every position-bearing answer of a scope states it in this form: a scoped list page, a scoped
+  feed and each change in it, and the `changePosition` of a scoped point read (exact, Product and Variant), so the four
+  agree about what the field is and none states the owner's raw counter. `0` is stated and opened as `0` everywhere, so
+  "no change yet" stays recognisable. What the seal is not (review of #2231): it is a correctness guard, not
+  authentication. The check is 20 bits (a guess succeeds with probability 2^-20 per request, and only the holder of the
+  credential can try, to reach a state `after=0` reaches anyway); the owner's counter is the high part and stays
+  visible, as the Tenant feed always showed it; the binding includes the selling legal entity, so a storefront with
+  several keeps one position per entity and scope, as it keeps one cursor; and the key is `ONTOS_STOREFRONT_CURSOR_KEY`,
+  so a rotation refuses every position held (`REQUEST_INVALID`, the client restarts from `0`). Beyond about 8.6e9 changes
+  of one Tenant a scoped feed answers `503`.
+  **Open decision for the product owner:** a position the edge cannot open is `400 REQUEST_INVALID`, as a cursor is. A
+  position is durable where a cursor lives 30 minutes, so `409 CONTENT_CHANGES_RESTART_REQUIRED` ("discard it and start
+  over") may be the better answer after a key rotation. Conservative default: `400`, documented for consumers as
+  "restart from `0`"; changing it is one mapping in `positionsOf`.
+- **A Storefront the owner no longer confirms is `403` `STOREFRONT_NOT_CURRENT`.** For a scoped list page or change
+  feed, the owner's `404` means the Storefront is no longer confirmed for the Channel; the storefront stops serving that
+  scope. For the Tenant the mapping is as before. An unavailable owner is `503` `CONTENT_UNAVAILABLE` for every scope
+  and never reads as missing.
+- **B2B is not opened.** The Content routes stay `B2C`; a B2B request of any scope is `403`
+  `STOREFRONT_CHANNEL_FORBIDDEN` before an owner is called.
+
+**2. `GET /storefront/v1/host-bindings` (#1568).** A storefront backend must prove that the hostname it serves, its
+configuration and the client credential the API verified all name the same application and Tenant, and no public field
+says so. The new read, route key `host-bindings.read`, takes no parameter and uses the authentication and headers of
+the other business reads, for `B2C` and `B2B`.
+
+- It answers only the caller's own application: `storefrontAppId`, `storefrontApplicationId`, `tenantId` and its Current
+  bound hosts, each with its binding `revision`, ordered by `host`. A released host is not listed; there is no history,
+  no other application and no other Tenant. `tenantId` is an addition to the proposal's field list: the
+  same-Tenant leg of the proof needs it, and it is the Tenant of the verified credential.
+- The edge relays the credential's own identity to the Storefront Registry's `storefront-application-hosts` read with
+  the `tenant` delegation (the read states no Legal Entity). The Registry read gains the `accessActor` declaration that
+  admits only this edge; without it the Registry answers `read_permission_denied`, which the composed test shows.
+- An answer about another Tenant or application than the verified token's is never relayed
+  (`503` `AUTHORIZATION_UNAVAILABLE`). An application that is not ACTIVE, or a client with no binding, is `403`
+  `STOREFRONT_NOT_CURRENT`; a Registry that cannot answer is `503` `AUTHORIZATION_UNAVAILABLE`, never an empty list.
+  The typed failures are the existing catalogue; nothing is cached. The read has no selector, so any query member is
+  `REQUEST_INVALID` (as on the Content routes), and `host` is the Registry's normalized form (lower-case ASCII labels,
+  no port), which the schema states as a pattern and the answer orders by code unit.
+- The edge cannot tell a suspended from a retired, draft or never-bound application: all are `STOREFRONT_NOT_CURRENT`,
+  as the Registry read gives no lifecycle to a caller and the public API deliberately hides it. **Open decision for
+  the product owner:** adding `lifecycle` to the answer would let the gate say "suspended" and "retired" apart; without
+  it the gate says "not admitted" (a configuration answer, never retried) apart from "owner unavailable" (undecided).
+- The storefront side (`@app/storefront-foundation/host`, `/d24`) serves a host only when the profile approves it, the
+  answer's application and Tenant are the profile's own, and the host is listed as Current. Any other answer, and any
+  failure to answer, admits nothing and fails before data. A host the profile does not approve is refused without a
+  call. The gate keeps two failures apart: the API refusing the client (`STOREFRONT_NOT_CURRENT`,
+  `STOREFRONT_AUTHENTICATION_FAILED`) is a refusal, answered as a configuration problem and kept with the API's own code
+  for the diagnostic, and only an owner that could not answer is unavailable (undecided, retried).
+
+**Options considered.**
+
+1. A new versioned route set for scoped Content (`/storefront/v2/...`). Rejected: a second surface of five routes to
+   keep equal to the first, for a field a v1 client can ignore.
+2. A scope in the path (`/scopes/{scope}/contents/...`). Rejected: it renames existing routes and their cursor and
+   caching behaviour for every client, where an optional parameter changes none.
+3. Let the client state `storefrontAppId` and `channel`. Rejected: the application and Channel are the credential's
+   and the header's, and a stated one is a selector the owner would have to distrust (ADR-0039).
+4. Leave change positions plain. Rejected for the reason above: Content accepts a position in any context, so only
+   the edge can refuse another Storefront's.
+5. For the host proof, deployment configuration supplied by the operator. Rejected: it cannot show that the hosts belong
+   to the verified client, and F15 would stay partial.
+
+**Consequences.** Five operations gain an optional parameter and one operation is added; OpenAPI, the baseline, the
+examples and both Storefront API documents change with them. A non-Tenant change position cannot be compared or
+incremented by a storefront, only kept and returned. The Registry owner reviews the added `accessActor`.
 
 ## Considered options
 

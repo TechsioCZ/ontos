@@ -44,6 +44,7 @@ import {
   accessScopeId,
   agentHolder,
   assignment,
+  catalogSnapshotId,
   cell,
   ceiling,
   connection,
@@ -188,6 +189,112 @@ it('withholds an agent role that runs a sensitive capability, never the tenant, 
   expect(proposing.withheldAgentAssignments).toEqual([]);
   const projected = proposing.units.find((candidate) => candidate.kind === 'scope');
   expect(projected?.relationships.some((relationship) => relationship.relation === 'agent_member')).toBe(true);
+});
+
+it('keeps a cell a role carried over from an earlier release, and nothing no release declared', () => {
+  // The release moved: the newest entry of `pay` dropped `approve`, and `note` left the catalog.
+  const moved = {
+    catalogEntries: [{ ...partyEntry(CAP_PAY), modes: ['run'] }, partyEntry(CAP_NOTE)],
+    retainedCatalogEntries: [partyEntry(CAP_PAY)],
+  } satisfies Parameters<typeof projectionIntent>[1];
+  const carried = revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'approve' })] });
+  expect(failureCodes({ roleRevisions: [carried] }, moved)).toEqual([]);
+  expect(failureCodes({ roleRevisions: [carried] }, { catalogEntries: moved.catalogEntries })).toContain(
+    'access_projection_cell_outside_declaration',
+  );
+});
+
+it('keeps a cell valid when the release its role pins no longer names the capability', () => {
+  const newer = catalogSnapshotId(71);
+  const scope = {
+    assignments: [assignment({})],
+    roleRevisions: [revision({ catalogSnapshotId: newer, cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+  };
+  // The newer release dropped the capability; only the older release still declares it.
+  const tenant = {
+    catalogEntries: [partyEntry(CAP_PAY)],
+    releaseCatalogEntries: [
+      { catalogSnapshotId: SNAPSHOT, entries: [partyEntry(CAP_PAY)] },
+      { catalogSnapshotId: newer, entries: [partyEntry(CAP_NOTE)] },
+    ],
+  };
+  expect(failureCodes(scope, tenant)).toEqual([]);
+});
+
+it('reads an agent against the most dangerous retained declaration, whatever order they were stored in', () => {
+  const newer = catalogSnapshotId(71);
+  const scope = {
+    assignments: [assignment({ holder: agentHolder(AGENT) })],
+    roleRevisions: [revision({ catalogSnapshotId: newer, cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+  };
+  const retired = [partyEntry(CAP_PAY), partyEntry(CAP_PAY, 'sensitive')];
+  const tenantOf = (retainedCatalogEntries: typeof retired) => ({
+    catalogEntries: [partyEntry(CAP_NOTE)],
+    releaseCatalogEntries: [{ catalogSnapshotId: newer, entries: [partyEntry(CAP_NOTE)] }],
+    retainedCatalogEntries,
+  });
+  // The capability left the release the role pins; two earlier releases disagreed about its risk.
+  for (const retainedCatalogEntries of [retired, retired.toReversed()]) {
+    expect(compile(scope, tenantOf(retainedCatalogEntries)).withheldAgentAssignments).toEqual([
+      expect.objectContaining({ agentId: AGENT, reason: expect.stringContaining('sensitive'), roleId: ROLE }),
+    ]);
+  }
+});
+
+it('reads each role revision against the release it pins, so another role saved later changes nothing for it', () => {
+  const older = SNAPSHOT;
+  const newer = catalogSnapshotId(71);
+  // The newer release raised the capability to sensitive; the agent's role was saved against the older one.
+  const routine = [partyEntry(CAP_PAY), partyEntry(CAP_NOTE)];
+  const raised = [partyEntry(CAP_PAY, 'sensitive'), partyEntry(CAP_NOTE)];
+  const agentRevision = revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] });
+  const otherRevision = revision({
+    catalogSnapshotId: newer,
+    cells: [cell({ capabilityKey: CAP_NOTE, mode: 'run' })],
+    id: NEXT_REVISION,
+    roleId: OTHER_ROLE,
+  });
+  const scope = {
+    assignments: [
+      assignment({ holder: agentHolder(AGENT) }),
+      assignment({ incarnationId: SECOND_ASSIGNMENT, roleId: OTHER_ROLE, roleRevisionId: NEXT_REVISION }),
+    ],
+    roleRevisions: [agentRevision, otherRevision],
+  };
+  const tenant = {
+    catalogEntries: raised,
+    releaseCatalogEntries: [
+      { catalogSnapshotId: older, entries: routine },
+      { catalogSnapshotId: newer, entries: raised },
+    ],
+  };
+  expect(compile(scope, tenant).withheldAgentAssignments).toEqual([]);
+  // Saved against the newer release, the same cell is the sensitive run an agent may not hold.
+  expect(
+    compile({ ...scope, roleRevisions: [{ ...agentRevision, catalogSnapshotId: newer }, otherRevision] }, tenant)
+      .withheldAgentAssignments,
+  ).toEqual([expect.objectContaining({ agentId: AGENT, roleId: ROLE })]);
+});
+
+it('refuses a delegated holder whose role cell is unbounded by a later release that gives the capability an amount', () => {
+  const newer = catalogSnapshotId(71);
+  const money = { ...partyEntry(CAP_PAY), amountInput: 'payload.amountMinor' };
+  const delegatedScope = {
+    ...delegatedTo({ amountCeiling: ceiling(1000), capabilityKeys: [CAP_PAY] }),
+    roleRevisions: [revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run' })] })],
+  };
+  const released = (entry: typeof money | ReturnType<typeof partyEntry>) => ({
+    catalogEntries: [entry],
+    releaseCatalogEntries: [
+      { catalogSnapshotId: SNAPSHOT, entries: [partyEntry(CAP_PAY)] },
+      { catalogSnapshotId: newer, entries: [entry] },
+    ],
+  });
+  // The role was saved before the capability handled money; the frozen ceiling is never projected, so the
+  // delegate would hold it without a limit.
+  expect(failureCodes(delegatedScope, released(money))).toContain('access_projection_delegation_containment');
+  // The same later release without the amount input changes nothing for the delegate.
+  expect(failureCodes(delegatedScope, released(partyEntry(CAP_PAY)))).toEqual([]);
 });
 
 it('withholds an agent role over any non-routine risk, and names that risk once', () => {

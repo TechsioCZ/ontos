@@ -1,12 +1,17 @@
 import { Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import {
+  OntosSearchResponseSchema,
+  OntosSearchSuggestionsResponseSchema,
+} from '../../apps/shell-super-app/shared/browser-api.ts';
+import {
   StorefrontProductSearchRequestSchema,
   StorefrontProductSearchResponseSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import {
   filteredQuestionOf,
   judgeFilteredAnswer,
+  judgeStorefrontAnswer,
   pollFilteredListing,
   pollSearch,
   scopedBearer,
@@ -22,11 +27,14 @@ import { recordMarker } from '../search-local/seed-data.mts';
 import { typedPrefix } from './staff.mts';
 import { StorefrontClientFileSchema } from './config.mts';
 import type { DevProofConfig } from './config.mts';
+import type { ProofRecord } from './seed.mts';
 import { runTimings, staffSample, storefrontSample, summarizeTiming, timeKind } from './timing.mts';
 
+const STAFF_SUGGESTIONS = 'staff.suggestions';
 const productId = '10000000-0000-4000-8000-000000000001';
 const tenantId = '10000000-0000-4000-8000-000000000002';
-const item = { matches: [], name: 'Product', productId };
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const item = { link: unavailableLink, matches: [], name: 'Product', productId };
 const target = { productId, productName: item.name };
 const stale = { ...item, name: 'Starý název' };
 const other = { ...item, productId: tenantId };
@@ -38,6 +46,7 @@ const encoded = (page: JsonBody, elapsedMs = 4) => ({ body: JSON.stringify(page)
 const fullPage = (items: readonly JsonBody[], total?: number, nextCursor?: string) => ({
   categories: { state: 'disabled' },
   content: { state: 'disabled' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: productPage(items, total, nextCursor),
   state: 'results',
 });
@@ -219,7 +228,7 @@ it.effect('only storefront reports correlate the earliest maximum, never console
       expect(timing).toMatchObject({ slowestCorrelationId: correlationId, slowestIndex: 1 });
       expect(timingLine(timing)).not.toContain(correlationId);
     }
-    for (const kind of ['staff.full', 'staff.suggestions'] as const) {
+    for (const kind of ['staff.full', STAFF_SUGGESTIONS] as const) {
       expect(summarizeTiming(kind, samples)).not.toHaveProperty('slowestCorrelationId');
     }
     const missing = { ...(yield* offlineExchange()), elapsedMs: 100, ok: true };
@@ -327,7 +336,7 @@ it.effect('keeps the first request in the verdict even when p95 meets the limit'
       ok: true,
       status: 200,
     }));
-    expect(summarizeTiming('staff.suggestions', samples)).toMatchObject({
+    expect(summarizeTiming(STAFF_SUGGESTIONS, samples)).toMatchObject({
       firstMs: 300.125,
       maxMs: 300.125,
       overBudget: 1,
@@ -364,6 +373,7 @@ const client = {
   clientId: '00000000-0000-4000-8000-000000000003',
   sellingLegalEntityId: tenant.legalEntityId,
   storefrontAppId: 'offline',
+  storefrontApplicationId: correlationId,
 };
 const pin = { buildMarker: 'first', compositionRevision: 'a'.repeat(64) };
 const claims = {
@@ -381,6 +391,7 @@ const claims = {
     authMethod: 'api_key',
     principalId: client.clientId,
     trustedStorefrontId: client.storefrontAppId,
+    trustedStorefrontResourceId: client.storefrontApplicationId,
   },
   sub: client.clientId,
   targetBuildMarker: pin.buildMarker,
@@ -563,7 +574,7 @@ for (const scenario of ['wrong count', 'ready', 'unassigned'] as const) {
       const filters = timings.filter(({ kind }) => kind === filterKind);
       if (missing) {
         expect(filters).toEqual([]);
-        expect(yield* recorder.checks).toMatchObject([{ phase: 'storefront', step: filterKind, verdict: 'BLOCKED' }]);
+        expect(yield* recorder.checks).toMatchObject([{ phase: 'timing', step: filterKind, verdict: 'BLOCKED' }]);
       } else {
         expect(filters).toMatchObject([
           { errors: wrong ? 1 : 0, samples: 2, statuses: { '200': 2 }, verdict: wrong ? 'FAIL' : 'PASS' },
@@ -606,5 +617,91 @@ it.effect('filtered readiness refuses a bearer for another composition before co
     );
     expect(outcome).toMatchObject({ attempts: 0, fields: { credentialStatus: 200 }, passes: false });
     expect(calls).toEqual(['token']);
+  }),
+);
+
+it.effect('keeps all 200s and counts missing or wrong products separately for each Staff read', () =>
+  Effect.gen(function* staffTimings() {
+    const staffTarget: ProofRecord = {
+      kind: 'product',
+      marker: 'orchid',
+      moduleId: 'commerce.catalog',
+      resourceId: 'product-1',
+      resourceType: 'commerce.catalog.product',
+    };
+    const { moduleId, resourceId, resourceType } = staffTarget;
+    const ref = { moduleId, resourceId, resourceType, tenantId: config.accounts.owner.tenantId };
+    const hit = { kind: 'resource', ref };
+    const decodeFull = Schema.decodeUnknownSync(OntosSearchResponseSchema);
+    const typeahead = Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema);
+    const found = decodeFull({ partial: false, reports: [], results: [hit] });
+    const suggested = typeahead({ suggestions: [hit] });
+    const replies = [
+      found,
+      decodeFull({ ...found, results: [] }),
+      found,
+      suggested,
+      typeahead({ suggestions: [{ ...hit, ref: { ...ref, resourceId: 'product-2' } }] }),
+      typeahead({ suggestions: [] }),
+    ];
+    const calls: unknown[] = [];
+    const shell = HttpClient.make((request, url) => {
+      const body = Predicate.isTagged(request.body, 'Uint8Array')
+        ? Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
+            new TextDecoder().decode(request.body.body),
+          )
+        : null;
+      calls.push({ body, path: url.pathname });
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(replies.shift())));
+    });
+    const revision = 'a'.repeat(64);
+    const browser = {
+      account: config.accounts.owner,
+      browser: { client: shell, origin: config.shellOrigin },
+      compositionRevision: Option.some(revision),
+      legalEntityId: Option.none<string>(),
+    };
+    yield* runTimings({
+      config,
+      owner: Option.some({ browser, revision, target: staffTarget }),
+      pin,
+      samples: 3,
+      storefront: Option.none(),
+    }).pipe(Effect.provideService(HttpClient.HttpClient, shell));
+    const full = {
+      body: { compositionRevision: revision, query: 'orchid' },
+      path: '/shell-super-app-api/shell/search',
+    };
+    const suggestions = {
+      body: { compositionRevision: revision, purpose: 'suggestions', query: 'orchi' },
+      path: '/shell-super-app-api/shell/search-suggestions',
+    };
+    expect(calls).toEqual([full, full, full, suggestions, suggestions, suggestions]);
+    const recorder = yield* ProofRecorder;
+    const failed = { samples: 3, statuses: { '200': 3 }, verdict: 'FAIL' };
+    expect(yield* recorder.timings).toMatchObject([
+      { errors: 1, kind: 'staff.full', ...failed },
+      { errors: 2, kind: STAFF_SUGGESTIONS, ...failed },
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('proves old-name absence only from a complete, answered listing and by ID regardless of title', () =>
+  Effect.sync(() => {
+    const current = { productId: 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9', productName: 'Current title' };
+    const miss = { items: [], sort: 'RELEVANCE', state: 'results' };
+    const previous = { link: unavailableLink, matches: [], name: 'Previous title', productId: current.productId };
+    const gone = (body: JsonBody, status = 200) =>
+      Option.exists(
+        judgeStorefrontAnswer('listing', { body: JSON.stringify(body), elapsedMs: 1, status }, current, 'absent'),
+        ({ passes }) => passes,
+      );
+    expect(gone(miss)).toBe(false);
+    expect(gone({ ...miss, total: 0 })).toBe(true);
+    expect(gone({ ...miss, items: [previous], total: 1 })).toBe(false);
+    expect(gone({ ...miss, nextCursor: 'another-page', total: 0 })).toBe(false);
+    expect(gone({ ...miss, total: 1 })).toBe(false);
+    expect(gone({ state: 'empty_query' })).toBe(false);
+    expect(gone({ ...miss, total: 0 }, 202)).toBe(false);
   }),
 );

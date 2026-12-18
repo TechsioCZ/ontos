@@ -22,13 +22,19 @@ const PLATFORM_TRUST_ROUTINES = trustRoutinesForIdentities([SHARED_RUNTIME_IDENT
  * suites run. This module holds the SQL and takes an existing admin client for every step, so it imports
  * no runtime factory of its own; the suite creates the clients and any suite-scoped template layer.
  *
- * The schema is the whole committed core migration set plus the three runtime login roles the
+ * The schema is the whole committed core migration set plus the runtime login roles the
  * migrations' row-level-security policies name. A suite builds it into a template once and clones that
  * per case, or builds it straight into one case's own database.
  */
 
 /** The login roles the committed migrations' policies and the runtime connection name. */
-const RUNTIME_ROLES = ['ontos_runtime', 'party_registry_runtime', 'party_registry_worker'] as const;
+const RUNTIME_ROLES = [
+  'ontos_runtime',
+  'party_registry_runtime',
+  'party_registry_worker',
+  'assortment_runtime',
+  'assortment_worker',
+] as const;
 
 const migrationDirectories = new URL('../../../drizzle/', import.meta.url);
 

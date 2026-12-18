@@ -290,6 +290,13 @@ test('loads localized English and Czech Contacts pages only after login', async 
   await expect(page).toHaveURL(/\/cs\/login(?:\?.*)?$/u);
   await expect(page.getByRole('heading', { name: 'Kontakty' })).toHaveCount(0);
 
+  const accessReads: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith(`${shellAuthenticationApiContract.apiPrefix}/shell/access/`)) {
+      accessReads.push(pathname);
+    }
+  });
   await login(page, 'cs', authentication.credentials);
   // Party Registry contributes Customers and the protected Contacts destination to navigation.
   await showApp(page, 'Obchod a CRM', 'cs');
@@ -331,7 +338,34 @@ test('loads localized English and Czech Contacts pages only after login', async 
   });
   await expect(page.getByRole('complementary', { name: 'Postranní panel přehledu' })).toBeVisible();
 
-  await page.goto('/en/contacts');
+  // Check background reads only after Contacts is usable: navigation must not wait for them.
+  const { accessAdminApprovals, accessAdminChanges, accessAdminPeople, accessAdminRoles } =
+    ShellAuthenticationApi.groups;
+  const sidebarReads = [
+    accessAdminRoles.endpoints.listAccessRoles.path,
+    accessAdminPeople.endpoints.listAccessPeople.path,
+    accessAdminChanges.endpoints.listAccessChanges.path,
+    accessAdminApprovals.endpoints.listAccessApprovals.path,
+  ].map((path) => `${shellAuthenticationApiContract.apiPrefix}${path}`);
+  await expect.poll(() => accessReads, { timeout: 15_000 }).toEqual(expect.arrayContaining(sidebarReads));
+
+  const scripts = Promise.withResolvers<true>();
+  await page.route('**/*.js', async (route) => {
+    await scripts.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto('/en/contacts', { waitUntil: 'commit' });
+    const heading = page.getByRole('heading', { name: 'Contacts' });
+    await expect(heading).toBeVisible();
+    const original = await heading.elementHandle();
+    scripts.resolve(true);
+    await waitForInteractiveAccountMenu(page);
+    await expect(page.locator('[data-module-ready=true]')).toBeVisible();
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+  } finally {
+    scripts.resolve(true);
+  }
   await expectContacts({
     description: 'Party Registry keeps canonical Parties, Counterparties, and their engagement profiles in one module.',
     empty: 'No content has been added yet.',
@@ -458,6 +492,12 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   // deadline cut that retry, surfacing the fence hold instead of the real cause. The budget is the
   // fixture's own 25 s access-operation bound, the same bound again for its one in-fence retry, and
   // Playwright's 30 s for the browser work that follows. `retries` stays 0.
+  const downloaded = new Set<string>();
+  page.on('response', (response) => {
+    if (response.ok() && response.request().resourceType() === 'script') {
+      downloaded.add(response.url());
+    }
+  });
   test.setTimeout(80_000);
   await login(page, 'en', authentication.credentials);
   const revision = await page.locator(compositionRevisionSelector).getAttribute('content');
@@ -492,17 +532,10 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   const sidebar = page.getByRole('complementary', { name: 'Dashboard sidebar' });
   const restoreFault = await installContactsRenderInitializationFault(page);
   try {
-    // The containment deadline starts when the approved Contacts code reaches the browser. Before that the
-    // click waits on the Shell route loader, which shares the CI runner with every parallel worker (job
-    // 134923830551: the browser's module-target read went out 3.2 s after the click). Demo's Shell may fetch
-    // the code before the click, when it prepares the page on intent, so the proof is the document's own
-    // resource list, whenever each chunk loaded.
+    // A background preload can finish before the click; observe the entire authenticated document.
     // Contacts is the only page of its app, so choosing the app opens it.
     await showApp(page, 'Other modules');
-    await page.waitForFunction((chunks) => {
-      const loaded = new Set(performance.getEntriesByType('resource').map(({ name }) => name));
-      return chunks.every((chunk) => loaded.has(chunk));
-    }, approvedExposeChunks);
+    await expect.poll(() => approvedExposeChunks.some((url) => downloaded.has(url))).toBe(true);
     const localFailure = page.getByRole('alert');
     await expect(localFailure).toHaveText('This module could not be displayed. Reload the page to try again.');
     await expect(localFailure).not.toContainText(contactsRenderInitializationFault);

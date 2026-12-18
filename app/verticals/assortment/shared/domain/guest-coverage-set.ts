@@ -106,31 +106,90 @@ export const intersectCoverageIntervals = (intervals: readonly Validity[]): Opti
   return DateTime.isLessThan(validFrom, validUntil) ? Option.some({ validFrom, validUntil }) : Option.none();
 };
 
-/**
- * The exact dimensions a sealed set applies to. The subject class and purpose are fixed: a set is never
- * equivalent for an identified subject, a purchase or a checkout.
- */
-export const GuestCoverageApplicabilitySchema = Schema.Struct({
+const COUNTERPARTY_OWNER = 'party.registry';
+const COUNTERPARTY_TYPE = 'party.registry.counterparty';
+
+/** The one Party Registry Counterparty a set is sealed for, in the canonical spelling its Bindings are compared in. */
+export const CoverageCounterpartyRefSchema = AssortmentOwnerResourceRefSchema.check(
+  Schema.makeFilter(
+    (ref) =>
+      (ref.moduleId === COUNTERPARTY_OWNER &&
+        ref.resourceType === COUNTERPARTY_TYPE &&
+        isCanonicalIdentity(ref.resourceId) &&
+        isCanonicalIdentity(ref.tenantId)) ||
+      'A coverage Counterparty must be an exact canonical Party Registry Counterparty reference',
+  ),
+);
+export type CoverageCounterpartyRef = typeof CoverageCounterpartyRefSchema.Type;
+
+/** The Party Registry reference of one Counterparty id of a tenant. */
+export const coverageCounterpartyRef = (tenantId: string, counterpartyId: string) => ({
+  moduleId: COUNTERPARTY_OWNER,
+  resourceId: counterpartyId,
+  resourceType: COUNTERPARTY_TYPE,
+  tenantId,
+});
+
+const applicabilityDimensions = {
   channelRef: AssortmentOwnerResourceRefSchema,
   commerceMarketRef: CoverageMarketRefSchema,
   decisionPurpose: visibility,
   sellingLegalEntityRef: AssortmentOwnerResourceRefSchema,
   storefrontRef: AssortmentOwnerResourceRefSchema,
-  subjectClass: guest,
   tenantId: AssortmentTenantIdSchema,
-}).check(
-  Schema.makeFilter(
-    (applicability) =>
-      [
-        applicability.channelRef,
-        applicability.commerceMarketRef,
-        applicability.sellingLegalEntityRef,
-        applicability.storefrontRef,
-      ].every(({ tenantId }) => tenantId === applicability.tenantId) ||
-      'Coverage applicability references must share one tenant',
-  ),
+};
+
+const applicabilityRefs = (applicability: {
+  readonly channelRef: AssortmentOwnerResourceRef;
+  readonly commerceMarketRef: AssortmentOwnerResourceRef;
+  readonly counterpartyRef?: AssortmentOwnerResourceRef;
+  readonly sellingLegalEntityRef: AssortmentOwnerResourceRef;
+  readonly storefrontRef: AssortmentOwnerResourceRef;
+}) => [
+  applicability.channelRef,
+  applicability.commerceMarketRef,
+  applicability.sellingLegalEntityRef,
+  applicability.storefrontRef,
+  ...(applicability.counterpartyRef === undefined ? [] : [applicability.counterpartyRef]),
+];
+
+const oneTenant = Schema.makeFilter(
+  (applicability: Parameters<typeof applicabilityRefs>[0] & { readonly tenantId: string }) =>
+    applicabilityRefs(applicability).every(({ tenantId }) => tenantId === applicability.tenantId) ||
+    'Coverage applicability references must share one tenant',
 );
-export type GuestCoverageApplicability = typeof GuestCoverageApplicabilitySchema.Type;
+
+/**
+ * The exact dimensions a Guest set applies to. The subject class and purpose are fixed: a Guest set is never
+ * equivalent for an identified subject, a purchase or a checkout.
+ */
+export const GuestCoverageApplicabilitySchema = Schema.Struct({
+  ...applicabilityDimensions,
+  subjectClass: guest,
+}).check(oneTenant);
+
+/**
+ * The exact dimensions a Counterparty set applies to: the same commercial dimensions as a Guest set, for exactly one
+ * Counterparty. It is never equivalent for a Guest, a Retail subject, another Counterparty, a purchase or a checkout.
+ */
+export const CounterpartyCoverageApplicabilitySchema = Schema.Struct({
+  ...applicabilityDimensions,
+  counterpartyRef: CoverageCounterpartyRefSchema,
+  subjectClass: Schema.Literal('COUNTERPARTY'),
+}).check(oneTenant);
+
+/** The applicability of a sealed set of either audience. */
+export const CoverageApplicabilitySchema = Schema.Union([
+  GuestCoverageApplicabilitySchema,
+  CounterpartyCoverageApplicabilitySchema,
+]);
+export type CoverageApplicability = typeof CoverageApplicabilitySchema.Type;
+
+/** The Counterparty a set applies to, absent for a Guest set. */
+export const applicabilityCounterpartyRef = (
+  applicability: CoverageApplicability,
+): CoverageCounterpartyRef | undefined =>
+  applicability.subjectClass === 'COUNTERPARTY' ? applicability.counterpartyRef : undefined;
 
 const bases = {
   classificationBasis: StampSchema,
@@ -286,7 +345,7 @@ export type GuestCoveragePresentedSeal = typeof GuestCoveragePresentedSealSchema
 /** The owner record of one set. Only a SEALED set can ever be equivalent to a live request. */
 export const GuestCoverageSetSchema = Schema.Struct({
   ...sealStamps,
-  applicability: GuestCoverageApplicabilitySchema,
+  applicability: CoverageApplicabilitySchema,
   buildId: GuestCoverageBuildIdSchema,
   state: Schema.Literals(['STAGING', 'SEALED']),
 }).check(orderedValidity);
@@ -311,6 +370,8 @@ export const GuestCoverageLiveContextSchema = Schema.Struct({
   channelRef: AssortmentOwnerResourceRefSchema,
   classificationBasis: StampSchema,
   commerceMarketRef: CoverageMarketRefSchema,
+  /** The Counterparty Customer Context admitted the buyer for; absent for any other subject class. */
+  counterpartyRef: Schema.optionalKey(CoverageCounterpartyRefSchema),
   decisionPurpose: AssortmentDecisionPurposeSchema,
   nextApplicabilityBoundary: Schema.optionalKey(InstantSchema),
   operationTime: InstantSchema,
@@ -352,9 +413,22 @@ const presentedMatchesRecord = (presented: GuestCoveragePresentedSeal, set: Gues
   sameInstant(presented.validFrom, set.validFrom) &&
   sameInstant(presented.validUntil, set.validUntil);
 
-/** The set was issued for exactly this subject class, purpose, tenant, seller, storefront, channel and market. */
-const appliesToLiveContext = (applicability: GuestCoverageApplicability, live: GuestCoverageLiveContext): boolean =>
+/** A Counterparty set speaks for exactly its Counterparty; a Guest set for no Counterparty at all. */
+const sameAudience = (applicability: CoverageApplicability, live: GuestCoverageLiveContext): boolean => {
+  const sealed = applicabilityCounterpartyRef(applicability);
+  if (sealed === undefined || live.counterpartyRef === undefined) {
+    return sealed === live.counterpartyRef;
+  }
+  return sameRef(sealed, live.counterpartyRef);
+};
+
+/**
+ * The set was issued for exactly this subject class, Counterparty, purpose, tenant, seller, storefront, channel and
+ * market.
+ */
+const appliesToLiveContext = (applicability: CoverageApplicability, live: GuestCoverageLiveContext): boolean =>
   live.subjectClass === applicability.subjectClass &&
+  sameAudience(applicability, live) &&
   live.decisionPurpose === applicability.decisionPurpose &&
   live.tenantId === applicability.tenantId &&
   sameRef(live.sellingLegalEntityRef, applicability.sellingLegalEntityRef) &&

@@ -14,6 +14,7 @@ import type { CoreSearchProjectionUnavailableError } from '../projection.ts';
 import {
   structuredEqualityProbe,
   structuredFacetMarkerLexeme,
+  structuredLeadingKey,
   structuredMemberProbe,
   structuredPrefixProbes,
   structuredTitleKey,
@@ -57,6 +58,7 @@ import type {
   ResolvedOrder,
   ResolvedRankAdjustment,
   StructuredCompiledEdge,
+  StructuredLeadingTitle,
   StructuredScoreQueries,
   TsQueryLexemeNode,
   TsQueryNode,
@@ -631,7 +633,7 @@ const scoreQueries = (
 
 type LexicalPart = Pick<
   CompiledStructuredQuery,
-  'edges' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'tierFormulas'
+  'edges' | 'leadingTitle' | 'leaves' | 'prefilter' | 'queryKey' | 'scoreQueries' | 'tierFormulas'
 >;
 
 /** The lexical part of a request without `lexical`: nothing to match and no prefilter. */
@@ -731,8 +733,28 @@ export const finalizeStructuredPrefilter = (input: {
     : Result.succeed(withMarkers(prefilter, groups, (keyId) => lexemeNode(structuredFacetMarkerLexeme(keyId))));
 };
 
+/**
+ * The leading-title test of the query under `profile.leadingTitle`: the folded query tokens, as
+ * their words when a role indexes connector words; the last word may be a prefix only when the
+ * policy enables word prefix and it has the code points a word prefix needs.
+ */
+const leadingTitleOf = (
+  queryKey: string,
+  profile: CoreSearchStructuredProfile,
+  policy: LexicalPolicy,
+): StructuredLeadingTitle | undefined => {
+  if (profile.leadingTitle !== true || queryKey === '') {
+    return undefined;
+  }
+  const connectorWords = profile.roles.some((role) => role.connectorWords === true);
+  const key = structuredLeadingKey(queryKey, connectorWords);
+  const last = key.slice(key.lastIndexOf(' ') + 1);
+  return { connectorWords, key, prefix: policy.prefix && codePointLength(last) >= MIN_PREFIX_CODE_POINTS };
+};
+
 interface GraphInput {
   readonly edges: readonly LexicalEdge[];
+  readonly leading: (queryKey: string) => StructuredLeadingTitle | undefined;
   readonly levels: readonly LexicalTierMechanism[];
   readonly probes: readonly EdgeProbes[];
   readonly query: string;
@@ -769,15 +791,22 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   if ([...distinctScores].some((query) => tooLarge(query, ''))) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MUCH_WORK }));
   }
-  return Result.succeed({
-    edges: graph.edges,
-    // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
-    leaves: graph.leaves.map(simplifyTsQuery),
-    prefilter,
-    queryKey: structuredTitleKey(input.query),
-    scoreQueries: scores,
-    tierFormulas,
-  });
+  const queryKey = structuredTitleKey(input.query);
+  return Result.succeed(
+    withOptional(
+      {
+        edges: graph.edges,
+        // In normal form once here: hit evidence evaluates each leaf for every hit, span and member.
+        leaves: graph.leaves.map(simplifyTsQuery),
+        prefilter,
+        queryKey,
+        scoreQueries: scores,
+        tierFormulas,
+      },
+      'leadingTitle',
+      input.leading(queryKey),
+    ),
+  );
 };
 
 /**
@@ -838,6 +867,7 @@ const compileLexical = Effect.fn('CoreSearch.structured.compileLexical')(functio
   return yield* Effect.fromResult(
     compileGraph({
       edges: prepared.edges,
+      leading: (queryKey) => leadingTitleOf(queryKey, input.profile, policy),
       levels: lexicalLevels(input.request.order),
       probes: prepared.edges.map((edge) => edgeProbes(edge, context)),
       query: lexical.query,

@@ -15,10 +15,9 @@ import type {
 } from '@app/core-runtime/search/retrieval/contracts';
 import type { RetrievalMergeOutcome } from '@app/core-runtime/search/retrieval/merge';
 import { mergeRetrievalCandidates } from '@app/core-runtime/search/retrieval/merge';
-import { CoreHybridRetrievalRead, resolveRetrievalReadiness } from '@app/core-runtime/search/retrieval/ports';
 import type { CoreSearchStructuredHit, CoreSearchStructuredOrder } from '@app/core-runtime/search/structured/contracts';
 import { coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
 import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
@@ -208,45 +207,6 @@ export const toRetrievalBatch = Effect.fn('CommerceSearch.toRetrievalBatch')(fun
     requestBinding: request.requestBinding,
   }).pipe(Effect.mapError((cause) => new DiscoveryRetrievalInvalid({ cause })));
   return { ...batch, structured: perRow.map(({ rank }) => rank) } satisfies StructuredRetrievalBatch;
-});
-
-/** No adapter is registered here. Check capability and corpus binding before asking an installed port to select candidates. */
-export const retrieveSemanticDiscovery = Effect.fn('CommerceSearch.retrieveSemanticDiscovery')(function* retrieve(
-  scope: RetrievalScope,
-  request: RetrievalRequest,
-  limit: number,
-) {
-  const port = yield* Effect.serviceOption(CoreHybridRetrievalRead);
-  if (
-    Option.isNone(port) ||
-    scope.tenantId !== request.tenantId ||
-    !request.paths.includes(semantic) ||
-    !Number.isSafeInteger(limit) ||
-    limit < 1
-  ) {
-    return yield* Effect.fail(unavailable);
-  }
-  const adapter = port.value;
-  const capabilities = yield* adapter.capabilities(scope, request);
-  const readiness = yield* resolveRetrievalReadiness({ capabilities, fallback: 'forbid', paths: [semantic] });
-  if (readiness.kind !== 'ready') {
-    return yield* Effect.fail(unavailable);
-  }
-  const authorization = yield* adapter.authorizeCorpus(scope, request);
-  if (
-    authorization.handle.length === 0 ||
-    authorization.tenantId !== request.tenantId ||
-    authorization.consumer !== request.consumer ||
-    authorization.requestBinding !== request.requestBinding ||
-    coreSearchStableJson(authorization.enforcedPredicates) !== coreSearchStableJson(request.hardPredicates)
-  ) {
-    return yield* Effect.fail(unavailable);
-  }
-  const batch = yield* adapter.retrieve(scope, { authorization, limit, path: semantic, request });
-  if (batch.candidates.length > limit) {
-    return yield* Effect.fail(unavailable);
-  }
-  return batch;
 });
 
 interface DiscoveryMergeInput {

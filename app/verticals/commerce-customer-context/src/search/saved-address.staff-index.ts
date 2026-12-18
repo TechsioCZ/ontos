@@ -112,8 +112,12 @@ const savedAddressStaffIndexUpsert = (entry: SavedAddressStaffIndexEntry) => {
         codes,
         facets: [],
         fields: [
-          ...staffIndexTexts('title', [['label', staffIndexField(fields, 'label')]], version),
-          ...staffIndexTexts('secondary', [['postal-address', staffIndexField(fields, 'postalAddress')]], version),
+          ...staffIndexTexts('title', [['address.label', staffIndexField(fields, 'label')]], version),
+          ...staffIndexTexts(
+            'secondary',
+            [['address.origin.postalAddress', staffIndexField(fields, 'postalAddress')]],
+            version,
+          ),
         ],
         members: [],
         metrics: [],

@@ -35,6 +35,7 @@ const bigint = { source: 'input', type: 'bigint' } as const;
 const timestamp = { source: 'input', type: 'timestamptz' } as const;
 const uuids = { source: 'input', type: 'uuid[]' } as const;
 const applied = 'applied boolean';
+const sliceIdResult = '"sliceId" uuid';
 const sliceScope = 's.tenant_id = $1 AND s.selling_legal_entity_id = $2';
 const laneScope = `l.tenant_id = $1 AND EXISTS (
   SELECT 1 FROM commerce_search.discovery_slices s
@@ -146,8 +147,39 @@ const runRecordFence = `CASE $5
 const sealCut = '(SELECT clock_timestamp() AS checked_at) cut';
 const currentSeal = `l.valid_from <= cut.checked_at AND cut.checked_at < l.valid_until
         AND (l.release_deadline IS NULL OR cut.checked_at < l.release_deadline)`;
+// An enrolled tuple is exactly these three keys, so containment of one is equality with it.
+const tupleObject = (storefront: string, market: string, language: string) =>
+  `jsonb_build_object('languageTag', ${language}, 'marketId', ${market}, 'storefrontAppId', ${storefront})`;
+const namedTuple = tupleObject('$3', '$4', '$5');
+const tupleItem = 'known.item';
 const requestedCandidate = `l.tenant_id = $1 AND l.slice_id = $3 AND l.profile_fingerprint = $5
       AND l.attribute_role_bindings = $6 AND l.state = 'VERIFIED'`;
+
+// The seller's group units (D26): only the lease owner named by $3 writes them, after waiting for the runner row.
+const groupLease = `${leaseInput}${lockRunner()}${requireRunnerLease}`;
+const groupScope = 'u.tenant_id = $1 AND u.selling_legal_entity_id = $2';
+const groupUnit = `${groupScope} AND u.unit_id = $4`;
+// The group units the seller's configuration asks for: $4 is a JSON array of {storefrontAppId, languageTag, group,
+// profileFingerprint}.
+const wantedGroups = `SELECT w->>'storefrontAppId' AS storefront, w->>'languageTag' AS language, w->>'group' AS grp,
+        w->>'profileFingerprint' AS fingerprint
+      FROM jsonb_array_elements($4) AS wanted(w)`;
+// The pointer of one group of slice s: the SERVING unit of the wanted profile; the current pointer while that unit does
+// not serve yet, and only while the current one still serves; none when the configuration does not ask for the group.
+const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
+        SELECT 1 FROM wanted w WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+      ) THEN coalesce((
+        SELECT u.unit_id FROM wanted w JOIN commerce_search.discovery_group_units u
+          ON u.tenant_id = s.tenant_id AND u.selling_legal_entity_id = s.selling_legal_entity_id
+          AND u.storefront_app_id = w.storefront AND u.language_tag = w.language AND u.group_kind = w.grp
+          AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
+        WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
+      ), (
+        SELECT u.unit_id FROM commerce_search.discovery_group_units u
+        WHERE u.tenant_id = s.tenant_id AND u.unit_id = s.${column} AND u.state = 'SERVING'
+      )) END`;
+const groupNaturalKey = `${groupScope} AND u.storefront_app_id = $5 AND u.language_tag = $6
+        AND u.group_kind = $7 AND u.profile_fingerprint = $8 AND u.state <> 'RETIRED'`;
 
 export const runRoutines = {
   // Removes exactly the named pending entries under the live lease; receipts and other work stay in order.
@@ -315,6 +347,49 @@ export const runRoutines = {
     SELECT r.status FROM commerce_search.slice_runs r
     WHERE ${runScope} AND r.lane_id = $3 AND r.run_id = $4`,
   ),
+  // Point every serving slice of the seller at the serving unit of each group its configuration asks for, and away
+  // from a group it no longer asks for. A pointer only ever moves to a unit that serves: while the wanted unit is still
+  // building, the slice keeps the unit it has (or none). Answers the slices it changed.
+  attachGroupUnits: routine(
+    'attach_group_units',
+    [text, json],
+    sliceIdResult,
+    `
+    WITH wanted AS (${wantedGroups}),
+    next AS (
+      SELECT s.slice_id,
+        ${groupPointer('CATEGORIES', 'category_unit_id')} AS category,
+        ${groupPointer('CONTENT', 'content_unit_id')} AS content
+      FROM commerce_search.discovery_slices s
+      WHERE ${sliceScope} AND s.state = 'ACTIVE'
+    )
+    UPDATE commerce_search.discovery_slices s
+    SET category_unit_id = n.category, content_unit_id = n.content
+    FROM next n
+    WHERE s.tenant_id = $1 AND s.slice_id = n.slice_id
+      AND (s.category_unit_id IS DISTINCT FROM n.category OR s.content_unit_id IS DISTINCT FROM n.content)
+    RETURNING s.slice_id`,
+    `${groupLease}
+    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+  ),
+  // The seller's live group units, one document each, in unit order.
+  readGroupUnits: routine(
+    'read_group_units',
+    [],
+    'unit jsonb',
+    `
+    SELECT jsonb_build_object(
+      'analyzerIdentity', u.analyzer_identity, 'build', u.build,
+      'coreActiveRevision', u.core_active_revision::text, 'coreInvalidationRevision', u.core_invalidation_revision::text,
+      'coveredAtMs', ${epochMs('u.covered_at')}::text, 'coveredPosition', u.covered_position::text,
+      'groupKind', u.group_kind, 'incarnation', u.incarnation, 'languageTag', u.language_tag,
+      'nextEdgeMs', ${epochMs('u.next_edge')}::text, 'profile', u.profile, 'profileFingerprint', u.profile_fingerprint,
+      'skippedCount', u.skipped_count, 'state', u.state, 'storefrontAppId', u.storefront_app_id, 'unitId', u.unit_id
+    )
+    FROM commerce_search.discovery_group_units u
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    ORDER BY u.unit_id`,
+  ),
   readLaneSlice: routine(
     'read_lane_slice',
     [uuid],
@@ -329,7 +404,7 @@ export const runRoutines = {
   readPendingSlices: routine(
     'read_pending_slices',
     [],
-    '"sliceId" uuid',
+    sliceIdResult,
     `
     SELECT s.slice_id FROM commerce_search.discovery_slices s
     WHERE ${liveSlice} AND s.serving_lane_id IS NULL
@@ -341,11 +416,11 @@ export const runRoutines = {
     [],
     `"laneId" uuid, "catalogBasis" jsonb, "coverageSetId" uuid, "coverageDigest" text, "sliceBasisKey" text,
       "validUntilMs" text, "releaseDeadlineMs" text, "evidenceKey" text, "languageTag" text, "marketId" text,
-      "storefrontAppId" text`,
+      "storefrontAppId" text, "counterpartyId" uuid`,
     `
     SELECT l.lane_id, l.catalog_basis, l.coverage_set_id, l.coverage_digest, l.slice_basis_key,
       ${epochMs('l.valid_until')}::text, ${epochMs('l.release_deadline')}::text, ${laneEvidenceKey},
-      s.language_tag, s.market_id, s.storefront_app_id
+      s.language_tag, s.market_id, s.storefront_app_id, s.counterparty_id
     FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
     WHERE ${servingLane}
     ORDER BY l.lane_id`,
@@ -421,6 +496,7 @@ export const runRoutines = {
       ),
       'slices', coalesce((
         SELECT jsonb_agg(jsonb_build_object(
+          'channel', s.channel, 'counterpartyId', s.counterparty_id,
           'languageTag', s.language_tag, 'marketId', s.market_id, 'servingLaneId', s.serving_lane_id,
           'sliceId', s.slice_id, 'state', s.state, 'storefrontAppId', s.storefront_app_id,
           'lanes', coalesce((
@@ -452,6 +528,18 @@ export const runRoutines = {
     LEFT JOIN commerce_search.configuration_heads h ON h.tenant_id = runner.tenant_id
     WHERE ${runnerScope}`,
   ),
+  // Every tuple an ENROLL of the seller was acknowledged for, slice or no slice, in tuple order.
+  readDiscoveryTuples: routine(
+    'read_discovery_tuples',
+    [],
+    '"languageTag" text, "marketId" text, "storefrontAppId" text',
+    `
+    SELECT ${tupleItem}->>'languageTag', ${tupleItem}->>'marketId', ${tupleItem}->>'storefrontAppId'
+    FROM commerce_search.projection_runners runner
+    CROSS JOIN LATERAL jsonb_array_elements(runner.discovery_tuples) AS known(item)
+    WHERE ${runnerScope}
+    ORDER BY 3, 2, 1`,
+  ),
   // Stored slices of the seller for the planner; the owner basis key is the one recorded with the plan.
   readSlices: routine(
     'read_slices',
@@ -462,10 +550,51 @@ export const runRoutines = {
       'channel', s.channel, 'languageTag', s.language_tag, 'marketId', s.market_id,
       'sellingLegalEntityId', s.selling_legal_entity_id, 'storefrontAppId', s.storefront_app_id,
       'subjectClass', s.subject_class, 'tenantId', s.tenant_id
-    )
+    ) || CASE WHEN s.counterparty_id IS NULL THEN '{}'::jsonb
+      ELSE jsonb_build_object('counterpartyId', s.counterparty_id) END
     FROM commerce_search.discovery_slices s
     WHERE ${sliceScope}
     ORDER BY s.slice_id`,
+  ),
+  // Remembers the tuple of an acknowledged ENROLL once, in the enrollment's own transaction.
+  recordDiscoveryTuple: routine(
+    'record_discovery_tuple',
+    [text, text, text],
+    applied,
+    `
+    UPDATE commerce_search.projection_runners runner
+    SET discovery_tuples = CASE WHEN runner.discovery_tuples @> jsonb_build_array(${namedTuple})
+      THEN runner.discovery_tuples ELSE runner.discovery_tuples || jsonb_build_array(${namedTuple}) END
+    WHERE ${runnerScope}
+    RETURNING true`,
+    `
+    IF $3 IS NULL OR $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}`,
+  ),
+  // The checkpoint of a group unit's rebuild: `{}` asks for a new generation, null clears a finished or dropped one.
+  recordGroupBuild: routine(
+    'record_group_build',
+    [text, uuid, { ...json, nullable: true }],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u SET build = $5, updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state <> 'RETIRED'
+    RETURNING true`,
+    groupLease,
+  ),
+  // One catch-up turn of a serving unit: its Core revisions, the owner position and instant it now covers (never an
+  // earlier position), the next effective edge and the rows it skipped.
+  recordGroupCatchUp: routine(
+    'record_group_catch_up',
+    [text, uuid, bigint, bigint, bigint, timestamp, { ...timestamp, nullable: true }, integer],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u
+    SET core_active_revision = $5, core_invalidation_revision = $6, covered_position = $7,
+        covered_at = greatest(u.covered_at, $8), next_edge = $9, skipped_count = u.skipped_count + $10,
+        updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state = 'SERVING' AND u.build IS NULL AND $7 >= u.covered_position AND $10 >= 0
+    RETURNING true`,
+    groupLease,
   ),
   recordRunPage: routine(
     'record_run_page',
@@ -569,6 +698,24 @@ export const runRoutines = {
   // Queue one REBUILD of the lane's slice under the live lease, only while the lane still serves with
   // this exact evidence. The request ID is derived from the lane snapshot, so a repeat is one entry. Success
   // is the append itself or the identical entry already pending under the same fence, never the lane alone.
+  // The entry names its slice: the rebuild of one company's (or the Guest) lane never rebuilds another slice
+  // of the same tuple.
+  // A new group unit of the seller, unless a live one of the same storefront, language, group and profile exists.
+  requestGroupUnit: routine(
+    'request_group_unit',
+    [text, uuid, text, text, text, text, json, text],
+    applied,
+    `
+    INSERT INTO commerce_search.discovery_group_units (
+      tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+      profile, analyzer_identity, state, build
+    )
+    SELECT $1, $2, $4, $5, $6, $7, $8, $9, $10, 'REQUESTED', '{}'::jsonb
+    WHERE NOT EXISTS (SELECT 1 FROM commerce_search.discovery_group_units u WHERE ${groupNaturalKey})
+    ON CONFLICT DO NOTHING
+    RETURNING true`,
+    groupLease,
+  ),
   requestLaneRebuild: routine(
     'request_lane_rebuild',
     [text, uuid, text],
@@ -578,13 +725,15 @@ export const runRoutines = {
       SELECT jsonb_build_object(
           'kind', 'REBUILD', 'languageTag', s.language_tag, 'marketId', s.market_id,
           'storefrontAppId', s.storefront_app_id
-        ) AS request, ${rebuildRequestId} AS request_id
+        ) AS request, ${rebuildRequestId} AS request_id, s.slice_id
       FROM commerce_search.discovery_slices s, commerce_search.slice_lanes l
       CROSS JOIN LATERAL (SELECT md5(l.lane_id::text || ':' || $5) AS digest) h
       WHERE ${servingLane} AND l.lane_id = $4 AND ${laneEvidenceKey} = $5
     ), appended AS (
       UPDATE commerce_search.projection_runners runner
-      SET requested = runner.requested || jsonb_build_array(jsonb_build_object('request', t.request, 'requestId', t.request_id))
+      SET requested = runner.requested || jsonb_build_array(jsonb_build_object(
+        'request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id
+      ))
       FROM target t
       WHERE ${runnerLease} AND NOT EXISTS (
         SELECT 1 FROM ${queueEntries} WHERE entry.item->>'requestId' = t.request_id
@@ -594,7 +743,8 @@ export const runRoutines = {
       SELECT true FROM commerce_search.projection_runners runner, target t
       WHERE ${runnerLease} AND EXISTS (
         SELECT 1 FROM ${queueEntries}
-        WHERE ${isPendingEntry} AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id)
+        WHERE ${isPendingEntry}
+          AND entry.item = jsonb_build_object('request', t.request, 'requestId', t.request_id, 'sliceId', t.slice_id)
       )
     )
     SELECT EXISTS (SELECT 1 FROM appended) OR EXISTS (SELECT 1 FROM pending)`,
@@ -608,7 +758,8 @@ export const runRoutines = {
     `
     WITH retired_slice AS (
       UPDATE commerce_search.discovery_slices s
-      SET state = 'RETIRED', retired_at = statement_timestamp(), updated_at = statement_timestamp(), serving_lane_id = NULL
+      SET state = 'RETIRED', retired_at = statement_timestamp(), updated_at = statement_timestamp(), serving_lane_id = NULL,
+          category_unit_id = NULL, content_unit_id = NULL
       WHERE ${liveSlice} AND ${sliceById}
       RETURNING s.tenant_id, s.slice_id
     ), retired_lanes AS (
@@ -627,6 +778,42 @@ export const runRoutines = {
     rewriteQueue('true', `${isNamedEntry}, entry.ordinal`),
     leasedQueue,
   ),
+  // RECOVER: every live group unit of the seller rebuilds from empty; each keeps serving until its rebuild activates.
+  rebuildGroupUnits: routine(
+    'rebuild_group_units',
+    [text],
+    '"unitId" uuid',
+    `
+    UPDATE commerce_search.discovery_group_units u SET build = '{}'::jsonb, updated_at = statement_timestamp()
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+    RETURNING u.unit_id`,
+    groupLease,
+  ),
+  // Retire every live unit the configuration no longer asks for that no live slice points at.
+  retireGroupUnits: routine(
+    'retire_group_units',
+    [text, json],
+    '"unitId" uuid',
+    `
+    WITH wanted AS (${wantedGroups})
+    UPDATE commerce_search.discovery_group_units u
+    SET state = 'RETIRED', build = NULL, updated_at = statement_timestamp()
+    WHERE ${groupScope} AND u.state <> 'RETIRED'
+      AND NOT EXISTS (
+        SELECT 1 FROM wanted w
+        WHERE w.storefront = u.storefront_app_id AND w.language = u.language_tag AND w.grp = u.group_kind
+          AND w.fingerprint = u.profile_fingerprint
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM commerce_search.discovery_slices s
+        WHERE s.tenant_id = u.tenant_id AND s.state <> 'RETIRED'
+          AND (s.category_unit_id = u.unit_id OR s.content_unit_id = u.unit_id)
+      )
+    RETURNING u.unit_id`,
+    `${groupLease}
+    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+  ),
+  // A rebuilt group unit serves its new generation from the owner position its traversal started at.
   sealLane: routine(
     'seal_lane',
     [
@@ -671,6 +858,29 @@ export const runRoutines = {
     RETURNING true`,
     `${lockRunner(sealLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
   ),
+  serveGroupUnit: routine(
+    'serve_group_unit',
+    [
+      text,
+      uuid,
+      bigint,
+      bigint,
+      bigint,
+      timestamp,
+      { ...timestamp, nullable: true },
+      { ...text, nullable: true },
+      integer,
+    ],
+    applied,
+    `
+    UPDATE commerce_search.discovery_group_units u
+    SET state = 'SERVING', build = NULL, core_active_revision = $5, core_invalidation_revision = $6,
+        covered_position = $7, covered_at = $8, next_edge = $9, incarnation = $10, skipped_count = $11,
+        updated_at = statement_timestamp()
+    WHERE ${groupUnit} AND u.state <> 'RETIRED' AND u.build IS NOT NULL AND $11 >= 0
+    RETURNING true`,
+    groupLease,
+  ),
   // Stages the publication the runner seals next, under the same lease, run and seal-revision fence as seal_lane.
   // $4 the successor, $5 the expected seal revision, $6 the runner lease owner.
   stageLaneSuccessor: routine(
@@ -694,15 +904,18 @@ export const runRoutines = {
     RETURNING true`,
     `${lockRunner(successorLeaseOwner)}${lockLiveSlice(sliceByLane)}${lockRunningLaneRun}`,
   ),
+  // $8 is the one company a B2B slice serves; none plans the B2C Guest slice.
   upsertSlicePlan: routine(
     'upsert_slice_plan',
-    [uuid, text, text, text, json],
-    '"sliceId" uuid',
+    [uuid, text, text, text, json, { ...uuid, nullable: true }],
+    sliceIdResult,
     `
     INSERT INTO commerce_search.discovery_slices AS s
-      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class, state, planned_from)
-    VALUES ($1, $2, $3, $4, $5, $6, 'B2C', 'GUEST', 'PLANNED', $7)
-    ON CONFLICT (tenant_id, storefront_app_id, market_id, channel, selling_legal_entity_id, language_tag, subject_class)
+      (tenant_id, selling_legal_entity_id, slice_id, storefront_app_id, market_id, language_tag, channel, subject_class,
+       counterparty_id, state, planned_from)
+    VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $8 IS NULL THEN 'B2C' ELSE 'B2B' END,
+      CASE WHEN $8 IS NULL THEN 'GUEST' ELSE 'COUNTERPARTY' END, $8, 'PLANNED', $7)
+    ON CONFLICT ON CONSTRAINT commerce_search_discovery_slices_natural_uk
     DO UPDATE SET state = CASE WHEN s.state = 'RETIRED' THEN 'PLANNED' ELSE s.state END,
         retired_at = NULL, planned_from = EXCLUDED.planned_from, updated_at = statement_timestamp()
     WHERE ${sliceScope}
@@ -791,36 +1004,61 @@ export const SELLER_LANE_REPLACEMENT_SQL = [runRoutines.promoteLane, runRoutines
   .join(statementBreakpoint);
 
 /**
- * The runner queue, seller reads, lease release, notice wake, reconciliation pass and run write-ahead
- * records, created once after the lane core basis migration together with projection_runners.reconcile_pass
- * and projection_runners.notice_generation,
- * and the claim that hands a released lease only to a newer runner key, replacing the installed claim.
+ * The company slice: the plan names its Counterparty, the slice reads, the lane work and the reconciled lanes carry
+ * it, and a lane rebuild names its exact slice. Two routines change their signature and are recreated with their
+ * grants; the others keep theirs.
  */
-export const RUNNER_WIRING_ROUTINE_SQL = [
-  ...[
-    runRoutines.acknowledgeRequests,
-    runRoutines.enqueueRequest,
-    runRoutines.noteRunnerWake,
-    runRoutines.readClaimStatus,
-    runRoutines.readLaneSlice,
-    runRoutines.readPendingSlices,
-    runRoutines.readReconcileLanes,
-    runRoutines.readReconcileSchedule,
-    runRoutines.readRequests,
-    runRoutines.readRunPages,
-    runRoutines.readRunRecord,
-    runRoutines.readSlices,
-    runRoutines.releaseRunnerLease,
-    runRoutines.requestLaneRebuild,
-    runRoutines.rotateRequests,
-    runRoutines.writeReconcilePass,
-    runRoutines.writeRunRecord,
-  ].map((definition) => renderRoutine(definition)),
-  renderRoutine(runRoutines.claimRunnerLease, replaceKeepAcl),
+export const COUNTERPARTY_SLICE_ROUTINE_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb);',
+  renderRoutine(runRoutines.upsertSlicePlan),
+  'DROP FUNCTION commerce_search.commerce_search_read_reconcile_lanes(uuid, uuid);',
+  renderRoutine(runRoutines.readReconcileLanes),
+  ...[runRoutines.readLaneWork, runRoutines.readSlices, runRoutines.requestLaneRebuild].map((definition) =>
+    renderRoutine(definition, replaceKeepAcl),
+  ),
 ].join(statementBreakpoint);
 
-/** The seller's lane work read of the lane-building runner, created once after the runner wiring. */
-export const LANE_BUILD_ROUTINE_SQL = renderRoutine(runRoutines.readLaneWork);
+/**
+ * The enrolled tuples of each seller. Every slice stored so far was planned from an acknowledged ENROLL of its tuple,
+ * so those tuples are the seller's enrolled tuples until now; from here on each acknowledged ENROLL records its own.
+ */
+export const DISCOVERY_TUPLE_ROUTINE_SQL = [
+  `UPDATE commerce_search.projection_runners runner
+SET discovery_tuples = coalesce((
+  SELECT jsonb_agg(DISTINCT ${tupleObject('s.storefront_app_id', 's.market_id', 's.language_tag')})
+  FROM commerce_search.discovery_slices s
+  WHERE s.tenant_id = runner.tenant_id AND s.selling_legal_entity_id = runner.selling_legal_entity_id
+), '[]'::jsonb);`,
+  renderRoutine(runRoutines.recordDiscoveryTuple),
+  renderRoutine(runRoutines.readDiscoveryTuples),
+].join(statementBreakpoint);
 
 /** The successor publication a runner stages before its Core commit, created once after the lane build. */
 export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);
+
+/** The group units of each seller (D26) and the runner routines that alone write them. */
+export const GROUP_UNIT_ROUTINE_SQL = [
+  runRoutines.readGroupUnits,
+  runRoutines.requestGroupUnit,
+  runRoutines.recordGroupBuild,
+  runRoutines.serveGroupUnit,
+  runRoutines.recordGroupCatchUp,
+]
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);
+
+/**
+ * A slice's group pointer names only a unit that serves (D26 review finding 4): a retired slice keeps no pointer, and
+ * attach falls back to the current pointer only while that unit still serves.
+ */
+export const GROUP_POINTER_SERVING_SQL = [runRoutines.attachGroupUnits, runRoutines.retireSlice]
+  .map((definition) => renderRoutine(definition, replaceKeepAcl))
+  .join(statementBreakpoint);
+
+/**
+ * The group units' retirement and rebuild (D26), runner routines alone: the end of the migration that also created
+ * the first pointer routine, which `GROUP_POINTER_SERVING_SQL` replaced.
+ */
+export const GROUP_POINTER_ROUTINE_SQL = [runRoutines.retireGroupUnits, runRoutines.rebuildGroupUnits]
+  .map((definition) => renderRoutine(definition))
+  .join(statementBreakpoint);

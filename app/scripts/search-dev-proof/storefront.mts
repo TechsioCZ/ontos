@@ -62,8 +62,10 @@ import type { ProofFields } from './report.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, productFacts, reason } from './seed.mts';
 import type { SeededProduct } from './seed.mts';
 import { runLeakSuite } from './leak.mts';
+import { runLinkChecks } from './links.mts';
 import { runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
+import { runQuestionBoundChecks } from './questions.mts';
 import { typedPrefix } from './staff.mts';
 
 /*
@@ -96,7 +98,8 @@ export type StorefrontRoute = keyof typeof ROUTES;
 export const STOREFRONT_EDGE_NEED =
   'The Commerce Storefront API edge with its Search routes (search.list, search.full, search.suggestions) mounted and ' +
   'routed on DEV at <shell>/commerce-storefront-api-api/storefront/v1/… (today the Shell answers 302 to its locale ' +
-  'page there), with its module credential bound in the Shell (ONTOS_GATEWAY_MODULE_BINDINGS).';
+  'page there), with the module credential the app host provisions for it at boot ' +
+  '(scripts/zerops/provision-module-credentials.mts), which the Shell binds through its attested enrolment.';
 export const TOKEN_ENDPOINT_NEED =
   'The Shell storefront token endpoint (/shell-super-app-api/auth/oauth2/token) serving client_credentials on DEV ' +
   '(today it answers 503).';
@@ -130,7 +133,12 @@ const TOKEN_REUSE = Duration.seconds(240);
 // Local decoding can only veto a mismatch. The real edge authenticates each storefront request.
 export const bearerRevision = (
   issued: { readonly answer: Exchange; readonly token: Option.Option<{ readonly access_token: string }> },
-  client: { readonly clientId: string; readonly sellingLegalEntityId: string; readonly storefrontAppId: string },
+  client: {
+    readonly clientId: string;
+    readonly sellingLegalEntityId: string;
+    readonly storefrontAppId: string;
+    readonly storefrontApplicationId: string;
+  },
   tenant: DevProofConfig['demoTenant'],
   build: string,
   nowMs: number,
@@ -149,7 +157,8 @@ export const bearerRevision = (
     claims.principal.tenantId === tenant.tenantId &&
     claims.principal.legalEntityId === client.sellingLegalEntityId &&
     claims.principal.principalId === client.clientId &&
-    claims.principal.trustedStorefrontId === client.storefrontAppId
+    claims.principal.trustedStorefrontId === client.storefrontAppId &&
+    claims.principal.trustedStorefrontResourceId === client.storefrontApplicationId
     ? claims.compositionRevision
     : undefined;
 };
@@ -312,10 +321,31 @@ export const judgeFilteredAnswer = (
   categoryId: string,
 ): boolean => Option.exists(productsOf('listing', answer), (page) => matchesFilteredListing(page, target, categoryId));
 
+const StorefrontExpectationSchema = Schema.Literals(['present', 'absent']);
+type StorefrontExpectation = typeof StorefrontExpectationSchema.Type;
+
+/** An old-name miss proves removal only when the listing includes every result. */
+export const judgeStorefrontAnswer = (
+  route: StorefrontRoute,
+  answer: Exchange,
+  target: Pick<StorefrontProofResult, 'productId' | 'productName'>,
+  expectation: StorefrontExpectation,
+) =>
+  productsOf(route, answer).pipe(
+    Option.map(({ completeListing, fields, products }) => {
+      const hits = products.filter(({ productId }) => productId === target.productId);
+      const currentName = hits.length === 1 && hits[0]?.name === target.productName;
+      return {
+        fields: { ...fields, currentName, hits: hits.length },
+        passes: expectation === 'present' ? currentName : completeListing && hits.length === 0,
+      };
+    }),
+  );
+
 const newId = SecureRandom.SecureRandom.use((random) => random.uuidV4());
 
 /** A fresh Tenant-context assertion of demo-owner's API key: Assortment runs its Actions in the Tenant context. */
-const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audience: string, step: string) =>
+export const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audience: string, step: string) =>
   Effect.gen(function* issueTenantContext() {
     const context = yield* issueApiKeyGatewayContext(
       { audience, compositionRevision: session.compositionRevision },
@@ -328,7 +358,7 @@ const tenantContext = (session: StaffSession, apiKey: Redacted.Redacted, audienc
     } satisfies OwnerCallContext;
   });
 
-const tenantRef = (session: StaffSession, moduleId: string, resourceType: string, resourceId: string) => ({
+export const tenantRef = (session: StaffSession, moduleId: string, resourceType: string, resourceId: string) => ({
   moduleId,
   resourceId,
   resourceType,
@@ -538,76 +568,64 @@ const publishOnStorefront = (
   );
 };
 
+// The bracket masks interruption during acquisition and release. Only the timed request may be cancelled.
+const ownerKeyCall = <A, E, R>(request: () => Effect.Effect<A, E, R>) =>
+  Effect.suspend(request).pipe(Effect.interruptible, Effect.timeout(Duration.seconds(15)), Effect.exit);
+
+const cleanupUnconfirmed = (problem: string) =>
+  record(
+    check('cleanup', 'owner api key revoke', 'FAIL', {
+      expected: 'the issued binding disabled with no cleanup pending',
+      fields: { problem: `cleanup unconfirmed: ${problem}` },
+    }),
+  );
+
 /** demo-owner's own API key for the Tenant-context Assortment Actions, revoked again once they are done. */
 export const withOwnerApiKey = <A, E, R>(
   runId: string,
   session: StaffSession,
   publish: (apiKey: Redacted.Redacted) => Effect.Effect<A, E, R>,
-) =>
-  Effect.acquireUseRelease(
-    Effect.suspend(() =>
+) => {
+  const run = { runId };
+  const acquire = Effect.gen(function* issueOwnerKey() {
+    const issued = yield* ownerKeyCall(() =>
       session.client.identity.issueSelfApiKey({
-        headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key') },
+        headers: { 'idempotency-key': idempotencyKey(run, 'owner api key') },
         payload: { name: `dev-proof-${runId.replaceAll('-', '').slice(0, 20)}` },
       }),
-    ).pipe(
-      Effect.timeout('10 seconds'),
-      Effect.mapError(() => ownerRefused(PHASE, 'owner api key', SHELL, 'API key issuance failed')),
-      Effect.tapCause(() =>
-        record(
-          check(PHASE, 'Owner API key cleanup unconfirmed', 'FAIL', {
-            expected: 'an issuance response identifying the key to revoke',
-          }),
-        ),
-      ),
-    ),
+    );
+    if (Exit.isFailure(issued)) {
+      yield* cleanupUnconfirmed('issuance did not return a confirmed binding');
+      return yield* ownerRefused(PHASE, 'owner api key', SHELL, 'issuance unconfirmed');
+    }
+    return issued.value;
+  });
+  return Effect.acquireUseRelease(
+    acquire,
     ({ secret }) =>
-      Effect.timeoutOrElse(
-        Effect.suspend(() => publish(secret)),
-        {
-          duration: '45 seconds',
-          orElse: () => ownerRefused(PHASE, 'storefront publication', ASSORTMENT, 'publication timed out'),
-        },
-      ),
-    (issued, publication) => {
-      const failure = ownerRefused(PHASE, 'owner api key revoke', SHELL, 'Owner API key revocation not confirmed');
-      return Effect.suspend(() =>
-        session.client.identity.setSelfApiKeyStatus({
-          headers: { 'idempotency-key': idempotencyKey({ runId }, 'owner api key revoke') },
-          payload: {
-            authBindingId: issued.authBindingId,
-            expectedStatus: 'active',
-            newStatus: 'revoked',
-            reason: reason({ runId }),
-          },
-        }),
-      ).pipe(
-        Effect.timeout('10 seconds'),
-        Effect.mapError(() => failure),
-        Effect.flatMap((result) =>
-          result.authBindingId === issued.authBindingId && !result.enabled && !result.cleanupPending
-            ? Effect.void
-            : Effect.fail(failure),
-        ),
-        Effect.tapCause(() =>
-          record(
-            check(PHASE, 'Owner API key revocation not confirmed', 'FAIL', {
-              expected: 'the issued key disabled with no cleanup pending',
-            }),
-          ),
-        ),
-        Effect.matchEffect({
-          onFailure: (error) => (Exit.isFailure(publication) ? Effect.void : Effect.fail(error)),
-          onSuccess: () => Effect.void,
-        }),
-        Effect.ensuring(
-          Effect.sync(() => {
-            Redacted.wipeUnsafe(issued.secret);
+      Effect.timeoutOrElse(publish(secret), {
+        duration: Duration.seconds(45),
+        orElse: () => ownerRefused(PHASE, 'storefront publication', ASSORTMENT, 'publication timed out'),
+      }),
+    ({ authBindingId, secret }) =>
+      Effect.gen(function* revokeOwnerKey() {
+        const revoked = yield* ownerKeyCall(() =>
+          session.client.identity.setSelfApiKeyStatus({
+            headers: { 'idempotency-key': idempotencyKey(run, 'owner api key revoke') },
+            payload: { authBindingId, expectedStatus: 'active', newStatus: 'revoked', reason: reason(run) },
           }),
-        ),
-      );
-    },
+        );
+        if (
+          Exit.isFailure(revoked) ||
+          revoked.value.authBindingId !== authBindingId ||
+          revoked.value.enabled ||
+          revoked.value.cleanupPending
+        ) {
+          yield* cleanupUnconfirmed('revocation did not confirm the disabled binding');
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => Redacted.wipeUnsafe(secret)))),
   );
+};
 
 /** The run Variant's codes: a dashed SKU `SKU-00<n>` and a GS1-valid GTIN-13, both unique to the run. */
 interface RunCodes {
@@ -1231,6 +1249,17 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
     // Once the Product is served: blank, invalid and no-results questions answer with their own outcome.
     yield* guestSuite(config, client, 'Guest answer outcomes', (read) =>
       runOutcomeChecks(read, input.token, input.freshnessTimeout),
+    );
+    yield* guestSuite(config, client, 'Guest question bounds', (read) =>
+      runQuestionBoundChecks(read, input.token, input.freshnessTimeout),
+    );
+    yield* guestSuite(config, client, 'Guest result links', (read) =>
+      runLinkChecks(read, {
+        marker: product.marker,
+        productId: product.productId,
+        productName: initial.productName,
+        variantId: product.variantId,
+      }),
     );
 
     if (Option.isSome(coded)) {

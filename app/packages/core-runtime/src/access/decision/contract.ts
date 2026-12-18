@@ -70,6 +70,7 @@ export interface DecisionCapabilityPolicy {
    * inherit the admission.
    */
   readonly admitsAdminSurface?: true;
+  readonly amountInput?: string;
   /**
    * Baseline access (the Shell frame, `AccessDeclaration.baseline`): a person whose Roles do not grant it still gets it
    * as a member of the asked scope, which the graph proves. It is never a role cell and never admits anything else.
@@ -79,7 +80,9 @@ export interface DecisionCapabilityPolicy {
   /** `ephemeral` actions cannot wait for approval and are never proposable (O22). */
   readonly ephemeral?: boolean;
   readonly fieldClass?: string;
+  readonly fields?: readonly string[];
   readonly kind: AccessKind;
+  readonly meaningVersion?: string;
   readonly modes: readonly AccessMode[];
   readonly risk: AccessRisk;
   /** Record scopes the owner supports; `[]` means the capability is not record-scoped. */

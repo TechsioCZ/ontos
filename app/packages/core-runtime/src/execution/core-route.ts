@@ -78,7 +78,7 @@ export const coreCallRouteFor = (runRead: CoreRunRead): CallRoute => {
     // caller's storefront, which a principal context holds only beside a company (`TrustedPrincipalContextSchema`)
     const principal =
       registered.bindsCaller === true
-        ? Struct.omit(callerSource.principal, ['legalEntityId', 'trustedStorefrontId'])
+        ? Struct.omit(callerSource.principal, ['legalEntityId', 'trustedStorefrontId', 'trustedStorefrontResourceId'])
         : callerSource.principal;
     return runRead(
       withOptional(

@@ -1260,6 +1260,8 @@ Contribute one resource type of an owner MicroVertical to the unified OntOS Sear
 src/staff-search.registrations.ts (UI-free; the module manifest spreads it into publicSurface.staffSearch and the API and
 worker hosts read it there) and, for a unit Core indexes, generates src/search/<name>.staff-index.ts with the typed entry
 and the Core staff writer operations (upsert, tombstone, backfill, begin and flip of a rebuild epoch).
+Use the full governed field path (e.g. address.origin.postalAddress) for facts and field gates. The writer
+uses the leaf (postalAddress) as its input member, so every mapped field must have a distinct member name.
 
 Required flags:
   --vertical <vertical>              Existing generated vertical folder (lower-kebab-case)

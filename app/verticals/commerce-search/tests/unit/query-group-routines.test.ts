@@ -70,6 +70,7 @@ it.effect('reads the Content group through Content’s published routine with th
           language: 'cs',
           pageUse: 'garden',
           publicationRevision: revisionId,
+          publicationScope: 'TENANT',
           representationId: variantId,
         },
         title: 'Židle zahradní',

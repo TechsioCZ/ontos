@@ -4,6 +4,8 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
+  counterpartyDiscoveryTuple,
+  counterpartyId,
   denied,
   discoveryProof,
   discoveryTuple,
@@ -12,14 +14,22 @@ import {
   unavailable,
 } from '../domain/storefront-discovery-proof.ts';
 
-/** The selected profile is a candidate, never proof of authority. The principal comes only from Core. */
+/**
+ * The selected Retail profile (B2C) or Counterparty (B2B) is a candidate, never proof of authority. The principal
+ * comes only from Core, and the Channel decides which kind of subject may be named.
+ */
 export const IssueStorefrontDiscoveryProofRequestSchema = strictDiscoveryWire(
-  Schema.Struct({
-    ...discoveryTuple,
-    retailProfileId,
-  }),
+  Schema.Union([
+    Schema.Struct({ ...discoveryTuple, retailProfileId }),
+    Schema.Struct({ ...counterpartyDiscoveryTuple, counterpartyId }),
+  ]),
 );
 export type IssueStorefrontDiscoveryProofRequest = typeof IssueStorefrontDiscoveryProofRequestSchema.Type;
+export type RetailDiscoveryProofRequest = Extract<IssueStorefrontDiscoveryProofRequest, { readonly channel: 'B2C' }>;
+export type CounterpartyDiscoveryProofRequest = Extract<
+  IssueStorefrontDiscoveryProofRequest,
+  { readonly channel: 'B2B' }
+>;
 export const IssueStorefrontDiscoveryProofResponseSchema = strictDiscoveryWire(
   Schema.Union([
     Schema.Struct({ discoveryProof, expiresAt: Schema.DateTimeUtcFromString, outcome: Schema.Literal('ISSUED') }),

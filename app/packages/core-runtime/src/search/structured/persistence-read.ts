@@ -1,3 +1,4 @@
+import type { SQL } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { LegalEntityIdSchema } from '../../access/ids.ts';
@@ -39,6 +40,7 @@ import {
 import type {
   CoreSearchStructuredCodeMatch,
   CoreSearchStructuredCount,
+  CoreSearchStructuredGroupPage,
   CoreSearchStructuredCountBucket,
   CoreSearchStructuredHit,
   CoreSearchStructuredOccurrence,
@@ -50,7 +52,7 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
-import { structuredMemberContributesText } from './evaluate.ts';
+import { structuredMemberContributesText, structuredSlotEvidence } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -81,6 +83,7 @@ import {
   structuredStaffTypoFrequencyStatement,
   structuredStaffTypoTermsStatement,
   structuredStaffUnitsStatement,
+  structuredGroupTypoLookupStatement,
   structuredStaffVisibleKeysStatement,
   structuredTypoLookupStatement,
 } from './sql/candidates.ts';
@@ -92,14 +95,16 @@ import type {
 } from './sql/candidates.ts';
 import { structuredCountColumn } from './sql/counts.ts';
 import {
+  structuredGroupPagesStatement,
   structuredHitMetric,
   structuredPageDetailsStatement,
   structuredPageStatement,
   structuredTierPriorities,
 } from './sql/order.ts';
 import { structuredSelectorValueKeys } from './sql/paths.ts';
-import { structuredRoleSpansOf } from './sql/write.ts';
-import { evaluateNormalTsQuery } from './tsquery.ts';
+import { structuredGroupFenceStatement, structuredRoleSpansOf } from './sql/write.ts';
+import type { StructuredUnitColumns } from './sql/write.ts';
+import { evaluateNormalTsQuery, withoutTsQueryPrefixes } from './tsquery.ts';
 
 /*
  * The read half of the structured index: one page of a scope inside the caller's REPEATABLE READ
@@ -119,7 +124,6 @@ import { evaluateNormalTsQuery } from './tsquery.ts';
 const TERMS = 'terms';
 const RANGE = 'range';
 const METRIC_RANGE = 'metric-range';
-const SYNONYM = 'synonym';
 const FIELD = 'field';
 const CODE = 'code';
 const CONTINUATION_REASON = 'Core Search continuation belongs to a changed projection generation or request';
@@ -486,17 +490,20 @@ const edgeEvidence = (
   if (leaf === undefined || mechanism === undefined) {
     return undefined;
   }
-  const satisfied = new Set<string>([
-    ...document.spans.flatMap((span) =>
-      evaluateNormalTsQuery(leaf, withinSpan(document.vector, span)) ? [span.role] : [],
-    ),
-    ...(path.member?.spans ?? []).flatMap((span) =>
-      path.member !== undefined && evaluateNormalTsQuery(leaf, withinSpan(path.member.vector, span)) ? [span.role] : [],
-    ),
-  ]);
+  const satisfiedBy = (node: TsQueryNode): ReadonlySet<string> =>
+    new Set<string>([
+      ...document.spans.flatMap((span) =>
+        evaluateNormalTsQuery(node, withinSpan(document.vector, span)) ? [span.role] : [],
+      ),
+      ...(path.member?.spans ?? []).flatMap((span) =>
+        path.member !== undefined && evaluateNormalTsQuery(node, withinSpan(path.member.vector, span))
+          ? [span.role]
+          : [],
+      ),
+    ]);
+  const satisfied = satisfiedBy(leaf);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
-  const slot: CoreSearchStructuredSlotEvidence =
-    edge.synonym === undefined ? { mechanism, roles } : { mechanism: SYNONYM, roles, synonym: edge.synonym };
+  const slot = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
   return evidence.occurrences === undefined
     ? slot
     : { ...slot, occurrences: slotOccurrences(evidence, evidence.occurrences, leaf, roles) };
@@ -1189,4 +1196,228 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   );
   const result: StructuredPageResult = { page: { ...page, hits }, unavailableUnits };
   return result;
+});
+
+/* Group pages ----------------------------------------------------------------------------------- */
+
+const decodeGroupFenceRows = structuredRowsDecoder(
+  Schema.Struct({
+    active_revision: CoreSearchRevisionSchema,
+    coverage_verified: Schema.Boolean,
+    covered_invalidation_revision: CoreSearchRevisionSchema,
+    invalidation_revision: CoreSearchRevisionSchema,
+    lexical_scope: Schema.OptionFromNullOr(Schema.String),
+    ordinal: Schema.Number,
+    profile_fingerprint: Schema.OptionFromNullOr(Schema.String),
+    scope_id: Schema.OptionFromNullOr(Schema.String),
+  }),
+);
+const decodeGroupTypoRows = structuredRowsDecoder(
+  Schema.Struct({ doc_frequency: Schema.Number, ordinal: Schema.Number, term: Schema.String }),
+);
+const decodeGroupPageRows = structuredRowsDecoder(
+  Schema.Struct({ hits: Schema.Array(HitRowSchema), ordinal: Schema.Number }),
+);
+
+/** One group page admitted before any SQL: its unit, its trusted binding and lexicon, and its page request. */
+export interface StructuredGroupRead {
+  readonly binding: CoreSearchStructuredBinding;
+  /** The lexicon of a morphology profile; absent for a profile without an analyzer. */
+  readonly lexicon?: MorphologyLexicon | undefined;
+  /** `coreSearchStructuredGroupPageRequest` of the group request. */
+  readonly request: CoreSearchStructuredPageRequest;
+  readonly unit: StructuredUnitColumns;
+}
+
+/** Runs one statement in the snapshot of the read (`executeStructured` over its transaction). */
+export type StructuredStatementRunner = (
+  statement: SQL,
+) => Effect.Effect<typeof Schema.Unknown.Type, CoreSearchProjectionUnavailableError>;
+
+/** The group pages of one read, and what their hits are decoded with. */
+export interface StructuredGroupPagesRead {
+  readonly decodeDocument: StructuredPublicCorpus['decodeDocument'];
+  readonly reads: readonly StructuredGroupRead[];
+  readonly scope: OperationalScope;
+}
+
+type GroupFenceRow = Effect.Success<ReturnType<typeof decodeGroupFenceRows>>[number];
+
+/** A group unit whose read gate is open: its read, its index among the read's groups, scope and revisions. */
+interface OpenGroup {
+  readonly activeRevision: string;
+  readonly invalidationRevision: string;
+  readonly ordinal: number;
+  readonly read: StructuredGroupRead;
+  readonly scope: StructuredScope;
+}
+
+/**
+ * The read gate of one group unit: the fence open (verified coverage, no invalidation beyond the covered one), the
+ * active generation begun under the slice the binding resolves to now, and its public scope row pinned to the
+ * binding's profile. Anything else, a unit without a rebuild row included, is `CoreSearchProjectionUnavailable`.
+ */
+const openGroup = (
+  read: StructuredGroupRead,
+  ordinal: number,
+  rows: readonly GroupFenceRow[],
+): Effect.Effect<OpenGroup, CoreSearchProjectionUnavailableError> => {
+  const row = rows.find((candidate) => candidate.ordinal === ordinal);
+  const scopeId = Option.flatMap(Option.fromNullishOr(row), ({ scope_id }) => scope_id);
+  if (
+    row === undefined ||
+    Option.isNone(scopeId) ||
+    !row.coverage_verified ||
+    BigInt(row.invalidation_revision) > BigInt(row.covered_invalidation_revision) ||
+    Option.getOrUndefined(row.lexical_scope) !== read.binding.slicePin ||
+    Option.getOrUndefined(row.profile_fingerprint) !== read.binding.fingerprint
+  ) {
+    return Effect.fail(structuredUnavailable());
+  }
+  return Effect.succeed({
+    activeRevision: row.active_revision,
+    invalidationRevision: row.invalidation_revision,
+    ordinal,
+    read,
+    scope: { profileFingerprint: read.binding.fingerprint, scopeId: scopeId.value, tenantId: read.unit.tenantId },
+  });
+};
+
+/** The query of one open group unit, its typo terms taken from `typo`. */
+const compileGroup = (open: OpenGroup, scope: OperationalScope, typo: TypoCandidateSource) =>
+  compileStructuredQuery({
+    lexicalScope: open.read.binding.lexicalScope,
+    lexicon: open.read.lexicon,
+    profile: open.read.binding.profile,
+    request: open.read.request,
+    scope,
+    scopeId: open.scope.scopeId,
+    typo,
+  });
+
+/** The page plan of one group unit, by its index among the read's groups. */
+interface GroupPlan {
+  readonly ordinal: number;
+  readonly plan: StructuredSqlPlan;
+}
+
+/** The page plan of one compiled group query: no dictionary keys, since a group request names none. */
+const groupPlan = (open: OpenGroup, compiled: CompiledStructuredQuery) =>
+  Effect.fromResult(finalizeStructuredPrefilter({ compiled, keyIds: new Map() })).pipe(
+    Effect.map((prefilter): GroupPlan => ({
+      ordinal: open.ordinal,
+      plan: {
+        compiled,
+        exactTitle: open.read.binding.profile.exactTitle,
+        numberKeyIds: new Map(),
+        prefilter,
+        scope: open.scope,
+        termKeyIds: new Map(),
+        window: open.read.request,
+      },
+    })),
+  );
+
+/** The hits of one group page row, at most its page size, decoded as the page's public hits are. */
+const groupPage = Effect.fnUntraced(function* groupPage(
+  open: OpenGroup,
+  plan: StructuredSqlPlan,
+  rows: readonly { readonly hits: readonly HitRow[]; readonly ordinal: number }[],
+  decodeDocument: StructuredPublicCorpus['decodeDocument'],
+) {
+  const row = rows.find(({ ordinal }) => ordinal === open.ordinal);
+  if (row === undefined) {
+    return yield* structuredUnavailable();
+  }
+  const hits = yield* Effect.forEach(
+    row.hits.slice(0, open.read.request.pageSize),
+    (hit) =>
+      decodeDocumentRow(hit.document).pipe(
+        Effect.mapError(structuredPrivateUnavailable),
+        Effect.flatMap(decodeDocument),
+        Effect.map(hitDocument),
+      ),
+    { concurrency: 1 },
+  );
+  const page: CoreSearchStructuredGroupPage = {
+    basis: {
+      activeRevision: open.activeRevision,
+      fingerprint: plan.compiled.fingerprint,
+      invalidationRevision: open.invalidationRevision,
+      scopeId: open.scope.scopeId,
+    },
+    hits,
+  };
+  return page;
+});
+
+/**
+ * Up to two group pages inside the caller's REPEATABLE READ transaction, after its page, in at most three
+ * statements of one snapshot, each run by `run` over that transaction: (1) the fence, lexical-scope pin and scope row of every unit
+ * (`structuredGroupFenceStatement`); (2) one typo lookup across their scopes, only when a query token of some unit
+ * probes (`structuredGroupTypoLookupStatement`); (3) one statement of every unit's page, each with its own order
+ * and limit (`structuredGroupPagesStatement`). No details, dictionary, total or count statement runs: a group
+ * request has none of them. The typo probe keys are scope-salted and depend on the request and profile only, so
+ * each unit is compiled once to learn its keys and, when it has some, again over the looked-up terms.
+ */
+export const readGroupPages = Effect.fn('CoreSearchStructuredPersistence.readGroupPages')(function* readGroupPages(
+  run: StructuredStatementRunner,
+  { decodeDocument, reads, scope }: StructuredGroupPagesRead,
+) {
+  const fences = yield* run(structuredGroupFenceStatement(reads.map(({ unit }) => unit))).pipe(
+    Effect.flatMap(decodeGroupFenceRows),
+  );
+  const opened = yield* Effect.forEach(reads, (read, ordinal) => openGroup(read, ordinal, fences), {
+    concurrency: 1,
+  });
+  const probed = new Map<number, readonly bigint[]>();
+  const learned = yield* Effect.forEach(
+    opened,
+    (open) =>
+      compileGroup(open, scope, {
+        mode: 'public',
+        source: {
+          lookup: (keys) =>
+            Effect.sync(() => {
+              probed.set(open.ordinal, keys);
+              return [];
+            }),
+        },
+      }),
+    { concurrency: 1 },
+  );
+  const lookups = opened.flatMap((open) => {
+    const keys = probed.get(open.ordinal);
+    return keys === undefined ? [] : [{ keys, ordinal: open.ordinal, scope: open.scope }];
+  });
+  const terms =
+    lookups.length === 0
+      ? []
+      : yield* run(structuredGroupTypoLookupStatement(lookups)).pipe(Effect.flatMap(decodeGroupTypoRows));
+  const termsOf = (ordinal: number) =>
+    terms.flatMap((row) => (row.ordinal === ordinal ? [{ documentFrequency: row.doc_frequency, term: row.term }] : []));
+  const plans = yield* Effect.forEach(
+    opened,
+    Effect.fnUntraced(function* planGroup(open: OpenGroup, index: number) {
+      const first = learned[index];
+      const query =
+        first !== undefined && !probed.has(open.ordinal)
+          ? first
+          : yield* compileGroup(open, scope, {
+              mode: 'public',
+              source: { lookup: () => Effect.succeed(termsOf(open.ordinal)) },
+            });
+      return yield* groupPlan(open, query);
+    }),
+    { concurrency: 1 },
+  );
+  const pages = yield* run(structuredGroupPagesStatement(plans)).pipe(Effect.flatMap(decodeGroupPageRows));
+  return yield* Effect.forEach(
+    opened,
+    (open, index) => {
+      const plan = plans[index]?.plan;
+      return plan === undefined ? Effect.fail(structuredUnavailable()) : groupPage(open, plan, pages, decodeDocument);
+    },
+    { concurrency: 1 },
+  );
 });

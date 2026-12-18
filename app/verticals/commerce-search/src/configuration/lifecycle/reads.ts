@@ -43,7 +43,11 @@ import {
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
 import type { ConfigurationRevision } from '../persistence/configuration-persistence.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../policy/defaults.ts';
-import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../policy/effective.ts';
+import {
+  SUGGESTION_LIMIT_MAXIMA,
+  effectiveCapabilityRequirements,
+  resolveEffectivePolicy,
+} from '../policy/effective.ts';
 import type { EffectivePolicy, ResolveEffectivePolicyInput } from '../policy/effective.ts';
 import type { ConfigurationNotFound } from './errors.ts';
 import { ConfigurationPersistenceUnavailable } from './errors.ts';
@@ -456,10 +460,18 @@ const readView = Effect.fn('CommerceSearch.readConfigurationView')(function* rea
 
 const toggles = [false, true] as const;
 const nonNegative = { minimum: 0 } as const;
-/** What the schema admits, independent of the Tenant's values and of installed adapters. */
+/** What validation admits, independent of the Tenant's values and of installed adapters. */
 const supportedValues = {
   autocompleteEnabled: toggles,
-  autocompleteLimits: nonNegative,
+  autocompleteLimits: {
+    categories: { maximum: SUGGESTION_LIMIT_MAXIMA.categories, minimum: 0 },
+    content: { maximum: SUGGESTION_LIMIT_MAXIMA.content, minimum: 0 },
+    products: { maximum: SUGGESTION_LIMIT_MAXIMA.products, minimum: 0 },
+    total: {
+      maximum: SUGGESTION_LIMIT_MAXIMA.categories + SUGGESTION_LIMIT_MAXIMA.content + SUGGESTION_LIMIT_MAXIMA.products,
+      minimum: 0,
+    },
+  },
   classWeights: { maximum: 1000, minimum: 0 },
   facetSelections: { enabled: toggles, order: nonNegative },
   fields: { enabled: toggles, typo: toggles, weightClasses: WeightClassSchema.literals },

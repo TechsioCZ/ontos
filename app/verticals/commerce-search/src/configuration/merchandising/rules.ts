@@ -8,7 +8,7 @@ import {
 } from '../../../shared/configuration/merchandising.ts';
 import type { MerchandisingRule } from '../../../shared/configuration/merchandising.ts';
 
-export { MAX_MERCHANDISING_PINS, MerchandisingRuleSchema } from '../../../shared/configuration/merchandising.ts';
+export { MAX_MERCHANDISING_PINS } from '../../../shared/configuration/merchandising.ts';
 export type { MerchandisingRule, MerchandisingTermSelector } from '../../../shared/configuration/merchandising.ts';
 
 const PIN = 'PIN';

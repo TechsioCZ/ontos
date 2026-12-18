@@ -1,4 +1,5 @@
 import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { ensureApprovedTestCatalog } from './approved-test-catalog.mts';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
@@ -299,6 +300,7 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     });
     const runtime = yield* PgClient.make({ url: Redacted.make(isolated.connections.runtime.connectionString) });
     const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) });
+    yield* ensureApprovedTestCatalog(admin, contracts, snapshot);
     const ownerAppIds = appIds.filter((appId) => appId !== symmyAppId);
     const shell = yield* makeApiKeyGatewayNativeFixture({
       additionalRelaySources: ownerAppIds.map((sourceAppId) => ({ sourceAppId })),

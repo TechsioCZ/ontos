@@ -15,10 +15,9 @@ import {
   SaveRevisionResultSchema,
 } from '../../shared/action-contracts.ts';
 import { acceptedBody, mountContent, relayedClient } from './production-http.fixture.ts';
-import type { ContentTenant } from './production-http.fixture.ts';
+import type { Principal } from './production-http.fixture.ts';
 import { CONTENT_CAPABILITIES, grantContentCapabilities } from './roles.fixture.ts';
 
-type Principal = ContentTenant['manager'];
 export type Target =
   | { readonly kind: 'TENANT' }
   | { readonly channel: 'B2B' | 'B2C'; readonly kind: 'CHANNEL' }
@@ -58,9 +57,9 @@ const reference = (tenantId: string, resourceType: string, resourceId: string) =
  * the Storefront API edge's delegated credential. Everything is written through the public Actions.
  */
 export const publishedTenant = Effect.fnUntraced(function* publishedTenant(
-  makeRuntime: Parameters<typeof mountContent>[0],
+  ...mounted: Parameters<typeof mountContent>
 ) {
-  const content = yield* mountContent(makeRuntime);
+  const content = yield* mountContent(...mounted);
   const { administrator, fixture, makeWorkload, post, read } = content;
   const { manager: editor, reader, tenantId } = fixture;
   yield* grantContentCapabilities(fixture, [{ capabilityKeys: CONTENT_CAPABILITIES, principalId: editor.principalId }]);

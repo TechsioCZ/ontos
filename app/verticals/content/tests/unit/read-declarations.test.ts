@@ -174,7 +174,8 @@ describe('Content public read declarations', () => {
         authorization: 'protected',
         declaresDirectWorkload: false,
         key,
-        legalEntityScope: 'forbidden',
+        // A company is carried only by the storefront client reading a channel or Storefront context.
+        legalEntityScope: 'optional',
         relayedBy: ['commerce-storefront-api'],
         relayedSubject: 'identity',
         relayedWorkloads: ['commerce.storefront-client'],

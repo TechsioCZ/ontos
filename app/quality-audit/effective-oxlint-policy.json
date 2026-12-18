@@ -1942,7 +1942,14 @@
         }
       ],
       "effect-native/no-manual-config-in-scaffold-templates": "deny",
-      "effect-native/no-manual-cookie-serialization": "deny",
+      "effect-native/no-manual-cookie-serialization": [
+        "deny",
+        {
+          "allowPaths": [
+            "packages/storefront-foundation/src/bff/cookie-names.ts"
+          ]
+        }
+      ],
       "effect-native/no-manual-error-handling-in-scaffold-templates": "deny",
       "effect-native/no-manual-identity-annotations": [
         "deny",

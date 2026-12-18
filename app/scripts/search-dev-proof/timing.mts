@@ -25,8 +25,9 @@ import type { StorefrontProofResult, StorefrontRoute } from './storefront.mts';
 /*
  * Sequential timings on DEV (rulings-perf.md budgets, the same the local harness uses): N requests per kind, each sent
  * after the previous answer arrived, no retries. The clock covers sending to the last byte of the answer as this
- * machine sees it, network included; a request that did not answer 200 with a schema-valid body containing the seeded target counts as an
- * error and its time is kept. A kind passes when it had no error and even its slowest request met the budget.
+ * machine sees it, network included; a request that did not answer 200 with a body of the owner's schema counts as an
+ * error and its time is kept. Every answer must contain the known run record. A kind passes when it had no error and
+ * even its slowest request met the budget.
  */
 
 const BUDGETS = {
@@ -112,7 +113,7 @@ export const timeKind = Effect.fn('DevProof.timeKind')(function* timeKind<R>(
   const [refusal] = Arr.getFailures(attempts);
   if (refusal !== undefined) {
     yield* record(
-      check('storefront', `${kind} timing credential`, 'FAIL', {
+      check('timing', `${kind} timing credential`, 'FAIL', {
         ...statusField(refusal),
         expected: 'a current storefront token',
         fields: { measured: summary.samples, requested: samples },
@@ -151,7 +152,7 @@ export const runTimings = (input: TimingInput) =>
     if (Option.isSome(input.owner)) {
       const { browser, revision, target } = input.owner.value;
       const staff = (mode: StaffSearchMode, text: string) =>
-        staffSearchRequest(browser, revision, mode, text).pipe(
+        staffSearchRequest(browser, revision, text, mode).pipe(
           Effect.map(staffSample(mode, target, browser.account.tenantId)),
         );
       yield* timeKind('staff.full', input.samples, staff('full', target.marker));
@@ -185,7 +186,7 @@ export const runTimings = (input: TimingInput) =>
     const { assignedCategoryId } = storefront;
     if (assignedCategoryId === undefined) {
       yield* record(
-        check('storefront', 'storefront.filter', 'BLOCKED', {
+        check('timing', 'storefront.filter', 'BLOCKED', {
           expected:
             'The run Category needs a confirmed Product assignment, a guest FACET grant and a ready filtered listing.',
         }),

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { customerAction, customerRead, publicRead } from '../../api/ingress/channel-gateway.ts';
 import {
+  requestOwnerAttempts,
   CONTENT_VISIBILITY_BATCH_BUDGET,
   PRODUCT_SCAN_PAGE_BUDGET,
   STOREFRONT_MARKETS_BUDGET,
@@ -38,6 +39,14 @@ const routeOf = (operationId: string) => {
 const keysOfForm = (form: string) => routeKeys.filter((routeKey) => channelRoutes[routeKey].form === form).toSorted();
 
 describe('the route table the edge reads from the definition', () => {
+  it('bounds page disclosure separately from Market context', () => {
+    expect(requestOwnerAttempts('context.read', 49)).toBe(2);
+    for (const route of ['contents.list', 'contents.read', 'products.detail'] as const) {
+      expect(requestOwnerAttempts(route, 100)).toBe(51);
+      expect(requestOwnerAttempts(route, 48)).toBe(48);
+    }
+    expect(requestOwnerAttempts('contents.read', 6)).toBe(6);
+  });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
     expect(endpoints).toHaveLength(72);
@@ -104,22 +113,31 @@ describe('the route table the edge reads from the definition', () => {
   });
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
+    const listingCalls = channelRoutes['search.list'].ownerCalls;
+    const pricedListingRepeats = [
+      'commerce.customer-context.api.issue-storefront-discovery-proof',
+      'commerce.search.api.storefront-product-search',
+    ];
+    expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.list', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.product-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.read', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
-      ['contents.variant-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],
+      ['contents.list', 11],
+      ['contents.product-read', 11],
+      ['contents.read', 11],
+      ['contents.variant-read', 6 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['markets.list', 2 + STOREFRONT_MARKETS_BUDGET],
       ['me.read', 2],
-      ['products.list', 1 + PRODUCT_SCAN_PAGE_BUDGET * 12],
+      ['products.detail', 12],
+      ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
+      ['search.list', listingCalls.length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
       expect(channelRouteOwnerAttempts(routeKey), routeKey).toBe(
         budgeted.get(routeKey) ?? channelRoutes[routeKey].ownerCalls.length,
       );
     }
-    expect(channelRouteOwnerAttempts('products.list')).toBe(49);
+    expect(channelRouteOwnerAttempts('products.list')).toBe(50);
+    expect(channelRouteOwnerAttempts('search.list')).toBe(8);
   });
 });
 
@@ -142,7 +160,7 @@ describe('the handlers of a route', () => {
     expect(() => customerRead({ channels: ['B2C'], routeKey: 'products.list' }, load)).toThrow();
     // A `POST` may be a question, so the compiler admits it to a public read; only a question's own route is one.
     expect(() => publicRead({ channels: ['B2C'], routeKey: 'retail-address-book.add' }, load)).toThrow();
-    expect(() => publicRead({ channels: ['B2C'], routeKey: 'search.list' }, load)).not.toThrow();
+    expect(() => publicRead({ channels: ['B2C', 'B2B'], routeKey: 'search.list' }, load)).not.toThrow();
   });
 
   it('are not made for a change by a read wrapper, nor for a read by the change wrapper (compile time)', () => {

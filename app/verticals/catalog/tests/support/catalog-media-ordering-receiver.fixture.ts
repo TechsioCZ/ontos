@@ -52,7 +52,7 @@ import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/ap
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeStream } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { getTableName, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import {
@@ -82,7 +82,21 @@ import { catalogMediaCurrentReadApiLive } from '../../api/catalog-media-current-
 import { reorderCatalogMediaRecoveryReadApiLive } from '../../api/reorder-catalog-media-recovery-read-server.ts';
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
-import { CATALOG_TABLES, catalogRelations, gatewayAssertionRedemptions } from '../../src/database/schema.ts';
+import {
+  CATALOG_TABLES,
+  catalogRelations,
+  discoveryFieldGrantRevisions,
+  discoveryFieldGrants,
+  discoveryLocalizedLabelRevisions,
+  discoveryLocalizedLabels,
+  discoveryUnitBindingRevisions,
+  discoveryUnitBindings,
+  gatewayAssertionRedemptions,
+  productInventoryEpochs,
+  searchSourceEpochs,
+  searchSourceImpacts,
+  standardSymbolConversions,
+} from '../../src/database/schema.ts';
 import { productStaffIndexUnit } from '../../src/search/product.staff-index.ts';
 import { catalogStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
@@ -317,20 +331,10 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       }).pipe(Layer.provideMerge(Reactivity.layer)),
     );
     const client = Context.get(context, PgClient.PgClient);
-    const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
-    // Migrations own these narrower grants. A blanket CRUD grant would defeat the fences
-    // and append-only ledgers before the full schema verifier runs.
-    const migrationGrants = new Map<string, string>([
-      ['product_inventory_epochs', 'r'],
-      ['search_source_epochs', 'r'],
-      ['search_source_impacts', 'r'],
-      ['discovery_field_grant_revisions', 'ri'],
-      ['discovery_localized_label_revisions', 'ri'],
-      ['discovery_unit_binding_revisions', 'ri'],
-      ['discovery_field_grants', 'riu'],
-      ['discovery_localized_labels', 'riu'],
-      ['discovery_unit_bindings', 'riu'],
-    ]);
+    // Replay identity and Catalog's standard symbol facts hold no Tenant rows and carry no RLS.
+    const tenantTables = CATALOG_TABLES.filter(
+      (table) => table !== gatewayAssertionRedemptions && table !== standardSymbolConversions,
+    );
     const [before] = yield* client<{ forced: number; tables: number }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced
@@ -342,29 +346,62 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     );
     const admin = yield* makeWithDefaults({ relations: catalogRelations }).pipe(Effect.provide(context));
     const runtimeRole = sql.identifier(bootstrap.database.runtimeRole);
+    const readOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+      productInventoryEpochs,
+      searchSourceEpochs,
+      searchSourceImpacts,
+    ];
+    const appendOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
+      discoveryFieldGrantRevisions,
+      discoveryLocalizedLabelRevisions,
+      discoveryUnitBindingRevisions,
+    ];
+    const headTables: readonly (typeof tenantTables)[number][] = [
+      discoveryFieldGrants,
+      discoveryLocalizedLabels,
+      discoveryUnitBindings,
+    ];
+    const writableTenantTables = tenantTables.filter(
+      (table) =>
+        !(readOnlyTenantTables.includes(table) || appendOnlyTenantTables.includes(table) || headTables.includes(table)),
+    );
     // Same finite current-owner privileges as normal bootstrap, in this certified owned DB only.
-    // Never modify global/default privileges or bypass RLS and immutable-history protections.
+    // The stamp migrations own their read-only ACL; only the fences may advance an epoch.
+    // Discovery owner decisions keep the migration's append-only ACL: read and append, nothing else.
     yield* admin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
     yield* Effect.forEach(
-      tenantTables.filter((table) => !migrationGrants.has(getTableName(table))),
+      appendOnlyTenantTables,
+      (table) => admin.execute(sql`grant select,insert on table ${table} to ${runtimeRole}`, 'objects'),
+      { concurrency: 1, discard: true },
+    );
+    yield* Effect.forEach(
+      headTables,
+      (table) => admin.execute(sql`grant select,insert,update on table ${table} to ${runtimeRole}`, 'objects'),
+      { concurrency: 1, discard: true },
+    );
+    yield* Effect.forEach(
+      writableTenantTables,
       (table) => admin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
       { concurrency: 1, discard: true },
     );
+    // Catalog's standard symbol facts change only by migration; the runtime reads them.
+    yield* admin.execute(sql`grant select on table ${standardSymbolConversions} to ${runtimeRole}`, 'objects');
     const [after] = yield* client<{
       can_create: boolean;
       can_use: boolean;
+      complete: number;
       forced: number;
-      privileges: Record<string, string>;
       tables: number;
     }>`
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-      json_object_agg(c.relname, concat(
-        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') then 'r' end,
-        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') then 'i' end,
-        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') then 'u' end,
-        case when has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'DELETE') then 'd' end
-      )) as privileges,
+      count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
+        'search_source_epochs','search_source_impacts','discovery_field_grants',
+        'discovery_localized_labels','discovery_unit_bindings','standard_symbol_conversions') and
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'UPDATE') and
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'DELETE'))::integer as complete,
       has_schema_privilege(${bootstrap.database.runtimeRole},'catalog','USAGE') as can_use,
       has_schema_privilege(${bootstrap.database.runtimeRole},'catalog','CREATE') as can_create
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
@@ -373,14 +410,31 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       after !== undefined &&
         after.tables === CATALOG_TABLES.length &&
         after.forced === tenantTables.length &&
-        tenantTables.every((table) => {
-          const name = getTableName(table);
-          return after.privileges[name] === (migrationGrants.get(name) ?? 'riud');
-        }) &&
+        after.complete === writableTenantTables.length &&
         after.can_use &&
         !after.can_create,
       'owned-catalog-after-acl',
     );
+    const [inventory] = yield* client<{ valid: boolean }>`select
+      (count(*) = ${readOnlyTenantTables.length} and bool_and(
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relkind='r' and c.relname in
+        ('product_inventory_epochs','search_source_epochs','search_source_impacts')`;
+    yield* requireCondition(inventory !== undefined && inventory.valid, 'owned-catalog-epochs-read-only');
+    const [decisions] = yield* client<{ valid: boolean }>`select
+      (count(*) = ${appendOnlyTenantTables.length} and bool_and(
+        has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relkind='r' and c.relname in
+        ('discovery_field_grant_revisions','discovery_localized_label_revisions',
+          'discovery_unit_binding_revisions')`;
+    yield* requireCondition(decisions !== undefined && decisions.valid, 'owned-catalog-decisions-append-only');
     const [replay] = yield* client<{ valid: boolean }>`select
       (count(*) = 1 and bool_and(
         not c.relrowsecurity and not c.relforcerowsecurity
@@ -398,6 +452,15 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='catalog' and c.relname='gateway_assertion_redemptions' and c.relkind='r'`;
     yield* requireCondition(replay !== undefined && replay.valid, 'owned-catalog-replay-exact-privileges-and-no-rls');
+    const [reference] = yield* client<{ valid: boolean }>`select
+      (count(*) = 1 and bool_and(
+        not c.relrowsecurity and not c.relforcerowsecurity
+        and has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT')
+        and not has_table_privilege(${bootstrap.database.runtimeRole},c.oid,
+          'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='catalog' and c.relname='standard_symbol_conversions' and c.relkind='r'`;
+    yield* requireCondition(reference !== undefined && reference.valid, 'owned-catalog-standard-symbols-read-only');
     yield* guardMediaOwnedDatabase(bootstrap.database);
   },
 );

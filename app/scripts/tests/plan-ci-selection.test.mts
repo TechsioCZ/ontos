@@ -315,6 +315,37 @@ it('selects the whole Shell replay exactly once whenever Shell is affected, and 
   ).toBe('full');
 });
 
+it('selects each Shell storefront whole task exactly once whenever Shell is affected, and never otherwise', () => {
+  const storefrontTasks = [
+    'whole:storefront-acceptance',
+    'whole:storefront-price-markets',
+    'whole:storefront-price-availability',
+    'whole:storefront-price-outcomes',
+  ];
+  for (const task of storefrontTasks) {
+    expect(knownTask(task), task).toBe(true);
+    expect(
+      ownerTasks(templates.integration).filter((candidate) => candidate === task),
+      task,
+    ).toEqual([task]);
+  }
+  for (const changedPath of [
+    'app/apps/shell-super-app/tests/integration/storefront-e0-acceptance.test.ts',
+    'app/apps/shell-super-app/tests/integration/commerce-storefront-price.test.ts',
+    'app/apps/shell-super-app/src/internal.ts',
+  ]) {
+    const selected = ownerTasks(plan(changedPath).integration);
+    for (const task of storefrontTasks) {
+      expect(
+        selected.filter((candidate) => candidate === task),
+        `${changedPath} ${task}`,
+      ).toEqual([task]);
+    }
+  }
+  const unrelated = ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration);
+  expect(unrelated.filter((task) => storefrontTasks.includes(task))).toEqual([]);
+});
+
 it('selects the root suites for a change confined to app/scripts and keeps the rest of the root unowned', () => {
   const scripts = plan(ROOT_TOOLING_FILE);
   expect(scripts.mode).toBe('affected');
@@ -369,8 +400,8 @@ const BASE_FRESH_DATABASE_INPUTS: readonly string[] = [
   'app/scripts/postgres/**',
   'app/scripts/run-zerops-migrator.mjs',
   'app/scripts/migration-convergence*',
-  'app/scripts/access-release-activation*',
-  'app/scripts/activate-access-catalog-release.mts',
+  // The migrator's access release step: demo's activation scripts until #2249, the catalog publication check since.
+  'app/scripts/authorization-catalog-publish.mts',
   'app/scripts/application-migration-pending.mts',
   'app/verticals/commerce-customer-context/scripts/**',
   'app/scripts/run-optional-commerce-portal-auth-db.mts',

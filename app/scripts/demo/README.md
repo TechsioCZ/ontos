@@ -601,7 +601,7 @@ app host publishes the composition it runs `release-tenant-modules.mts` (Core:
 `packages/core-runtime/src/install/release-tenant-modules.ts`). For each derived Tenant and module it installs a module that has no state yet (state and history written as `system`), leaves an
 active one alone, and never touches a state a person set (inactive, suspended, …). It refuses a module the published
 composition does not serve. Each Tenant that gained a module is then projected into SpiceDB under its platform
-release actor, the same writer the migrator's access release activation uses, so the owner's "Plný přístup" rights
+release actor, the same writer the delivery's access catalog publication uses, so the owner's "Plný přístup" rights
 in the module are effective when the step logs `[release-modules] tenant … reconciled`. They do not wait for the
 Outbox host. A failure is one loud `RELEASE MODULE INSTALLATION FAILED` line; the boot goes on.
 

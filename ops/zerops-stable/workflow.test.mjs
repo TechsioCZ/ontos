@@ -136,17 +136,23 @@ test('a fresh project bootstraps around the first app deploy, and a bootstrap th
   const wake = 'Wake deployed DEV services before delivery';
   const acceptance = ['Verify DEV runs the release', 'Apply measured DEV resource bounds',
     'Stop the two retired DEV storefront runtimes without deleting data', 'Verify DEV after sizing and retirement'];
+  // Every delivery publishes the access catalog once DEV runs the release; a running project then adds the Search
+  // address reader key it lacks.
+  const access = 'Publish the access catalog and rewrite the ERP editor grants';
+  const reader = 'Add the missing Search address reader key';
   const bootstrap = ['Join the DEV project VPN', 'Route the installed hostnames', 'Wait for the Shell origin to answer HTTPS',
     'Bootstrap the project after the first app deploy', 'Install the fronts', 'Route the front hostnames', ...acceptance,
-    "Clear this runner's VPN key and configuration"];
+    access, "Clear this runner's VPN key and configuration"];
   const live = (names) => names.filter((name) => !['Checkout the pinned commit', 'Install the app workspace', 'Download the release packages',
     'Write the sales-stable config outside the repository', 'Plan the install'].includes(name));
   // Every install joins the VPN; an install over a running project first creates the explicit logins it adds.
   const logins = "Ensure the release's explicit database logins";
-  assert.deepEqual(live(ranFor('bootstrap-app')), [wake, bootstrap[0], 'Bootstrap the project before the first app deploy', 'Install', ...bootstrap.slice(1)]);
+  // Every app install adds the generated owner keys the stored owner secrets lack before it pushes the app.
+  const ownerKeys = 'Add the missing generated owner keys';
+  assert.deepEqual(live(ranFor('bootstrap-app')), [wake, bootstrap[0], 'Bootstrap the project before the first app deploy', ownerKeys, 'Install', ...bootstrap.slice(1)]);
   // The app already runs this release: its keys, accounts and modules are completed before any front deploys.
   assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, bootstrap[0], logins, ...bootstrap.slice(1)]);
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-fronts'), 'TMP/plan.json');
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-app'), 'TMP/install.json');
-  assert.deepEqual(live(ranFor('update')), [wake, bootstrap[0], logins, 'Install', 'Route the installed hostnames', ...acceptance, "Clear this runner's VPN key and configuration"]);
+  assert.deepEqual(live(ranFor('update')), [wake, bootstrap[0], logins, ownerKeys, 'Install', 'Route the installed hostnames', ...acceptance, access, reader, "Clear this runner's VPN key and configuration"]);
 });

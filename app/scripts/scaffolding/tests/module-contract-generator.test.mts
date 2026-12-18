@@ -105,6 +105,7 @@ const ModuleTsconfigSchema = Schema.Struct({
   include: Schema.Array(Schema.String),
 });
 const ModuleContractDocumentSchema = Schema.Struct({
+  accessCatalogSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
   deployment: Schema.Struct({ appId: AppIdSchema }),
   manifest: Schema.Struct({
     module: Schema.Struct({ id: ModuleIdSchema }),
@@ -168,6 +169,14 @@ const createFixture = (apiOnly = false): Effect.Effect<string, unknown> =>
   Effect.gen(function* mergedScenario2() {
     const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-module-contract-')));
     yield* write(root, 'package.json', json({ name: 'fixture', private: true, type: 'module' }));
+    yield* write(
+      root,
+      'topology/authorization-catalog.json',
+      json({
+        modules: [MODULE_ID, DOCUMENTS_MODULE_ID].map((moduleId) => ({ descriptors: [], moduleId })),
+        schemaVersion: 1,
+      }),
+    );
     yield* write(
       root,
       PROPERTY_PACKAGE_PATH,
@@ -1097,6 +1106,7 @@ it.live(
         );
         expect(secondDocument.deployment.appId).toBe(DOCUMENTS_APP_ID);
         expect(secondDocument.manifest.module.id).toBe(DOCUMENTS_MODULE_ID);
+        expect(secondDocument.accessCatalogSha256).not.toBe(document.accessCatalogSha256);
 
         const manifestPath = path.join(root, PROPERTY_MANIFEST_PATH);
         const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
@@ -1230,7 +1240,7 @@ it('permits owner-local registration imports but rejects cross-deployment owner 
       'verticals/billing/src/worker-host/entry.ts',
       '../../vertical.runtime-declaration.ts',
     ),
-  ).toBe(undefined);
+  ).toBeUndefined();
   expect(
     privateOwnerImportViolation(
       root,
@@ -1247,7 +1257,7 @@ it('permits owner-local registration imports but rejects cross-deployment owner 
   ).toMatch(/may not import/u);
   expect(
     privateOwnerImportViolation(root, 'verticals/billing/src/worker-host/main.ts', '../../vertical.registration.ts'),
-  ).toBe(undefined);
+  ).toBeUndefined();
   expect(
     privateOwnerImportViolation(
       root,

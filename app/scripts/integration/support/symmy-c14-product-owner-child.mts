@@ -98,6 +98,7 @@ const serve = Effect.scoped(
     const prefix = yield* Config.schema(
       Schema.Literals([
         '/catalog-api',
+        '/commerce-cart-api',
         '/commerce-search-api',
         '/symmy-integration-api',
         '/pricing-api',
@@ -114,6 +115,7 @@ const serve = Effect.scoped(
         '/commerce-storefront-api-api',
         '/payment-term-catalog-api',
         '/content-api',
+        '/promotion-api',
       ]),
       'ONTOS_C14_OWNER_PREFIX',
     );

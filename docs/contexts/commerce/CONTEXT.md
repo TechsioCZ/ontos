@@ -179,8 +179,8 @@ is a choice within a Product page, and the homepage is not a Catalog or Content 
 _Avoid_: slug as Resource identity, unqualified Category, implicit Content use.
 
 **Storefront Address Assignment** — Durable, authorized association of a public address with an
-exact **Storefront Route Target**, **Storefront Application** and actual language, owned by that
-application. Its existence is not evidence that the target is Current or publicly disclosable.
+exact **Storefront Route Target**, **Storefront Application** and actual language, owned by
+Storefront Registry. Its existence is not evidence that the target is Current or publicly disclosable.
 _Avoid_: URL cache, slug as Resource identity, address assignment as a disclosure grant.
 
 **Canonical Storefront URL** — The preferred public address of an exact **Storefront Route Target**
@@ -201,7 +201,7 @@ explicitly unapplied without invalidating that Product navigation. It is not a r
 **Storefront Deep Link**, **Catalog Selection** or purchase authority.
 _Avoid_: exact deep link with silent fallback, inferred default Variant.
 
-**Storefront URL Alias** — A historical public address reserved for its original target and
+**Storefront URL Alias** — An alternative or historical public address reserved for its original target and
 Storefront scope after an authorized URL change. It preserves address continuity without transferring
 Resource identity or granting permission to disclose the destination.
 _Avoid_: Resource Alias used for a URL change, reusable slug, automatic alias expiry.
@@ -223,7 +223,7 @@ are determined. It remains distinguishable when no representation is currently e
 not the eligible set, a Commerce Market or a separate application identity.
 _Avoid_: whole Tenant as site, all hosts of an application as one implicit publication scope.
 
-**Storefront Address Inventory** — Owner-governed set of **Storefront Address Assignments** and
+**Storefront Address Inventory** — Registry-governed set of **Storefront Address Assignments** and
 their relevant address dispositions in an explicitly authorized scope. Completeness of this set
 does not by itself prove completeness of currently disclosable, indexable or purchasable targets.
 _Avoid_: Product listing as complete URL inventory, public eligible set as the durable address state.

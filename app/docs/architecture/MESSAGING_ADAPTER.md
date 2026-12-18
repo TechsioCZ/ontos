@@ -563,8 +563,6 @@ Counterparty invitation chain. Ingest needs neither: system enrolment is Core's 
 
 Proof, none of it provider or Shell-HTTP evidence:
 
-- Shell issuance and every receiving Read from the modules' own contracts, with seeded integration
-  bindings: `scripts/integration/communications-owner-admission.test.mts`.
 - The relay: `tests/integration/message-handoff-relay.test.ts`,
   `tests/unit/handoff-relay-transport.test.ts` and `tests/unit/message-handoff-relay-access.test.ts` in
   `verticals/communications`.

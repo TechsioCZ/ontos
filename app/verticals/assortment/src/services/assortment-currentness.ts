@@ -17,8 +17,10 @@ import type {
 import { ruleRetirementFacts, ruleRevisions } from '../database/schema.ts';
 import { and, eq } from 'drizzle-orm';
 import {
+  canonicalCounterpartyBindingRef,
   canonicalRetailBindingProfileId,
   hasCanonicalAssortmentSelectorReference,
+  provableBindingChannel,
 } from '../../shared/domain/canonical-references.ts';
 import { AssortmentCommercialScopeSchema, CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
@@ -453,7 +455,24 @@ const proposedReplacement = (input: OwnerAuthorizationInput, target: AssortmentC
 const sameCommercialScope = Schema.toEquivalence(AssortmentCommercialScopeSchema);
 const sameProduct = Schema.toEquivalence(CatalogProductRefSchema);
 
-const sameSharedScope = (
+/**
+ * A replacement keeps its audience: SHARED stays SHARED (on B2C or B2B), and a company's Binding stays that same
+ * company's on B2B. A Retail profile's or a Customer Group's Binding is replaced by no proven path.
+ */
+const sameAudience = (
+  scope: OperationalScope,
+  existing: Extract<Configuration, { readonly kind: 'BINDING' }>['value'],
+  binding: CreateApplicabilityBindingPayload,
+): boolean => {
+  if (binding.audience.kind === 'SHARED') {
+    return existing.audience.kind === 'SHARED';
+  }
+  const company = canonicalCounterpartyBindingRef(binding.audience, scope.tenantId);
+  const previous = canonicalCounterpartyBindingRef(existing.audience, scope.tenantId);
+  return company !== undefined && previous !== undefined && company.resourceId === previous.resourceId;
+};
+
+const sameBindingScope = (
   scope: OperationalScope,
   existing: Extract<Configuration, { readonly kind: 'BINDING' }>['value'],
   binding: CreateApplicabilityBindingPayload,
@@ -462,11 +481,10 @@ const sameSharedScope = (
   // seller references against the selection before comparing every other owner-qualified identity.
   const { commercialScope } = binding;
   return (
-    existing.audience.kind === 'SHARED' &&
-    binding.audience.kind === 'SHARED' &&
+    sameAudience(scope, existing, binding) &&
     scopeIsOwnCompany(existing.commercialScope, scope) &&
     scopeIsOwnCompany(commercialScope, scope) &&
-    commercialScope.channelRef.resourceId === 'B2C' &&
+    provableBindingChannel(binding.audience, commercialScope.channelRef.resourceId, scope.tenantId) !== undefined &&
     commercialScope.commerceMarketRef?.tenantId === scope.tenantId &&
     commercialScope.storefrontRef?.tenantId === scope.tenantId &&
     sameCommercialScope(
@@ -478,6 +496,24 @@ const sameSharedScope = (
 
 const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
   const { bindingScope, counterparty, product } = yield* AssortmentProposedOwnerCurrentness;
+  /**
+   * A company's Binding is Current only for a Current Counterparty of the selected seller (Party Registry): one that
+   * does not exist, is not active or belongs to another seller or Tenant is refused; an owner that cannot answer
+   * leaves it unavailable. A SHARED Binding names no company.
+   */
+  const companyDecision = (scope: OperationalScope, binding: CreateApplicabilityBindingPayload) => {
+    const company = canonicalCounterpartyBindingRef(binding.audience, scope.tenantId);
+    return company === undefined
+      ? Effect.succeed<OwnerAuthorizationDecision>('allowed')
+      : counterparty(scope, company).pipe(
+          Effect.map((answer): OwnerAuthorizationDecision => {
+            if (answer.status === 'current') {
+              return 'allowed';
+            }
+            return answer.status === 'not_current' ? 'denied' : 'unavailable';
+          }),
+        );
+  };
   /**
    * A Boundary is Current when its Counterparty is a Current Counterparty of the selected company (Party Registry) and
    * every Product it admits is ACTIVE (Catalog). A decided refusal of either owner refuses the Boundary.
@@ -574,8 +610,12 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
         reason: proposal.reason,
         ruleRevisionRef: proposal.proposedRuleRevisionRef,
       };
-      if (!sameSharedScope(scope, currentBinding.value, binding)) {
+      if (!sameBindingScope(scope, currentBinding.value, binding)) {
         return 'unavailable' as const;
+      }
+      const company = yield* companyDecision(scope, binding);
+      if (company !== 'allowed') {
+        return company;
       }
       const previous = yield* proposedBindingProduct(
         transaction,
@@ -610,9 +650,10 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
     const binding = target.proposal;
     const { channelRef, commerceMarketRef, storefrontRef } = binding.commercialScope;
     const retail = canonicalRetailBindingProfileId(binding.audience, scope.tenantId) !== undefined;
+    const company = canonicalCounterpartyBindingRef(binding.audience, scope.tenantId) !== undefined;
+    // SHARED on B2C or B2B, a Retail profile on B2C, a company on B2B; a Customer Group never reaches a company (D3).
     if (
-      (binding.audience.kind !== 'SHARED' && !retail) ||
-      channelRef.resourceId !== 'B2C' ||
+      provableBindingChannel(binding.audience, channelRef.resourceId, scope.tenantId) === undefined ||
       commerceMarketRef === undefined ||
       storefrontRef === undefined
     ) {
@@ -627,10 +668,14 @@ const proposedOwnerCheck = Effect.gen(function* proposedOwnerCheck() {
         retail ? 'DENY' : undefined,
       );
       if (Option.isNone(selected)) {
-        if (retail) {
+        if (retail || company) {
           return 'unavailable' as const;
         }
         return yield* ordinaryOwnerDecision(transaction, input, target);
+      }
+      const companyAnswer = yield* companyDecision(scope, binding);
+      if (companyAnswer !== 'allowed') {
+        return companyAnswer;
       }
       if (!(yield* bindingScope(scope, operationAt, binding))) {
         return 'unavailable' as const;

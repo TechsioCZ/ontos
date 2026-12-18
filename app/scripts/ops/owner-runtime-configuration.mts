@@ -33,6 +33,11 @@ export interface OwnerRuntimeConfiguration {
   /** Variables holding credentials. Operators keep the values in the vault; the repository only names them. */
   readonly credentialVariables: readonly string[];
   readonly operatorValues: readonly OperatorValue[];
+  /**
+   * Secrets only the unit's request service reads, so no worker of the unit is given them. Named like
+   * `credentialVariables`.
+   */
+  readonly requestServiceCredentialVariables?: readonly string[];
   readonly unitId: string;
 }
 
@@ -91,6 +96,8 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     apiDependencies: [shellGateway],
     credentialVariables: [],
     operatorValues: [],
+    // Search's own consumer identity per Tenant, to confirm storefront addresses in its storefront reads.
+    requestServiceCredentialVariables: ['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
     unitId: SEARCH_UNIT,
   },
   {
@@ -174,7 +181,12 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     ],
     // Which workload may ask the Portal Auth realm about a customer session, per Tenant. Without it the
     // verification route grants nobody.
-    operatorValues: [reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS')],
+    // ONTOS_GUEST_SESSION_LIFETIME is how long an issued Guest session stays Current, for example `24 hours`; there is no
+    // default and without it no Guest session is issued.
+    operatorValues: [
+      reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS'),
+      reference('ONTOS_GUEST_SESSION_LIFETIME'),
+    ],
     unitId: CUSTOMER_CONTEXT_UNIT,
   },
   {

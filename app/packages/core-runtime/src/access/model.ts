@@ -28,6 +28,7 @@ import {
   TenantIdSchema,
 } from './ids.ts';
 import type { AccessScopeId, PrincipalId } from './ids.ts';
+import { accessPathSchema } from '../authorization/access-declaration.ts';
 import { ActionAuthorityProofV2Schema } from './approvals/action-authority-v2-schema.ts';
 import type { ActionAuthorityProofV2 } from './approvals/action-authority-v2-schema.ts';
 
@@ -109,12 +110,19 @@ const FIELD_GROUP_KINDS: ReadonlySet<AccessKind> = new Set(['field_read', 'field
  * role editor — decides the parent read from the released catalog itself and never from a caller.
  */
 const catalogEntryParentIssue = (entry: {
+  readonly fields?: readonly string[];
   readonly key: string;
   readonly kind: AccessKind;
   readonly parentKey?: string;
 }): string | undefined => {
   if (!FIELD_GROUP_KINDS.has(entry.kind)) {
+    if (entry.fields !== undefined) {
+      return `${entry.key} is not a field group and governs no fields`;
+    }
     return entry.parentKey === undefined ? undefined : `${entry.key} is not a field group and declares no parentKey`;
+  }
+  if (entry.fields === undefined) {
+    return `${entry.key} is a field group and must name the fields it governs (T1-2)`;
   }
   if (entry.parentKey === undefined) {
     return `${entry.key} is a field group and must name the parent capability it belongs to (O87)`;
@@ -144,13 +152,49 @@ const catalogEntryEphemeralIssue = (entry: {
     : `${entry.key} is ephemeral and supports only run mode (O22)`;
 };
 
-export const CatalogSnapshotEntrySchema = Schema.Struct({
+/**
+ * Only a field read group can carry a Search alias, so only its release entry can attest that every
+ * alias is one of its `fields`.
+ */
+const catalogEntryAliasRecordIssue = (entry: {
+  readonly key: string;
+  readonly kind: AccessKind;
+  readonly searchAliasesRecorded?: true;
+}): string | undefined =>
+  entry.searchAliasesRecorded === undefined || entry.kind === 'field_read'
+    ? undefined
+    : `${entry.key} is not a field read group and records no Search aliases`;
+
+/** Only an admin page can admit the administration surface (O88), so only an admin entry says whether it does. */
+const catalogEntryAdminSurfaceIssue = (entry: {
+  readonly admitsAdminSurface?: boolean;
+  readonly key: string;
+  readonly kind: AccessKind;
+}): string | undefined =>
+  entry.admitsAdminSurface === undefined || entry.kind === 'admin'
+    ? undefined
+    : `${entry.key} is not an admin capability and admits no administration surface`;
+
+const catalogEntryFields = Schema.Struct({
+  /**
+   * Whether the admin page admits a company administrator to the tenant administration surface (O88).
+   * Structural, never a grant: it decides no operation and adds no cell. Recorded as `true` or `false`
+   * so a change is reviewable; absent on releases that did not record it, where it is unknown.
+   */
+  admitsAdminSurface: Schema.optionalKey(Schema.Boolean),
   amountInput: Schema.optionalKey(LabelSchema),
   /** The Shell's frame: no Role cell, admitted by scope membership; see `AccessDeclaration.baseline`. */
   baseline: Schema.optionalKey(Schema.Literal(true)),
+  meaningVersion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u))),
   /** Present only for a short-lived proof that cannot wait for an approval (O22). */
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(LabelSchema),
+  /**
+   * The result or payload paths a field group governs. They are part of what a release says, so a path
+   * added to, removed from or moved between groups changes the digest and reaches Novinky (T1-2);
+   * present exactly for `field_read`/`field_write`.
+   */
+  fields: Schema.optionalKey(Schema.NonEmptyArray(accessPathSchema).check(Schema.isUnique())),
   key: CapabilityKeySchema,
   kind: AccessKindSchema,
   lineage: Schema.optionalKey(
@@ -165,8 +209,32 @@ export const CatalogSnapshotEntrySchema = Schema.Struct({
   parentKey: Schema.optionalKey(CapabilityKeySchema),
   placement: Schema.Struct({ group: LabelSchema, level: PlacementLevelSchema }),
   risk: AccessRiskSchema,
+  /**
+   * This release was built under the rule that a staff Search field a group protects under another name
+   * is one of the group's `fields`, so removing the registration's gate is detectable. Absent on older
+   * releases: their alias bindings are unknown and are never inferred from today's registration.
+   */
+  searchAliasesRecorded: Schema.optionalKey(Schema.Literal(true)),
   selectors: Schema.Array(RecordSelectorSchema).check(Schema.isUnique()),
-}).check(Schema.makeFilter(catalogEntryParentIssue), Schema.makeFilter(catalogEntryEphemeralIssue));
+});
+export const CatalogSnapshotEntrySchema = catalogEntryFields.check(
+  Schema.makeFilter(catalogEntryParentIssue),
+  Schema.makeFilter(catalogEntryEphemeralIssue),
+  Schema.makeFilter(catalogEntryAliasRecordIssue),
+  Schema.makeFilter(catalogEntryAdminSurfaceIssue),
+);
+
+/** Old rows did not record paths. Preserve their absence as unknown, never infer paths from today's code. */
+export const StoredCatalogEntrySchema = catalogEntryFields.check(
+  Schema.makeFilter((entry) =>
+    FIELD_GROUP_KINDS.has(entry.kind) && entry.fields === undefined
+      ? catalogEntryParentIssue({ ...entry, fields: [] })
+      : catalogEntryParentIssue(entry),
+  ),
+  Schema.makeFilter(catalogEntryEphemeralIssue),
+  Schema.makeFilter(catalogEntryAliasRecordIssue),
+  Schema.makeFilter(catalogEntryAdminSurfaceIssue),
+);
 export type CatalogSnapshotEntry = typeof CatalogSnapshotEntrySchema.Type;
 
 /** The release is closed: a field group's parent is one of its own entries, never a missing key. */
@@ -188,17 +256,21 @@ const catalogParentIssue = ({ entries }: { readonly entries: readonly CatalogSna
   return undefined;
 };
 
+const retirementText = Schema.makeFilter((value: string) =>
+  value.includes('\n') || value.includes('\u001F') ? 'Retirement text contains a release digest separator' : undefined,
+);
+
 /**
  * A capability the release deliberately retires: declared, reviewed in code and published with the release, so a
- * release that no longer declares it still succeeds the one that did. Activation then removes its cells from every
- * role (`access/release/activation.ts`), so it grants nothing anywhere.
+ * release that no longer declares it still succeeds the one that did. Publication then removes its cells from every
+ * role (`install/release-full-access.ts`, `changes/release-roles.ts`), so it grants nothing anywhere.
  */
 export const CatalogRetirementSchema = Schema.Struct({
   key: CapabilityKeySchema,
   moduleKey: ModuleKeySchema,
-  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), retirementText),
   /** The change that retired it (a commit, a release tag), for the audit trail. */
-  retiredIn: LabelSchema,
+  retiredIn: LabelSchema.check(retirementText),
 }).check(
   Schema.makeFilter(
     ({ key, moduleKey }) => key.startsWith(`${moduleKey}.`) || `${key} is not a capability of module ${moduleKey}`,
@@ -220,30 +292,42 @@ const catalogRetirementIssue = ({
   if (redeclared !== undefined) {
     return `${redeclared} is both declared and retired by this release`;
   }
-  return new Set(keys).size === keys.length ? undefined : 'A capability is retired once';
+  const retiredKeys = new Set(keys);
+  if (retiredKeys.size !== keys.length) {
+    return 'A capability is retired once';
+  }
+  for (const { key, lineage } of entries) {
+    const predecessor = lineage?.renamedFrom?.find((source) => retiredKeys.has(source)) ?? lineage?.splitFrom;
+    if (predecessor !== undefined && retiredKeys.has(predecessor)) {
+      return `${predecessor} is both retired and a predecessor of ${key}`;
+    }
+  }
+  return undefined;
 };
 
 /** Immutable release catalog. Role revisions pin one snapshot; new keys never join a level silently. */
-export const CatalogSnapshotSchema = Schema.Struct({
-  digest: CatalogDigestSchema,
-  entries: Schema.Array(CatalogSnapshotEntrySchema),
-  id: CatalogSnapshotIdSchema,
-  publishedAt: Schema.Date,
-  /** The capabilities this release retires (`CatalogRetirementSchema`); absent when it retires none. */
-  retired: Schema.optionalKey(Schema.Array(CatalogRetirementSchema)),
-}).check(
-  Schema.makeFilter(
-    (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>
-      new Set(snapshot.entries.map(({ key }) => key)).size === snapshot.entries.length || 'Catalog keys are unique',
-  ),
-  Schema.makeFilter(catalogParentIssue),
-  Schema.makeFilter(catalogRetirementIssue),
-);
+const catalogSchema = (entry: typeof CatalogSnapshotEntrySchema) =>
+  Schema.Struct({
+    digest: CatalogDigestSchema,
+    entries: Schema.Array(entry),
+    id: CatalogSnapshotIdSchema,
+    publishedAt: Schema.Date,
+    retired: Schema.optionalKey(Schema.Array(CatalogRetirementSchema)),
+  }).check(
+    Schema.makeFilter(
+      (snapshot: { readonly entries: readonly CatalogSnapshotEntry[] }) =>
+        new Set(snapshot.entries.map(({ key }) => key)).size === snapshot.entries.length || 'Catalog keys are unique',
+    ),
+    Schema.makeFilter(catalogParentIssue),
+    Schema.makeFilter(catalogRetirementIssue),
+  );
+export const CatalogSnapshotSchema = catalogSchema(CatalogSnapshotEntrySchema);
+export const StoredCatalogSnapshotSchema = catalogSchema(StoredCatalogEntrySchema);
+export type CatalogSnapshot = typeof CatalogSnapshotSchema.Type;
 
 /** The capability keys a release retires. */
 export const retiredKeysOf = (snapshot: Pick<CatalogSnapshot, 'retired'>): ReadonlySet<string> =>
   new Set((snapshot.retired ?? []).map(({ key }) => key));
-export type CatalogSnapshot = typeof CatalogSnapshotSchema.Type;
 
 /** Exactly one context. A tenant context is explicit, never a missing legal entity. */
 export const AccessScopeSchema = Schema.Union([
@@ -374,8 +458,26 @@ export const DelegationSchema = Schema.Struct({
 );
 export type Delegation = typeof DelegationSchema.Type;
 
-export const AccessChangeKindSchema = Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']);
+/**
+ * What one release did to a capability. `declaration_changed` is a same-key change of what the
+ * capability means (modes, record scopes, kind, field class, amount input, parent or proof lifetime):
+ * it informs and never adds a cell.
+ */
+export const AccessChangeKindSchema = Schema.Literals([
+  'new',
+  'renamed',
+  'split',
+  'removed',
+  'risk_changed',
+  'declaration_changed',
+]);
 export type AccessChangeKind = typeof AccessChangeKindSchema.Type;
+/**
+ * Whether this build knows a stored kind. A row of a kind a later build added is left out of what this
+ * build reads instead of failing the tenant's whole Novinky and role editor, so adding a kind never
+ * needs every reader updated at once.
+ */
+export const isAccessChangeKind = Schema.is(AccessChangeKindSchema);
 export const AccessChangeItemStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
 export type AccessChangeItemStatus = typeof AccessChangeItemStatusSchema.Type;
 /** A Novinky entry. Listing an item grants nothing; only an adoption decision changes roles. */

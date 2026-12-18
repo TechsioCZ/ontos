@@ -34,6 +34,7 @@ import {
   applicabilityBindings,
   closedBoundaries,
   closedBoundaryEndFacts,
+  ruleRetirementFacts,
   ruleRevisions,
 } from '../database/schema.ts';
 import { checkAssortmentSearchProjectionInclusion } from './assortment-search-projection.service.ts';
@@ -90,12 +91,15 @@ const readOrdinaryDiscoverySet = Effect.fn('AssortmentDiscovery.readOrdinarySet'
 
 // Exact comparisons in the decision-set queries cannot see legacy spellings of a narrowed DENY.
 // Drizzle has no PostgreSQL regex predicate. Bind the same canonical spelling as the owner check,
-// returning at most one invalid row rather than loading every Retail profile into a discovery read.
-const incomparableRetailScope = (table: typeof applicabilityBindings | typeof closedBoundaries, profileId: string) =>
+// returning at most one invalid row rather than loading every Retail profile or Counterparty into a discovery read.
+const incomparableIdentifiedScope = (
+  table: typeof applicabilityBindings | typeof closedBoundaries,
+  subjectId: string,
+) =>
   or(
     sql`${table.subjectResourceId} collate "C" !~ ${canonicalAssortmentOwnerIdPattern.source}`,
     and(
-      or(isNull(table.subjectResourceId), eq(table.subjectResourceId, profileId)),
+      or(isNull(table.subjectResourceId), eq(table.subjectResourceId, subjectId)),
       or(
         notInArray(table.channelResourceId, [...assortmentChannels]),
         sql`${table.marketResourceId} collate "C" !~ ${canonicalAssortmentOwnerIdPattern.source}`,
@@ -149,7 +153,7 @@ export const readRetailPolicyWindow = Effect.fn('AssortmentDiscovery.readRetailP
               ),
             ),
           ),
-          incomparableRetailScope(bindings, profileId),
+          incomparableIdentifiedScope(bindings, profileId),
         ),
       )
       .limit(1),
@@ -179,7 +183,7 @@ export const readRetailPolicyWindow = Effect.fn('AssortmentDiscovery.readRetailP
           eq(boundaries.subjectKind, 'RETAIL_CUSTOMER_PROFILE'),
           lte(boundaries.effectiveFrom, after),
           or(isNull(boundaryEnds.effectiveAt), gt(boundaryEnds.effectiveAt, after)),
-          incomparableRetailScope(boundaries, profileId),
+          incomparableIdentifiedScope(boundaries, profileId),
         ),
       )
       .limit(1),
@@ -213,6 +217,128 @@ export const readRetailPolicyWindow = Effect.fn('AssortmentDiscovery.readRetailP
     },
   );
 });
+
+/** The earlier of a window end and a stored instant; an absent instant adds no end. */
+const earlierEdge = (first: DateTime.Utc | undefined, at: Date | undefined): DateTime.Utc | undefined => {
+  if (at === undefined) {
+    return first;
+  }
+  const next = DateTime.makeUnsafe(at);
+  return first === undefined ? next : DateTime.min(first, next);
+};
+
+/**
+ * The policy window of one Counterparty's discovery decision at `operationAt`, or unavailable. Exact SQL comparison
+ * cannot see a Counterparty Binding or Closed Boundary stored in a legacy spelling, so any Current one of the seller
+ * that cannot be compared with certainty fails the whole decision, exactly as for a Retail profile. Customer Group
+ * Bindings are no candidates of a Counterparty and are not read. The window ends at the first later start or end of
+ * any Binding or Boundary of the seller, or the first later retirement of a Rule of the tenant: none of them advances
+ * the decision-set fence when its instant arrives.
+ */
+export const readCounterpartyPolicyWindow = Effect.fn('AssortmentDiscovery.readCounterpartyPolicyWindow')(
+  function* readCounterpartyWindow(
+    transaction: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
+    operationAt: DateTime.Utc,
+    counterpartyId: string,
+  ) {
+    const { legalEntityId, tenantId } = transaction.scope;
+    if (legalEntityId === undefined) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    const after = DateTime.toDateUtc(operationAt);
+    const bindings = applicabilityBindings;
+    const ends = applicabilityBindingEndFacts;
+    const [binding] = yield* unavailable(
+      transaction
+        .select({ id: bindings.applicabilityBindingId })
+        .from(bindings)
+        .innerJoin(
+          ruleRevisions,
+          and(eq(ruleRevisions.tenantId, bindings.tenantId), eq(ruleRevisions.ruleRevisionId, bindings.ruleRevisionId)),
+        )
+        .leftJoin(
+          ends,
+          and(
+            eq(ends.tenantId, bindings.tenantId),
+            eq(ends.legalEntityId, bindings.legalEntityId),
+            eq(ends.applicabilityBindingId, bindings.applicabilityBindingId),
+          ),
+        )
+        .where(
+          and(
+            eq(bindings.tenantId, tenantId),
+            eq(bindings.legalEntityId, legalEntityId),
+            eq(ruleRevisions.purpose, 'VISIBILITY'),
+            lte(bindings.effectiveFrom, after),
+            or(isNull(ends.effectiveAt), gt(ends.effectiveAt, after)),
+            eq(bindings.bindingKind, 'SUBJECT'),
+            eq(bindings.subjectKind, 'COUNTERPARTY'),
+            incomparableIdentifiedScope(bindings, counterpartyId),
+          ),
+        )
+        .limit(1),
+    );
+    if (binding !== undefined) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    const boundaries = closedBoundaries;
+    const boundaryEnds = closedBoundaryEndFacts;
+    const [boundary] = yield* unavailable(
+      transaction
+        .select({ id: boundaries.closedBoundaryId })
+        .from(boundaries)
+        .leftJoin(
+          boundaryEnds,
+          and(
+            eq(boundaryEnds.tenantId, boundaries.tenantId),
+            eq(boundaryEnds.legalEntityId, boundaries.legalEntityId),
+            eq(boundaryEnds.closedBoundaryId, boundaries.closedBoundaryId),
+          ),
+        )
+        .where(
+          and(
+            eq(boundaries.tenantId, tenantId),
+            eq(boundaries.legalEntityId, legalEntityId),
+            eq(boundaries.purpose, 'VISIBILITY'),
+            eq(boundaries.subjectKind, 'COUNTERPARTY'),
+            lte(boundaries.effectiveFrom, after),
+            or(isNull(boundaryEnds.effectiveAt), gt(boundaryEnds.effectiveAt, after)),
+            incomparableIdentifiedScope(boundaries, counterpartyId),
+          ),
+        )
+        .limit(1),
+    );
+    if (boundary !== undefined) {
+      return yield* discoveryDisclosureUnavailable();
+    }
+    const sellerEdge = yield* Effect.reduce(
+      [applicabilityBindings, applicabilityBindingEndFacts, closedBoundaries, closedBoundaryEndFacts],
+      (): DateTime.Utc | undefined => undefined,
+      (first, table) => {
+        const at = 'effectiveFrom' in table ? table.effectiveFrom : table.effectiveAt;
+        return transaction
+          .select({ at })
+          .from(table)
+          .where(and(eq(table.tenantId, tenantId), eq(table.legalEntityId, legalEntityId), gt(at, after)))
+          .orderBy(asc(at))
+          .limit(1)
+          .pipe(
+            Effect.mapError(discoveryDisclosureUnavailable),
+            Effect.map(([row]) => earlierEdge(first, row?.at)),
+          );
+      },
+    );
+    const [retirement] = yield* unavailable(
+      transaction
+        .select({ at: ruleRetirementFacts.effectiveAt })
+        .from(ruleRetirementFacts)
+        .where(and(eq(ruleRetirementFacts.tenantId, tenantId), gt(ruleRetirementFacts.effectiveAt, after)))
+        .orderBy(asc(ruleRetirementFacts.effectiveAt))
+        .limit(1),
+    );
+    return earlierEdge(sellerEdge, retirement?.at);
+  },
+);
 
 const verifySet = (transaction: ScopedTransactionExecutor, set: DecisionSet) =>
   unavailable(

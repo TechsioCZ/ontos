@@ -11,7 +11,11 @@ import {
   searchStructuredTextSegments,
   searchStructuredUnits,
 } from '../../../db/schema.ts';
-import { STRUCTURED_LEXEME_EXACT_SURFACE, STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE } from '../build.ts';
+import {
+  STRUCTURED_CONNECTORS,
+  STRUCTURED_LEXEME_EXACT_SURFACE,
+  STRUCTURED_LEXEME_MEMBER_EXACT_SURFACE,
+} from '../build.ts';
 import { CORE_SEARCH_TIER_MECHANISMS } from '../contracts.ts';
 import type { CoreSearchTierMechanism } from '../contracts.ts';
 import {
@@ -19,6 +23,7 @@ import {
   STRUCTURED_LEXEME_MEMBER_SURFACE,
   STRUCTURED_LEXEME_MORPHOLOGY,
   STRUCTURED_LEXEME_SURFACE,
+  STRUCTURED_LEADING_TITLE_SCORE,
   STRUCTURED_MAX_ADJUSTMENT,
   STRUCTURED_TIER_SCORE_STEP,
   STRUCTURED_UNPINNED_ORDER,
@@ -122,6 +127,7 @@ const SQL_DESCENDING = sql` desc`;
 const SQL_ZERO = sql`0`;
 const SQL_SPACE = sql` `;
 const SQL_PLUS = sql` + `;
+const SQL_OR = sql` or `;
 const SQL_NULL_INTEGER = sql`null::integer`;
 const SQL_EMPTY_JSON = sql`'[]'::jsonb`;
 const SQL_NULL_INTEGER_COLUMN = sql`null::integer as anchored`;
@@ -447,6 +453,27 @@ const adjustmentSql = (plan: StructuredSqlPlan, order: RelevanceOrder): SQL => {
   return terms.length === 0 ? SQL_ZERO : sql`greatest(-${limit}, least(${limit}, ${sql.join(terms, SQL_PLUS)}))`;
 };
 
+/**
+ * ` + leading` for a visible title that leads with the query (`structuredLeadingTitleHolds`):
+ * `STRUCTURED_LEADING_TITLE_SCORE`, else 0. Without the option the rank statement is unchanged.
+ */
+const leadingSql = ({ leadingTitle }: CompiledStructuredQuery): SQL => {
+  if (leadingTitle === undefined) {
+    return sql.empty();
+  }
+  const key = leadingTitle.connectorWords
+    ? sql`translate(d.title_key, ${STRUCTURED_CONNECTORS}::text, ${' '.repeat(STRUCTURED_CONNECTORS.length)}::text)`
+    : sql`d.title_key`;
+  const followed = [leadingTitle.key, ' '].join('');
+  const leads = [
+    sql`${key} = ${leadingTitle.key}::text`,
+    sql`starts_with(${key}, ${followed}::text)`,
+    ...(leadingTitle.prefix ? [sql`starts_with(${key}, ${leadingTitle.key}::text)`] : []),
+  ];
+  const score = structuredSqlInteger(STRUCTURED_LEADING_TITLE_SCORE);
+  return sql` + (case when not d.hidden_title and (${sql.join(leads, SQL_OR)}) then ${score} else 0 end)`;
+};
+
 /** The order of the first pin on the resource; the unpinned sentinel otherwise. */
 const pinSql = (order: RelevanceOrder): SQL => {
   const unpinned = structuredSqlInteger(STRUCTURED_UNPINNED_ORDER);
@@ -475,7 +502,7 @@ export const structuredRankedSql = (plan: StructuredSqlPlan): SQL => {
     const text = scoreText(plan);
     const score = fieldScoreSql(plan, text);
     const lateral = sql`${text.short.lateral()}${text.members === undefined ? sql.empty() : text.members.lateral()}`;
-    const inner = sql`select ${shared}, r.current_code, ${score} as score, ${adjustmentSql(plan, order)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')} cross join ${classWeightsSql(order)}${lateral}`;
+    const inner = sql`select ${shared}, r.current_code, ${score} as score, ${adjustmentSql(plan, order)}${leadingSql(compiled)} as adjustment, ${pinSql(order)} as pin from result r join doc d on d.entry_id = r.entry_id join ${searchStructuredEntries} e on e.entry_id = r.entry_id and ${structuredScopePredicate(scope, 'e')} cross join ${classWeightsSql(order)}${lateral}`;
     return sql`select x.entry_id, x.text_tier, x.k4, x.k5, x.k6, x.tier_pos, x.metric, x.hidden, x.title, x.module_key, x.resource_type, x.source_revision, (case when x.current_code then 0 else 1 end) as k1, (case when x.current_code then ${unpinned} else x.pin end) as k2, -(case when x.current_code then x.score else ${base} + x.score + x.adjustment end) as k3 from (${inner}) x`;
   }
   const keys =
@@ -717,6 +744,21 @@ export const structuredPageStatement = (plan: StructuredSqlPlan): SQL => {
   ]);
   return sql`with ${structuredSqlList(structuredPageRelations(plan))} select ${columns}`;
 };
+
+/**
+ * The pages of the group units of one read as one statement: each plan's `structuredPageStatement`, with its own
+ * order and limit, one row per unit. Columns: `ordinal` (the unit's index among the read's groups), `hits`.
+ */
+export const structuredGroupPagesStatement = (
+  pages: readonly { readonly ordinal: number; readonly plan: StructuredSqlPlan }[],
+): SQL =>
+  sql.join(
+    pages.map(
+      ({ ordinal, plan }) =>
+        sql`select ${ordinal}::integer as ordinal, p.hits from (${structuredPageStatement(plan)}) p`,
+    ),
+    sql` union all `,
+  );
 
 /* The rows of the page ------------------------------------------------------------------------- */
 

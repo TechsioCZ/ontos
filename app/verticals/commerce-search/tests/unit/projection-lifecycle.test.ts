@@ -3,6 +3,8 @@ import {
   GuestCoverageBuildResponseSchema,
   GuestCoverageSliceSchema,
 } from '@app/assortment-contracts/guest-discovery-coverage';
+import { CounterpartyCoverageSliceSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
+import type { CounterpartyCoverageBuildRequest } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import { catalogSearchBasisStamp } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CatalogSearchCandidateSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
 import { catalogSearchDocumentDigestInput } from '@app/catalog-selection-contracts/catalog-search-source-contract';
@@ -36,7 +38,7 @@ import { applyCoveredDiscoveryChange } from '../../src/projection/run/covered-ch
 import type { DiscoveryServingChangePorts } from '../../src/projection/run/covered-change.ts';
 import { readDiscoveryCheckpoint } from '../../src/projection/run/checkpoint.ts';
 import type { DiscoveryPageReceipt } from '../../src/projection/run/checkpoint.ts';
-import { rebuildDiscoveryLane, resumeDiscoveryRun } from '../../src/projection/run/rebuild.ts';
+import { resumeDiscoveryRun } from '../../src/projection/run/rebuild.ts';
 import type { ClaimedDiscoveryRun, DiscoveryRebuildPorts } from '../../src/projection/run/rebuild.ts';
 import {
   discoveryProjectionRegistration,
@@ -44,6 +46,8 @@ import {
   discoveryProjectionWorker,
 } from '../../src/projection/run/registration.ts';
 import type { DiscoveryActivationRunEvidence } from '../../src/projection/run/registration.ts';
+import { audienceCoverage } from '../../src/projection/slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../../src/projection/slice/coverage.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = <const Kind extends string>(kind: Kind, digit: string) => ({
@@ -518,10 +522,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
   const installPrevious = Effect.fnUntraced(function* installPrevious() {
     yield* Ref.set(inventory, 'positive');
     expect(
-      yield* rebuildDiscoveryLane(
-        { ...run, generationKey: previousKey, rebuildVersion: '1', runId: previousKey },
-        ports,
-      ),
+      yield* resumeDiscoveryRun({ ...run, generationKey: previousKey, rebuildVersion: '1', runId: previousKey }, ports),
     ).toBe(active);
     yield* Effect.all([Ref.set(inventory, initialMode), Ref.set(pages, []), Ref.set(attempts, 0), Ref.set(seals, 0)], {
       concurrency: 1,
@@ -591,7 +592,7 @@ it.effect('resumes a positive page without activating when the Core write is omi
     const { attempts, fault, installPrevious, pages, ports, projectionStore, seals, unit } = yield* setup('positive');
     const run = yield* installPrevious();
     yield* Ref.set(fault, 'before');
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, ports))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
     expect(yield* Ref.get(seals)).toBe(0);
@@ -606,7 +607,7 @@ it.effect('reconciles an acknowledged positive page after a lost stage reply', (
   Effect.gen(function* verify() {
     const { attempts, fault, pages, ports, run } = yield* setup('positive');
     yield* Ref.set(fault, 'after');
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, ports))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* Ref.get(pages)).toHaveLength(1);
@@ -653,7 +654,7 @@ const verifyEmpty = (mode: 'empty' | 'hidden') =>
     const { attempts, browse, installPrevious, pages, ports, projectionStore, promotions, unit } = yield* setup(mode);
     const run = yield* installPrevious();
     expect(yield* browse()).toEqual([productRef.resourceId]);
-    expect(yield* rebuildDiscoveryLane(run, ports)).toBe(active);
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(generationKey);
     expect(yield* browse()).toEqual([]);
     expect((yield* Ref.get(promotions)).at(-1)).toMatchObject({
@@ -672,7 +673,7 @@ it.effect('abandons when Catalog asks for RESTART', () =>
   Effect.gen(function* verify() {
     const { attempts, installPrevious, pages, ports, projectionStore, run, seals, unit } = yield* setup('restart');
     yield* installPrevious();
-    expect(yield* rebuildDiscoveryLane(run, ports)).toBe(abandoned);
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(abandoned);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
     expect(yield* Ref.get(attempts)).toBe(0);
     expect(yield* Ref.get(pages)).toHaveLength(1);
@@ -741,7 +742,7 @@ it.effect('keeps the previous generation active until the owner seals the build'
           request.step === sealStep ? Effect.fail(crash) : ports.owners.coverage(request),
       },
     };
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, stalled))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, stalled))).toEqual(crash);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(previousKey);
     expect(yield* Ref.get(attempts)).toBe(1);
     expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
@@ -839,7 +840,7 @@ it.effect('rejects altered candidate text despite matching part digests before s
 it.effect('covers a positive untitled Product but serves only the positive candidate', () =>
   Effect.gen(function* verify() {
     const { browse, offered, pages, ports, run } = yield* setup('untitled');
-    expect(yield* rebuildDiscoveryLane(run, ports)).toBe(active);
+    expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
     expect(yield* Ref.get(offered)).toEqual([otherProduct.resourceId, productRef.resourceId]);
     expect(yield* Ref.get(pages)).toMatchObject([
       {
@@ -857,7 +858,7 @@ it.effect('covers a positive untitled Product but serves only the positive candi
 it.effect('does not activate a page with a positive oversize Product', () =>
   Effect.gen(function* verify() {
     const { offered, pages, ports, promotions, publications, run } = yield* setup('oversize');
-    expect(isProjectionInvalid(yield* Effect.flip(rebuildDiscoveryLane(run, ports)))).toBe(true);
+    expect(isProjectionInvalid(yield* Effect.flip(resumeDiscoveryRun(run, ports)))).toBe(true);
     expect(yield* Ref.get(offered)).toEqual([otherProduct.resourceId, productRef.resourceId]);
     expect(yield* Ref.get(pages)).toEqual([]);
     expect(yield* Ref.get(promotions)).toEqual([]);
@@ -873,12 +874,12 @@ it.effect('abandons a terminal B1 receipt after a Catalog edit and starts B2 fro
       withActivationEvidence: (identity, evidence, activate) =>
         Ref.set(catalogBasis, basisB2).pipe(Effect.andThen(ports.withActivationEvidence(identity, evidence, activate))),
     };
-    expect(yield* rebuildDiscoveryLane(run, changed)).toBe(abandoned);
+    expect(yield* resumeDiscoveryRun(run, changed)).toBe(abandoned);
     expect(yield* Ref.get(pages)).toHaveLength(1);
     expect(yield* Ref.get(promotions)).toEqual([]);
     expect(yield* Ref.get(publications)).toBe(0);
     yield* Ref.set(pages, []);
-    expect(yield* rebuildDiscoveryLane(newClaim(run), ports)).toBe(active);
+    expect(yield* resumeDiscoveryRun(newClaim(run), ports)).toBe(active);
     expect(yield* Ref.get(pages)).toMatchObject([
       { cursorAfter: { coverage: { basis: basisB2, interval: { _tag: root } } } },
     ]);
@@ -935,7 +936,7 @@ const verifyPublicationBasis = (mode: 'normal' | 'lost' | 'different-generation'
     };
     if (mode === 'lost' || mode === 'different-revisions') {
       yield* Ref.set(lostReply, promote);
-      expect(yield* Effect.flip(rebuildDiscoveryLane(run, observed))).toEqual(crash);
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, observed))).toEqual(crash);
       expect(yield* Ref.get(committedRead)).toBe(false);
       expect(yield* Ref.get(sealAttempts)).toBe(0);
     }
@@ -978,7 +979,7 @@ it.effect('stages the exact seal it publishes on the lane before Core activates 
       },
     };
     yield* Ref.set(successors, []);
-    expect(yield* rebuildDiscoveryLane(run, observed)).toBe(active);
+    expect(yield* resumeDiscoveryRun(run, observed)).toBe(active);
     // Staged while the previous generation still served, at the revisions the seal then names.
     expect(yield* Ref.get(activeAtStaging)).toEqual([previousKey]);
     const [staged] = yield* Ref.get(successors);
@@ -992,7 +993,7 @@ const verifyLostActivation = (change: 'catalog' | 'expiry' | 'none' | 'offline' 
     const { catalogBasis, commands, lostReply, ownerStatus, ports, promotions, publications, run } =
       yield* setup('positive');
     yield* Ref.set(lostReply, promote);
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, ports))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     expect(yield* Ref.get(publications)).toBe(0);
     if (change === 'catalog') {
       yield* Ref.set(catalogBasis, basisB2);
@@ -1050,7 +1051,7 @@ it.effect('abandons when a committed Assortment BEGIN is replayed with a differe
             : ports.owners.coverage(request),
       },
     };
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, replay))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, replay))).toEqual(crash);
     yield* Ref.set(catalogBasis, basisB2);
     expect(yield* resumeDiscoveryRun(run, replay)).toBe(abandoned);
     expect(yield* Ref.get(pages)).toEqual([]);
@@ -1076,12 +1077,12 @@ const verifyRejectedStep = (
       },
     };
     if (reason === 'POLICY_UNAVAILABLE') {
-      expect(isProjectionUnavailable(yield* Effect.flip(rebuildDiscoveryLane(run, refusing)))).toBe(true);
+      expect(isProjectionUnavailable(yield* Effect.flip(resumeDiscoveryRun(run, refusing)))).toBe(true);
       expect(yield* Ref.get(publications)).toBe(0);
       expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
       expect(yield* Ref.get(pages)).toHaveLength(1);
     } else {
-      expect(yield* rebuildDiscoveryLane(run, refusing)).toBe(abandoned);
+      expect(yield* resumeDiscoveryRun(run, refusing)).toBe(abandoned);
       expect(yield* Ref.get(publications)).toBe(0);
       expect(yield* Ref.get(pages)).toHaveLength(step === pageTag ? 0 : 1);
     }
@@ -1097,7 +1098,7 @@ const verifyLostBegin = (invalidate: boolean) =>
   Effect.gen(function* verify() {
     const { commands, lostReply, pages, ports, projectionStore, publications, run, unit } = yield* setup('positive');
     yield* Ref.set(lostReply, beginCommand);
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, ports))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     expect(yield* Ref.get(pages)).toEqual([]);
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).stage?.generationKey).toBe(generationKey);
     if (invalidate) {
@@ -1106,7 +1107,7 @@ const verifyLostBegin = (invalidate: boolean) =>
       expect(yield* Ref.get(pages)).toEqual([]);
       expect(yield* Ref.get(publications)).toBe(0);
       expect(yield* Ref.get(commands)).toEqual([beginCommand, beginCommand]);
-      expect(yield* rebuildDiscoveryLane(newClaim(run), ports)).toBe(active);
+      expect(yield* resumeDiscoveryRun(newClaim(run), ports)).toBe(active);
     } else {
       expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
       expect(yield* Ref.get(commands)).toEqual([beginCommand, beginCommand, stage, promote]);
@@ -1121,7 +1122,7 @@ it.effect('abandons a receiptless Core stage whose original fence changed', () =
 it.effect('does not open a Core stage with an exhausted delivery budget', () =>
   Effect.gen(function* verify() {
     const { commands, ports, run } = yield* setup('positive');
-    expect(yield* rebuildDiscoveryLane({ ...run, shouldDefer: Effect.succeed(true) }, ports)).toBe('DEFERRED');
+    expect(yield* resumeDiscoveryRun({ ...run, shouldDefer: Effect.succeed(true) }, ports)).toBe('DEFERRED');
     expect(yield* Ref.get(commands)).toEqual([]);
   }),
 );
@@ -1674,9 +1675,7 @@ const verifyCoveredPromotion = (
       if (mode === 'history-loss') {
         yield* Ref.set(fixture.pages, []);
         const sealRevision = (yield* Ref.get(lane)).revision.toString();
-        expect(yield* rebuildDiscoveryLane({ ...newClaim(run), rebuildVersion: '5', sealRevision }, ports)).toBe(
-          active,
-        );
+        expect(yield* resumeDiscoveryRun({ ...newClaim(run), rebuildVersion: '5', sealRevision }, ports)).toBe(active);
         expect(yield* Ref.get(fixture.pages)).toMatchObject([
           { cursorAfter: { coverage: { basis: basisB2, interval: { _tag: root } } } },
         ]);
@@ -1768,7 +1767,7 @@ const verifyCommittedOwnerRace = (change: 'catalog' | 'stale') =>
           ),
       },
     };
-    expect(yield* rebuildDiscoveryLane(run, racing)).toBe(abandoned);
+    expect(yield* resumeDiscoveryRun(run, racing)).toBe(abandoned);
     expect(yield* Ref.get(promotions)).toHaveLength(1);
     expect((yield* Ref.get(commands)).filter((kind) => kind === promote)).toHaveLength(1);
     expect(yield* Ref.get(statusReads)).toBe(change === 'stale' ? 1 : 0);
@@ -1793,7 +1792,7 @@ it.effect('recognizes an exact ordinary lane CAS after losing its reply without 
         sealLane: (input) => ports.state.sealLane(input).pipe(Effect.andThen(Effect.fail(lostSealReply))),
       },
     };
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, lossy))).toEqual(lostSealReply);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, lossy))).toEqual(lostSealReply);
     yield* Ref.set(ownerStatus, 'STALE');
     expect(yield* resumeDiscoveryRun(run, lossy)).toBe(active);
     expect((yield* Ref.get(lane)).history).toHaveLength(1);
@@ -1945,7 +1944,7 @@ it.effect('recognizes a recovery-abandoned claim after Core activation without r
     expect(yield* Ref.get(finishCalls)).toBe(0);
     expect(yield* Ref.get(publications)).toBe(0);
     yield* claimLease(fresh.runnerId);
-    expect(yield* rebuildDiscoveryLane(fresh, racing)).toBe(active);
+    expect(yield* resumeDiscoveryRun(fresh, racing)).toBe(active);
     expect((yield* Ref.get(pages)).at(-1)).toMatchObject({ cursorAfter: { coverage: { interval: { _tag: root } } } });
     expect((yield* projectionStore.readGenerationForWorker(unit, context)).activeGenerationKey).toBe(
       fresh.generationKey,
@@ -2013,19 +2012,19 @@ const verifyRejectedStage = (change: 'moved' | 'moved-nonterminal' | 'unchanged'
       },
     };
     if (change === 'unchanged') {
-      expect(yield* Effect.flip(rebuildDiscoveryLane(run, racing))).toEqual(rejection);
+      expect(yield* Effect.flip(resumeDiscoveryRun(run, racing))).toEqual(rejection);
       expect(yield* Ref.get(statuses)).toEqual([]);
       expect(yield* resumeDiscoveryRun(run, ports)).toBe(active);
       expect(yield* Ref.get(publications)).toBe(1);
       return;
     }
-    expect(yield* rebuildDiscoveryLane(run, racing)).toBe(abandoned);
+    expect(yield* resumeDiscoveryRun(run, racing)).toBe(abandoned);
     expect(yield* Ref.get(statuses)).toEqual([abandoned]);
     expect(yield* Ref.get(commands)).toEqual([beginCommand, stage]);
     expect(yield* Ref.get(promotions)).toEqual([]);
     expect(yield* Ref.get(publications)).toBe(0);
     yield* Ref.set(pages, []);
-    expect(yield* rebuildDiscoveryLane(newClaim(run), ports)).toBe(active);
+    expect(yield* resumeDiscoveryRun(newClaim(run), ports)).toBe(active);
     expect((yield* Ref.get(pages))[0]).toMatchObject({ cursorAfter: { coverage: { interval: { _tag: root } } } });
   });
 
@@ -2106,7 +2105,7 @@ it.effect('admits only SQL bigint fences when resuming page receipts', () =>
   Effect.gen(function* verify() {
     const { commands, fault, pages, ports, publications, run } = yield* setup('positive');
     yield* Ref.set(fault, 'before');
-    expect(yield* Effect.flip(rebuildDiscoveryLane(run, ports))).toEqual(crash);
+    expect(yield* Effect.flip(resumeDiscoveryRun(run, ports))).toEqual(crash);
     const [receipt] = yield* Ref.get(pages);
     if (receipt === undefined) {
       return yield* crash;
@@ -2135,5 +2134,65 @@ it.effect('admits only SQL bigint fences when resuming page receipts', () =>
     expect(yield* Ref.get(commands)).toEqual(written);
     expect(yield* Ref.get(publications)).toBe(0);
     return yield* Effect.void;
+  }),
+);
+
+const companyA = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const companyB = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const companySlice = (counterpartyId: string) =>
+  Schema.decodeUnknownSync(
+    CounterpartyCoverageSliceSchema,
+    parse,
+  )({
+    channel: 'B2B',
+    counterpartyId,
+    languageTag: basis.locale,
+    marketId: 'market-eu',
+    storefrontAppId: storefrontId,
+  });
+
+/** The run builds through its own company's coverage; the Guest build is never reachable from a company lane. */
+const companyPorts = (
+  ports: DiscoveryRebuildPorts,
+  slice: DiscoveryCoverageSlice,
+  seen: { readonly asked: string[]; readonly offered: string[] },
+): DiscoveryRebuildPorts => {
+  const counterparty = (request: CounterpartyCoverageBuildRequest) =>
+    Effect.suspend(() => {
+      seen.asked.push(`company:${'slice' in request ? request.slice.counterpartyId : 'continued'}`);
+      if (request.step === pageTag) {
+        seen.offered.push(...request.productRefs.map(({ resourceId }) => resourceId));
+      }
+      return ports.owners.coverage(request);
+    });
+  const guest = () => Effect.sync(() => seen.asked.push('guest')).pipe(Effect.andThen(Effect.fail(crash)));
+  return { ...ports, owners: { ...ports.owners, coverage: audienceCoverage({ counterparty, guest }, slice) } };
+};
+
+it.effect('a company index holds exactly the Products Assortment sealed for that company, and no other audience', () =>
+  Effect.gen(function* verify() {
+    const asked: string[] = [];
+    const offered: string[] = [];
+    // Assortment seals the offered Product for company A.
+    const a = yield* setup('positive');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...a.run, slice: companySlice(companyA) },
+        companyPorts(a.ports, companySlice(companyA), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(yield* a.browse()).toEqual([productRef.resourceId]);
+    // Catalog offers company B the same Product, but B's sealed set excludes it: B's index stays without it.
+    const b = yield* setup('hidden');
+    expect(
+      yield* resumeDiscoveryRun(
+        { ...b.run, slice: companySlice(companyB) },
+        companyPorts(b.ports, companySlice(companyB), { asked, offered }),
+      ),
+    ).toBe(active);
+    expect(offered).toEqual([productRef.resourceId, productRef.resourceId]);
+    expect(yield* b.browse()).toEqual([]);
+    expect(asked).not.toContain('guest');
+    expect(asked).toEqual(expect.arrayContaining([`company:${companyA}`, `company:${companyB}`, 'company:continued']));
   }),
 );

@@ -173,8 +173,11 @@ export const runContentMediaCurrent = Effect.fn('ContentMediaCurrentRead.run')(f
   input: ContentMediaCurrentRequest,
   context: ContentMediaCurrentRunContext,
 ) {
-  const { target } = yield* admittedCollectionContext(input.context, context, (request) =>
-    context.call('storefrontCurrent', request),
+  const { target } = yield* admittedCollectionContext(
+    input.context,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    { personOnly: true },
   );
   const read = yield* context.transaction((services) =>
     answeredAtOnePosition(answerableOrUnavailable(services.position()), publishedPlacements(services, input, target)),

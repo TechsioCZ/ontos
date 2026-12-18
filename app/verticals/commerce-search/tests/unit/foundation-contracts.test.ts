@@ -60,7 +60,13 @@ const context = {
 };
 const strict = { onExcessProperty: 'error' } as const;
 const ready = { hits: [], state: 'ready' };
-const safeZero = { categories: ready, content: ready, products: ready, state: 'results' };
+const safeZero = {
+  categories: ready,
+  content: ready,
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+  products: ready,
+  state: 'results',
+};
 const publicHit = { ...productHit, matchReasons: [] };
 const languageTag = 'cs';
 const listing = storefrontProductSearchOperation;
@@ -428,7 +434,7 @@ describe('truthful public outcomes', () => {
 });
 
 describe('storefront read calls', () => {
-  it('declares Retail owner calls only for listings and no Category or Content call', () => {
+  it('declares Retail owner calls only for listings, company calls only for storefront reads, no group call', () => {
     for (const [read, entrypointKey] of [
       [guestPreviewRead, 'commerce.search.api.guest-preview'],
       [storefrontProductSearchRead, 'commerce.search.api.storefront-product-search'],
@@ -437,11 +443,27 @@ describe('storefront read calls', () => {
     ] as const) {
       const calls = getReadCalls(read);
       expect(read.descriptor.entrypoint.entrypointKey).toBe(entrypointKey);
-      expect(Object.keys(calls)).toEqual(
-        read === storefrontProductSearchRead
-          ? ['catalogPricing', 'coverage', 'decideNow', 'disclosure', 'guest', 'signedIn']
-          : ['coverage', 'decideNow', 'guest'],
-      );
+      const expected = {
+        'commerce.search.api.guest-preview': ['coverage', 'decideNow', 'guest'],
+        'commerce.search.api.storefront-product-search': [
+          'catalogPricing',
+          'companyCoverage',
+          'coverage',
+          'decideNow',
+          'disclosure',
+          'guest',
+          'signedIn',
+        ],
+        'commerce.search.api.storefront-search': ['companyCoverage', 'coverage', 'decideNow', 'guest', 'signedIn'],
+        'commerce.search.api.storefront-search-suggestions': [
+          'companyCoverage',
+          'coverage',
+          'decideNow',
+          'guest',
+          'signedIn',
+        ],
+      } as const;
+      expect(Object.keys(calls)).toEqual(expected[entrypointKey]);
       expect(calls).toEqual(discoveryQueryCalls(entrypointKey));
     }
   });

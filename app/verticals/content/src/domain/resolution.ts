@@ -46,7 +46,7 @@ export interface ResolutionInput {
     readonly contentId: string;
   };
   readonly language: string;
-  /** The owner's answer for a storefront target. Without one a storefront context is unverified. */
+  /** The owner's answer where it was asked. Without one a storefront context is unverified. */
   readonly storefront?: StorefrontVerification | undefined;
   /** The context's exact target. No other target answers it. */
   readonly target: ContentScope;
@@ -78,11 +78,13 @@ type Standing = Exclude<Determination, { readonly choice: 'UNSET' }>;
 const answerOf = (determination: Determination): string =>
   determination.choice === 'VARIANT' ? determination.variant.variantId : '';
 
-const storefrontRefusal = ({ storefront = 'OWNER_UNAVAILABLE', target }: ResolutionInput): Resolution | undefined => {
-  if (target.kind !== 'STOREFRONT' || storefront === 'ELIGIBLE') {
+/** A stated verdict binds whatever target it was asked for; a storefront target without one is unverified. */
+const storefrontRefusal = ({ storefront, target }: ResolutionInput): Resolution | undefined => {
+  const verdict = storefront ?? (target.kind === 'STOREFRONT' ? 'OWNER_UNAVAILABLE' : 'ELIGIBLE');
+  if (verdict === 'ELIGIBLE') {
     return undefined;
   }
-  return { outcome: storefront === 'OWNER_UNAVAILABLE' ? 'OWNER_UNAVAILABLE' : 'NOT_FOUND' };
+  return { outcome: verdict === 'OWNER_UNAVAILABLE' ? 'OWNER_UNAVAILABLE' : 'NOT_FOUND' };
 };
 
 /**

@@ -67,21 +67,30 @@ const subjectsOf = (
     }),
   }).pipe(Effect.mapError((failure) => unavailable(failure._tag)));
 
+/** The Counterparties one Principal may act for in the scoped company, narrowed by the trusted Storefront alone. */
+export const readPrincipalCounterpartySubjects = (
+  transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
+  tenantId: string,
+  principalId: string,
+  storefrontId: string | undefined,
+) =>
+  transaction.invoke(listPrincipalCounterpartiesRoutine, [principalId, storefrontId ?? null]).pipe(
+    Effect.mapError((failure) => unavailable(failure._tag)),
+    Effect.flatMap(([row]): Effect.Effect<PortalCounterpartySubjectsResponse, ReadHandlerUnavailable> => {
+      if (row?.outcome === 'PRINCIPAL_COUNTERPARTIES_RECONCILIATION_REQUIRED') {
+        return Effect.succeed({ _tag: 'COUNTERPARTY_SUBJECTS_RECONCILIATION_REQUIRED' });
+      }
+      return row?.outcome === 'PRINCIPAL_COUNTERPARTIES_AVAILABLE' && Schema.is(PayloadSchema)(row.payload)
+        ? subjectsOf(tenantId, row.payload)
+        : Effect.fail(unavailable('projection'));
+    }),
+  );
+
 /** The Counterparties of the verified Principal in the scoped company, narrowed by the trusted Storefront alone. */
 export const counterpartySubjectServicesForTransaction = (
   transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
   scope: OperationalScope,
 ): PortalCounterpartySubjectsServices => ({
   readSubjects: () =>
-    transaction.invoke(listPrincipalCounterpartiesRoutine, [scope.principalId, scope.trustedStorefrontId ?? null]).pipe(
-      Effect.mapError((failure) => unavailable(failure._tag)),
-      Effect.flatMap(([row]): Effect.Effect<PortalCounterpartySubjectsResponse, ReadHandlerUnavailable> => {
-        if (row?.outcome === 'PRINCIPAL_COUNTERPARTIES_RECONCILIATION_REQUIRED') {
-          return Effect.succeed({ _tag: 'COUNTERPARTY_SUBJECTS_RECONCILIATION_REQUIRED' });
-        }
-        return row?.outcome === 'PRINCIPAL_COUNTERPARTIES_AVAILABLE' && Schema.is(PayloadSchema)(row.payload)
-          ? subjectsOf(scope.tenantId, row.payload)
-          : Effect.fail(unavailable('projection'));
-      }),
-    ),
+    readPrincipalCounterpartySubjects(transaction, scope.tenantId, scope.principalId, scope.trustedStorefrontId),
 });

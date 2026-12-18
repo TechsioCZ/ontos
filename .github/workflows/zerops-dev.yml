@@ -375,6 +375,13 @@ jobs:
           STAGE_SMTP_PASSWORD: ${{ secrets.STAGE_SMTP_PASSWORD }}
           STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
         run: node ops/zerops-stable/gha-bootstrap.mjs before-app --config "$STABLE_CONFIG" --tag "$TAG" --apply
+      # Every app install: the owner keys the repository generates (secrets.mjs) and the stored owner secrets lack are
+      # added, never replaced, so the app pushed next starts with them. Values are never printed.
+      - name: Add the missing generated owner keys
+        if: steps.plan.outputs.kind != 'bootstrap-fronts'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config "$STABLE_CONFIG" --apply
       # A bootstrap-fronts install deploys only the fronts, which need the keys after-app stores: it runs below.
       - name: Install
         if: steps.plan.outputs.kind != 'bootstrap-fronts'
@@ -469,6 +476,22 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: *verify-dev
+      # The access catalog step of a promotion (#2249), once every DEV workload runs this release: the migrator only
+      # checks, so this publishes the build's access catalog (untouched full-access roles follow it, every other role
+      # gets its Novinky), then writes the shop operators' ERP editor roles again against the published release.
+      - name: Publish the access catalog and rewrite the ERP editor grants
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs access-release --config "$STABLE_CONFIG" --apply
+      # Commerce Search confirms storefront links with an address reader key (#2244). Created once by the OntOS Demo
+      # owner after the publication grants the Registry Action, and added to the app's owner secrets only while missing;
+      # the app uses it from its next start. Never printed.
+      - name: Add the missing Search address reader key
+        if: steps.plan.outputs.bootstrap != 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
+        run: node ops/zerops-dev/demo-storefront.mjs address-reader --config "$STABLE_CONFIG" --apply
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: &vpn-clear-env

@@ -48,7 +48,6 @@ export const DiscoveryLaneCoverageSchema = Schema.TaggedStruct('commerce_search_
   seal: GuestCoverageSealSchema,
 });
 export type DiscoveryLaneCoverage = typeof DiscoveryLaneCoverageSchema.Type;
-export type DiscoveryLaneCoverageEncoded = typeof DiscoveryLaneCoverageSchema.Encoded;
 export const encodeDiscoveryLaneCoverage = Schema.encodeEffect(
   DiscoveryLaneCoverageSchema,
   discoveryCoverageParseOptions,
@@ -79,7 +78,6 @@ export const DiscoveryChangeCoverageSchema = Schema.TaggedStruct('commerce_searc
   seal: GuestCoverageSealSchema,
   toBasis: CatalogSearchBasisSchema,
 });
-export type DiscoveryChangeCoverage = typeof DiscoveryChangeCoverageSchema.Type;
 export const encodeDiscoveryChangeCoverage = Schema.encodeEffect(
   DiscoveryChangeCoverageSchema,
   discoveryCoverageParseOptions,

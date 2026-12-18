@@ -160,6 +160,7 @@ export const auditEvidence = (input: {
   readonly invitationRef?: CounterpartyAccessInvitationRef | undefined;
   readonly outcome: string;
   readonly permission?: CounterpartyPermissionCode;
+  readonly permissions?: readonly CounterpartyPermissionCode[];
   readonly reason?: string | undefined;
   readonly scope: CounterpartyPermissionScope;
   readonly target?: PrincipalRef | undefined;
@@ -178,6 +179,9 @@ export const auditEvidence = (input: {
   }
   if (input.permission !== undefined) {
     evidence = { ...evidence, permission: input.permission };
+  }
+  if (input.permissions !== undefined) {
+    evidence = { ...evidence, permissions: input.permissions };
   }
   if (input.reason !== undefined) {
     evidence = { ...evidence, reason: input.reason };

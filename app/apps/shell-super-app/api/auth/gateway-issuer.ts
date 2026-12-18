@@ -263,9 +263,17 @@ const deniesStorefrontAudience = <Principal>(
     principal.authMethod !== 'api_key' ||
     principal.authenticationNamespaceId === undefined ||
     principal.legalEntityId === undefined ||
-    principal.trustedStorefrontId === undefined
+    principal.trustedStorefrontId === undefined ||
+    principal.trustedStorefrontResourceId === undefined
   );
 };
+
+const storefrontConsumerAudienceForbidden = () =>
+  new GatewayIssuerErrorConstructor({
+    code: 'gateway_audience_invalid',
+    reason: 'The retired storefront consumer audience cannot receive assertions',
+    stage: 'audience',
+  });
 
 const fromPromise = <Success, Failure>(
   operation: () => PromiseLike<Success>,
@@ -579,6 +587,10 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
   if (deniesStorefrontAudience(input, principal)) {
     return yield* storefrontAudienceForbidden();
   }
+  if (input.audience === 'storefront-address-consumer') {
+    // Keep the retired audience reserved even if an old composition lists it.
+    return yield* storefrontConsumerAudienceForbidden();
+  }
   const routeScope = Option.getOrUndefined(yield* decodeRouteScopedIssuance(input, principal));
   const workload =
     input.workload === undefined
@@ -610,7 +622,7 @@ const decodeIssuanceIdentity = Effect.fn('GatewayIssuer.decodeIdentity')(functio
   return { actor, operation, organizationGovernanceRead, principal, privacyDispatch, readUse, routeScope, workload };
 });
 
-const issuanceWindow = (now: number, validity: IssueGatewayAssertionInput['sourceValidity']) => {
+const issuanceWindow = (now: number, validity?: IssueGatewayAssertionInput['sourceValidity']) => {
   const issuedAt = validity?.issuedAt ?? now;
   const expiresAt = validity?.expiresAt ?? now + GATEWAY_ASSERTION_TTL_SECONDS;
   return Number.isSafeInteger(now) &&
@@ -625,13 +637,13 @@ const issuanceWindow = (now: number, validity: IssueGatewayAssertionInput['sourc
     : Effect.fail(unavailable('clock'));
 };
 
-const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssuerService(
-  options: GatewayIssuerLayerOptions,
+/** The cached signing configuration and the imported private key, shared by every issuance of one Shell. */
+const makeSigningKeys = Effect.fn('GatewayIssuer.makeSigningKeys')(function* signingKeys(
+  loadConfig: GatewayIssuerLayerOptions['loadConfig'],
 ) {
-  const scopeGrantRegistrar = yield* GatewayScopeGrantRegistrar;
   const configurationCache = yield* Cache.makeWith(
     (_key: 'configuration') =>
-      options.loadConfig.pipe(Effect.mapError((failureCause) => unavailable('configuration', failureCause))),
+      loadConfig.pipe(Effect.mapError((failureCause) => unavailable('configuration', failureCause))),
     {
       capacity: 1,
       timeToLive: (exit, _key) => (Exit.isSuccess(exit) ? SIGNING_CONFIGURATION_REFRESH : '0 seconds'),
@@ -669,6 +681,18 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       }),
     );
   };
+  return { configurationCache, loadSigningKey };
+});
+
+/** One signing configuration and key per layer build, however many issuances share it. */
+const sharedSigningKeys = (loadConfig: GatewayIssuerLayerOptions['loadConfig']) =>
+  Effect.cached(makeSigningKeys(loadConfig)).pipe(Effect.flatMap((keys) => keys));
+
+const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssuerService(
+  options: GatewayIssuerLayerOptions,
+) {
+  const scopeGrantRegistrar = yield* GatewayScopeGrantRegistrar;
+  const { configurationCache, loadSigningKey } = yield* sharedSigningKeys(options.loadConfig);
 
   const issueAdmitted = Effect.fn('GatewayIssuer.issueAdmitted')(function* issueAdmittedGatewayAssertion<Principal>(
     input: IssueGatewayAssertionInput<Principal>,
@@ -775,7 +799,7 @@ const makeGatewayIssuer = Effect.fn('GatewayIssuer.make')(function* gatewayIssue
       .setJti(jti);
 
     const token = yield* fromPromise(
-      signer.sign.bind(signer, preparedSigningMaterial.key, undefined),
+      signer.sign.bind(signer, preparedSigningMaterial.key),
       (failureCause) => unavailable('signing', failureCause),
       () => unavailable('signing', 'Assertion signing timed out'),
     );

@@ -8,6 +8,8 @@
 //
 //   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… DEV_EXTRA_ACCOUNTS_JSON=… \
 //     node ops/zerops-stable/gha-bootstrap.mjs accounts --config DEV.json [--apply]
+//   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config DEV.json [--apply]
+//   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs access-release --config DEV.json [--apply]
 //
 // Without --apply each phase only reads and prints what it would do. The runner must be on the project's VPN
 // (database and `ssh app`). The app workspace must be installed and checked out cleanly at TAG.
@@ -29,6 +31,13 @@
 //   plus the extra accounts of DEV_EXTRA_ACCOUNTS_JSON (mergeExtraAccounts), through the same native bootstrap on the
 //   app container: dry run, a plan check that refuses a replaced password or anybody leaving, a native db18 backup,
 //   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
+// owner-keys (every DEV app install, before the app is pushed; Zerops API only, no VPN): the owner keys the
+//   repository generates (secrets.mjs generatedOwnerKeys) that the app's stored owner secrets lack, generated and
+//   merged in. A stored key is never replaced or printed; the app pushed next starts with the added ones.
+// access-release (every DEV delivery, once every workload runs the release; over `ssh app`): the access catalog step of
+//   a promotion (#2249). authorization-catalog-publish.mts publishes the build's catalog when its declarations differ
+//   and records each tenant's Novinky; untouched full-access roles follow it. Then erp-editor-grants.mts writes the
+//   shop operators' ERP editor roles again against the published release. Without --apply both only check.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
 //
@@ -68,7 +77,7 @@ import {
 } from './initialize.mjs';
 import { assertProjectServices, createZeropsClient } from './maintenance.mjs';
 import { createSecretStore } from './secret-store.mjs';
-import { applySecrets, validateSecretBundle } from './secrets.mjs';
+import { applySecrets, generatedOwnerKeys, missingOwnerKeys, validateSecretBundle } from './secrets.mjs';
 
 export const BUNDLE_KIND = 'ontos.stable.bootstrap';
 /** Where the release archive unpacks on the app container (app/zerops.yaml start: `cd app && …`). */
@@ -590,7 +599,7 @@ export const runPortalDeployment = (workloads, { run = spawnSync } = {}) => {
 };
 
 /** The app's stored owner secrets, parsed; exactly one entry must exist (before-app stored it). */
-const readOwnerSecrets = async (store, config) => {
+export const readOwnerSecrets = async (store, config) => {
   const entries = (await store.list(config.services.app)).filter(({ key }) => key === OWNER_SECRETS);
   if (entries.length !== 1) fail(`app must hold ${OWNER_SECRETS} exactly once; run before-app first`);
   try {
@@ -674,6 +683,60 @@ export const withPortalWorkloads = (registrations, workloads) => ({
     ],
   })),
 });
+
+/**
+ * Write-if-missing for the generated owner keys: proves the project, reads the app's stored owner secrets and adds only
+ * the generated keys they lack. Names what it adds, never a value. Without `apply` it only reads.
+ */
+export const ensureOwnerKeys = async ({ apply, config, deps, log }) => {
+  await deps.assertServices(config);
+  const additions = missingOwnerKeys(await readOwnerSecrets(deps.store, config), generatedOwnerKeys());
+  const added = Object.entries(additions).flatMap(([owner, values]) => Object.keys(values).map((key) => `${owner}.${key}`));
+  if (added.length === 0) {
+    log('owner keys: every generated key is stored');
+    return { added, applied: false };
+  }
+  for (const name of added) log(`owner key ${name}: ${apply ? 'create' : 'missing, would create'} (value withheld)`);
+  if (!apply) return { added, applied: false };
+  // Merged per owner (secrets.mjs mergeOwnerSecrets): the additions hold only keys no owner stored, so nothing rotates.
+  await deps.applySecrets({
+    apply: true,
+    bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { [OWNER_SECRETS]: JSON.stringify(additions) } } },
+    confirmRotation: true,
+    config,
+  });
+  return { added, applied: true };
+};
+
+/**
+ * The access catalog step on the app container, with the container's own administrative database identity and the
+ * app host's active composition. Applied: the publication (`--application-live`: every workload already runs this
+ * release), then the ERP editor grants against the published release. Otherwise the publication check and the grants'
+ * dry run; the check exits non-zero while the build still has to be published.
+ */
+export const accessReleaseScript = (apply) =>
+  [
+    'set -eu',
+    'umask 077',
+    `cd ${REMOTE_APP_ROOT}`,
+    'export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage',
+    `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
+    // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
+    'export ONTOS_DATABASE_POOL_SHARED=false',
+    apply
+      ? 'node scripts/authorization-catalog-publish.mts --keep-superseded --application-live'
+      : 'node scripts/authorization-catalog-publish.mts --check --keep-superseded',
+    apply ? 'node scripts/demo/erp-editor-grants.mts' : 'node scripts/demo/erp-editor-grants.mts --dry-run',
+  ].join('\n');
+
+/** Proves the project and that the app runs, then the access catalog step on the app container. */
+export const publishAccessRelease = async ({ apply, config, deps, log }) => {
+  const services = await deps.assertServices(config);
+  if (services.app.status !== 'ACTIVE') fail('the app must be active before its access catalog is published');
+  log(`access release: ${apply ? 'publish the access catalog, then the ERP editor grants' : 'check only'}`);
+  deps.remote(accessReleaseScript(apply));
+  return { applied: apply };
+};
 
 /** Waits until the public Shell answers its session endpoint again (after an app restart). */
 export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 * 60_000, pollMs = 10_000 } = {}) => {
@@ -1006,21 +1069,33 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access --config DEV.json [--apply]';
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|owner-keys|access-release --config DEV.json [--apply]';
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
-  if (!['before-app', 'after-app', 'accounts', 'accounts-access'].includes(phase)) fail(USAGE);
+  if (!['before-app', 'after-app', 'accounts', 'accounts-access', 'owner-keys', 'access-release'].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
     options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
-  if (!values.config || phase.startsWith('accounts') === Boolean(values.tag)) fail(USAGE);
+  if (!values.config || phase.endsWith('-app') !== Boolean(values.tag)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
   const assertServices = (stable) => assertProjectServices(stable, { client });
+  if (phase === 'owner-keys') {
+    const store = createSecretStore({ token: env.ZEROPS_TOKEN });
+    return ensureOwnerKeys({
+      apply: values.apply,
+      config,
+      deps: { applySecrets: (input) => applySecrets({ ...input, assertServices, store }), assertServices, store },
+      log,
+    });
+  }
+  if (phase === 'access-release') {
+    return publishAccessRelease({ apply: values.apply, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
+  }
   if (phase.startsWith('accounts')) {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
     const activations = extraModuleActivations(env.DEV_EXTRA_ACCOUNTS_JSON, { accounts, catalog: loadCatalog() });

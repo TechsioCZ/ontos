@@ -451,7 +451,8 @@ const governsStaffSearchField = (path: string, field: string): boolean =>
  * governed read of the unit's resource (its declaration key is `<module>.<resource>.<verb>` for the
  * unit's resource), its field read groups are distinct `field_read` declarations, every mapped field has
  * exactly one field gate entry and no other field has one, every named gate is a field read group of
- * that read, and every field read group that governs a mapped field is among that field's gates, so no
+ * that read, every gate's group names the field it gates among its paths (so the released catalog records
+ * each alias), and every field read group that governs a mapped field is among that field's gates, so no
  * required gate can be left out. An incoherent binding is a contract error, never a weaker admission.
  */
 const staffSearchListReadIssue = (
@@ -498,6 +499,16 @@ const staffSearchListReadIssue = (
     )
   ) {
     return `${label} names a field gate that is not a field read group of its list read`;
+  }
+  // A gate over a field the group does not name would exist only in this registration: the release
+  // could not tell that it was removed. The group therefore names every alias among its own paths.
+  const unrecorded = listRead.fieldGates.find(({ field, gates }) =>
+    listRead.accessFieldGroups.some(
+      (group) => gates.includes(group.key) && !group.fields.some((path) => governsStaffSearchField(path, field)),
+    ),
+  );
+  if (unrecorded !== undefined) {
+    return `${label} gates its mapped field ${unrecorded.field} by a field read group that does not name it: add the field to the group's fields, so the release records the alias`;
   }
   const ungated = listRead.fieldGates.find(({ field, gates }) =>
     listRead.accessFieldGroups.some(
@@ -721,6 +732,7 @@ export const OntosDeploymentIdentitySchema = Schema.Struct({
 });
 
 export const OntosModuleDeploymentContractSchema = Schema.Struct({
+  accessCatalogSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   deployment: OntosDeploymentIdentitySchema,
   manifest: OntosSerializedModuleManifestSchema,
   runtime: Schema.Struct({

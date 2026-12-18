@@ -10,6 +10,8 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { MarketBootstrapResolutionResponse } from '../../shared/apis/market-bootstrap-resolution.ts';
+import { currentRegistryFact } from '../services/guest-projection-basis.ts';
+import type { GuestProjectionBasisFacts } from '../services/guest-projection-basis.ts';
 import { marketBootstrapResolutionServicesForTransaction } from './market-bootstrap-resolution-services.ts';
 import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution.read.ts';
 
@@ -86,7 +88,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
     // The Registry relays the managed client and its seller; it answers for the bound application only.
     const request = Schema.decodeUnknownOption(CurrentStorefrontApplicationRequestSchema)({
       effectiveAt,
-      requestedChannel: discoveryChannel,
+      requestedChannel: input.channel,
       storefrontAppId: input.storefrontAppId,
       tenantId: input.tenantId,
     });
@@ -113,7 +115,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
           if (
             fact.tenantId !== input.tenantId ||
             fact.storefrontAppId !== input.storefrontAppId ||
-            fact.requestedChannel !== discoveryChannel ||
+            fact.requestedChannel !== input.channel ||
             fact.effectiveAt !== effectiveAt
           ) {
             return deniedRegistry;
@@ -126,7 +128,7 @@ export const readCurrentStorefront = Effect.fn('StorefrontDiscovery.readCurrentS
           }
           // A current application without its own identity is unverifiable, never a guessed one.
           const { storefrontApplicationId } = fact;
-          return storefrontApplicationId === undefined || !fact.allowedChannels.includes(discoveryChannel)
+          return storefrontApplicationId === undefined || !fact.allowedChannels.includes(input.channel)
             ? applicationUnverifiable
             : ({ fact, kind: 'CURRENT', storefrontApplicationId: storefrontApplicationId.toLowerCase() } as const);
         },
@@ -251,15 +253,16 @@ const noRestriction = 'none';
 
 export const marketSnapshotsAgree = (
   { eligible, market }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
-  { storefrontAppId, tenantId }: DiscoveryRequest,
+  { channel, storefrontAppId, tenantId }: DiscoveryRequest,
   sellerId: string,
   effectiveAt: DateTime.Utc,
 ) => {
+  // Market certifies only the subject-free predicate of the asked Channel; the person's own restrictions are CCC's.
   const expectedPredicate = [
     'market-eligibility:v1',
     tenantId,
     storefrontAppId,
-    'B2C',
+    channel,
     DateTime.formatIso(effectiveAt),
     sellerId,
     'guest-or-unrestricted',
@@ -285,4 +288,47 @@ export const marketSnapshotsAgree = (
     sameBoundary(resolutionStamp.nextApplicabilityBoundary, resolutionBoundary) &&
     sameBoundary(eligibilityBoundary, resolutionBoundary)
   );
+};
+
+/**
+ * The owner facts of the exact slice a live admission just observed: the Registry application and the selected Market
+ * association, in the shape the build reads them, so the live and the build basis of one unchanged tuple are keyed alike.
+ * The caller assesses them for its own Channel (the Guest basis on B2C, the B2B basis on B2B).
+ */
+export const liveMaterialBasisFacts = (
+  input: DiscoveryRequest,
+  sellerId: string,
+  { eligible, languageTag, tuple }: Option.Option.Value<ReturnType<typeof selectedDiscoveryMarket>>,
+  { fact: storefront, storefrontApplicationId }: CurrentStorefront,
+  evaluatedAt: DateTime.Utc,
+): GuestProjectionBasisFacts => {
+  // The build read uses the seller-scoped eligibility snapshot, not the default-policy boundary.
+  const marketBoundary = eligible.nextApplicabilityBoundary;
+  const requestedTuple = {
+    channel: input.channel,
+    languageTag,
+    marketId: tuple.marketRef.resourceId,
+    sellingLegalEntityId: sellerId,
+    storefrontAppId: input.storefrontAppId,
+    tenantId: input.tenantId,
+  };
+  const marketFact = {
+    associationId: tuple.associationRef.resourceId,
+    associationRevision: tuple.associationRevision,
+    channel: tuple.channel,
+    effectiveAt: eligible.effectiveAt,
+    kind: 'ELIGIBLE',
+    marketDefinitionRevisionId: tuple.marketDefinitionRevisionRef.resourceId,
+    marketId: tuple.marketRef.resourceId,
+    sellingLegalEntityId: tuple.sellingLegalEntityRef.resourceId,
+    storefrontAppId: input.storefrontAppId,
+    supportedLocales: tuple.supportedLocales,
+    tenantId: tuple.marketRef.tenantId,
+  } as const;
+  return {
+    evaluatedAt,
+    market: marketBoundary === undefined ? marketFact : { ...marketFact, unchangedUntil: marketBoundary },
+    registry: currentRegistryFact(storefront, storefrontApplicationId),
+    tuple: requestedTuple,
+  };
 };

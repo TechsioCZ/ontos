@@ -120,6 +120,11 @@ export const STRUCTURED_MAX_RETIRE_ROWS = 10_000;
 
 /** Rank score: `(5 - tier position) * step + field score + adjustment`. */
 export const STRUCTURED_TIER_SCORE_STEP = 100_000;
+/**
+ * Added inside a tier for a hit whose title leads with the query (`profile.leadingTitle`): above
+ * every field score (32 slots at a class weight of at most 1,000), below one tier step.
+ */
+export const STRUCTURED_LEADING_TITLE_SCORE = 50_000;
 /** `k2` of a hit no pin matches. */
 export const STRUCTURED_UNPINNED_ORDER = 32_767;
 /** The summed boost and bury amounts are clamped to plus or minus this value. */
@@ -474,6 +479,8 @@ export interface CompiledStructuredQuery {
    * policies), unit, profile, binding and operational scope.
    */
   readonly fingerprint: string;
+  /** The leading-title test of `profile.leadingTitle`; absent without `lexical` or without the option. */
+  readonly leadingTitle?: StructuredLeadingTitle;
   /** Distinct single-field edge expressions, unprefixed; empty without `lexical`. */
   readonly leaves: readonly TsQueryNode[];
   readonly order: ResolvedOrder;
@@ -485,6 +492,17 @@ export interface CompiledStructuredQuery {
   readonly scoreQueries: readonly (readonly StructuredScoreQueries[])[];
   /** One entry per lexical level, best first; level k admits the mechanisms of levels up to k. */
   readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
+}
+
+/**
+ * Whether a title leads with the query: its leading key (`structuredLeadingKey`) equals `key`, or
+ * starts with `key` and a space, or, when `prefix`, starts with `key`.
+ */
+export interface StructuredLeadingTitle {
+  /** Connector-joined tokens of the title count as their words. */
+  readonly connectorWords: boolean;
+  readonly key: string;
+  readonly prefix: boolean;
 }
 
 export interface TypoCandidate {

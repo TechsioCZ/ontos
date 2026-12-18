@@ -156,9 +156,12 @@ interface GuestRuleBinding {
   /** A row stored before writes validated reference identities, in whatever spelling it was given. */
   readonly legacy?: boolean;
   readonly market?: string;
+  /** The decision the Rule governs; VISIBILITY unless stated. */
+  readonly purpose?: 'PURCHASE' | 'VISIBILITY';
   readonly selector?:
     | { readonly categoryId: string }
     | { readonly productId: string; readonly resourceType?: string }
+    | { readonly variantId: string }
     | undefined;
   readonly storefront?: string;
 }
@@ -235,6 +238,9 @@ export const guestVisibilityFixture = (
         kind: 'CATEGORY',
       };
     }
+    if ('variantId' in selector) {
+      return { kind: 'VARIANT', variantRef: ref(catalogModule, 'commerce.catalog.variant', selector.variantId) };
+    }
     return {
       kind: 'PRODUCT',
       productRef: ref(catalogModule, selector.resourceType ?? productType, selector.productId),
@@ -247,7 +253,7 @@ export const guestVisibilityFixture = (
     const decodedRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
       effect: binding.effect,
       provenanceRef: 'guest-visibility:rule',
-      purpose: 'VISIBILITY',
+      purpose: binding.purpose ?? 'VISIBILITY',
       reason: fixtureReason,
       selector: binding.legacy === true ? { kind: 'ALL' } : selector,
       stableCode: `guest.${randomUUID()}`,

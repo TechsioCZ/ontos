@@ -1,3 +1,6 @@
+import { CounterpartyCoverageCounterpartyIdSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
+import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
@@ -7,7 +10,7 @@ import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalo
 import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { FacetGroup } from '@app/commerce-search-contracts/domain/facets';
 import type { DiscoveryQueryCallSet } from '../requirements/query-calls.ts';
 import { recordCoverageVerdict } from './context.ts';
@@ -17,10 +20,18 @@ import type { QueryUnavailable } from './outcome.ts';
 import { queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryGuest } from './slice-directory.ts';
 
+/** A business buyer's admission as a release needs it: the company admitted, and the proof that re-admits the buyer. */
+export interface CompanyRelease {
+  readonly counterpartyId: string;
+  readonly discoveryProof: string;
+}
+
 export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
 > & {
+  /** Present only for a buyer acting for a company, whose page Assortment verifies against that company's seal. */
+  readonly company?: CompanyRelease | undefined;
   readonly deferredAdmission?: DeferredAdmission | undefined;
   /** Present only inside the storefront fast path: the release is decided by one fence statement. */
   readonly fast?: { readonly core: CoreSearchPublicGenerationPin; readonly handle: StorefrontFastHandle } | undefined;
@@ -50,8 +61,21 @@ export interface DiscoveryReleaseIdentity {
   readonly sliceBasisKey: string;
 }
 
+export type ReleaseGuard = Effect.Effect<void, InstanceType<typeof QueryUnavailable>>;
+
+/** Request-local: replace both checks together. Only a proven local skip may use the deadline check alone. */
+export const StorefrontReleaseGuard = Context.Reference<
+  (afterLookup: ReleaseGuard, local: ReleaseGuard) => Effect.Effect<void>
+>('@app/commerce-search/query/release/StorefrontReleaseGuard', { defaultValue: () => () => Effect.void });
+
+export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailListingPricing) =>
+  proof.allowsReleaseAt(at) &&
+  (pricing === undefined ||
+    (DateTime.isLessThan(at, pricing.validUntil) && catalogRetailSearchPricingCurrent(pricing.catalog, at)));
+
 export interface VerifiedDiscoveryRelease {
   readonly allowsReleaseAt: (at: DateTime.Utc) => boolean;
+  readonly ownerFence?: { readonly policyEpoch: string; readonly sourceEpoch: string };
   readonly rejectedProductRefs?: VerifyGuestDiscoveryCoverageRequest['productRefs'];
   readonly releasedAt: DateTime.Utc;
   /** The exclusive end of the coverage answer: the seal, the Guest's material and its applicability boundary. */
@@ -158,6 +182,66 @@ export const releaseProof = Effect.fnUntraced(function* releaseProof(
 });
 
 /**
+ * A company's page: Assortment re-admits the buyer through Customer Context for exactly the company the lane is sealed
+ * for, checks the admission's B2B basis against the seal and fences Catalog, and answers CURRENT or CATCHING_UP (drop
+ * the named Products) for this company alone. Anything else, a lane of another company or a page without the buyer's
+ * admission is unavailable: a company is never served on the fast path or decided live.
+ */
+const verifyCompanyRelease = Effect.fnUntraced(function* verifyCompanyRelease<R>(
+  evidence: DiscoveryReleaseEvidence,
+  context: DiscoveryReleaseContext,
+  counterpartyId: string,
+  recheck: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>, R>,
+) {
+  const { guest, identity, productRefs, seal } = evidence;
+  const { call, company, scope } = context;
+  const unavailable = queryUnavailable(scope, 'QueryProjectionUnavailable');
+  // Only the canonical company id keys an index; any other spelling has no lane to verify.
+  const sealedFor = Schema.decodeUnknownOption(CounterpartyCoverageCounterpartyIdSchema)(counterpartyId);
+  if (
+    Option.isNone(sealedFor) ||
+    company === undefined ||
+    company.counterpartyId !== counterpartyId ||
+    guest.channel !== 'B2B' ||
+    context.fast !== undefined ||
+    context.deferredAdmission !== undefined
+  ) {
+    return yield* unavailable;
+  }
+  const coverage = yield* call('companyCoverage', {
+    channel: 'B2B',
+    counterpartyId: sealedFor.value,
+    discoveryProof: company.discoveryProof,
+    languageTag: guest.languageTag,
+    marketId: guest.marketId,
+    productRefs,
+    seal,
+  });
+  const answer = Option.getOrUndefined(callAnswer(coverage));
+  const catchUp = answer?.status === 'CATCHING_UP';
+  if (answer?.status !== 'CURRENT' && !catchUp) {
+    return yield* unavailable;
+  }
+  if (!sameIdentity(identity, yield* recheck())) {
+    return yield* unavailable;
+  }
+  return yield* releaseProof(evidence, scope, answer.validUntil, catchUp ? answer.rejectedProductRefs : undefined);
+});
+
+/** The page was read from the bound publication of the presented seal, in the relayed scope, after the seal began. */
+const boundToSeal = (evidence: DiscoveryReleaseEvidence, scope: DiscoveryReleaseContext['scope']) => {
+  const { catalogBasis, identity, laneValidUntil, readAt, seal } = evidence;
+  return (
+    matchesScope(evidence, scope) &&
+    sameCatalogBasis(identity.catalogBasis, catalogBasis) &&
+    sameDeadline(laneValidUntil, identity.releaseDeadline) &&
+    identity.sealDigest === seal.digest &&
+    identity.sliceBasisKey === seal.sliceBasisKey &&
+    !DateTime.isLessThan(readAt, seal.validFrom)
+  );
+};
+
+/**
  * Verify live admission, then prove the serving publication stayed unchanged. The coverage verification's fresh
  * admission is the authority on the Guest: Assortment checks its material basis against the seal and ends CURRENT at
  * the Guest's applicability boundary and material end.
@@ -174,17 +258,10 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
       refs: DiscoveryReleaseEvidence['productRefs'],
     ) => Effect.Effect<DateTime.Utc, InstanceType<typeof QueryUnavailable>>,
   ): Effect.fn.Return<VerifiedDiscoveryRelease, InstanceType<typeof QueryUnavailable>, R> {
-    const { catalogBasis, guest, identity, laneValidUntil, productRefs, readAt, requestedMarketId, seal } = evidence;
+    const { guest, identity, productRefs, requestedMarketId, seal } = evidence;
     const { call, scope } = context;
     const unavailable = queryUnavailable(scope, 'QueryProjectionUnavailable');
-    if (
-      !matchesScope(evidence, scope) ||
-      !sameCatalogBasis(identity.catalogBasis, catalogBasis) ||
-      !sameDeadline(laneValidUntil, identity.releaseDeadline) ||
-      identity.sealDigest !== seal.digest ||
-      identity.sliceBasisKey !== seal.sliceBasisKey ||
-      DateTime.isLessThan(readAt, seal.validFrom)
-    ) {
+    if (!boundToSeal(evidence, scope)) {
       return yield* unavailable;
     }
     if (renewRetail !== undefined) {
@@ -193,6 +270,9 @@ export const verifyDiscoveryRelease = Effect.fn('CommerceSearch.verifyDiscoveryR
         return yield* unavailable;
       }
       return yield* releaseProof(evidence, scope, validUntil);
+    }
+    if (guest.counterpartyId !== undefined) {
+      return yield* verifyCompanyRelease(evidence, context, guest.counterpartyId, recheck);
     }
     if (context.fast !== undefined && fenceRecheck !== undefined) {
       return yield* context.fast.handle.release(

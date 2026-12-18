@@ -19,6 +19,7 @@ import type { PlatformError } from 'effect/PlatformError';
 import { parseSync, Visitor } from 'oxc-parser';
 import { parse as parseYaml } from 'yaml';
 import type {
+  Argument,
   ArrowFunctionExpression,
   CallExpression,
   Class as AstClass,
@@ -122,9 +123,14 @@ const forbiddenImportPattern = `${importPrefix}['"](?:drizzle-orm(?:\\/[^'"]*)?|
 const forbiddenImport = new RegExp(forbiddenImportPattern, 'u');
 const multilineForbiddenImport = new RegExp(forbiddenImportPattern, 'gu');
 const importedSpecifier = new RegExp(`${importPrefix}['"](?<specifier>[^'"]+)['"]`, 'gu');
+// The CommonJS loaders, for a file that cannot be parsed: a made `require` cannot be followed through text.
+const requiredSpecifier = /\b(?:require(?:\.resolve)?|module\.require)\s*\(\s*['"`](?<specifier>[^'"`]+)['"`]/gu;
+const storefrontTestingSourcePrefix = 'packages/storefront-foundation/src/testing/';
+const storefrontTestingSpecifier = /^@app\/storefront-foundation\/testing(?:\/|$)/u;
 const isTestSource = (relative: string): boolean =>
   /(?:^|\/)(?:tests?|__tests__)\//u.test(relative) ||
   relative.startsWith('packages/core-runtime/src/testing/') ||
+  relative.startsWith(storefrontTestingSourcePrefix) ||
   /\.(?:test|spec)\.[cm]?tsx?$/u.test(relative);
 const hiddenCapability =
   /\b(?:CoreDatabase|CoreDatabaseExecutor|CoreTransaction|ActionTransactionExecutor|coreDatabaseSchema|actionInvocations|CORE_TABLES)\b/u;
@@ -2635,6 +2641,201 @@ const recordResolvedPrivateDatabaseImports = (context: SourceCheckContext): void
   }
 };
 
+interface ModuleReference {
+  readonly specifier: string;
+  readonly start: number;
+}
+
+type SpecifierNode = Expression | Argument | null | undefined;
+
+const staticSpecifier = (node: SpecifierNode): string | undefined => {
+  if (node?.type === 'Literal' && Predicate.isString(node.value)) {
+    return node.value;
+  }
+  // A template literal names a module only when nothing is substituted into it.
+  return node?.type === 'TemplateLiteral' && node.expressions.length === 0
+    ? (node.quasis[0]?.value.cooked ?? undefined)
+    : undefined;
+};
+
+const isImportMetaResolve = (callee: Expression): boolean =>
+  callee.type === 'MemberExpression' &&
+  !callee.computed &&
+  callee.property.name === 'resolve' &&
+  callee.object.type === 'MetaProperty' &&
+  callee.object.meta.name === 'import';
+
+const moduleLanguage = (file: string): 'js' | 'ts' | 'tsx' => {
+  if (/\.[cm]?js$/u.test(file)) {
+    return 'js';
+  }
+  return file.endsWith('.tsx') ? 'tsx' : 'ts';
+};
+
+/** The name a member expression reads, when it is spelled out: `a.name` or `a['name']`. */
+const memberName = (node: Expression): string | undefined => {
+  if (node.type !== 'MemberExpression') {
+    return undefined;
+  }
+  if (!node.computed) {
+    return node.property.name;
+  }
+  return staticSpecifier(node.property);
+};
+
+const isNodeModuleSource = (node: SpecifierNode): boolean => {
+  const specifier = staticSpecifier(node);
+  return specifier === 'node:module' || specifier === 'module';
+};
+
+/** Where a file got `node:module` from: the bindings of `createRequire`, the module itself, and what `createRequire` made. */
+interface RequireBindings {
+  readonly aliases: Set<string>;
+  readonly factories: Set<string>;
+  readonly namespaces: Set<string>;
+}
+
+const isNodeModuleLoad = (init: Expression | null | undefined): boolean => {
+  const loaded = init?.type === 'AwaitExpression' ? init.argument : init;
+  return (
+    (loaded?.type === 'CallExpression' &&
+      loaded.callee.type === 'Identifier' &&
+      loaded.callee.name === 'require' &&
+      isNodeModuleSource(loaded.arguments[0])) ||
+    (loaded?.type === 'ImportExpression' && isNodeModuleSource(loaded.source))
+  );
+};
+
+/** Whether the callee makes a `require` function: an imported `createRequire` under any name, or `module.createRequire`. */
+const makesRequire = (callee: Expression, bindings: RequireBindings): boolean =>
+  (callee.type === 'Identifier' && bindings.factories.has(callee.name)) ||
+  (callee.type === 'MemberExpression' &&
+    memberName(callee) === 'createRequire' &&
+    callee.object.type === 'Identifier' &&
+    bindings.namespaces.has(callee.object.name));
+
+/** Whether the expression is a function that loads modules like `require`: `require` itself or a made one. */
+const isRequireFunction = (node: Expression, bindings: RequireBindings): boolean =>
+  (node.type === 'Identifier' && (node.name === 'require' || bindings.aliases.has(node.name))) ||
+  (node.type === 'CallExpression' && makesRequire(node.callee, bindings));
+
+const collectRequireBindings = (program: Program): RequireBindings => {
+  const bindings: RequireBindings = { aliases: new Set(), factories: new Set(), namespaces: new Set() };
+  const sizeOf = (): number => bindings.aliases.size + bindings.factories.size + bindings.namespaces.size;
+  // A binding can be named before the one it is made from in source order, so the file is read until nothing is added.
+  for (let before = -1; before !== sizeOf();) {
+    before = sizeOf();
+    new Visitor({
+      ImportDeclaration: (node) => {
+        if (!isNodeModuleSource(node.source)) {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (specifier.type !== 'ImportSpecifier') {
+            bindings.namespaces.add(specifier.local.name);
+          } else if (
+            (specifier.imported.type === 'Identifier' ? specifier.imported.name : specifier.imported.value) ===
+            'createRequire'
+          ) {
+            bindings.factories.add(specifier.local.name);
+          }
+        }
+      },
+      VariableDeclarator: (node) => {
+        if (node.id.type === 'Identifier') {
+          if (isNodeModuleLoad(node.init)) {
+            bindings.namespaces.add(node.id.name);
+          } else if (node.init?.type === 'CallExpression' && makesRequire(node.init.callee, bindings)) {
+            bindings.aliases.add(node.id.name);
+          }
+        } else if (node.id.type === 'ObjectPattern' && isNodeModuleLoad(node.init)) {
+          for (const property of node.id.properties) {
+            if (
+              property.type === 'Property' &&
+              property.value.type === 'Identifier' &&
+              staticProperty(property.key) === 'createRequire'
+            ) {
+              bindings.factories.add(property.value.name);
+            }
+          }
+        }
+      },
+    }).visit(program);
+  }
+  return bindings;
+};
+
+/**
+ * Every module a file names by a literal specifier, wherever it spells it: `import`/`export … from`, `import()`,
+ * `import x = require()`, `import.meta.resolve()`, and the CommonJS loaders: `require()`, `require.resolve()`,
+ * `module.require()` and a `require` function made by `createRequire` however it was imported or named. A comment or a
+ * string that merely contains a specifier names nothing. `undefined` when the file cannot be parsed.
+ */
+const moduleReferences = (file: string, source: string): readonly ModuleReference[] | undefined => {
+  const parsed = parseSync(file, source, { astType: 'ts', lang: moduleLanguage(file), sourceType: 'module' });
+  if (parsed.errors.length > 0) {
+    return undefined;
+  }
+  const bindings = collectRequireBindings(parsed.program);
+  const references: ModuleReference[] = [];
+  const record = (node: SpecifierNode, start: number): void => {
+    const specifier = staticSpecifier(node);
+    if (specifier !== undefined) {
+      references.push({ specifier, start });
+    }
+  };
+  new Visitor({
+    CallExpression: (node) => {
+      const { callee } = node;
+      const loadsModule =
+        isImportMetaResolve(callee) ||
+        isRequireFunction(callee, bindings) ||
+        (memberName(callee) === 'resolve' &&
+          callee.type === 'MemberExpression' &&
+          isRequireFunction(callee.object, bindings)) ||
+        (memberName(callee) === 'require' &&
+          callee.type === 'MemberExpression' &&
+          callee.object.type === 'Identifier' &&
+          callee.object.name === 'module');
+      if (loadsModule) {
+        record(node.arguments[0], node.start);
+      }
+    },
+    ExportAllDeclaration: (node) => record(node.source, node.start),
+    ExportNamedDeclaration: (node) => record(node.source, node.start),
+    ImportDeclaration: (node) => record(node.source, node.start),
+    ImportExpression: (node) => record(node.source, node.start),
+    TSImportEqualsDeclaration: (node) => {
+      if (node.moduleReference.type === 'TSExternalModuleReference') {
+        record(node.moduleReference.expression, node.start);
+      }
+    },
+  }).visit(parsed.program);
+  return references;
+};
+
+const isStorefrontDoublesReference = (context: SourceCheckContext, { specifier }: ModuleReference): boolean => {
+  if (storefrontTestingSpecifier.test(specifier)) {
+    return true;
+  }
+  const dependency = resolveLocalSource(
+    context.sourceFiles,
+    context.path,
+    context.root,
+    context.file,
+    specifier,
+    context.packageExports,
+  );
+  return (
+    dependency !== undefined &&
+    context.path
+      .relative(context.root, dependency)
+      .split(context.path.sep)
+      .join('/')
+      .startsWith(storefrontTestingSourcePrefix)
+  );
+};
+
 const recordProductionTestingImports = (context: SourceCheckContext): void => {
   if (context.testSourceFiles.has(context.file)) {
     return;
@@ -2669,6 +2870,19 @@ const recordProductionTestingImports = (context: SourceCheckContext): void => {
         reason: 'test-only Core runtime imported by production source',
       });
     }
+  }
+  // A file that cannot be parsed is read as text, so the doubles are never imported unseen.
+  const references =
+    moduleReferences(context.file, context.source) ??
+    [...context.source.matchAll(importedSpecifier), ...context.source.matchAll(requiredSpecifier)].flatMap((match) =>
+      match.groups?.['specifier'] === undefined ? [] : [{ specifier: match.groups['specifier'], start: match.index }],
+    );
+  for (const reference of references.filter((candidate) => isStorefrontDoublesReference(context, candidate))) {
+    context.record({
+      file: context.relative,
+      line: sourceLine(context.source, reference.start),
+      reason: 'test-only storefront foundation doubles imported by production source',
+    });
   }
 };
 

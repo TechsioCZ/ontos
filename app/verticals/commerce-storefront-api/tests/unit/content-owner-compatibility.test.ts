@@ -1,3 +1,4 @@
+import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
@@ -10,14 +11,14 @@ import { PublishedContentResponseSchema } from '@app/content-contracts/published
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Ref, Schema, Struct } from 'effect';
-import { Aead, SecureRandom } from 'effect/crypto';
+import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import type { ChannelRequestRecord, OwnerTrail } from '../../api/ingress/channel-telemetry.ts';
-import { answerChanges, answerList, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
+import { answerChanges, answerList, answerVariantRead } from '../../api/application/read-content.ts';
 
 /*
  * The public Content schemas are the contracts package's own (audit T3-11): a change in Content's owner schema can no
@@ -364,7 +365,8 @@ const channel: StorefrontChannelRequestContext = {
   tenantId,
 };
 
-type Owners = Readonly<Record<string, () => Response>>;
+/** An owner is scripted by what the edge sent it. */
+type Owners = Readonly<Record<string, (body: string) => Response>>;
 
 const cursorKey = btoa(String.fromCodePoint(...new Uint8Array(32).fill(7)));
 const config = ConfigProvider.fromUnknown({
@@ -382,9 +384,9 @@ const config = ConfigProvider.fromUnknown({
 const scriptedFetch =
   (owners: Owners): typeof globalThis.fetch =>
   async (input, init) => {
-    const { url } = new Request(input, init);
-    const owner = Object.entries(owners).find(([path]) => url.endsWith(path))?.[1];
-    return owner === undefined ? new Response(null, { status: 599 }) : owner();
+    const request = new Request(input, init);
+    const owner = Object.entries(owners).find(([path]) => request.url.endsWith(path))?.[1];
+    return owner === undefined ? new Response(null, { status: 599 }) : owner(await request.text());
   };
 
 /** Runs a Content route against owners scripted by path, and answers what the storefront was answered. */
@@ -406,7 +408,9 @@ const answered = <Answer, Failure, Requirements>(
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, scriptedFetch(owners))),
       Effect.provide(ConfigProvider.layer(config)),
-      Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))),
+      Effect.provide(
+        Layer.mergeAll(Aead.layerWebCrypto, Mac.layerWebCrypto).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)),
+      ),
     );
   });
 
@@ -496,6 +500,40 @@ describe('Content owner compatibility', () => {
         entries: publicEntries,
         nextCursor: expect.stringMatching(/^[\w-]+$/u),
       });
+    }),
+  );
+
+  it.effect('keeps a shown entry subject when linked targets name more Products than the budget holds', () =>
+    Effect.gen(function* beyondBudget() {
+      const manyTargets = Array.from({ length: 100 }, (_, index) => ({
+        contentId: uuid(11),
+        subjectKey: `commerce.catalog.product|${uuid(1000 + index)}`,
+        useKey: 'product-description',
+      }));
+      const [published] = ownerSetEntries;
+      const asked = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema));
+      const page = yield* answered((context) => answerList({ query: {} }, context), {
+        '/content-api/reads/published-content-set': () =>
+          Response.json({
+            ...ownerSet,
+            entries: [
+              {
+                ...published,
+                dependencies: { ...dependencies, linkedTargets: manyTargets },
+                use: { useKey: 'about-us' },
+              },
+              published,
+            ],
+          }),
+        [listing]: (body) =>
+          Response.json({
+            channel: 'B2C',
+            disclosableProductIds: asked(body).productIds,
+            marketId: tenantId,
+            outcome: 'EVALUATED',
+          }),
+      });
+      expect(page.entries.map(({ useKey }) => useKey)).toStrictEqual(['about-us', 'product-description']);
     }),
   );
 

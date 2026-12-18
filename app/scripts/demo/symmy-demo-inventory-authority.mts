@@ -6,7 +6,6 @@ import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Config, Console, Effect, Exit, FileSystem, Layer, Redacted, Schema } from 'effect';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { CoreDatabaseLive, CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfig, parseDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -75,11 +74,10 @@ export const SymmyDemoInventoryAuthorityLive = Layer.unwrap(
       ),
       Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
-    const authority = Layer.mergeAll(database, AccessReleaseStoreLive.pipe(Layer.provide(database)));
-    // Acquire the runtime database and its store together, separately from the host's admin graph.
+    // Acquire the runtime database separately from the host's admin graph.
     return Layer.effectContext(
       Effect.gen(function* acquireInventoryAuthority() {
-        return yield* Layer.buildWithMemoMap(authority, yield* Layer.makeMemoMap, yield* Effect.scope);
+        return yield* Layer.buildWithMemoMap(database, yield* Layer.makeMemoMap, yield* Effect.scope);
       }),
     );
   }),

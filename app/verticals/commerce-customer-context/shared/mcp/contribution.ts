@@ -50,6 +50,10 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     'revoke-retail-portal-permission': OntosMcpHidden,
     // Introduced by main #1392; hidden until its agent tool text is designed.
     'relay-portal-auth-communication-request': OntosMcpHidden,
+    // Introduced by main #2239; hidden until its agent tool text is designed.
+    'issue-guest-session': OntosMcpHidden,
+    // Introduced by main #2239; hidden until its agent tool text is designed.
+    'revoke-guest-session': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
     'admit-customer-group-membership-snapshot': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
@@ -439,6 +443,10 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     'guest-storefront-discovery-context': OntosMcpHidden,
     'issue-storefront-discovery-proof': OntosMcpHidden,
     'signed-in-storefront-discovery-context': OntosMcpHidden,
+    // Introduced by main #1626; hidden until its agent tool text is designed.
+    'b2b-discovery-counterparties': OntosMcpHidden,
+    // Introduced by main #1627; hidden until its agent tool text is designed.
+    'b2b-discovery-slice-basis': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'counterparty-invitation-assessment': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.

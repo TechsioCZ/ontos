@@ -166,6 +166,7 @@ import { governVariantAxesActionApiLive } from './govern-variant-axes-action-ser
 import { governVariantAxesRecoveryReadApiLive } from './govern-variant-axes-recovery-read-server.ts';
 import { gtinCurrentReadApiLive } from './gtin-current-read-server.ts';
 import { gtinHistoryReadApiLive } from './gtin-history-read-server.ts';
+import { counterpartyClassificationFenceReadApiLive } from './counterparty-classification-fence-read-server.ts';
 import { guestProductClassificationReadApiLive } from './guest-product-classification-read-server.ts';
 import { importSourceAssertionActionApiLive } from './import-source-assertion-action-server.ts';
 import { importSourceAssertionRecoveryReadApiLive } from './import-source-assertion-recovery-read-server.ts';
@@ -274,6 +275,7 @@ import { reviseProductUnitRecoveryReadApiLive } from './revise-product-unit-reco
 import { reviseSetCompositionActionApiLive } from './revise-set-composition-action-server.ts';
 import { reviseSetCompositionRecoveryReadApiLive } from './revise-set-composition-recovery-read-server.ts';
 import { selectionEvidenceReadApiLive } from './selection-evidence-read-server.ts';
+import { selectionStockMeaningReadApiLive } from './selection-stock-meaning-read-server.ts';
 import { setCompositionCurrentReadApiLive } from './set-composition-current-read-server.ts';
 import { setCompositionHistoryReadApiLive } from './set-composition-history-read-server.ts';
 import { setProductAttributeValuesActionApiLive } from './set-product-attribute-values-action-server.ts';
@@ -608,6 +610,7 @@ export const makeCatalogApiRuntime = (
     governVariantAxesRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     gtinCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     gtinHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    counterpartyClassificationFenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestProductClassificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     importSourceAssertionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     importSourceAssertionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -716,6 +719,7 @@ export const makeCatalogApiRuntime = (
     reviseSetCompositionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     reviseSetCompositionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     selectionEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    selectionStockMeaningReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductAttributeValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

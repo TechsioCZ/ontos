@@ -1568,7 +1568,7 @@ describe('shared discovery pipeline', () => {
     }),
   );
 
-  it.effect('restarts a withdrawn category continuation before lookup but preserves dictionary outages', () =>
+  it.effect('restarts a withdrawn category continuation, answers it afresh as empty and keeps dictionary outages', () =>
     Effect.gen(function* withdrawnCategory() {
       const filters = {
         categories: [
@@ -1598,14 +1598,21 @@ describe('shared discovery pipeline', () => {
       expect(outage.steps).toContain('dictionary');
       expect(outage.requests).toHaveLength(0);
 
-      const replacement = yield* fixture({ categoryDictionary: 'withdrawn', publication: 'window', restart: true });
+      // The replacement no longer carries the Category on any released Product.
+      const replacement = yield* fixture({
+        categoryDictionary: 'withdrawn',
+        empty: true,
+        publication: 'window',
+        restart: true,
+      });
       yield* replacement.publish;
       const failure = yield* Effect.flip(replacement.run(continued));
       expect(yield* mapDiscoveryOutcome(continued, failure)).toEqual({ state: 'restart_required' });
       expect(replacement.steps).not.toContain('dictionary');
-      expectUnavailable(yield* Effect.flip(replacement.run(intent)));
-      expect(replacement.steps).toContain('dictionary');
       expect(replacement.requests).toHaveLength(0);
+      // Asked afresh it is a valid filter with nothing to show: a complete empty page, not an outage (#1625, #1684).
+      expect(yield* replacement.run(intent)).toMatchObject({ hits: [], total: 0 });
+      expect(replacement.steps).toContain('dictionary');
     }),
   );
 

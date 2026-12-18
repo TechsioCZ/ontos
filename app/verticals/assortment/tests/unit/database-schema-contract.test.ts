@@ -257,15 +257,18 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
   }
 });
 
-it('reaches anonymous visibility only through scoped owner routines, never raw table privileges', () => {
+it('reaches anonymous visibility and purchase only through scoped owner routines, never raw table privileges', () => {
   const sql = migrations();
-  for (const routine of [
-    'read_guest_visibility_candidates',
-    'record_guest_browse_context',
-    'record_guest_visibility_decision_evidence',
+  // The visibility routines predate the Assortment request login and moved to it; the purchase routines start there.
+  for (const [role, routine] of [
+    ['assortment_runtime', 'read_guest_purchase_candidates'],
+    ['ontos_runtime', 'read_guest_visibility_candidates'],
+    ['ontos_runtime', 'record_guest_browse_context'],
+    ['assortment_runtime', 'record_guest_purchase_decision_evidence'],
+    ['ontos_runtime', 'record_guest_visibility_decision_evidence'],
   ]) {
     expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) FROM PUBLIC`);
-    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "ontos_runtime"`);
+    expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "${role}"`);
   }
   expect(sql).toContain("current_setting('ontos.legal_entity_id', true)");
   expect(sql).toContain('assortment_guest_browse_contexts_append_only');
@@ -585,7 +588,44 @@ it('issues one immutable seal per build and keeps a build row unchanged after BE
   const sql = coverageMigration();
   expect(sql).toContain(`CONSTRAINT "guest_coverage_seals_digest_ck" CHECK ("digest" ~ '^v1-[0-9a-f]{64}$')`);
   expect(sql).toContain('CONSTRAINT "guest_coverage_seals_validity_ck" CHECK ("valid_until" > "valid_from")');
-  expect(sql).toContain(`CONSTRAINT "guest_coverage_builds_channel_ck" CHECK ("channel" = 'B2C')`);
+});
+
+const SnapshotChecksSchema = Schema.fromJsonString(
+  Schema.Struct({
+    ddl: Schema.Array(
+      Schema.Struct({
+        entityType: Schema.String,
+        name: Schema.String,
+        table: Schema.optional(Schema.String),
+        value: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+);
+/** The checks of one table in the newest snapshot, which the typed schema is diffed against. */
+const latestSnapshotChecks = (table: string) => {
+  const latest = EffectArray.sort(readdirSync(migrationRoot), Order.String).at(-1);
+  const { ddl } = Schema.decodeUnknownSync(SnapshotChecksSchema)(
+    readFileSync(new URL(`${latest ?? ''}/snapshot.json`, migrationRoot), 'utf-8'),
+  );
+  return ddl.filter((entity) => entity.entityType === 'checks' && entity.table === table);
+};
+
+it('lets a build name a Counterparty exactly when it is a B2B build', () => {
+  // A Guest build is B2C and names no Counterparty; a Counterparty build is B2B and always names its Counterparty.
+  const predicate = `("channel" = 'B2C' and "counterparty_id" is null) or ("channel" = 'B2B' and "counterparty_id" is not null)`;
+  const audience = onlyMigration('_counterparty-coverage-audience');
+  expect(audience).toContain(
+    'ALTER TABLE "assortment"."guest_coverage_builds" DROP CONSTRAINT "guest_coverage_builds_channel_ck";',
+  );
+  expect(audience).toContain(
+    `ALTER TABLE "assortment"."guest_coverage_builds" ADD CONSTRAINT "guest_coverage_builds_audience_ck" CHECK (${predicate});`,
+  );
+  expect(checkNames(guestCoverageBuilds)).toContain('guest_coverage_builds_audience_ck');
+  expect(checkNames(guestCoverageBuilds)).not.toContain('guest_coverage_builds_channel_ck');
+  const live = latestSnapshotChecks('guest_coverage_builds');
+  expect(live.map(({ name }) => name)).not.toContain('guest_coverage_builds_channel_ck');
+  expect(live.find(({ name }) => name === 'guest_coverage_builds_audience_ck')).toMatchObject({ value: predicate });
 });
 
 it('lets a catch-up continue only an existing seal of its own tenant and selling Legal Entity', () => {

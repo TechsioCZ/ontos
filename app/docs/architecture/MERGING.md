@@ -139,3 +139,139 @@ runtime declaration, are left to the gates.
 
 Derivation is not read-only. It bundles each owner's source with esbuild into scoped `.ontos-contract-*`
 directories under that vertical and removes them when it finishes.
+
+## Merge records
+
+### 18 December 2026: the Commerce Search line (#1599) into demo/sales-crm
+
+`origin/feat/search-delivery-1599` at `79ba5ad119` (the engineered main line plus all Commerce Search work, #1599)
+merged into `origin/demo/sales-crm` at `928285954f`, merge base `aae9c8a026`, with 323 textual conflicts. The
+owner decided that demo takes the whole line in this one merge, the access release (#2249), the storefront
+addresses in Registry (#2244) and the one-endpoint storefront edge (ADR-0041) included. That decision overrides,
+for this merge only, every row above that would keep those changes out: V3 for the access catalog release part of
+`DEPLOYMENT.md`, V16 where a restored main script needs a demo-deleted helper, and the earlier demo merge
+`08e67c1f2b`, which had dropped #1773 without a replacement.
+
+**Taken whole from the main line.**
+
+- Commerce Search (#1599): discovery projections, owner inputs (`search/COMMERCE_OWNER_INPUTS.md`), staff and
+  storefront search, the Search reader of Registry addresses.
+- #2249 access release: the migrator only checks (`authorization-catalog-publish.mts --check --keep-superseded`),
+  and the release is published after the rollout in the `app` container
+  ([Access catalog release](DEPLOYMENT.md#access-catalog-release)); on DEV the delivery does that itself
+  (`ops/zerops-stable/gha-bootstrap.mjs access-release`). It replaces demo's migrator activation
+  (`activate-access-catalog-release.mts`, `access-release-activation-child.mts`, `access/release/activation.ts`,
+  all deleted, with demo's `AccessReleaseStore`): demo's boot steps (module installation, internal and system
+  workload enrollment, the fence sweep) now take the release actor from main's `ensureReleaseActor`
+  (`packages/core-runtime/src/install/release-full-access.ts`), and demo's
+  `20261111031320_access-release-actor` stays the only actor migration. Unchanged "Plný přístup" Roles follow
+  only a published release, every other Role adopts through Novinky, which demo now ships open
+  (`AccessChangesWritesProvenLive` in the Shell API), and field groups read their paths from the published release
+  (`released-field-paths.ts`). The releases demo published on DEV record no field paths, so an operator records
+  them once with `--historical-declarations` from the catalog of the build that published them.
+- #2244 storefront addresses: Registry hosts, addresses, language routing and readers, and the
+  `trustedStorefrontResourceId` claim every storefront access token now carries
+  (`packages/shared-contracts/src/gateway-context.ts`, the Shell token issuer and the Registry binding read
+  together). Existing registrations get routing `{"indexable":false,"languages":[]}`; the shops need no new data.
+- ADR-0041 and ADR-0040: the route table in `packages/commerce-storefront-api-contracts/src/deployment.ts`, the
+  owner response budgets, the route minimums, `apps/storefront-reference` with `packages/storefront-foundation`
+  and `packages/storefront-url-contracts`, declared under `storefrontApplications` in both topology files.
+- #1773 storefront purchase eligibility and the Catalog selection stock meaning, and the Customer Context Guest
+  session (#1803) that main's purchase reads take.
+
+**Demo-only capabilities kept, and where.**
+
+- The AKROS and N1 shops (`app/akros-storefront`, `app/n1-storefront`) are unchanged. Their 26 Storefront API
+  routes stay declared in `channelEndpoints`, the `portal` actor stays in `annotations.ts` and is admitted like a
+  guest by `formOf` in `api/ingress/channel-routes.ts`, and `app/zerops.yaml` keeps its inline
+  `ONTOS_STOREFRONT_ROUTE_LIMITS` with main's minimums raised
+  ([inventory](COMMERCE_STOREFRONT_ADR0041_AUDIT.md#demo-trunk-operations)).
+- The own-module-credential Shell exchange: the edge's `channel-gateway.ts` takes its delegations with
+  `withOwnModuleCredential`, and `GatewayDelegationRequest.callingAppId` stays required in
+  `packages/shared-contracts/src/gateway-context-server.ts` (V20). No `ONTOS_GATEWAY_MODULE_API_KEY` is read.
+- Net-first merchandise (`verticals/merchandise`, `packages/merchandise-storefront-contracts`,
+  `packages/shared-contracts/src/order-line-amounts.ts`, `packages/email-dispatch`): main touches none of it.
+- Outbox release crossing (migration `20261217230000`, `scripts/composition-drain-preflight.mts`), the Shell
+  menu, app switcher and breadcrumb switcher (`shell-frame.tsx`), the demo tenant grant and seed scripts
+  (`scripts/demo/**`), demo ops and CI (`ops/zerops-dev`, the `zerops-dev*` workflows, V1) and the single `app`
+  host (V3, V45).
+- Every migration demo already applied on DEV keeps its folder, unchanged, and demo's migrator keeps sending Core
+  and Party through `migration-convergence-cli.mts`, so main's twins of migrations DEV applied under demo names
+  never run again.
+- The stage accounts file accepts the workload keys the composition declares, read from `declaredWorkloadKeys`
+  in `topology/authorization-catalog.json`, not main's fixed `STAGE_DECLARED_WORKLOAD_KEYS` list (V52).
+- The scope DEV served for every demo key: `scripts/authorization/demo-legacy-scopes.json`, frozen at
+  `928285954f` like main's `legacy-scopes.json` at `d3651ad4ab16`, because DEV releases recorded no scope.
+  `legacy-scope.mts` checks it first. Without it main's scope check refused 151 demo declarations (the demo-only
+  keys and the 26 main keys whose scope demo changed), and marking them `scope.*` instead would have made each a
+  changed declaration on DEV, denied to every non-preset Role until adopted again. A later forward merge whose
+  demo parent published more declarations on DEV regenerates the file at that parent with the same scan.
+
+**Migrations.** Main's 52 new folders are taken verbatim (V7): Core 5, Assortment 2, Catalog 6, Customer Context 2,
+Market Catalog 2, Commerce Search 5, Content 5, Storefront Registry 25. Nine of them (the 5 of Core, the 2 of
+Assortment and the 2 of Customer Context) had snapshots built on base migrations demo deleted; their snapshots are
+rebuilt on demo's predecessors with main's snapshot ids kept, so later main snapshots that name those ids still
+resolve: Core `20261215124622` to `20261216173000`, Assortment `20261217113611` and `20261217113622`, Customer
+Context `20261217120000` and `20261217122711`. Only their `prevIds` and DDL changed, a departure from V7's
+"verbatim" for these snapshots only; every `migration.sql` is main's. Market Catalog and Storefront Registry get a V27 join each, `20261218090000_search-delivery-convergence`.
+Main's code needs objects that only base migrations demo deleted created; those are re-added as new folders after
+every existing one, never by editing a folder: Core's `20261218090000_access-write-provenance`,
+`20261218090100_access-write-requester` and `20261218090200_access-declaration-changed`, Assortment's
+`20261218090000_guest_purchase_decision_routines`, and Customer Context's `20261218090000_guest-sessions` and
+`20261218090100_guest-session-routines`. Main's `20261216173000_access-same-release-follow` replaces
+`core.require_role_revision_author()` after demo's `20261213062941_access-release-follow-adds-cells`, so main's
+stricter rule holds on DEV. Content's `20261214095946_determination-storefront-registration` adds a check with no
+backfill: three read-only counts on DEV must be 0 before the deploy.
+
+**Deleted files restored, and why.** A file demo deleted and main left unchanged merges as deleted without a
+conflict, so each was restored from `79ba5ad119` where merged main-line code imports or tests it:
+
+- #1773: Assortment's `storefront-purchase-eligibility` read, server, decision source, guest candidates and their
+  tests; Catalog's `selection-stock-meaning` read, persistence and tests; Availability's owner services and tests;
+  the `storefront-purchase-eligibility` files and exports of `packages/assortment-storefront-contracts` and the
+  `selection-stock-meaning` files of `packages/catalog-customer-product-contracts`. The evidence in
+  `docs/evidence/1773/` came back with them, because `docs/evidence/2249.md` cites it, and so did the #1801 "Graph
+  kinds" section of `docs/evidence/1094/dependency-map.md` and the `graphKinds` key of its JSON, which that evidence
+  links.
+- #2249: Core's release publication, publication store, prospective projection, write provenance, adopted cells,
+  release roles, full-access follow and released field paths, and `scripts/authorization-catalog-publish.mts`
+  with its helpers.
+- The Guest session of Customer Context (issue and revoke Actions, persistence, tests) and the Guest session
+  addition of ADR-0037, which `COMMERCE_STOREFRONT_API.md` links.
+- All 25 of main's Shell storefront integration suites with their support files, ported to demo's module-declared
+  external identity provider (`makeExternalIdentityProviderDeployment`) and `accessAdminTemplateLayer` (V43), and the
+  Commerce Search discovery tests under `scripts/tests`, which test main-line code the tree carries. The contracts'
+  acceptance annotations therefore name only suites the tree carries.
+- The "Signed-in Retail listing preflight" of `docs/runbooks/commerce-portal-auth-fresh-deploy.md`, which the
+  Storefront Client runbook links, written for demo's per-Tenant `COMMERCE_TENANT_CREDENTIALS`.
+
+**Kept deleted.** `scripts/ci-impact.mts`, `plan-deployment-impact.mts` (V16), `generate-zerops-provider-deployment.mts`
+and `demo-host.mts` (V15), the `promotion-contracts` package (nothing names it) and the Shell's company-free session
+assertion (`gateway-tenant-action.ts`, nothing calls it).
+
+**Where the two lines contradict, and which side holds.** Main's behaviour wins for what main owns. These keep
+demo's side, each because a standing verdict or a running demo capability needs it:
+
+- Module credentials: demo's platform-enrolled credentials stay the only source (V20). Restored main tests and
+  fixtures hand module keys over the way demo's do, and nothing reads `ONTOS_GATEWAY_MODULE_API_KEY` or
+  `ONTOS_GATEWAY_MODULE_BINDINGS`.
+- Symmy keeps demo's deployed contract (V54), and Customer Context keeps demo's shape of #2239: the parts demo had
+  split or left out stay out, because nothing in the merged tree needs them.
+- The Shell keeps demo's module entry loader (one retry, a 5 second import timeout) and demo's
+  `ONTOS_SHELL_RENDER_API_URL` rule for server rendering, and takes main's owner-rendered pages and sidebar preload
+  around them.
+- The Search capacity fixture keeps demo's tolerance of an explicitly disabled storefront group, which the contract
+  allows; main fails discovery on it.
+- `@techsio/ui-kit` stays named once in demo's `catalog:` (V50): `apps/storefront-reference` takes it from there,
+  and main's OverlayPortal hydration patch moves to that version.
+
+**After the deploy.** On DEV the delivery publishes the access release and runs `erp-editor-grants` against it
+itself, after its last verify, so no restart is needed ([Access catalog release](DEPLOYMENT.md#access-catalog-release)).
+It also generates `COMMERCE_SEARCH_PREVIEW_KEYS` before the `app` push and creates
+`ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS` for the OntOS Demo tenant, which the `app` reads from its next start.
+These steps stay with the operator: record the field paths of the releases demo published
+(`--historical-declarations`; until then field reads under Roles pinned on those releases are unavailable), add the
+AKROS and N1 entries of `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS`
+([Workload setup](STOREFRONT_ADDRESS_CONSUMER_API.md#workload-setup); until then their Search hits answer their link
+as unavailable), and run `akros-staff-scope` and the `symmy-demo-*-authority` scripts in verify mode, then adopt the
+Novinky of the reviewed demo Roles as each Tenant owner.

@@ -17,7 +17,7 @@ import { admitDiscoveryGuest, readDiscoveryContext } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import { readVerifiedDiscoveryPage, runBoundDiscoveryQuery } from './discovery-pipeline.ts';
 import type { DiscoveryQueryBinding, DiscoveryQueryInput } from './discovery-pipeline.ts';
-import { assembleProducts } from './listing.ts';
+import { assembleProducts, explainProduct } from './listing.ts';
 import { RELEVANCE } from './order.ts';
 import { QueryInvalid, QueryUnavailable } from './outcome.ts';
 import { verifyPreviewAuthorization } from './preview-authorization.ts';
@@ -65,6 +65,7 @@ const profileMatcher = Effect.fnUntraced(function* profileMatcher(
   metrics: readonly string[],
   scope: OperationalScope,
   capabilities: CommerceSearchCapabilityStates,
+  purpose: Parameters<typeof effectivePolicyProblems>[3],
 ) {
   const registry = yield* CommerceSearchCapabilities;
   const facts = Option.getOrUndefined(registry.scopeEvidence(configuration.scope));
@@ -72,7 +73,7 @@ const profileMatcher = Effect.fnUntraced(function* profileMatcher(
   if (facts === undefined || (language !== 'cs' && language !== 'en')) {
     return yield* unavailable();
   }
-  const problems = yield* effectivePolicyProblems(configuration, capabilities, facts.catalog);
+  const problems = yield* effectivePolicyProblems(configuration, capabilities, facts.catalog, purpose);
   if (problems.length > 0) {
     return yield* unavailable();
   }
@@ -129,6 +130,7 @@ const coversDraftSchedule = (
 
 const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   result: Effect.Success<ReturnType<typeof runBoundDiscoveryQuery>>,
+  { configuration }: DiscoveryQueryBinding,
 ) {
   const observation = readVerifiedDiscoveryPage(result.verifiedPage);
   const { total } = result.page;
@@ -138,7 +140,14 @@ const comparisonSide = Effect.fnUntraced(function* comparisonSide(
   }
   const hits = yield* assembleProducts(observation);
   // Full search requests no facet counts; an empty projection is not a measured result.
-  return { observation, page: { productRefs: hits.map(({ identity }) => identity.productRef), total } };
+  return {
+    observation,
+    page: {
+      groupOrder: configuration.options.groupOrder,
+      productRefs: hits.map(({ identity }) => identity.productRef),
+      total,
+    },
+  };
 });
 
 export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, R>(
@@ -183,8 +192,8 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
         const [matchesLive, matchesProposed] = yield* Effect.all(
           [
-            profileMatcher(configuration, metrics, scope, capabilities),
-            profileMatcher(proposed, metrics, scope, capabilities),
+            profileMatcher(configuration, metrics, scope, capabilities, 'SERVE'),
+            profileMatcher(proposed, metrics, scope, capabilities, 'ACTIVATE'),
           ],
           { concurrency: 1 },
         );
@@ -257,7 +266,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   const compare = (binding: DiscoveryQueryBinding) =>
     runBoundDiscoveryQuery(input, binding, context).pipe(
       Effect.catchIf(Schema.is(QueryInvalid), () => Effect.fail(unavailable())),
-      Effect.flatMap(comparisonSide),
+      Effect.flatMap((result) => comparisonSide(result, binding)),
     );
   const [{ observation: baseline, page: live }, { observation: candidate, page: proposed }] = yield* Effect.all(
     [compare(bindings.live), compare(bindings.proposed)],
@@ -292,5 +301,19 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   ) {
     return yield* unavailable();
   }
-  return { kind: 'comparison', live, proposed } as const;
+  const { explain } = request;
+  if (explain === undefined) {
+    return { kind: 'comparison', live, proposed } as const;
+  }
+  // Explain reads nothing more: both sides come from the pages just released, whatever the Product is.
+  return {
+    kind: 'explanation',
+    live: explainProduct(baseline.page.hits, { query: intent.query, slots: baseline.slots }, live.productRefs, explain),
+    proposed: explainProduct(
+      candidate.page.hits,
+      { query: intent.query, slots: candidate.slots },
+      proposed.productRefs,
+      explain,
+    ),
+  } as const;
 });

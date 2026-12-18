@@ -31,7 +31,6 @@ const MODULE_KEY = 'commerce.inventory';
 const DECLARATION_KEY = 'commerce.inventory.source-assertion.import';
 const SOURCE_WORKLOAD = 'commerce.inventory.source-write';
 const SCHEMA_VERSION = '1';
-const LEGAL_ENTITY_SCOPE = 'optional';
 const domainEvents = {} as const;
 
 const isIndependentObservation = (scope: OperationalScope) => {
@@ -45,7 +44,7 @@ const isIndependentObservation = (scope: OperationalScope) => {
     workload.declarationKey === DECLARATION_KEY &&
     workload.entrypointKey === ACTION_KEY &&
     workload.schemaVersion === SCHEMA_VERSION &&
-    workload.legalEntityScope === LEGAL_ENTITY_SCOPE &&
+    workload.legalEntityScope === 'optional' &&
     workload.legalEntityId === scope.legalEntityId &&
     readVerifiedGatewayScopeAssertion(scope)?.audience === 'inventory'
   );
@@ -154,7 +153,7 @@ export const importSourceAssertionAction = defineAction(
       role: 'action',
     }),
     idempotency: 'required',
-    legalEntityScope: LEGAL_ENTITY_SCOPE,
+    legalEntityScope: 'optional',
     owningModuleKey: MODULE_KEY,
     payloadSchema: ImportSourceAssertionPayloadSchema,
     policies: [],

@@ -1,17 +1,21 @@
 import { Duration, Effect, Fiber } from 'effect';
-import { HttpClient } from 'effect/http';
+import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import {
+  UNKNOWN_CATEGORY_ID,
   judgeCategoryFilterLeak,
+  judgeCategoryIndistinguishable,
   judgeFullLeak,
   judgeListingLeak,
   judgeSuggestionsLeak,
   runLeakSuite,
 } from './leak.mts';
-import { Outcome, classifyAnswer, runOutcomeChecks } from './outcomes.mts';
+import { judgeAddress, judgePage, runLinkChecks } from './links.mts';
+import type { LinkTarget } from './links.mts';
+import { Outcome, classifyAnswer, isCatchingUp, newTally, readAnswered, runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { ProofRecorder, ProofRecorderLive } from './report.mts';
 
@@ -23,6 +27,7 @@ import { ProofRecorder, ProofRecorderLive } from './report.mts';
 const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
 const otherId = '72bcd003-fcd5-4676-b1c8-8354cb322ad1';
 const categoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+const variantId = '9b1f2c84-5d1e-4b0a-9c55-0d3c0f6f7a21';
 const marker = 'alfazkabcdefghijca';
 const productName = `${marker} Bílá orchidej`;
 const hidden = { categoryId, marker, productId };
@@ -48,7 +53,8 @@ const refusedInput = json(400, {
   title: 'Invalid request',
   type: 'about:blank',
 });
-const hit = (id: string, name = productName) => ({ matches: [], name, productId: id });
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const hit = (id: string, name = productName) => ({ link: unavailableLink, matches: [], name, productId: id });
 const listing = (items: JsonValue[], extra: Record<string, JsonValue> = {}) =>
   ok({ items, sort: 'RELEVANCE', state: 'results', ...extra });
 const ready = (items: JsonValue[]) => ({ items, state: 'ready' });
@@ -60,6 +66,7 @@ const full = (
   ok({
     categories: extra.categories ?? ready([]),
     content: extra.content ?? ready([]),
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
     products: extra.total === undefined ? { items: products } : { items: products, total: extra.total },
     state: 'results',
   });
@@ -82,6 +89,13 @@ const fullVerdicts = (answer: Exchange) => {
   return [products.verdict, categories.verdict, content.verdict];
 };
 const suggestedVerdict = (answer: Exchange) => judgeSuggestionsLeak(answer, hidden).verdict;
+/** The run Category and an unknown Category asked once, or twice when the first pair disagreed. */
+const indistinguishable = (...pairs: (readonly [Exchange, Exchange])[]) => {
+  const [first, again] = pairs.map(([hiddenAnswer, unknown]) => ({ hidden: hiddenAnswer, unknown }));
+  return first === undefined ? undefined : judgeCategoryIndistinguishable(first, again);
+};
+const addressVerdict = (target: LinkTarget) => judgeAddress(target).verdict;
+const pageVerdict = (target: LinkTarget, answer: Exchange) => judgePage(target, answer).verdict;
 
 /** The scripted Guest reader sends nothing; any HTTP request is a test failure. */
 const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
@@ -108,9 +122,9 @@ it.effect('tells results, no results, blank, invalid and unavailable apart and n
     expect(outcomeOf('listing', listing([hit(productId)], { total: 1 }))).toBe(Outcome.Results);
     expect(outcomeOf('full', full([], { categories: disabled, content: disabled }))).toBe(Outcome.NoResults);
     expect(outcomeOf('full', full([], { total: 2 }))).toBe(Outcome.Malformed);
-    expect(outcomeOf('full', full([], { categories: ready([{ categoryId, name: SCREWDRIVERS }]) }))).toBe(
-      Outcome.Results,
-    );
+    expect(
+      outcomeOf('full', full([], { categories: ready([{ categoryId, link: unavailableLink, name: SCREWDRIVERS }]) })),
+    ).toBe(Outcome.Results);
     expect(outcomeOf('suggestions', suggestions([{ group: 'PRODUCTS', items: [] }]))).toBe(Outcome.NoResults);
     expect(outcomeOf('suggestions', ok(disabled))).toBe('disabled');
     expect(outcomeOf('suggestions', refusedInput)).toBe('invalid');
@@ -183,7 +197,7 @@ it.effect('fails a fast empty page for a blank or invalid question and waits out
       [Outcome.NoResults, 'PASS'],
       [null, 'FAIL'],
     ]);
-    expect(checks[9]?.fields).toEqual({ lost: 0, unavailable: 1, undeclared: 1 });
+    expect(checks[9]?.fields).toEqual({ catchingUp: 0, lost: 0, unavailable: 1, undeclared: 1 });
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -220,6 +234,10 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     expect(filteredVerdict(listing([], { facets: categoryCount(1), total: 0 }))).toBe('FAIL');
     expect(filteredVerdict(listing([hit(productId)], { facets: categoryCount(1), total: 1 }))).toBe('FAIL');
     expect(filteredVerdict(listing([], { total: 0 }))).toBe('BLOCKED');
+    // Its only Product is hidden: any listed Product, a missing zero total or unavailability is no honest empty page.
+    expect(filteredVerdict(listing([hit(otherId)], { facets: categoryCount(1), total: 1 }))).toBe('FAIL');
+    expect(filteredVerdict(listing([], { facets: categoryCount(0) }))).toBe('FAIL');
+    expect(filteredVerdict(unavailable)).toBe('FAIL');
 
     expect(fullVerdicts(full([], { total: 0 }))).toEqual(['PASS', 'PASS', 'PASS']);
     expect(fullVerdicts(full([hit(productId)]))).toEqual(['FAIL', 'PASS', 'PASS']);
@@ -227,8 +245,8 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     expect(
       fullVerdicts(
         full([], {
-          categories: ready([{ categoryId, name: SCREWDRIVERS }]),
-          content: ready([{ contentId: 'c-1', language: 'cs', name: 'Návod', useKey: 'navod' }]),
+          categories: ready([{ categoryId, link: unavailableLink, name: SCREWDRIVERS }]),
+          content: ready([{ contentId: 'c-1', language: 'cs', link: unavailableLink, name: 'Návod', useKey: 'navod' }]),
         }),
       ),
     ).toEqual(['PASS', 'FAIL', 'FAIL']);
@@ -236,20 +254,84 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
 
     expect(suggestedVerdict(suggestions([{ group: 'PRODUCTS', items: [hit(otherId, 'jiný')] }]))).toBe('PASS');
     expect(suggestedVerdict(suggestions([{ group: 'PRODUCTS', items: [hit(productId)] }]))).toBe('FAIL');
-    expect(suggestedVerdict(suggestions([{ group: 'CATEGORIES', items: [{ categoryId, name: SCREWDRIVERS }] }]))).toBe(
-      'FAIL',
-    );
+    expect(
+      suggestedVerdict(
+        suggestions([{ group: 'CATEGORIES', items: [{ categoryId, link: unavailableLink, name: SCREWDRIVERS }] }]),
+      ),
+    ).toBe('FAIL');
     expect(suggestedVerdict(ok(disabled))).toBe('BLOCKED');
     expect(suggestedVerdict(ok({ state: 'empty_query' }))).toBe('BLOCKED');
   }),
 );
 
+it.effect('tells the run Category from an unknown one only by a byte difference, asking again once', () =>
+  Effect.sync(() => {
+    const empty = listing([], { facets: categoryCount(0, otherId), total: 0 });
+    const counted = listing([], { facets: categoryCount(1, otherId), total: 0 });
+    expect(indistinguishable([empty, empty])).toEqual({
+      fields: { firstAgreed: true, hiddenStatus: 200, sameBody: true, unknownStatus: 200 },
+      verdict: 'PASS',
+    });
+    // A lane moving between the two questions: the second pair decides, the first disagreement stays reported.
+    expect(indistinguishable([empty, counted], [counted, counted])).toMatchObject({
+      fields: { firstAgreed: false },
+      verdict: 'PASS',
+    });
+    expect(indistinguishable([empty, counted], [empty, counted])?.verdict).toBe('FAIL');
+    // The hidden member made the run Category unavailable while an unknown one is empty: that is the leak.
+    expect(indistinguishable([unavailable, empty], [unavailable, empty])?.verdict).toBe('FAIL');
+    // Two identical refusals are no answer to compare.
+    expect(indistinguishable([unavailable, unavailable])?.verdict).toBe('FAIL');
+  }),
+);
+
+it.effect('waits out a lane catching up like a declared 503 and judges the last answer at the bound', () =>
+  Effect.gen(function* catchingUp() {
+    const catchingUpListing = listing([hit(otherId)], { facets: { state: 'unavailable' } });
+    expect(isCatchingUp('listing', catchingUpListing)).toBe(true);
+    expect(isCatchingUp('listing', listing([hit(otherId)], { facets: { state: 'unavailable' }, total: 1 }))).toBe(true);
+    expect(isCatchingUp('listing', listing([hit(otherId)], { facets: categoryCount(1, otherId), total: 1 }))).toBe(
+      false,
+    );
+    expect(isCatchingUp('listing', listing([hit(otherId)], { total: 1 }))).toBe(false);
+    expect(isCatchingUp('full', full([hit(otherId)]))).toBe(true);
+    expect(isCatchingUp('full', full([hit(otherId)], { total: 1 }))).toBe(false);
+    expect(isCatchingUp('suggestions', suggestions([]))).toBe(false);
+    expect(isCatchingUp('listing', unavailable)).toBe(false);
+
+    const settled = listing([hit(otherId)], { facets: categoryCount(1, otherId), total: 1 });
+    const waited = scriptedReader([catchingUpListing, settled]);
+    const tally = newTally();
+    const fiber = yield* readAnswered(waited.read, 'listing', {}, Duration.seconds(30), tally).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(1));
+    expect((yield* Fiber.join(fiber)).answer).toBe(settled);
+    expect(tally).toEqual({ catchingUp: 1, lost: 0, unavailable: 0, undeclared: 0 });
+
+    // A lane that never settles within the bound is judged as it is: the check can still fail.
+    const stuck = scriptedReader(Array.from({ length: 5 }, () => catchingUpListing));
+    const stuckFiber = yield* readAnswered(stuck.read, 'listing', {}, Duration.seconds(5), newTally()).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.seconds(10));
+    const last = (yield* Fiber.join(stuckFiber)).answer;
+    expect(last).toBe(catchingUpListing);
+    expect(judgeListingLeak(last, hidden).hits.verdict).toBe('FAIL');
+  }),
+);
+
 it.effect('asks every Guest surface while the Product is hidden and waits out a lane catching up', () =>
   Effect.gen(function* leakSuite() {
+    const browse = listing([], { facets: categoryCount(1), total: 0 });
     const { asked, read } = scriptedReader([
       unavailable,
+      listing([], { facets: { state: 'unavailable' } }),
       listing([], { facets: categoryCount(0), total: 0 }),
-      listing([], { facets: categoryCount(1), total: 0 }),
+      browse,
+      browse,
       full([], { total: 0 }),
       suggestions([{ group: 'PRODUCTS', items: [] }]),
     ]);
@@ -257,12 +339,14 @@ it.effect('asks every Guest surface while the Product is hidden and waits out a 
       Effect.provideService(HttpClient.HttpClient, noHttp),
       Effect.forkChild,
     );
-    yield* TestClock.adjust(Duration.seconds(1));
+    yield* TestClock.adjust(Duration.seconds(2));
     yield* Fiber.join(fiber);
     expect(asked.map(({ body, route }) => [route, body])).toEqual([
       ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
       ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
+      ['listing', { facets: true, limit: 24, locale: 'cs', query: marker }],
       ['listing', { facets: true, filters: { categoryIds: [categoryId] }, limit: 24, locale: 'cs' }],
+      ['listing', { facets: true, filters: { categoryIds: [UNKNOWN_CATEGORY_ID] }, limit: 24, locale: 'cs' }],
       ['full', { limit: 24, locale: 'cs', query: marker }],
       ['suggestions', { locale: 'cs', query: marker.slice(0, -1) }],
     ]);
@@ -271,11 +355,101 @@ it.effect('asks every Guest surface while the Product is hidden and waits out a 
       ['hidden Product: listing hits and total', 'PASS'],
       ['hidden Product: listing facet counts', 'PASS'],
       ['hidden Product: run Category filter counts', 'FAIL'],
+      ['hidden Product: its Category answers like one that does not exist', 'PASS'],
       ['hidden Product: full search products and total', 'PASS'],
       ['hidden Product: Category results', 'PASS'],
       ['hidden Product: Content results', 'PASS'],
       ['hidden Product: suggestions', 'PASS'],
       ['hidden Product questions: Search unavailable answers are declared', 'PASS'],
     ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+const productTarget = (url: string | null): LinkTarget => ({
+  id: productId,
+  kind: 'product',
+  link: url === null ? null : { state: 'available', url },
+  name: productName,
+  source: 'full search',
+  variantId,
+});
+const page = (status: number, html: string): Exchange => ({ body: html, elapsedMs: 1, status });
+const productPage = (current: boolean, name = productName, variant = variantId) =>
+  `<main><h1>${name.replaceAll('&', '&amp;')}</h1><nav><ul><li><a class="b" ${current ? 'aria-current="true" ' : ''}href="?variant=${variant}">S</a></li></ul></nav></main>`;
+
+it.effect('accepts only an available https address that keeps the exact choice and a page of exactly that record', () =>
+  Effect.sync(() => {
+    const at = 'https://shop.example.invalid/orchidej';
+    expect(addressVerdict(productTarget(at))).toBe('PASS');
+    expect(addressVerdict(productTarget(null))).toBe('BLOCKED');
+    expect(addressVerdict({ ...productTarget(at), link: { reason: 'NO_ROUTE', state: 'unavailable' } })).toBe(
+      'BLOCKED',
+    );
+    expect(addressVerdict(productTarget(at.replace('https:', 'http:')))).toBe('FAIL');
+    expect(addressVerdict(productTarget('https://user:secret@shop.example.invalid/orchidej'))).toBe('FAIL');
+    expect(addressVerdict(productTarget(`${at}?variant=${variantId}`))).toBe('FAIL');
+    const exact = { ...productTarget(`${at}?variant=${variantId}`), kind: 'variant' as const };
+    expect(addressVerdict(exact)).toBe('PASS');
+    expect(addressVerdict({ ...exact, link: { state: 'available', url: at } })).toBe('FAIL');
+    expect(addressVerdict({ ...exact, packageId: otherId })).toBe('FAIL');
+
+    const product = productTarget(at);
+    expect(pageVerdict(product, page(200, productPage(false)))).toBe('PASS');
+    expect(pageVerdict(product, page(200, productPage(false, 'Jiný produkt')))).toBe('FAIL');
+    expect(pageVerdict(product, page(200, productPage(false, productName, otherId)))).toBe('FAIL');
+    expect(pageVerdict(product, page(200, productPage(true)))).toBe('FAIL');
+    expect(pageVerdict(exact, page(200, productPage(true)))).toBe('PASS');
+    expect(pageVerdict(exact, page(200, productPage(false)))).toBe('FAIL');
+    expect(pageVerdict(product, page(301, ''))).toBe('FAIL');
+    expect(pageVerdict(product, page(404, 'Not found'))).toBe('FAIL');
+    expect(pageVerdict(product, page(503, ''))).toBe('BLOCKED');
+    expect(pageVerdict(product, LOST)).toBe('BLOCKED');
+    const category: LinkTarget = {
+      id: categoryId,
+      kind: 'category',
+      link: null,
+      name: 'A & B',
+      source: 'full search',
+    };
+    expect(pageVerdict(category, page(200, '<main><h1>A &amp; B</h1></main>'))).toBe('PASS');
+    expect(pageVerdict(category, page(200, '<main><h1>A & B</h1></main>'))).toBe('FAIL');
+  }),
+);
+
+it.effect('follows the run Product link of both routes anonymously and blocks the hit kinds this run did not see', () =>
+  Effect.gen(function* links() {
+    const url = 'https://shop.example.invalid/orchidej';
+    const linked = { ...hit(productId), link: { state: 'available', url } };
+    const { read } = scriptedReader([
+      full([linked], { total: 1 }),
+      suggestions([{ group: 'PRODUCTS', items: [linked] }]),
+    ]);
+    const opened: { readonly authorization: string | null; readonly url: string }[] = [];
+    const pages = [productPage(false), productPage(false, 'Jiný produkt')];
+    const http = HttpClient.make((request, address) => {
+      opened.push({ authorization: request.headers['authorization'] ?? null, url: address.href });
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(pages.shift() ?? '', { headers: { 'content-type': 'text/html' } }),
+        ),
+      );
+    });
+    yield* runLinkChecks(read, { marker, productId, productName, variantId }).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+    );
+    expect(opened).toEqual([
+      { authorization: null, url },
+      { authorization: null, url },
+    ]);
+    const recorder = yield* ProofRecorder;
+    expect((yield* recorder.checks).map(({ step, verdict }) => [step, verdict])).toEqual([
+      ['full search Product link opens that exact Product', 'PASS'],
+      ['suggestions Product link opens that exact Product', 'FAIL'],
+      ['category link', 'BLOCKED'],
+      ['content link', 'BLOCKED'],
+      ['variant link', 'BLOCKED'],
+    ]);
+    expect(yield* recorder.needsOnDev).toEqual([]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

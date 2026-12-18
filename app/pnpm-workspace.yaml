@@ -24,7 +24,9 @@ catalogs:
     '@modern-js/plugin-i18n': 'npm:@bleedingdev/modern-js-plugin-i18n@3.11.3-ultramodern.18'
     '@modern-js/plugin-tanstack': 'npm:@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18'
     '@modern-js/runtime': 'npm:@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18'
+    '@modern-js/runtime-extensions': 'npm:@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18'
     '@modern-js/runtime-renderer-extensions': 'npm:@bleedingdev/modern-js-runtime-renderer-extensions@3.11.3-ultramodern.18'
+    '@modern-js/server-runtime': 'npm:@bleedingdev/modern-js-server-runtime@3.11.3-ultramodern.18'
     '@modern-js/ultramodern-app-tools': 'npm:@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18'
     '@modern-js/ultramodern-create': 'npm:@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.18'
 
@@ -40,8 +42,6 @@ minimumReleaseAge: 0
 minimumReleaseAgeExclude:
   # Official upstream release; tarball integrity and source provenance verified.
   - 'effect-rstest@1.0.0'
-  # The design system ships from the same organisation; its releases are taken the day they publish.
-  - '@techsio/ui-kit@0.67.0'
   # Better Auth 1.7.23 release cohort.
   - better-auth@1.7.23
   - '@better-auth/api-key@1.7.23'
@@ -122,6 +122,8 @@ patchedDependencies:
   '@rstest/core': patches/@rstest__core.patch
   # upstream: https://github.com/millionco/react-doctor (require array evidence before suggesting Set membership)
   oxlint-plugin-react-doctor@0.9.23: patches/oxlint-plugin-react-doctor@0.9.23.patch
+  # upstream: https://github.com/TechsioCZ/new-engine/tree/main/libs/ui (OverlayPortal must hydrate its inline server content before moving it to the portal; unfixed in 0.73.0).
+  '@techsio/ui-kit@0.73.0': patches/@techsio__ui-kit@0.73.0.patch
   # upstream: https://github.com/web-infra-dev/nde/tree/main
   ndepe@0.1.13: patches/ndepe@0.1.13.patch
   # upstream: https://github.com/web-infra-dev/modern.js (no upstream change exists yet; temporary local patch until the tool supports a Reference-only merged layer (Layer.merge(Layer.succeed(HttpMiddleware.TracerDisabledWhen)(fn)) after the handler Layer.provide steps of a defineEffectBff layer))

@@ -16,8 +16,10 @@ import type { CapacityClass, CapacityCohort, CapacityQuestion } from './manifest
 
 /** The owner's three measurement windows; every window runs the whole schedule. */
 export const CAPACITY_WINDOWS = 3;
-/** Required observed peak of simultaneous timed sends in each segment (P-8). */
+/** Each timed request must overlap this many simultaneous sends, including itself (P-8). */
 export const CAPACITY_IN_FLIGHT = 50;
+/** Per window. Smaller diagnostic runs cannot establish the full capacity profile. */
+export const CAPACITY_MINIMUM = { operator: 300, search: 1000, sustained: 500 } as const;
 /** One bad answer already fails the run. Stop dispatch on the third to avoid driving a failing deployment. */
 export const CAPACITY_FAILURE_STOP = 3;
 
@@ -88,6 +90,48 @@ const classAttempts = (
   }).filter((question) => question !== undefined);
 };
 
+const hasIds = (ids: readonly string[] | undefined) => (ids?.length ?? 0) > 0;
+
+const namedGroup = (expected: {
+  readonly requiredCategoryIds?: readonly string[];
+  readonly requiredContentIds?: readonly string[];
+}) => hasIds(expected.requiredCategoryIds) || hasIds(expected.requiredContentIds);
+
+type ListingFilters = Extract<CapacityQuestion, { readonly class: 'storefront.listing' }>['request']['filters'];
+/** Only a named Category, Brand or attribute filter browses; a price range alone names nothing. */
+const namesFilter = (filters: ListingFilters) =>
+  (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
+
+// Diagnostic probes stay in the mixed run. A sustained sample must require an independently named hit:
+// an empty page or a ready facet container alone does not establish that the operation was performed.
+const sustainedQuestion = (question: CapacityQuestion) => {
+  if (question.class === 'storefront.suggestions') {
+    const { expect } = question;
+    return expect.state === 'suggestions' && (namedGroup(expect) || hasIds(expect.requiredProductIds));
+  }
+  if (question.class === 'storefront.full') {
+    const { expect } = question;
+    return (
+      expect.state === 'results' &&
+      (namedGroup(expect) || expect.products.firstProductId !== undefined || hasIds(expect.products.requiredProductIds))
+    );
+  }
+  if (question.class !== 'storefront.listing') {
+    return true;
+  }
+  const { facets, filters } = question.request;
+  const { expect } = question;
+  return (
+    facets === true &&
+    namesFilter(filters) &&
+    expect.state === 'results' &&
+    hasIds(expect.requiredProductIds) &&
+    expect.total !== undefined &&
+    'exact' in expect.total &&
+    expect.total.exact > 0
+  );
+};
+
 const segment = (
   questions: readonly CapacityQuestion[],
   seed: number,
@@ -117,8 +161,9 @@ export const buildCapacitySchedule = (input: {
   const mixed = capacityClasses.flatMap((capacityClass) =>
     classAttempts(input.questions, capacityClass, input.attemptsPerClass[capacityClass]),
   );
+  const sustainedQuestions = input.questions.filter(sustainedQuestion);
   const sustained = capacityClasses.flatMap((capacityClass) => {
-    const asked = classAttempts(input.questions, capacityClass, input.sustainedAttemptsPerClass);
+    const asked = classAttempts(sustainedQuestions, capacityClass, input.sustainedAttemptsPerClass);
     return asked.length === 0 ? [] : [{ asked, capacityClass }];
   });
   const windows = Array.from({ length: CAPACITY_WINDOWS }, (_, window) => [

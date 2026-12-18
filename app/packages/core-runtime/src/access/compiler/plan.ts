@@ -1,6 +1,9 @@
 import { DateTime, Match, Option, Result } from 'effect';
 
+import { ACCESS_RISKS } from '../../authorization/access-declaration.ts';
+import { catalogReleaseLines } from '../catalog/release.ts';
 import { retiredByLineage } from '../catalog/release-ordering.ts';
+import { compareText } from '../changes/compare.ts';
 import { delegationCellIssue } from '../lifecycle/delegation.ts';
 import type { DelegatedCellRequest } from '../lifecycle/delegation.ts';
 import type {
@@ -192,6 +195,39 @@ export const cellCaveat = (cell: Cell): AccessCaveat | undefined => {
 
 /** The pinned catalog entries of one tenant, keyed by capability key. */
 type CatalogEntries = ReadonlyMap<string, CatalogEntryProjectionIntent>;
+/** The earlier declarations of a capability that carried-over cells may still rest on. */
+type RetainedEntries = ReadonlyMap<string, readonly CatalogEntryProjectionIntent[]>;
+
+/**
+ * What the tenant's roles were saved against. A role revision is validated against the release it pins
+ * (O1), so another role saved against a later release never changes how this one is read; the newest
+ * entry per key only answers for a capability no release names for the revision, and for intent that
+ * carries no per-release entries.
+ */
+interface Declarations {
+  readonly newest: CatalogEntries;
+  readonly releases: ReadonlyMap<string, CatalogEntries>;
+  readonly retained: RetainedEntries;
+}
+
+/** Most dangerous risk first; the rest of a tie is ordered by content, never by where a row was read. */
+const compareRetained = (left: CatalogEntryProjectionIntent, right: CatalogEntryProjectionIntent): number =>
+  ACCESS_RISKS.indexOf(right.risk) - ACCESS_RISKS.indexOf(left.risk) ||
+  compareText(catalogReleaseLines([left]).join('\n'), catalogReleaseLines([right]).join('\n'));
+
+/** The declaration of one capability that applies to one role revision. */
+const declarationFor = (
+  declarations: Declarations,
+  revision: RoleRevision,
+  capabilityKey: string,
+): CatalogEntryProjectionIntent | undefined => {
+  const pinned = declarations.releases.get(revision.catalogSnapshotId);
+  const earlier = declarations.retained.get(capabilityKey)?.[0];
+  // A carried cell the pinned release no longer names stays valid under the declaration it was saved with.
+  return pinned === undefined
+    ? (declarations.newest.get(capabilityKey) ?? earlier)
+    : (pinned.get(capabilityKey) ?? earlier ?? declarations.newest.get(capabilityKey));
+};
 
 /** The owning module of a capability, as the pinned catalog entry declares it (O27). */
 const owningModuleOf = (entries: CatalogEntries, capabilityKey: string): string | undefined =>
@@ -360,38 +396,64 @@ const validateScopeMembership = (
   }
 };
 
-/**
- * Every cell a revision grants is checked against its pinned catalog entry (guarantee 2, O1, O27): a
- * removed, unknown or unpublished capability is never projected, a mode the declaration does not
- * have is never granted, a selector the declaration does not support is never widened into one it
- * does, and a money limit only rides a capability that declares an amount input.
- */
-const validateCellDeclaration = (cell: Cell, entries: CatalogEntries, fail: Failure): void => {
-  const entry = entries.get(cell.capabilityKey);
-  if (entry === undefined) {
-    fail('access_projection_unknown_capability', `${cell.capabilityKey} is not a catalog entry of the pinned snapshot`);
-    return;
-  }
+/** Why one declaration cannot hold a cell; empty when it can. */
+const declarationViolations = (
+  cell: Cell,
+  entry: CatalogEntryProjectionIntent,
+): readonly (readonly [AccessProjectionError['code'], string])[] => {
+  const violations: (readonly [AccessProjectionError['code'], string])[] = [];
   if (!entry.modes.includes(cell.mode)) {
-    fail('access_projection_cell_outside_declaration', `${cell.capabilityKey} does not declare the ${cell.mode} mode`);
+    violations.push([
+      'access_projection_cell_outside_declaration',
+      `${cell.capabilityKey} does not declare the ${cell.mode} mode`,
+    ]);
   }
   const recordSelector = Option.getOrUndefined(recordSelectorOf(cell.selector));
   if (recordSelector === undefined && entry.selectors.length === 0) {
-    fail(
+    violations.push([
       'access_projection_cell_outside_declaration',
       `${cell.capabilityKey} is not record-scoped, so it carries no explicit target set`,
-    );
+    ]);
   } else if (recordSelector !== undefined && recordSelector !== 'all' && !entry.selectors.includes(recordSelector)) {
-    fail(
+    violations.push([
       'access_projection_cell_outside_declaration',
       `${cell.capabilityKey} does not declare the ${recordSelector} selector`,
-    );
+    ]);
   }
   if (cell.amountCeiling !== undefined && entry.amountInput === undefined) {
-    fail(
+    violations.push([
       'access_projection_limit_without_amount_input',
       `${cell.capabilityKey} declares no amount input, so a money limit cannot apply to it`,
-    );
+    ]);
+  }
+  return violations;
+};
+
+/**
+ * Every cell a revision grants is checked against a released catalog entry (guarantee 2, O1, O27): an
+ * unknown or unpublished capability is never projected, a mode no declaration has is never granted, a
+ * selector no declaration supports is never widened into one it does, and a money limit only rides a
+ * capability that declares an amount input. The release the revision pins answers first. A later
+ * release that narrows or retires a capability changes no grant by itself, so a cell a role carried
+ * over from an earlier release it was saved against stays what that release declared.
+ */
+const validateCellDeclaration = (
+  cell: Cell,
+  revision: RoleRevision,
+  declarations: Declarations,
+  fail: Failure,
+): void => {
+  const own = declarationFor(declarations, revision, cell.capabilityKey);
+  const declared = [...(own === undefined ? [] : [own]), ...(declarations.retained.get(cell.capabilityKey) ?? [])];
+  const [newest] = declared;
+  if (newest === undefined) {
+    fail('access_projection_unknown_capability', `${cell.capabilityKey} is not a catalog entry of the pinned snapshot`);
+    return;
+  }
+  if (declared.every((entry) => declarationViolations(cell, entry).length > 0)) {
+    for (const [code, reason] of declarationViolations(cell, newest)) {
+      fail(code, reason);
+    }
   }
   const caveat = cellCaveat(cell);
   if (caveat !== undefined && caveatContextBytes(caveat.context) > ACCESS_CAVEAT_CONTEXT_MAX_BYTES) {
@@ -410,7 +472,7 @@ const validateCellDeclaration = (cell: Cell, entries: CatalogEntries, fail: Fail
 const resolvePinnedRevisions = (
   intent: ScopeProjectionIntent,
   activeAssignments: ScopeProjectionIntent['assignments'],
-  entries: CatalogEntries,
+  declarations: Declarations,
   fail: Failure,
 ): ReadonlyMap<string, RoleRevision> => {
   const revisionById = new Map<string, RoleRevision>(
@@ -430,9 +492,10 @@ const resolvePinnedRevisions = (
     }
   }
   const revisionByRole = new Map<string, RoleRevision>();
-  // A capability the pinned releases retired along declared lineage stays in the revisions that held it (a release
-  // follow keeps every cell) and is inert: it is neither refused nor projected (AUTHORIZATION.md, "Releases").
-  const retired = retiredByLineage([...entries.values()]);
+  // A capability the pinned releases retired along declared lineage, and that no release the revision rests on still
+  // declares, stays in the revisions that held it (a release follow keeps every cell) and is inert: it is neither
+  // refused nor projected (AUTHORIZATION.md, "Releases").
+  const retired = retiredByLineage([...declarations.newest.values()]);
   for (const [roleId, revisionIds] of pinned) {
     const [revisionId] = [...revisionIds];
     const revision = revisionId === undefined ? undefined : revisionById.get(revisionId);
@@ -442,7 +505,10 @@ const resolvePinnedRevisions = (
         'The live assignments of one role pin different revisions, so its shared cells would widen',
       );
     } else if (revision !== undefined) {
-      const live = revision.cells.filter((cell) => !retired.has(cell.capabilityKey));
+      const live = revision.cells.filter(
+        (cell) =>
+          !retired.has(cell.capabilityKey) || declarationFor(declarations, revision, cell.capabilityKey) !== undefined,
+      );
       revisionByRole.set(roleId, live.length === revision.cells.length ? revision : { ...revision, cells: live });
       const slots = revision.cells.map((cell) => `${cell.capabilityKey} ${cell.mode} ${capabilitySlot(cell)}`);
       if (new Set(slots).size !== slots.length) {
@@ -452,7 +518,7 @@ const resolvePinnedRevisions = (
         );
       }
       for (const cell of live) {
-        validateCellDeclaration(cell, entries, fail);
+        validateCellDeclaration(cell, revision, declarations, fail);
       }
     }
   }
@@ -495,15 +561,21 @@ const cellOutsideFrozenCeiling = (
 const validateDelegatedCells = (
   roleId: RoleId,
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   delegation: ScopeProjectionIntent['delegations'][number],
   limits: NonNullable<ScopeProjectionIntent['assignments'][number]['delegated']>,
   fail: Failure,
 ): void => {
   const frozenKeys = new Set<string>(limits.capabilityKeys);
   const frozenCeiling = limits.amountCeiling;
-  for (const cell of revisionByRole.get(roleId)?.cells ?? []) {
-    const entry = entries.get(cell.capabilityKey);
+  const revision = revisionByRole.get(roleId);
+  for (const cell of revision?.cells ?? []) {
+    // A delegate is bounded by what the capability is now, not by what the role saw: a later release that
+    // gives a held capability an amount input leaves a cell without a ceiling unbounded for the delegate,
+    // and the frozen ceiling is never projected, so the reconcile is refused instead.
+    const entry =
+      declarations.newest.get(cell.capabilityKey) ??
+      (revision === undefined ? undefined : declarationFor(declarations, revision, cell.capabilityKey));
     if (!frozenKeys.has(cell.capabilityKey)) {
       fail(
         'access_projection_delegation_containment',
@@ -561,7 +633,7 @@ const validateDelegatedAssignment = (
   assignment: ScopeProjectionIntent['assignments'][number],
   liveDelegations: ReadonlyMap<string, ScopeProjectionIntent['delegations'][number]>,
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   fail: Failure,
 ): void => {
   const limits = assignment.delegated;
@@ -576,7 +648,7 @@ const validateDelegatedAssignment = (
   if (!validateDelegationEnvelope(assignment, delegation, limits, fail)) {
     return;
   }
-  validateDelegatedCells(assignment.roleId, revisionByRole, entries, delegation, limits, fail);
+  validateDelegatedCells(assignment.roleId, revisionByRole, declarations, delegation, limits, fail);
 };
 
 const scopeRelationships = (
@@ -794,21 +866,23 @@ const withheldAgentAssignmentsOf = (
   tenantId: string,
   activeAssignments: ScopeProjectionIntent['assignments'],
   revisionByRole: ReadonlyMap<string, RoleRevision>,
-  entries: CatalogEntries,
+  declarations: Declarations,
 ): ReadonlyMap<string, WithheldAgentAssignment> => {
   const withheld = new Map<string, WithheldAgentAssignment>();
   for (const assignment of activeAssignments) {
     const agentId = agentIdOf(assignment.holder);
+    const revision = revisionByRole.get(assignment.roleId);
+    // The declaration the revision rests on answers; of several earlier ones the most dangerous is read first.
+    const riskOf = (capabilityKey: string) =>
+      revision === undefined ? undefined : declarationFor(declarations, revision, capabilityKey)?.risk;
     const sensitive =
       agentId === undefined
         ? undefined
-        : (revisionByRole.get(assignment.roleId)?.cells ?? []).find(
-            (cell) => cell.mode === 'run' && entries.get(cell.capabilityKey)?.risk !== 'routine',
-          );
+        : (revision?.cells ?? []).find((cell) => cell.mode === 'run' && riskOf(cell.capabilityKey) !== 'routine');
     if (agentId !== undefined && sensitive !== undefined) {
       withheld.set(assignment.incarnationId, {
         agentId,
-        reason: `${sensitive.capabilityKey} is ${entries.get(sensitive.capabilityKey)?.risk ?? 'undeclared'}, and an agent may only propose it`,
+        reason: `${sensitive.capabilityKey} is ${riskOf(sensitive.capabilityKey) ?? 'undeclared'}, and an agent may only propose it`,
         roleId: assignment.roleId,
         tenantId,
       });
@@ -828,7 +902,7 @@ const planScopeUnit = (
   tenantObject: string,
   intent: ScopeProjectionIntent,
   legalEntityObjects: ReadonlyMap<string, string>,
-  entries: CatalogEntries,
+  declarations: Declarations,
   violations: AccessProjectionError[],
 ): PlannedScope => {
   const scopeId = intent.scope.id;
@@ -840,7 +914,7 @@ const planScopeUnit = (
   const legalEntityObject = validateScopeIdentity(tenantId, intent, legalEntityObjects, fail);
   validateScopeMembership(tenantId, scopeId, intent, fail);
   const activeAssignments = intent.assignments.filter((assignment) => assignment.status === 'active');
-  const revisionByRole = resolvePinnedRevisions(intent, activeAssignments, entries, fail);
+  const revisionByRole = resolvePinnedRevisions(intent, activeAssignments, declarations, fail);
   const revisionById = new Map<string, RoleRevision>(
     intent.roleRevisions.map((revision): [string, RoleRevision] => [revision.id, revision]),
   );
@@ -852,10 +926,10 @@ const planScopeUnit = (
     ]),
   );
   for (const assignment of activeAssignments) {
-    validateDelegatedAssignment(assignment, liveDelegationsById, revisionByRole, entries, fail);
+    validateDelegatedAssignment(assignment, liveDelegationsById, revisionByRole, declarations, fail);
   }
   const moduleKeys = new Set<string>();
-  const withheld = withheldAgentAssignmentsOf(tenantId, activeAssignments, revisionByRole, entries);
+  const withheld = withheldAgentAssignmentsOf(tenantId, activeAssignments, revisionByRole, declarations);
   const projectedAssignments = activeAssignments.filter((assignment) => !withheld.has(assignment.incarnationId));
 
   for (const installation of intent.installations) {
@@ -870,7 +944,15 @@ const planScopeUnit = (
     ...delegationRelationships(tenantId, scopeId, scopeObject, liveDelegations),
     ...assignmentRelationships(tenantId, scopeId, scopeObject, projectedAssignments, revisionById),
     ...grantRelationships(tenantId, scopeId, revisionByRole),
-    ...capabilityRelationships(tenantId, scopeId, scopeObject, moduleKeys, entries, liveDelegations, revisionByRole),
+    ...capabilityRelationships(
+      tenantId,
+      scopeId,
+      scopeObject,
+      moduleKeys,
+      declarations.newest,
+      liveDelegations,
+      revisionByRole,
+    ),
   ];
   return {
     connections: connectionCeilingsOf(tenantId, scopeId, intent.connections),
@@ -926,6 +1008,22 @@ export const planAccessProjection = (
       }
       entries.set(entry.key, entry);
     }
+    const retained = new Map<string, CatalogEntryProjectionIntent[]>();
+    for (const entry of tenant.retainedCatalogEntries ?? []) {
+      retained.set(entry.key, [...(retained.get(entry.key) ?? []), entry]);
+    }
+    // Which earlier declaration answers must not depend on the order rows were read in: the most dangerous
+    // risk first, so an agent check that reads the first one fails closed.
+    for (const [key, declared] of retained) {
+      retained.set(key, declared.toSorted(compareRetained));
+    }
+    const releases = new Map<string, CatalogEntries>(
+      (tenant.releaseCatalogEntries ?? []).map((release) => [
+        release.catalogSnapshotId,
+        new Map(release.entries.map((entry): [string, CatalogEntryProjectionIntent] => [entry.key, entry])),
+      ]),
+    );
+    const declarations: Declarations = { newest: entries, releases, retained };
     const failTenant: Failure = (code, reason) => {
       violations.push(new AccessProjectionError({ code, reason, unit: projectionUnitLabel(`tenant:${tenantObject}`) }));
     };
@@ -964,7 +1062,7 @@ export const planAccessProjection = (
       }
       seenScopes.add(scopeId);
       fences.push({ scopeId, tenantId });
-      const planned = planScopeUnit(tenantId, tenantObject, scopeIntent, legalEntityObjects, entries, violations);
+      const planned = planScopeUnit(tenantId, tenantObject, scopeIntent, legalEntityObjects, declarations, violations);
       units.push(...planned.relationshipUnits);
       connectionCeilings.push(...planned.connections);
       withheldAgentAssignments.push(...planned.withheld);

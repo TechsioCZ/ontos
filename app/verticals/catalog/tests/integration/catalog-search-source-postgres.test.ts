@@ -26,13 +26,18 @@ import type {
   DiscoveryClassificationsRequest,
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
+import {
+  PublicCategoryChangesRowSchema,
+  PublicCategoryDocumentRowSchema,
+  PublicCategoryHitsRowSchema,
+} from '@app/catalog-selection-contracts/public-category-documents';
 import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
+import { Cause, DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { Statement } from 'effect/sql';
@@ -42,6 +47,7 @@ import { expect, it } from 'effect-rstest';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { explainFunctionBody } from '../../../../packages/core-runtime/tests/support/function-body-plan.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { grantSharedRuntimeRole, legacySharedEntries } from '../../../../scripts/postgres/runtime-role-bootstrap.mts';
 
@@ -757,6 +763,7 @@ it.live(
         where tenant_id = $1`,
         [tenant],
       );
+      // Catalog retires only a Category without children or assignments, so a retirement names no Product.
       const beforeApproval = yield* basis;
       const unused = yield* seedPublicCategory(admin, tenant, 'Unassigned', 'none');
       const retire = admin.unsafe(
@@ -834,6 +841,13 @@ it.live(
       yield* seed('Židle', 'none', [['Židle', 'RETIRED']]);
       const shown = yield* seed('Židle dřevěné', 'none');
       yield* seed('Dřevěné židle', 'none');
+      // Fully granted with the same label, but retired: a retired Category is never answered.
+      const retired = yield* seed('Židle dřevěné', 'none');
+      yield* admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, retired],
+      );
       // Another Tenant's fully granted Category is never answered.
       yield* seedPublicCategory(admin, yield* uuid, 'Židle dřevěné', 'none');
       const search = (query: string, wordPrefix: boolean, limit: number) =>
@@ -844,6 +858,508 @@ it.live(
       // Leading match first, then every token anywhere; ties by label.
       expect((yield* search('zidle', false, 24)).map(({ title }) => title)).toEqual(['Židle dřevěné', 'Dřevěné židle']);
       expect(yield* search('zidl', false, 24)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+const uuidArray = (ids: readonly string[] | null) =>
+  ids === null
+    ? sql`null::uuid[]`
+    : sql`array[${sql.join(
+        ids.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )}]::uuid[]`;
+
+it.live(
+  'Catalog hands Search public Category documents by page or key, the changes since an epoch and edge, and keyed hits',
+  () =>
+    Effect.gen(function* publicCategoryDocuments() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      // Each statement answers one row with one column, `value`.
+      const read = <Value, Encoded>(schema: Schema.Codec<Value, Encoded>, statement: ReturnType<typeof sql>) =>
+        runtime
+          .transaction((transaction) =>
+            installOperationalScope(
+              transaction,
+              scopeFor(tenant, principalId),
+              defineDatabaseIdentityEnrollment([]),
+            ).pipe(Effect.andThen(transaction.execute<{ value: unknown }>(statement, 'objects'))),
+          )
+          .pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(schema)(row?.value)));
+      const start = yield* read(Schema.String, sql`select epoch::text as value from catalog.search_source_basis()`);
+      const documents = (after: string | null, ids: readonly string[] | null, limit: number) =>
+        read(
+          Schema.Array(PublicCategoryDocumentRowSchema),
+          sql`select coalesce(jsonb_agg(to_jsonb(d) order by d."categoryId"), '[]'::jsonb) as value
+            from catalog.public_category_documents(${tenant}::uuid, ${locale}, ${after}::uuid, ${uuidArray(ids)}, ${limit}::integer) d`,
+        );
+      const changesSince = (epoch: string, edgesAfter: string | null, limit = 1000) =>
+        read(
+          PublicCategoryChangesRowSchema,
+          sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint, ${edgesAfter}::timestamptz, ${limit}::integer) as value`,
+        );
+      const hitsOf = (presented: readonly (readonly [string, number])[], covered: string) =>
+        read(
+          PublicCategoryHitsRowSchema,
+          sql`select catalog.public_category_hits(${locale}, ${uuidArray(presented.map(([id]) => id))},
+            array[${sql.join(
+              presented.map(([, revision]) => sql`${revision}::integer`),
+              sql`, `,
+            )}]::integer[], ${covered}::bigint) as value`,
+        );
+
+      const hidden = yield* Effect.forEach(
+        ['identity', 'display', 'match', 'future-match', 'wrong-language'] as const,
+        (omission) => seedPublicCategory(admin, tenant, 'Skryté', omission),
+        oneByOne,
+      );
+      const retiredLabel = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [['Židle', 'RETIRED']]);
+      const relabelled = yield* seedPublicCategory(admin, tenant, 'Židle', 'none', [
+        ['Stoly', 'APPROVED'],
+        ['Židle', 'APPROVED'],
+      ]);
+      const shown = yield* seedPublicCategory(admin, tenant, 'Mikiny/svetry', 'none');
+      // Another Tenant's fully granted Category is never handed over.
+      yield* seedPublicCategory(admin, yield* uuid, 'Cizí', 'none');
+      const shownDocument = { categoryId: shown, label: 'Mikiny/svetry', labelRevision: 1 };
+      const relabelledDocument = { categoryId: relabelled, label: 'Židle', labelRevision: 2 };
+      // Lowercase canonical ids sort in UTF-16 code unit order as PostgreSQL sorts uuid.
+      const publicDocuments =
+        [shown, relabelled].toSorted()[0] === shown
+          ? [shownDocument, relabelledDocument]
+          : [relabelledDocument, shownDocument];
+      const [first, second] = publicDocuments;
+
+      // Inventory pages by Category id; a keyed re-read leaves out what is no longer public.
+      expect(yield* documents(null, null, 500)).toEqual(publicDocuments);
+      expect(yield* documents(null, null, 1)).toEqual([first]);
+      expect(yield* documents(first?.categoryId ?? null, null, 1)).toEqual([second]);
+      expect(yield* documents(second?.categoryId ?? null, null, 1)).toEqual([]);
+      expect(yield* documents(null, [shown, retiredLabel, ...hidden], 500)).toEqual([
+        { categoryId: shown, label: 'Mikiny/svetry', labelRevision: 1 },
+      ]);
+
+      // Every keyed Category change since the start epoch, with the epoch the answer covers.
+      const seeded = [...hidden, retiredLabel, relabelled, shown].toSorted();
+      const changed = yield* changesSince(start, null);
+      expect(changed).toMatchObject({ categoryIds: seeded, more: false, restart: false });
+      // The next edge is answered whether or not this read covers edges: a rebuild starts from such a read and wakes at
+      // it. Here it is the future MATCH grant of a hidden Category.
+      expect(changed.nextEdge.pipe(Option.map((edge) => DateTime.formatIso(edge)))).toEqual(
+        Option.some('2099-01-01T00:00:00.000Z'),
+      );
+      expect(changed.watermark).toBe(changed.sourceEpoch);
+      expect((yield* changesSince(start, null, 1)).more).toBe(true);
+      expect((yield* changesSince(`${BigInt(changed.sourceEpoch) + 5n}`, null)).restart).toBe(true);
+      // Grant revisions that took effect after the edge instant name their Categories; the future one is the next edge.
+      const edges = yield* changesSince(changed.watermark, '2025-12-31T00:00:00Z');
+      expect(edges).toMatchObject({ categoryIds: seeded, restart: false });
+      expect(edges.nextEdge.pipe(Option.map((edge) => DateTime.formatIso(edge)))).toEqual(
+        Option.some('2099-01-01T00:00:00.000Z'),
+      );
+      const coveredAt = DateTime.formatIso(DateTime.add(edges.edgesAt, { milliseconds: 1 }));
+      expect((yield* changesSince(edges.watermark, coveredAt)).categoryIds).toEqual([]);
+
+      // Keyed hits: only the presented Categories public now with the indexed label revision.
+      const presented = [
+        [shown, 1],
+        [relabelled, 1],
+        [relabelled, 2],
+        [retiredLabel, 1],
+        [hidden[0] ?? '', 1],
+      ] as const;
+      expect(yield* hitsOf(presented, edges.watermark)).toMatchObject({
+        hits: [
+          { categoryId: shown, label: 'Mikiny/svetry' },
+          { categoryId: relabelled, label: 'Židle' },
+        ],
+        oldestImpactAt: Option.none(),
+      });
+
+      yield* admin.unsafe(
+        `update catalog.product_categories set lifecycle_state = 'RETIRED', current_revision = 2
+        where tenant_id = $1 and category_id = $2`,
+        [tenant, shown],
+      );
+      expect((yield* changesSince(edges.watermark, coveredAt)).categoryIds).toEqual([shown]);
+      expect(yield* documents(null, [shown], 500)).toEqual([]);
+      const afterRetire = yield* hitsOf(presented, edges.watermark);
+      expect(afterRetire.hits).toEqual([{ categoryId: relabelled, label: 'Židle' }]);
+      expect(Option.isSome(afterRetire.oldestImpactAt)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+/** Tuples one transaction has read so far from `relations` and their indexes, from its own statistics counters. */
+const tuplesReadFrom = (relations: readonly string[]) => {
+  const named = relations.map((relation) => `'${relation}'`).join(', ');
+  return sql.raw(`select coalesce(sum(pg_stat_get_xact_tuples_returned(r.oid)), 0)::integer as value
+    from (select c.oid from pg_class c where c.oid = any(array[${named}]::regclass[])
+      union all select i.indexrelid from pg_index i where i.indrelid = any(array[${named}]::regclass[])) r`);
+};
+
+/**
+ * The one-column answer of `statement`, run as the runtime role of `scope`, and the tuples it read from `relations`.
+ * Index reads joined by nested loops, as a large Tenant's are planned: the tiny tables of a test would otherwise be
+ * scanned or hashed whole whatever the function asks for.
+ */
+const readsOf = (
+  runtime: Runtime,
+  scope: OperationalScope,
+  relations: readonly string[],
+  statement: ReturnType<typeof sql>,
+) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* measuredRead() {
+      yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+      for (const setting of ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin']) {
+        yield* transaction.execute(sql.raw(`set local ${setting} = off`), 'objects');
+      }
+      const tuplesSoFar = transaction.execute<{ value: number }>(tuplesReadFrom(relations), 'objects');
+      const [before] = yield* tuplesSoFar;
+      const [row] = yield* transaction.execute<{ value: unknown }>(statement, 'objects');
+      const [after] = yield* tuplesSoFar;
+      return { tuples: (after?.value ?? Number.NaN) - (before?.value ?? Number.NaN), value: row?.value };
+    }),
+  );
+
+it.live(
+  'Category reads grow with presented ids and Category changes, never with the Category population or Products',
+  () =>
+    Effect.gen(function* categoryReadBounds() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const epochNow = readsOf(
+        runtime,
+        scope,
+        [],
+        sql`select epoch::text as value from catalog.search_source_basis()`,
+      ).pipe(Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)));
+      const changesSince = (epoch: string, limit: number) =>
+        readsOf(
+          runtime,
+          scope,
+          ['catalog.discovery_field_grants', 'catalog.discovery_field_grant_revisions'],
+          sql`select catalog.public_category_changes(${tenant}::uuid, ${epoch}::bigint, null::timestamptz, ${limit}::integer) as value`,
+        );
+
+      const categories = yield* Effect.forEach(
+        [1, 2, 3, 4, 5, 6],
+        () => seedPublicCategory(admin, tenant, 'Židle', 'none'),
+        oneByOne,
+      );
+      const [presented = ''] = categories;
+      // A keyed hit probes the presented Category only, however many Categories the Tenant has.
+      const hits = yield* readsOf(
+        runtime,
+        scope,
+        ['catalog.product_categories'],
+        sql`select catalog.public_category_hits(${locale}, array[${presented}::uuid], array[1]::integer[], 0::bigint)
+          as value`,
+      );
+      expect(hits.value).toMatchObject({ hits: [{ categoryId: presented, label: 'Židle' }] });
+      expect(hits.tuples).toBeLessThanOrEqual(1);
+
+      // Future Product grant edges are not read one by one: the next edge is two index probes, and no Category edge
+      // comes before it.
+      const beforeEdges = yield* epochNow;
+      const granted = yield* Effect.forEach(
+        Array.from({ length: 30 }, (_ignored, index) => index),
+        () => uuid,
+        oneByOne,
+      );
+      yield* Effect.forEach(
+        granted,
+        (resourceId) =>
+          addGrant(
+            admin,
+            tenant,
+            { field: 'PRODUCT_TITLE', memberVariantId: null, resourceId, resourceType: productType, use: display },
+            '2098-06-01T00:00:00Z',
+          ),
+        inOrder,
+      );
+      const edges = yield* changesSince(beforeEdges, 1000);
+      expect(edges.value).toMatchObject({ categoryIds: [], nextEdge: '2098-06-01T00:00:00.000000Z', restart: false });
+      expect(edges.tuples).toBeLessThan(10);
+
+      // One statement with more Product impacts than the limit changes no Category: no restart, nothing to apply.
+      const products = yield* Effect.forEach([1, 2, 3], () => uuid, oneByOne);
+      yield* Effect.forEach(products, (product) => addProduct(admin, tenant, product, 'DRAFT'), inOrder);
+      const beforeBulk = yield* epochNow;
+      yield* admin.unsafe(`update catalog.products set name = 'Renamed in bulk' where tenant_id = $1`, [tenant]);
+      const bulk = yield* changesSince(beforeBulk, 2).pipe(
+        Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(PublicCategoryChangesRowSchema)(value)),
+      );
+      expect(bulk).toMatchObject({ categoryIds: [], more: false, restart: false });
+      expect(BigInt(bulk.watermark)).toBe(BigInt(beforeBulk) + 1n);
+      expect(bulk.watermark).toBe(bulk.sourceEpoch);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+/** What PostgreSQL said when it refused a statement, as the driver keeps it in the SqlError's cause chain. */
+const PostgresRefusalSchema = Schema.Struct({
+  code: Schema.String.check(Schema.isPattern(/^[0-9A-Z]{5}$/u)),
+  column: Schema.optional(Schema.String),
+  constraint: Schema.optional(Schema.String),
+  dataType: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+  hint: Schema.optional(Schema.String),
+  message: Schema.String,
+  position: Schema.optional(Schema.String),
+  routine: Schema.optional(Schema.String),
+  table: Schema.optional(Schema.String),
+  where: Schema.optional(Schema.String),
+});
+const CauseLinkSchema = Schema.Struct({
+  cause: Schema.optionalKey(Schema.Unknown),
+  reason: Schema.optionalKey(Schema.Unknown),
+});
+
+/**
+ * `effect`, failing with the step and PostgreSQL's own code and words when PostgreSQL refuses one of its statements;
+ * the SqlError alone prints only "PgConnection: Query failed". Other failures pass through unchanged.
+ */
+const step =
+  (name: string) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    effect.pipe(
+      Effect.mapError((failure) => {
+        let cursor: unknown = failure;
+        for (let depth = 0; depth < 6; depth += 1) {
+          const refusal = Schema.decodeUnknownOption(PostgresRefusalSchema)(cursor);
+          if (Option.isSome(refusal)) {
+            const { code, message, ...context } = refusal.value;
+            const said = Object.entries(context).flatMap(([field, value]) =>
+              value === undefined ? [] : [`${field}: ${value}`],
+            );
+            return new Cause.UnknownError(failure, [`${name}: PostgreSQL ${code} ${message}`, ...said].join('\n  '));
+          }
+          const link = Schema.decodeUnknownOption(CauseLinkSchema)(cursor);
+          if (Option.isNone(link)) {
+            break;
+          }
+          cursor = link.value.cause ?? link.value.reason;
+        }
+        return failure;
+      }),
+    );
+
+/** The planner settings a measured read runs with. */
+const PlannerSchema = Schema.Literals(['forced index plans', "the planner's own settings"]);
+type Planner = typeof PlannerSchema.Type;
+
+/** `readsOf` with the planner's own settings instead of forced index plans. */
+const readsWith = (
+  planner: Planner,
+  runtime: Runtime,
+  scope: OperationalScope,
+  relations: readonly string[],
+  statement: ReturnType<typeof sql>,
+) =>
+  planner === 'forced index plans'
+    ? readsOf(runtime, scope, relations, statement)
+    : runtime.transaction((transaction) =>
+        Effect.gen(function* measuredDefaultRead() {
+          yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+          const tuplesSoFar = transaction.execute<{ value: number }>(tuplesReadFrom(relations), 'objects');
+          const [before] = yield* tuplesSoFar;
+          const [row] = yield* transaction.execute<{ value: unknown }>(statement, 'objects');
+          const [after] = yield* tuplesSoFar;
+          return { tuples: (after?.value ?? Number.NaN) - (before?.value ?? Number.NaN), value: row?.value };
+        }),
+      );
+
+const populationTables = [
+  'catalog.product_categories',
+  'catalog.discovery_localized_labels',
+  'catalog.discovery_localized_label_revisions',
+  'catalog.discovery_field_grants',
+  'catalog.discovery_field_grant_revisions',
+];
+
+/**
+ * A Tenant of realistic size in one statement each: `count` public Categories, each with its label head, its
+ * approved revision and its three granted public uses, and `count` granted Product titles, every decision effective
+ * since `pastInstant`. Analysed afterwards, so the planner plans for this size.
+ */
+const populate = Effect.fn('CatalogSearchSourcePostgres.populate')(function* populate(
+  admin: Client,
+  tenant: string,
+  count: number,
+) {
+  yield* admin
+    .withTransaction(
+      admin.unsafe(
+        `with category as (
+        insert into catalog.product_categories
+          (tenant_id, category_id, parent_category_id, name, created_by_action_invocation_id, created_by_principal_id)
+        select $1, gen_random_uuid(), null, 'Kategorie ' || n, gen_random_uuid(), gen_random_uuid()
+        from generate_series(1, $2::integer) as n
+        returning category_id
+      ), label as (
+        insert into catalog.discovery_localized_labels (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
+        select $1, gen_random_uuid(), $3, category.category_id, $4, 1 from category
+        returning label_id
+      ), label_revision as (
+        insert into catalog.discovery_localized_label_revisions
+          (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
+        select $1, label.label_id, 1, 'Kategorie', 'APPROVED', 'Search source proof', gen_random_uuid(), gen_random_uuid()
+        from label
+      ), granted as (
+        insert into catalog.discovery_field_grants
+          (tenant_id, grant_id, scope, field, resource_type, resource_id, member_variant_id, "use", attribute_definition_id, language, current_revision)
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', public_use.field, $3, category.category_id, null::uuid,
+          public_use."use", null::uuid, public_use.language, 1
+        from category cross join (values ('CATEGORY_IDENTITY', 'DISPLAY', null::text), ('CATEGORY_LABEL', 'DISPLAY', $4::text),
+          ('CATEGORY_LABEL', 'MATCH', $4::text)) as public_use(field, "use", language)
+        union all
+        -- A union resolves an all-untyped column as text, which no uuid column accepts: the null ids carry their type.
+        select $1, gen_random_uuid(), 'B2C_GUEST_DISCOVERY', 'PRODUCT_TITLE', $5, gen_random_uuid(), null::uuid, 'DISPLAY',
+          null::uuid, null::text, 1
+        from generate_series(1, $2::integer)
+        returning grant_id
+      )
+      insert into catalog.discovery_field_grant_revisions
+        (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
+      select $1, granted.grant_id, 1, 'GRANTED', $6::timestamptz, 'Search source proof', array[]::text[],
+        gen_random_uuid(), gen_random_uuid()
+      from granted`,
+        [tenant, count, categoryType, locale, productType, pastInstant],
+      ),
+    )
+    .pipe(step(`seed ${String(count)} public Categories and granted Product titles`));
+  yield* admin.unsafe(`analyze ${populationTables.join(', ')}`).pipe(step('analyse the seeded population'));
+});
+
+/*
+ * D26 review finding 8: the hit check and the change read of a runner turn on a Tenant of 3,000 public Categories and
+ * 3,000 granted Product titles, analysed. Each read runs with forced index plans, as the plan gates, and with
+ * PostgreSQL's own settings, so it fails if PostgreSQL would not choose the keyed plan by itself. The change read's
+ * edge scan must not grow with the grant revisions outside the asked window.
+ */
+it.live(
+  "hit checks and edge scans read only the presented Categories and the asked window, also with the planner's own settings",
+  () =>
+    Effect.gen(function* realisticReads() {
+      const { admin, principalId, runtime } = yield* setup().pipe(step('migrate the isolated database'));
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      const presented = yield* seedPublicCategory(admin, tenant, 'Židle', 'none').pipe(
+        step('seed the presented Category'),
+      );
+      const population = 3000;
+      yield* populate(admin, tenant, population);
+      const epochNow = readsOf(
+        runtime,
+        scope,
+        [],
+        sql`select epoch::text as value from catalog.search_source_basis()`,
+      ).pipe(
+        step('read the source epoch'),
+        Effect.flatMap(({ value }) => Schema.decodeUnknownEffect(Schema.String)(value)),
+      );
+      // Covered up to the current epoch, so no impact names a Category: only the edge scan can.
+      const changesAfter = (covered: string) =>
+        sql`select catalog.public_category_changes(${tenant}::uuid, ${covered}::bigint,
+          statement_timestamp() - interval '1 minute', 1000) as value`;
+      const changes = changesAfter(yield* epochNow);
+      const gate = Effect.fnUntraced(function* gate(
+        planner: Planner,
+        read: { readonly allowed: number; readonly name: string; readonly statement: ReturnType<typeof sql> },
+      ) {
+        const measured = yield* readsWith(planner, runtime, scope, populationTables, read.statement).pipe(
+          step(`measure ${read.name} with ${planner}`),
+        );
+        expect(
+          measured.tuples,
+          `${read.name} read ${String(measured.tuples)} tuples of the Category population with ${planner}; allowed ${String(read.allowed)}`,
+        ).toBeLessThanOrEqual(read.allowed);
+        return measured.value;
+      });
+      const planners = PlannerSchema.literals;
+
+      for (const planner of planners) {
+        // One presented Category: its key, label and three grants, never the 3,000 others.
+        const hits = yield* gate(planner, {
+          allowed: 30,
+          name: 'public_category_hits',
+          statement: sql`select catalog.public_category_hits(${locale}, array[${presented}::uuid], array[1]::integer[],
+            0::bigint) as value`,
+        });
+        expect(hits).toMatchObject({ hits: [{ categoryId: presented, label: 'Židle' }] });
+        // No grant decision takes effect in the asked minute: the 15,000 revisions before it are not read.
+        expect(
+          yield* gate(planner, { allowed: 10, name: 'public_category_changes edge scan', statement: changes }),
+        ).toMatchObject({
+          categoryIds: [],
+        });
+      }
+
+      // One Category grant takes effect inside the window: the edge scan reads it, still not the population. The
+      // epoch is read again after the decision, so its own impact cannot name the Category in the edge scan's place.
+      const edged = yield* uuid;
+      yield* addCategory(admin, tenant, edged, null).pipe(step('add the Category decided inside the window'));
+      const recent = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 10 }));
+      yield* addGrant(admin, tenant, categoryGrant(edged), recent).pipe(step('grant that Category inside the window'));
+      const edgeChanges = changesAfter(yield* epochNow);
+      for (const planner of planners) {
+        const answer = yield* gate(planner, {
+          allowed: 10,
+          name: 'public_category_changes edge scan',
+          statement: edgeChanges,
+        });
+        expect(answer).toMatchObject({ categoryIds: [edged] });
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+/** The executed plan nodes of one function body statement, as the runtime role of `scope` plans it for a large Tenant. */
+const bodyPlanOf = (runtime: Runtime, scope: OperationalScope, input: Parameters<typeof explainFunctionBody>[1]) =>
+  runtime.transaction((transaction) =>
+    Effect.gen(function* explainedBody() {
+      yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+      for (const setting of ['enable_seqscan', 'enable_hashjoin', 'enable_mergejoin']) {
+        yield* transaction.execute(sql.raw(`set local ${setting} = off`), 'objects');
+      }
+      return yield* explainFunctionBody((statement) => transaction.execute(statement, 'objects'), input);
+    }),
+  );
+
+it.live(
+  'the body statement of public_category_hits probes only the presented Categories, whatever the population',
+  () =>
+    Effect.gen(function* categoryHitsPlan() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const categories = yield* Effect.forEach(
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        () => seedPublicCategory(admin, tenant, 'Židle', 'none'),
+        oneByOne,
+      );
+      const [presented = ''] = categories;
+      // Explaining the call shows one function scan; the gate explains the stored body with the call's arguments.
+      const nodes = yield* bodyPlanOf(runtime, scopeFor(tenant, principalId), {
+        literals: [`'${locale}'`, `array['${presented}']::uuid[]`, 'array[1]::integer[]', '0::bigint'],
+        parameters: [
+          ['p_locale', 'text'],
+          ['p_ids', 'uuid[]'],
+          ['p_label_revisions', 'integer[]'],
+          ['p_covered_epoch', 'bigint'],
+        ],
+        signature: 'catalog.public_category_hits(text,uuid[],integer[],bigint)',
+      });
+      const scans = nodes.filter(({ relation }) => relation !== undefined);
+      // Keyed probes only: an index or bitmap index scan of each table, never a scan of the Tenant's population.
+      expect(scans.filter(({ type }) => type === 'Seq Scan').map(({ relation }) => relation)).toEqual([]);
+      const categoryScans = scans.filter(({ relation }) => relation === 'product_categories');
+      expect(categoryScans.length).toBeGreaterThan(0);
+      // One presented id: every probe of the Category table returns that Category at most, never the other seven.
+      expect(categoryScans.map(({ rows }) => rows)).toEqual(categoryScans.map(() => 1));
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );
@@ -1490,9 +2006,14 @@ const factFamilies = [
   'members.values',
   'members.variants',
   'codes.skus',
+  // The Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol facts: one fixed
+  // statement each per page, not per Product.
+  'values.conversions',
   'values.rules',
   'values.sets',
+  'values.standardConversions',
   'values.units',
+  'values.unitSymbols',
   'values.variants',
 ];
 const explainedFamilies = [
@@ -2469,6 +2990,324 @@ it.live(
         inOrder,
       );
       expect(yield* owned).toEqual([ledger, epochs]);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Catalog hands Search each measured value with its exact amounts in the Units it converts to.
+
+/** A FACET-granted length attribute of one titled Product, recorded at Product level in its canonical mm. */
+const seedMeasuredValue = Effect.fn('CatalogSearchSourcePostgres.seedMeasuredValue')(function* seedMeasuredValue(
+  admin: Client,
+  tenant: string,
+  product: string,
+  amount: string,
+) {
+  const [definition, type, set] = [yield* uuid, yield* uuid, yield* uuid];
+  const reason = 'Measured Search hand-over';
+  const unit = 'mm';
+  yield* admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.attribute_definitions
+          (tenant_id, attribute_definition_id, name, meaning, value_kind, multiplicity, applicable_levels,
+           measured_quantity, canonical_unit, decimal_places, created_by_action_invocation_id, created_by_principal_id)
+          values ($1, $2, 'Length', 'Outer length', 'MEASUREMENT', 'SINGLE', array['PRODUCT'], 'length', $3, 2,
+           gen_random_uuid(), gen_random_uuid())`,
+          [tenant, definition, unit],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_definition_revisions
+          (tenant_id, attribute_definition_id, revision, name, meaning, value_kind, controlled_value_kind, multiplicity,
+           applicable_levels, measured_quantity, canonical_unit, minimum_value, maximum_value, decimal_places,
+           allows_unknown, allows_none, allows_not_applicable, effective_at, reason, evidence_refs, action_invocation_id,
+           acting_principal_id)
+          select tenant_id, attribute_definition_id, current_revision, name, meaning, value_kind, controlled_value_kind,
+           multiplicity, applicable_levels, measured_quantity, canonical_unit, minimum_value, maximum_value,
+           decimal_places, allows_unknown, allows_none, allows_not_applicable, $3::timestamptz, $4, array[]::text[],
+           gen_random_uuid(), gen_random_uuid()
+          from catalog.attribute_definitions where (tenant_id, attribute_definition_id) = ($1, $2)`,
+          [tenant, definition, pastInstant, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_types
+          (tenant_id, product_type_id, name, created_by_action_invocation_id, created_by_principal_id)
+          values ($1, $2, 'Measured', gen_random_uuid(), gen_random_uuid())`,
+          [tenant, type],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_revisions
+          (tenant_id, product_type_id, revision, effective_at, reason, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, $3::timestamptz, $4, gen_random_uuid(), gen_random_uuid())`,
+          [tenant, type, pastInstant, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_revision_attributes
+          (tenant_id, product_type_id, revision, attribute_definition_id, level, requirement)
+          values ($1, $2, 1, $3, 'PRODUCT', 'OPTIONAL')`,
+          [tenant, type, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_assignments
+          (tenant_id, product_id, product_type_id, assigned_by_action_invocation_id, assigned_by_principal_id)
+          values ($1, $2, $3, gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, type],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_type_assignment_events
+          (tenant_id, product_id, assignment_revision, previous_product_type_id, next_product_type_id,
+           reason, action_invocation_id, acting_principal_id)
+          select tenant_id, product_id, 1, null, product_type_id,
+           $3, assigned_by_action_invocation_id, assigned_by_principal_id
+          from catalog.product_type_assignments where (tenant_id, product_id) = ($1, $2)`,
+          [tenant, product, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_attribute_applicability
+          (tenant_id, product_id, attribute_definition_id, current_revision, product_level, variant_level)
+          values ($1, $2, $3, 1, true, false)`,
+          [tenant, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_attribute_applicability_revisions
+          (tenant_id, product_id, attribute_definition_id, revision, product_level, variant_level,
+           reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, $3, 1, true, false, $4, array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, definition, reason],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_sets
+          (tenant_id, attribute_value_set_id, product_id, attribute_definition_id, variant_id)
+          values ($1, $2, $3, $4, null)`,
+          [tenant, set, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_items
+          (tenant_id, attribute_value_set_id, attribute_definition_id, ordinal, value_kind, numeric_value, unit)
+          values ($1, $2, $3, 0, 'MEASUREMENT', $4::numeric, $5)`,
+          [tenant, set, definition, amount, unit],
+        ),
+        admin.unsafe(
+          `insert into catalog.attribute_value_revisions
+          (tenant_id, attribute_value_set_id, revision, change_kind, value_snapshot,
+           reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, 'SET', jsonb_build_object('attributeDefinitionRevision', 1,
+           'productTypeId', $3::text, 'productTypeRevision', 1, 'sourceProductValueRevision', null,
+           'values', jsonb_build_array(jsonb_build_object('amount', $4::numeric, 'kind', 'MEASUREMENT', 'unit', $5::text))),
+           $6, array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, set, type, amount, unit, reason],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+  yield* addGrant(admin, tenant, {
+    attributeDefinitionId: definition,
+    field: 'ATTRIBUTE_VALUE',
+    memberVariantId: null,
+    resourceId: product,
+    resourceType: productType,
+    use: 'FACET',
+  });
+  return definition;
+});
+
+interface UnitRevisionFixture {
+  readonly base?: { readonly numerator: string; readonly unitId: string };
+  readonly effectiveFrom: string;
+  readonly effectiveTo?: string;
+}
+
+/** A merchant's own length Unit with its recorded revisions. */
+const addLengthUnit = (
+  admin: Client,
+  tenant: string,
+  unit: string,
+  code: string,
+  revisions: readonly UnitRevisionFixture[],
+) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe('insert into catalog.configuration_units (tenant_id, unit_id, code) values ($1, $2, $3)', [
+          tenant,
+          unit,
+          code,
+        ]),
+        ...revisions.map(({ base, effectiveFrom, effectiveTo }, index) =>
+          admin.unsafe(
+            `insert into catalog.configuration_unit_revisions
+            (tenant_id, unit_id, revision, meaning, dimension, lifecycle_state, effective_from, effective_to, reason,
+             evidence_refs, base_unit_id, base_unit_revision, base_numerator, base_denominator, action_invocation_id,
+             acting_principal_id)
+            values ($1, $2, $3, $4, 'length', 'ACTIVE', $5::timestamptz, $10::timestamptz, 'Merchant unit',
+             array['merchant:unit'], $6, $7, $8, $9, gen_random_uuid(), gen_random_uuid())`,
+            [
+              tenant,
+              unit,
+              index + 1,
+              `Merchant unit ${code}`,
+              effectiveFrom,
+              base?.unitId ?? null,
+              base === undefined ? null : 1,
+              base?.numerator ?? null,
+              base === undefined ? null : '1',
+              effectiveTo ?? null,
+            ],
+          ),
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+interface BindingDecision {
+  readonly state: 'BOUND' | 'RETIRED';
+  readonly unitRevision: number;
+}
+
+/** One more decision of a binding, and its head advanced to it, as the head guards require. */
+const appendBindingDecision = (
+  admin: Client,
+  tenant: string,
+  binding: string,
+  unit: string,
+  revision: number,
+  { state, unitRevision }: BindingDecision,
+) =>
+  Effect.all(
+    [
+      admin.unsafe(
+        `insert into catalog.discovery_unit_binding_revisions
+        (tenant_id, binding_id, revision, unit_id, unit_revision, state, reason, action_invocation_id, acting_principal_id)
+        values ($1, $2, $3, $4, $5, $6, 'Merchant binding', gen_random_uuid(), gen_random_uuid())`,
+        [tenant, binding, revision, unit, unitRevision, state],
+      ),
+      admin.unsafe(
+        'update catalog.discovery_unit_bindings set current_revision = $3 where tenant_id = $1 and binding_id = $2',
+        [tenant, binding, revision],
+      ),
+    ],
+    inOrder,
+  );
+
+/** A symbol binding and its decisions, each naming the Unit revision the merchant approved. */
+const addUnitBinding = Effect.fn('CatalogSearchSourcePostgres.addUnitBinding')(function* addUnitBinding(
+  admin: Client,
+  tenant: string,
+  definition: string,
+  symbol: string,
+  unit: string,
+  decisions: readonly BindingDecision[],
+) {
+  const binding = yield* uuid;
+  yield* admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.discovery_unit_bindings
+          (tenant_id, binding_id, attribute_definition_id, unit_symbol, current_revision) values ($1, $2, $3, $4, 1)`,
+          [tenant, binding, definition, symbol],
+        ),
+        ...decisions.map((decision, index) => appendBindingDecision(admin, tenant, binding, unit, index + 1, decision)),
+      ],
+      inOrder,
+    ),
+  );
+  return binding;
+});
+
+const unitRefOf = (tenantId: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.unit',
+  tenantId,
+});
+
+it.live(
+  'hands Search each measured value in the Units Catalog converts it to, through the bindings that publish it',
+  () =>
+    Effect.gen(function* measuredHandOver() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      yield* addClassificationFence(admin, tenant);
+      const [measured, moved, left, lapsed] = [yield* uuid, yield* uuid, yield* uuid, yield* uuid];
+      yield* addTitledProduct(admin, tenant, measured, 'Measured product');
+      yield* addTitledProduct(admin, tenant, moved, 'Revised Unit, binding moved');
+      yield* addTitledProduct(admin, tenant, left, 'Revised Unit, binding left');
+      yield* addTitledProduct(admin, tenant, lapsed, 'Revised Unit, later window expired');
+      const scope = scopeFor(tenant, principalId);
+      const valuesOf = (product: string) =>
+        inTenant(runtime, scope, (transaction) =>
+          source(transaction, { _tag: 'BY_REFS', locale, productRefs: [refOf(tenant, product)] }),
+        ).pipe(Effect.map((response) => candidateOf(refsOf(response)[0]).productValues.map(({ value }) => value)));
+      const inUnit = (unit: string, revision = 1) => ({ revision, unitRef: unitRefOf(tenant, unit) });
+
+      // The Tenant's own base-less mm and cm Units, both BOUND on the attribute: Catalog's
+      // standard fact hands Search the cm amount of each mm value, and nothing else.
+      const [millimetre, centimetre, metre, revised] = [yield* uuid, yield* uuid, yield* uuid, yield* uuid];
+      yield* addLengthUnit(admin, tenant, millimetre, 'mm', [{ effectiveFrom: pastInstant }]);
+      yield* addLengthUnit(admin, tenant, centimetre, 'cm', [{ effectiveFrom: pastInstant }]);
+      const length = yield* seedMeasuredValue(admin, tenant, measured, '80');
+      yield* addUnitBinding(admin, tenant, length, 'mm', millimetre, [{ state: 'BOUND', unitRevision: 1 }]);
+      const centimetres = yield* addUnitBinding(admin, tenant, length, 'cm', centimetre, [
+        { state: 'BOUND', unitRevision: 1 },
+      ]);
+      expect(yield* valuesOf(measured)).toEqual([
+        {
+          amount: '80',
+          dimension: 'length',
+          equivalents: [{ amount: '8', dimension: 'length', unit: inUnit(centimetre) }],
+          kind: 'MEASUREMENT',
+          unit: inUnit(millimetre),
+        },
+      ]);
+      // A RETIRED cm binding is withdrawn from Search: the mm value carries no cm amount.
+      yield* admin.withTransaction(
+        appendBindingDecision(admin, tenant, centimetres, centimetre, 2, { state: 'RETIRED', unitRevision: 1 }),
+      );
+      expect(yield* valuesOf(measured)).toEqual([
+        { amount: '80', dimension: 'length', kind: 'MEASUREMENT', unit: inUnit(millimetre) },
+      ]);
+
+      // A published Unit revised to add a base: the binding moved to the new revision keeps
+      // publishing, the binding left on the superseded revision publishes nothing.
+      yield* addLengthUnit(admin, tenant, metre, 'm', [{ effectiveFrom: pastInstant }]);
+      yield* addLengthUnit(admin, tenant, revised, 'revised', [
+        { effectiveFrom: pastInstant },
+        { base: { numerator: '0.001', unitId: metre }, effectiveFrom: '2026-01-02T00:00:00Z' },
+      ]);
+      const movedLength = yield* seedMeasuredValue(admin, tenant, moved, '80');
+      const leftLength = yield* seedMeasuredValue(admin, tenant, left, '80');
+      yield* addUnitBinding(admin, tenant, movedLength, 'mm', revised, [
+        { state: 'BOUND', unitRevision: 1 },
+        { state: 'BOUND', unitRevision: 2 },
+      ]);
+      yield* addUnitBinding(admin, tenant, leftLength, 'mm', revised, [{ state: 'BOUND', unitRevision: 1 }]);
+      expect(yield* valuesOf(moved)).toEqual([
+        {
+          amount: '80',
+          dimension: 'length',
+          equivalents: [{ amount: '0.08', dimension: 'length', unit: inUnit(metre) }],
+          kind: 'MEASUREMENT',
+          unit: inUnit(revised, 2),
+        },
+      ]);
+      expect(yield* valuesOf(left)).toEqual([]);
+
+      // A later revision with a window that has expired still ended the earlier open revision, as
+      // ConfigurationUnitPersistence.readCurrent reads it: the Unit has no revision in force, so the
+      // binding on revision 1 publishes nothing, though no revision competes with it any more.
+      const windowed = yield* uuid;
+      yield* addLengthUnit(admin, tenant, windowed, 'windowed', [
+        { effectiveFrom: pastInstant },
+        { effectiveFrom: '2026-03-01T00:00:00Z', effectiveTo: '2026-04-01T00:00:00Z' },
+      ]);
+      const lapsedLength = yield* seedMeasuredValue(admin, tenant, lapsed, '80');
+      yield* addUnitBinding(admin, tenant, lapsedLength, 'mm', windowed, [{ state: 'BOUND', unitRevision: 1 }]);
+      expect(yield* valuesOf(lapsed)).toEqual([]);
     }).pipe(Effect.provide(services)),
   heavy,
 );

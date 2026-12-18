@@ -292,6 +292,7 @@ jobs:
           - {
               shard: 3,
               units: verticals/pricing verticals/crm-activities verticals/facility-operations verticals/sales-pipeline verticals/projects verticals/payment,
+              storefronts: apps/storefront-reference,
             }
           - {
               shard: 4,
@@ -384,11 +385,26 @@ jobs:
           mise exec -- node scripts/ci/unit-output-cache.mts verify --units "$SHARD_UNITS"
           --served-entry "$UNIT_SERVED_ENTRY" --post-build "$UNIT_POST_BUILD"
 
+      # A Storefront Application (topology `storefrontApplications`) is no OntOS delivery unit: it has no module
+      # contract or backend remote, so the unit output cache neither keeps nor verifies it, and the shard that holds
+      # it builds it on every run. Its own `build` script also scans the client bundle and runs its served tests
+      # against the packaged server. The topology proof unpacks its .output with the units.
+      - name: Build the shard's Storefront Applications
+        if: matrix.storefronts != ''
+        working-directory: app
+        env:
+          SHARD_STOREFRONTS: ${{ matrix.storefronts }}
+        run: |
+          read -ra storefronts <<<"$SHARD_STOREFRONTS"
+          for storefront in "${storefronts[@]}"; do
+            mise exec -- pnpm --filter "./$storefront" run build
+          done
+
       # Everything the build wrote inside the shard's units is ignored by git; node_modules is the install.
       - name: Pack the shard's build outputs
         working-directory: app
         env:
-          SHARD_UNITS: ${{ matrix.units }}
+          SHARD_UNITS: ${{ matrix.units }} ${{ matrix.storefronts }}
         run: |
           read -ra units <<<"$SHARD_UNITS"
           git ls-files --others --ignored --exclude-standard --directory -z -- "${units[@]}" \
@@ -755,6 +771,13 @@ jobs:
         id: install
         uses: ./.github/actions/install-app
 
+      # Module contract generation bundles each module's owners in a scratch directory inside the vertical and
+      # deletes it again. Every scanner below walks those directories, so generation finishes first, alone.
+      - name: Module Contract Generation
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.group == 'contracts' }}
+        working-directory: app
+        run: mise exec -- pnpm check:module-contracts
+
       # Separate the two memory-heavy analyzers instead of serializing them on one runner.
       # The remaining independent checks share the contracts runner and retain individual logs.
       - parallel:
@@ -781,18 +804,11 @@ jobs:
             working-directory: app
             run: mise exec -- pnpm lean-core:check
 
-          - name: Module Contract Generation
-            if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.group == 'contracts' }}
-            working-directory: app
-            run: mise exec -- pnpm check:module-contracts
-
           - name: Action Unit Tests
             if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.group == 'contracts' }}
             working-directory: app
             run: mise exec -- pnpm action:test:unit
 
-      # Module contract generation creates and deletes bundles inside verticals.
-      # Wait for cleanup before workspace and i18n scanners walk those source directories.
       - name: Workspace Contract
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.group == 'contracts' }}
         working-directory: app
@@ -949,6 +965,11 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Isolate public Compose pulls from runner credentials
+        run: |
+          config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
 
       # A slow cluster start, restore or test is read against measured CPU, iowait, steal and write-back of
       # this runner; the runner ends the sampler with the job and the samples print after the tests.
@@ -1308,6 +1329,19 @@ jobs:
           mise exec -- pnpm --filter @app/shell-super-app exec playwright test
           tests/e2e/login.spec.ts --grep 'reloads failed Contacts into a genuinely published R2'
           --workers 1
+
+      # The reference storefront under its *.localhost host names, which Chromium maps to loopback, with JavaScript
+      # on and off. It shares the Chromium build above and its traces land beside the other browser traces.
+      - name: Run the storefront browser project without retries
+        if: matrix.suite == 'browser'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/shell-super-app test:e2e:storefront
+
+      # The reference storefront's own page components, rendered by the spec itself with JavaScript on and off.
+      - name: Run the reference storefront's browser checks without retries
+        if: matrix.suite == 'browser'
+        working-directory: app
+        run: mise exec -- pnpm --filter @app/storefront-reference test:browser
 
       # Diagnostics are named per attempt: a re-run that fails again keeps both failures' evidence, and an
       # upload under a name the run already holds would fail instead of keeping either.

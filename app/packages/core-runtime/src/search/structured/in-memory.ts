@@ -86,11 +86,16 @@ import {
   CoreSearchPositiveBigintSchema,
   coreSearchStableDigest,
   coreSearchStableJson,
+  coreSearchStructuredGroupPageRequest,
+  CoreSearchStructuredGroupPageRequestsSchema,
   CoreSearchStructuredPageRequestSchema,
   matchesStructuredReadFence,
 } from './contracts.ts';
 import type {
   CoreSearchStructuredDocument,
+  CoreSearchStructuredGroupPage,
+  CoreSearchStructuredPage,
+  CoreSearchStructuredPageRequest,
   CoreSearchStructuredProfile,
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredStoreService,
@@ -267,6 +272,19 @@ const decodeCommand = Schema.decodeUnknownResult(CoreSearchGenerationCommandSche
 const decodeInvalidation = Schema.decodeUnknownResult(CoreSearchInvalidationSchema, ERROR_ON_EXCESS);
 const decodeCheckpoint = Schema.decodeUnknownResult(CoreSearchCheckpointSchema, ERROR_ON_EXCESS);
 const decodeRequest = Schema.decodeUnknownEffect(CoreSearchStructuredPageRequestSchema, ERROR_ON_EXCESS);
+const decodeGroups = Schema.decodeUnknownEffect(CoreSearchStructuredGroupPageRequestsSchema, ERROR_ON_EXCESS);
+
+// A schema issue retains the submitted value; keep the error identity, not customer query text.
+const invalidRequest =
+  (reason: string) =>
+  (failure: { readonly _tag: string }): CoreSearchProjectionInvalid =>
+    new CoreSearchProjectionInvalid({ cause: { kind: failure._tag }, code: INVALID_CODE, reason });
+
+/** A group page is the page's basis and the documents of its hits. */
+const groupPageOf = ({ basis, hits }: CoreSearchStructuredPage): CoreSearchStructuredGroupPage => ({
+  basis,
+  hits: hits.map(({ document }) => document),
+});
 
 /** Every vocabulary term under each of its symmetric-delete keys, as the SQL typo table holds them. */
 const typoTermsByKey = (scopeId: string, typoTerms: ReadonlyMap<string, number>): ReadonlyMap<bigint, string[]> => {
@@ -1084,26 +1102,12 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       return { basis, entries: facetManifestEntries(view.facetManifest, request.binding) };
     });
 
-    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
-      'CoreSearchStructuredStore.queryPageMemory',
-    )(function* queryStructuredPage(input, scope, supplied) {
-      const [constraint, request] = yield* Effect.all(
-        [
-          snapshotStructuredReadConstraint(supplied),
-          // A schema issue retains the submitted value; keep the error identity, not customer query text.
-          decodeRequest(input).pipe(
-            Effect.mapError(
-              (failure) =>
-                new CoreSearchProjectionInvalid({
-                  cause: { kind: failure._tag },
-                  code: INVALID_CODE,
-                  reason: 'Core Search structured page request is invalid',
-                }),
-            ),
-          ),
-        ],
-        { concurrency: 1 },
-      );
+    /** One page of a public unit at its active revision; the hits are the reader's own copies. */
+    const readPublicPage = Effect.fnUntraced(function* readPublicPage(
+      request: CoreSearchStructuredPageRequest,
+      scope: OperationalScope,
+      constraint?: CoreSearchStructuredReadConstraint,
+    ) {
       const { binding, generation, keyIds, lexicon, profile, scopeId, view } = yield* openPublicScope(
         request,
         scope,
@@ -1137,6 +1141,31 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
       );
       // The evaluator returns the documents of the index itself; a reader gets its own copies.
       return { ...page, hits: structuredClone(page.hits) };
+    });
+
+    const queryPage: CoreSearchStructuredStoreService['queryPage'] = Effect.fn(
+      'CoreSearchStructuredStore.queryPageMemory',
+    )(function* queryStructuredPage(input, scope, supplied, groupInput) {
+      const [constraint, request, groups] = yield* Effect.all(
+        [
+          snapshotStructuredReadConstraint(supplied),
+          decodeRequest(input).pipe(Effect.mapError(invalidRequest('Core Search structured page request is invalid'))),
+          decodeGroups(groupInput ?? []).pipe(
+            Effect.mapError(invalidRequest('Core Search structured group page request is invalid')),
+          ),
+        ],
+        { concurrency: 1 },
+      );
+      const page = yield* readPublicPage(request, scope, constraint);
+      if (groups.length === 0) {
+        return page;
+      }
+      const groupPages = yield* Effect.forEach(
+        groups,
+        (group) => readPublicPage(coreSearchStructuredGroupPageRequest(group), scope).pipe(Effect.map(groupPageOf)),
+        { concurrency: 1 },
+      );
+      return { ...page, groups: groupPages };
     });
 
     const retire = Effect.fn('CoreSearchStructuredStore.retireMemory')(function* retireMemoryGenerations(
@@ -1335,6 +1364,7 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
             ? { ...state, facetDictionaryBinding: manifest.binding }
             : state;
         }),
+        readRebuildPageForWorker: inner.readRebuildPageForWorker,
         rebuildGeneration,
         replace: inner.replace,
       }),

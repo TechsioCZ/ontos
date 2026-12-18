@@ -101,18 +101,53 @@ export const judgeListingLeak = (answer: Exchange, hidden: HiddenProduct) =>
     }),
   });
 
-/** A browse of the run Category: the hidden Product is its only member, so it lists nothing and counts nothing. */
+/**
+ * A browse of the run Category: the hidden Product is its only member, so the answer is an honest empty page (HTTP 200,
+ * no item, no cursor, total 0) that counts it nowhere (#1625, #1684). Unavailability is no answer to this question.
+ */
 export const judgeCategoryFilterLeak = (answer: Exchange, hidden: HiddenProduct) =>
   Option.match(Option.flatMap(answeredBody(answer), listingAnswer), {
     onNone: () => judged('FAIL', { problem: 'no complete HTTP 200 listing' }),
     onSome: (page) => {
       const facets = facetsHide(page.facets, page, hidden.categoryId);
-      if (!listingHides(page, hidden.productId)) {
+      if (!isComplete(page) || page.items.length > 0) {
         return judged('FAIL', { ...listingFields(page), ...facets.fields });
       }
       return judged(facets.verdict, { ...listingFields(page), ...facets.fields });
     },
   });
+
+/**
+ * A Category that does not exist, asked beside the run Category: a valid v4 UUID no record carries. Only its answer
+ * may be compared with the run Category's, never anything that names a real record.
+ */
+export const UNKNOWN_CATEGORY_ID = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+
+/** The run Category's answer and an unknown Category's answer to the same browse. */
+interface CategoryPair {
+  readonly hidden: Exchange;
+  readonly unknown: Exchange;
+}
+
+/** Both answered (HTTP 200) with the very same bytes. */
+const sameAnswer = ({ hidden, unknown }: CategoryPair) =>
+  hidden.status === 200 && hidden.status === unknown.status && hidden.body === unknown.body;
+
+/**
+ * The run Category (only a hidden Product) and a Category that does not exist must get the very same answer, byte for
+ * byte (#1628 B3-F10): an outsider cannot tell a hidden member from no Category at all. One disagreement may be a lane
+ * moving between the two questions, so the pair is asked again once; that first disagreement is reported, not hidden.
+ */
+export const judgeCategoryIndistinguishable = (first: CategoryPair, again?: CategoryPair) => {
+  const firstAgreed = sameAnswer(first);
+  const last = again ?? first;
+  return passOrFail(sameAnswer(last), {
+    firstAgreed,
+    hiddenStatus: last.hidden.status ?? 'none',
+    sameBody: last.hidden.body === last.unknown.body,
+    unknownStatus: last.unknown.status ?? 'none',
+  });
+};
 
 /** Full search of the hidden Product's word: Products and total, Category results, Content results. */
 export const judgeFullLeak = (answer: Exchange, hidden: HiddenProduct) =>
@@ -220,13 +255,29 @@ export const runLeakSuite = (read: GuestRead, hidden: HiddenProduct, timeout: Du
         }),
       );
     } else {
-      const browse = yield* ask('listing', QUESTIONS.browse(hidden.categoryId));
+      const { categoryId } = hidden;
+      const browse = yield* ask('listing', QUESTIONS.browse(categoryId));
       yield* recordLeak(
         'run Category filter counts',
-        'browsing its only Category lists nothing, total = items, and counts it nowhere',
+        'browsing its only Category: HTTP 200, no item, no cursor, total 0, counted nowhere',
         'category filter',
         browse,
         judgeCategoryFilterLeak(browse, hidden),
+      );
+      const askPair = Effect.fnUntraced(function* askPair(hiddenAnswer?: Exchange) {
+        return {
+          hidden: hiddenAnswer ?? (yield* ask('listing', QUESTIONS.browse(categoryId))),
+          unknown: yield* ask('listing', QUESTIONS.browse(UNKNOWN_CATEGORY_ID)),
+        };
+      });
+      const first = yield* askPair(browse);
+      const judgement = judgeCategoryIndistinguishable(first, sameAnswer(first) ? undefined : yield* askPair());
+      yield* recordLeak(
+        'its Category answers like one that does not exist',
+        'the run Category and an unknown Category get byte-identical answers',
+        'category filter',
+        browse,
+        judgement,
       );
     }
 

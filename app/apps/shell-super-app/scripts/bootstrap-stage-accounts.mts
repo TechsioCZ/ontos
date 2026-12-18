@@ -6,8 +6,8 @@ import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
 } from '@app/core-runtime/access/compiler/spice-db-compiler';
-import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
-import { AccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
+import { approvedCatalogPins, readApprovedAccessCatalog } from '@app/core-runtime/access/catalog';
+import { makeAccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
 import { AccessMembershipStoreLive } from '@app/core-runtime/access/intent/memberships';
 import { AccessPeopleStoreLive } from '@app/core-runtime/access/intent/people-store';
 import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projection-compiler';
@@ -61,32 +61,25 @@ import {
   rehearseStageAccounts,
 } from '../api/auth/stage-accounts-bootstrap-runtime-infrastructure.ts';
 import { ShellInstalledModuleCatalogLive, installedModuleCatalog } from '../api/modules/installed-module-catalog.ts';
+import type { ShellInstalledCatalog } from '../api/modules/installed-module-catalog.ts';
 
 /** Reads the operator accounts file named by `ONTOS_STAGE_ACCOUNTS_FILE`; its values are never logged. */
 const readAccountsFile: StageAccountsFileReader = (path) =>
   readStageAccountsFileContents(path).pipe(Effect.provide(NodeServices.layer));
 
 /*
- * The pinned catalog artifact (O69): the repository tooling derives the composition's declaration
- * set once, commits it beside the workspace and the deployment ships it. Core never scans source
- * code, so this process root reads the artifact as data and decodes it through Core's own schema; a
- * stale artifact is caught by the `authorization:catalog:artifact:check` drift check, not here.
+ * The pinned catalog artifact (O69) also names the workload keys the composition's carriers declare
+ * (`accessWorkload`). Core knows no deployment's workload keys, so this process root reads them as data;
+ * a stale artifact is caught by the `authorization:catalog:artifact:check` drift check, not here.
  */
 const AUTHORIZATION_CATALOG_ARTIFACT_PATH = 'topology/authorization-catalog.json';
 
-const AccessCatalogArtifactSchema = Schema.Struct({
+const DeclaredWorkloadKeysSchema = Schema.Struct({
   declaredWorkloadKeys: Schema.Array(AccessWorkloadSchema.fields.workloads.value).check(Schema.isUnique()),
-  modules: AccessCatalogModulesSchema,
-  schemaVersion: Schema.Literal(2),
 });
 
-/**
- * The composition the stage run serves: the pinned catalog artifact (O69), because a stage tenant's
- * release is compiled from every declaration the deployment's modules carry — Actions, governed reads,
- * shell pages and field groups. A deployment contract carries no read, and a stage owner denied every
- * read is not a bootstrap but a broken tenant.
- */
-export const stageAccessModules = Effect.gen(function* loadModules() {
+/** The workload keys an operator accounts file may bind: exactly the ones the reviewed composition declares. */
+export const stageDeclaredWorkloadKeys = Effect.gen(function* loadDeclaredWorkloadKeys() {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   const artifactPath = path.resolve(import.meta.dirname, '../../../', AUTHORIZATION_CATALOG_ARTIFACT_PATH);
@@ -99,24 +92,49 @@ export const stageAccessModules = Effect.gen(function* loadModules() {
         }),
     ),
   );
-  // The artifact is data until Core decodes it: an artifact that drifts from the descriptor contract
-  // fails the run instead of publishing a release nobody declared (O69).
-  const artifact = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(source).pipe(
+  // The artifact is data until it is decoded: one without the declared workload keys fails the run instead of
+  // admitting a workload nobody declared.
+  const artifact = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(DeclaredWorkloadKeysSchema))(source).pipe(
     Effect.mapError(
       () =>
         new StageAccountsBootstrapError({
           code: 'stage_accounts_configuration_invalid',
-          reason: 'The access catalog artifact does not match the descriptor contract',
+          reason: 'The access catalog artifact does not name the declared workload keys',
         }),
     ),
   );
-  return { declaredWorkloadKeys: new Set(artifact.declaredWorkloadKeys), modules: artifact.modules };
+  return new Set(artifact.declaredWorkloadKeys);
+});
+
+/**
+ * The declarations a stage tenant's release is compiled from (#2249): exactly what the approved deployments pin,
+ * the Shell's own pin and one per installed module, read from the artifact or its retained copy. Actions, governed
+ * reads, shell pages and field groups all come with them; a stage owner denied every read is not a bootstrap but a
+ * broken tenant.
+ */
+const stageApprovedModules = Effect.fn('StageAccountsBootstrap.approvedModules')(function* approvedModulesEffect(
+  catalog: ShellInstalledCatalog,
+) {
+  const path = yield* Path.Path;
+  return yield* readApprovedAccessCatalog(
+    path.resolve(import.meta.dirname, '../../../'),
+    approvedCatalogPins(catalog.contracts, catalog.composition.shell.accessCatalogSha256),
+  ).pipe(
+    Effect.mapError(
+      ({ reason }) =>
+        new StageAccountsBootstrapError({
+          code: 'stage_accounts_configuration_invalid',
+          reason,
+        }),
+    ),
+  );
 });
 
 /** One native installation graph, including the enrollment required by scoped identity bootstrap writes. */
 export const makeStageInstallationRuntime = (
   database: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
   engine: Layer.Layer<AccessProjectionCompiler>,
+  approvedCompositionRevision?: string,
 ) => {
   const memberships = AccessMembershipStoreLive;
   // The shell's own enrollment names the session-setting role this run connects as; the access stores and
@@ -131,7 +149,7 @@ export const makeStageInstallationRuntime = (
     AccessPeopleStoreLive,
     AccessTeamStoreLive,
   ).pipe(Layer.provide(platform));
-  const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
+  const catalog = makeAccessCatalogSnapshotWriterLive(approvedCompositionRevision).pipe(Layer.provide(stores));
   const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
   const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
@@ -168,10 +186,11 @@ export const makeStageAccountsAuthDatabase = (databases: DatabaseConnectionPair)
   AuthDatabaseForExpectedRoleLive(databases.admin).pipe(Layer.provide(FinitePoolsLive));
 
 /**
- * The deployment contracts of the running composition, read from the active Application Composition the
- * Shell serves: each stage tenant's OntOS Search corpus is reconciled with exactly them.
+ * The running composition, read from the active Application Composition the Shell serves: its deployment contracts
+ * (each stage tenant's OntOS Search corpus is reconciled with exactly them), their approved catalog pins and the
+ * revision the published release belongs to.
  */
-const stageCompositionContracts = installedModuleCatalog.pipe(
+const stageInstalledCatalog = installedModuleCatalog.pipe(
   Effect.provide(
     ShellInstalledModuleCatalogLive.pipe(
       Layer.provide(ActiveApplicationCompositionConfigLive),
@@ -179,7 +198,6 @@ const stageCompositionContracts = installedModuleCatalog.pipe(
       Layer.provide(FetchHttpClient.layer),
     ),
   ),
-  Effect.map(({ contracts }) => contracts),
   Effect.mapError(
     () =>
       new StageAccountsBootstrapError({
@@ -201,7 +219,10 @@ const stageCompositionContracts = installedModuleCatalog.pipe(
  * login and Core's the runtime login; and Core's role check whenever it installs a scope (`scoped-transaction.ts`), which
  * fails closed for any role but the session-setting one its enrollment names, before Core reads or writes a tenant row.
  */
-export const makeStageAccountsRuntime = (connections: StageAccountsConnections) => {
+export const makeStageAccountsRuntime = (
+  connections: StageAccountsConnections,
+  approvedCompositionRevision?: string,
+) => {
   const database = CoreDatabaseLive.pipe(
     Layer.provide(Layer.succeed(DatabaseConfig, connections.databases.runtime)),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
@@ -214,7 +235,7 @@ export const makeStageAccountsRuntime = (connections: StageAccountsConnections) 
     ).pipe(Effect.map((transport) => makeAccessProjectionCompiler(transport))),
   );
   return Layer.mergeAll(
-    makeStageInstallationRuntime(database, engine),
+    makeStageInstallationRuntime(database, engine, approvedCompositionRevision),
     makeStageAccountsAuthDatabase(connections.databases),
   ).pipe(Layer.provide(FinitePoolsLive));
 };
@@ -259,29 +280,41 @@ const reportUnopenedPools = function reportUnopenedPools<Value, Requirements>(
   );
 };
 
+/** What one run releases: the running composition and the approved declarations its pins select. */
+interface StageRelease {
+  readonly catalog: ShellInstalledCatalog;
+  readonly modules: readonly AccessCatalogModule[];
+}
+
 /** The dry run (the default): it rolls its move transaction back, writes nothing and prints what the real run would do. */
 const dryRunOf = Effect.fn('StageAccountsBootstrap.dryRun')(function* dryRunEffect(
   configuration: StageAccountsBootstrapConfig,
-  modules: readonly AccessCatalogModule[],
+  release: StageRelease,
   connections: StageAccountsConnections,
 ) {
   const rehearsal = yield* rehearseStageAccounts(configuration, {
-    composition: { contracts: yield* stageCompositionContracts },
-    modules,
-  }).pipe(Effect.provide(makeStageAccountsRuntime(connections)), reportUnopenedPools);
+    composition: { contracts: release.catalog.contracts },
+    modules: release.modules,
+  }).pipe(
+    Effect.provide(makeStageAccountsRuntime(connections, release.catalog.composition.revision)),
+    reportUnopenedPools,
+  );
   yield* Effect.forEach(stageAccountsDryRunLines(rehearsal), (line) => Console.log(line), { discard: true });
 });
 
 /** The real run (`--commit`): it reconciles the file and prints what it did, every write of a replay included. */
 const realRunOf = Effect.fn('StageAccountsBootstrap.realRun')(function* realRunEffect(
   configuration: StageAccountsBootstrapConfig,
-  modules: readonly AccessCatalogModule[],
+  release: StageRelease,
   connections: StageAccountsConnections,
 ) {
   const result = yield* bootstrapStageAccounts(configuration, {
-    composition: { contracts: yield* stageCompositionContracts },
-    modules,
-  }).pipe(Effect.provide(makeStageAccountsRuntime(connections)), reportUnopenedPools);
+    composition: { contracts: release.catalog.contracts },
+    modules: release.modules,
+  }).pipe(
+    Effect.provide(makeStageAccountsRuntime(connections, release.catalog.composition.revision)),
+    reportUnopenedPools,
+  );
   yield* Effect.forEach(
     result.accounts,
     (account) =>
@@ -315,10 +348,12 @@ const realRunOf = Effect.fn('StageAccountsBootstrap.realRun')(function* realRunE
 const program = Effect.fn('StageAccountsBootstrap.program')(function* stageAccountsProgram(
   execution: StageAccountsExecution,
 ) {
-  const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+  const catalog = yield* stageInstalledCatalog;
+  const modules = yield* stageApprovedModules(catalog);
+  const declaredWorkloadKeys = yield* stageDeclaredWorkloadKeys;
   const configuration = yield* loadStageAccountsConfiguration(readAccountsFile, declaredWorkloadKeys);
   const connections = yield* stageAccountsConnections(configuration.databaseAdminUrl);
-  return yield* (execution === 'commit' ? realRunOf : dryRunOf)(configuration, modules, connections);
+  return yield* (execution === 'commit' ? realRunOf : dryRunOf)(configuration, { catalog, modules }, connections);
 });
 
 /**

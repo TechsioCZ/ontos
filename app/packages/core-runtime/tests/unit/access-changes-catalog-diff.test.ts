@@ -1,6 +1,13 @@
+import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
+import {
+  diffCatalogSnapshots,
+  sameCatalogEffect,
+  sameOperation,
+  widensSurface,
+} from '../../src/access/changes/catalog-diff.ts';
+import { CatalogRetirementSchema, CatalogSnapshotSchema, StoredCatalogSnapshotSchema } from '../../src/access/model.ts';
 import { entry, failureOf, snapshot, succeeded } from './access-changes-fixtures.ts';
 
 const previous = snapshot(
@@ -213,4 +220,96 @@ it('reports the risk of a split parent and of a removed capability', () => {
   expect(drafts.find(({ kind }) => kind === 'removed')?.previousRisk).toBe('critical');
   // A split waits for review: it never carries the parent's cells.
   expect(drafts.find(({ kind }) => kind === 'split')?.carriesCells).toBe(false);
+});
+
+it('never carries a retired grant through a rename, split or merge', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const retired = [{ key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete', retiredIn: 'v2' }];
+  for (const schema of [CatalogSnapshotSchema, StoredCatalogSnapshotSchema]) {
+    const valid = Schema.is(schema);
+    expect(valid(current)).toBe(true);
+    expect(valid({ ...current, retired })).toBe(true);
+    for (const lineage of [
+      { renamedFrom: [gone.key] },
+      { splitFrom: gone.key },
+      { renamedFrom: ['test.party.other', gone.key] },
+    ]) {
+      const release = snapshot([entry({ key: 'test.party.successor', lineage })], 50);
+      expect(valid(release)).toBe(true);
+      expect(valid({ ...release, retired })).toBe(false);
+    }
+  }
+});
+
+it('excludes release line and field separators from both retirement text fields', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const retirement = { key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete, replaced', retiredIn: 'v2' };
+  const valid = Schema.is(CatalogRetirementSchema);
+  expect(valid(retirement)).toBe(true);
+  for (const separator of ['\n', '\u001F']) {
+    expect(valid({ ...retirement, reason: `Obsolete${separator}` })).toBe(false);
+    expect(valid({ ...retirement, retiredIn: `v2${separator}` })).toBe(false);
+  }
+});
+
+it('omits only explicit retirements from removal review and still reviews broader access', () => {
+  const gone = entry({ key: 'test.party.gone' });
+  const silent = entry({ key: 'test.party.silent' });
+  const before = snapshot([gone, silent, entry({ key: 'test.party.risk', risk: 'routine' })], 1);
+  const after = {
+    ...snapshot([entry({ key: 'test.party.risk', risk: 'sensitive' })], 2),
+    retired: [{ key: gone.key, moduleKey: gone.moduleKey, reason: 'Obsolete', retiredIn: 'v2' }],
+  };
+  expect(
+    succeeded(diffCatalogSnapshots(before, after)).map(({ capabilityKey, kind }) => [capabilityKey, kind]),
+  ).toEqual([
+    ['test.party.risk', 'risk_changed'],
+    ['test.party.silent', 'removed'],
+  ]);
+});
+
+it('requires individual review when an owner changes meaning without changing the key or risk', () => {
+  const prior = entry({ key: 'test.party.update' });
+  const changed = { ...prior, meaningVersion: 'price-edit' };
+  const drafts = succeeded(diffCatalogSnapshots(snapshot([prior], 40), snapshot([changed], 41)));
+  expect(drafts.map(({ kind }) => kind)).toEqual(['declaration_changed']);
+});
+
+it('refuses to carry a rename that drops record scope or changes the governed amount', () => {
+  const before = snapshot([entry({ amountInput: 'price', key: 'test.party.old', selectors: ['assigned'] })], 42);
+  for (const change of [
+    { amountInput: 'price', selectors: [] },
+    { amountInput: 'total', selectors: ['assigned'] },
+  ]) {
+    const successor = entry({ ...change, key: 'test.party.new', lineage: { renamedFrom: ['test.party.old'] } });
+    expect(succeeded(diffCatalogSnapshots(before, snapshot([successor], 43)))[0]?.carriesCells).toBe(false);
+  }
+});
+
+it('lists a changed administration page admission and keeps the grant, but not one an old release never recorded', () => {
+  const unrecorded = entry({ key: 'test.party.admin', kind: 'admin', risk: 'sensitive' });
+  const admitted = { ...unrecorded, admitsAdminSurface: true };
+  const withdrawn = { ...unrecorded, admitsAdminSurface: false };
+  const drafts = succeeded(diffCatalogSnapshots(snapshot([admitted], 44), snapshot([withdrawn], 45)));
+  expect(drafts.map(({ carriesCells, kind }) => [kind, carriesCells])).toEqual([['declaration_changed', false]]);
+  // Structural, not a grant (O88): the same operation, so a held cell stays effective.
+  expect(sameOperation(admitted, withdrawn)).toBe(true);
+  expect(widensSurface(admitted, [withdrawn])).toBe(false);
+  // A release from before the fact was recorded says nothing about it, so the upgrade lists no change.
+  expect(succeeded(diffCatalogSnapshots(snapshot([unrecorded], 46), snapshot([admitted], 47)))).toEqual([]);
+  expect(sameCatalogEffect(unrecorded, withdrawn)).toBe(true);
+});
+
+it('lists no change when a release first records that a field group keeps its Search aliases', () => {
+  const unrecorded = entry({
+    fields: ['notes'],
+    key: 'test.party.notes',
+    kind: 'field_read',
+    parentKey: 'test.party.read',
+  });
+  const parent = entry({ key: 'test.party.read', kind: 'read' });
+  const recorded = { ...unrecorded, searchAliasesRecorded: true as const };
+  expect(succeeded(diffCatalogSnapshots(snapshot([parent, unrecorded], 48), snapshot([parent, recorded], 49)))).toEqual(
+    [],
+  );
 });

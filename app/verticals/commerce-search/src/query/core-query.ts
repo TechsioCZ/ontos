@@ -18,6 +18,7 @@ import {
   facetValueKey,
 } from '@app/commerce-search-contracts/domain/facets';
 import type { FacetDecimal, FacetValue } from '@app/commerce-search-contracts/domain/facets';
+import { isStorefrontPriceSort } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { ValidatedMerchandisingRuleSet } from '../configuration/merchandising/rules.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
 import { facetSelectionKeyText, lexicalTierOrder } from '../configuration/policy/schema.ts';
@@ -96,6 +97,11 @@ export interface BuildCoreQueryInput {
   readonly pageSize: number;
   readonly policy: Pick<EffectivePolicy, 'options' | 'scope'>;
   readonly profileFingerprint: string;
+  /**
+   * The admitted Retail question releases the customer's own one-unit prices for a complete answer. Only then can the
+   * price metric order or narrow it, after Pricing; Core never holds a customer's price.
+   */
+  readonly retailPriced?: boolean;
   readonly unit: CoreSearchStructuredPageRequestInput['unit'];
 }
 
@@ -395,6 +401,16 @@ const queryOrder = Effect.fn('CommerceSearch.queryOrder')(function* queryOrder(
     policy: { options },
   } = input;
   const browseWithoutRanking = listing?.purpose === 'browse' && !hasTextEvidence;
+  if (listing !== undefined && isStorefrontPriceSort(listing.sort)) {
+    const { sort } = listing;
+    if (input.retailPriced !== true || !options.allowedSorts.some((allowed) => allowed === sort)) {
+      return yield* invalidCoreQuery();
+    }
+    // The complete answer is ordered by the customer's prices once Pricing released them; Core only finds it.
+    return hasTextEvidence
+      ? yield* relevanceOrder(input, query)
+      : ({ direction: 'asc', kind: 'name' } satisfies CoreSearchStructuredPageRequestInput['order']);
+  }
   const sortInput: SortInput = { browseWithoutRanking, hasTextEvidence, metrics, options };
   if (listing?.sort !== undefined) {
     sortInput.explicitSort = listing.sort;
@@ -428,6 +444,13 @@ export const buildCoreQuery = Effect.fn('CommerceSearch.buildCoreQuery')(functio
   }
   const listing = intent.kind === 'listing' ? intent : undefined;
   if (listing === undefined ? listingTerms !== undefined : group !== 'PRODUCTS' || listingTerms === undefined) {
+    return yield* invalidCoreQuery();
+  }
+  // A price range narrows only a priced Retail answer, and only where the Price facet is offered.
+  if (
+    listing?.filters?.price !== undefined &&
+    (input.retailPriced !== true || !facetEnabled(policy.options.facetSelections, { kind: priceFacet }))
+  ) {
     return yield* invalidCoreQuery();
   }
 

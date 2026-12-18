@@ -13,6 +13,7 @@ import {
   makeActionRuntimeLive,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
+import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
 import type { ContextAccessService } from '@app/core-runtime';
 import { Context, DateTime, Effect, Fiber, Layer, Option, Predicate, Schema } from 'effect';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -82,7 +83,16 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
 ) {
   let transactionDepth = 0;
   let isolation = 'read committed';
+  const { deployment, snapshot } = yield* publishedTaxComposition;
+  const { descriptor } = createTaxRuleAction;
+  const release = yield* Effect.fromResult(
+    buildAccessCatalogRelease({
+      modules: [{ descriptors: [descriptor], moduleId: descriptor.entrypoint.moduleKey }],
+      publishedAt: yield* DateTime.nowAsDate,
+    }),
+  );
   const access = yield* makeTaxGovernanceAccessFixture({
+    catalogSnapshotId: release.id,
     fenceState: fault === 'Changing' || fault === 'missing' ? fault : 'Ready',
     grantedSellers,
     graphAnswer: fault === 'engine-unavailable' ? 'error' : 'has',
@@ -92,7 +102,6 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     tenantId,
     transactionOpen: () => transactionDepth !== 0,
   });
-  const { deployment, snapshot } = yield* publishedTaxComposition;
   const statements: string[] = [];
   const unsupportedStatements: string[] = [];
   const ownerStatements: string[] = [];
@@ -104,6 +113,13 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     completedAt: null,
     requestHash: '',
     status: 'received' as const,
+  };
+  /** Both scope installers name the Tenant and the company as their first two values. */
+  const installScope = (values: readonly unknown[]) => {
+    const [scopedTenantId, scopedLegalEntityId] = values;
+    if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
+      installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
+    }
   };
   const query = Effect.fn('TaxProductionRuntimeTest.query')(function* scriptedQuery(
     statement: string,
@@ -137,10 +153,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     }
     // A session-setting role installs its scope and reads back the connected role in one statement.
     if (text === installAndReadScopeSql) {
-      const [scopedTenantId, scopedLegalEntityId] = values;
-      if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
-        installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
-      }
+      installScope(values);
       return [{ legal_entity_id: installed.legalEntityId, role: 'ontos_runtime', tenant_id: installed.tenantId }];
     }
     if (text.includes('application_composition_authority')) {
@@ -151,10 +164,7 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
       return [{ isolation, role: 'ontos_runtime' }];
     }
     if (text.startsWith("select set_config('ontos.tenant_id', $1, true)")) {
-      const [scopedTenantId, scopedLegalEntityId] = values;
-      if (Predicate.isString(scopedTenantId) && Predicate.isString(scopedLegalEntityId)) {
-        installed = { legalEntityId: scopedLegalEntityId, tenantId: scopedTenantId };
-      }
+      installScope(values);
       return [];
     }
     if (text.includes("current_setting('ontos.tenant_id', true)")) {
@@ -177,6 +187,16 @@ const makeProductionComposition = Effect.fn('TaxProductionRuntimeTest.make')(fun
     }
     if (text.includes('pg_advisory')) {
       return [];
+    }
+    if (text.includes('access_catalog_snapshots')) {
+      // The decision catalog reads each release beside its matching entries, in the selected column
+      // order: the release id, then the entry (null when the left join matched none).
+      const entries = release.entries.filter(
+        (entry) => values.includes(entry.key) || entry.lineage?.renamedFrom !== undefined,
+      );
+      return entries.length === 0
+        ? [{ catalogSnapshotId: release.id, entry: null }]
+        : entries.map((entry) => ({ catalogSnapshotId: release.id, entry }));
     }
     unsupportedStatements.push(statement);
     return yield* sqlFailure(new Error(`Unscripted production runtime SQL: ${statement}`));

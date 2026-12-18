@@ -79,6 +79,9 @@ export type PublishedContentSetEntry = typeof PublishedContentSetEntrySchema.Typ
  * It learns that a held use has no determination any more by reading that use. A `commerce.content.published:v1`
  * revision covers Content's own determinations, publications and host decisions only.
  *
+ * A cursor and a kept position belong to the context they came from: keep one of each per context, and carry neither to
+ * another.
+ *
  * A Storefront context is answered only while Storefront's owner confirms it, asked for each page. Where that owner
  * states a moment its confirmation holds until, `completeness` carries it as `nextApplicabilityBoundary` and proves
  * nothing from then on. Without one the owner states no limit, and its confirmation can still end at any time, which no

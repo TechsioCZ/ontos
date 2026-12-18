@@ -8,7 +8,7 @@ import {
   defineRead,
   defineSystemModuleEntrypoint,
 } from '@app/core-runtime';
-import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
+import { AccessDecisionGate, makeReleasedSearchPaths } from '@app/core-runtime/access/enforcement';
 import type { GateCarrier, GateInput } from '@app/core-runtime/access/enforcement';
 import type {
   ReadCoreError,
@@ -327,6 +327,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
             access: bound,
             catalog: capturedShellCatalog,
             moduleStates: scopedModuleStateFactory(transaction),
+            releasedFieldPaths: makeReleasedSearchPaths({ executor: transaction }),
           }),
           now: bound.now,
         }),

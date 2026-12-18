@@ -8,14 +8,22 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { identity } from 'effect';
 // <generated-governed-http-api-imports>
+import { ChangeStorefrontAddressActionApi } from './apis/change-storefront-address-action.ts';
+import { ChangeStorefrontLanguageActionApi } from './apis/change-storefront-language-action.ts';
+import { ClaimStorefrontHostActionApi } from './apis/claim-storefront-host-action.ts';
 import { CurrentStorefrontApplicationApi } from '@app/storefront-registry-contracts/current-storefront-application';
 import { ListStorefrontApplicationsApi } from './apis/list-storefront-applications.ts';
+import { ManageStorefrontReaderActionApi } from './apis/manage-storefront-reader-action.ts';
 import { RegisterStorefrontApplicationActionApi } from './apis/register-storefront-application-action.ts';
 import { RegisterStorefrontClientBindingActionApi } from './apis/register-storefront-client-binding-action.ts';
+import { ReleaseStorefrontHostActionApi } from './apis/release-storefront-host-action.ts';
 import { ResolveStorefrontClientBindingApi } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
 import { ReviseStorefrontApplicationActionApi } from './apis/revise-storefront-application-action.ts';
 import { RevokeStorefrontClientBindingActionApi } from './apis/revoke-storefront-client-binding-action.ts';
+import { StorefrontAddressesApi } from '@app/storefront-url-contracts/storefront-addresses';
+import { StorefrontApplicationHostsApi } from '@app/storefront-registry-contracts/storefront-application-hosts';
 import { StorefrontApplicationsApi } from './apis/storefront-applications.ts';
+import { TransferStorefrontHostActionApi } from './apis/transfer-storefront-host-action.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
 // </generated-governed-http-api-imports>
 
@@ -46,14 +54,22 @@ export const storefrontRegistryApi = HttpApi.make('StorefrontRegistryApi')
   .addHttpApi(storefrontRegistryFoundationApi)
   .addHttpApi(OwnerActionApprovalApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ChangeStorefrontAddressActionApi)
+  .addHttpApi(ChangeStorefrontLanguageActionApi)
+  .addHttpApi(ClaimStorefrontHostActionApi)
   .addHttpApi(CurrentStorefrontApplicationApi)
   .addHttpApi(ListStorefrontApplicationsApi)
+  .addHttpApi(ManageStorefrontReaderActionApi)
   .addHttpApi(RegisterStorefrontApplicationActionApi)
   .addHttpApi(RegisterStorefrontClientBindingActionApi)
+  .addHttpApi(ReleaseStorefrontHostActionApi)
   .addHttpApi(ResolveStorefrontClientBindingApi)
   .addHttpApi(ReviseStorefrontApplicationActionApi)
   .addHttpApi(RevokeStorefrontClientBindingActionApi)
+  .addHttpApi(StorefrontAddressesApi)
+  .addHttpApi(StorefrontApplicationHostsApi)
   .addHttpApi(StorefrontApplicationsApi)
+  .addHttpApi(TransferStorefrontHostActionApi)
   .addHttpApi(VerifyCurrentStorefrontApplicationV1Api)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

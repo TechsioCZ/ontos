@@ -3,6 +3,8 @@ import {
   CatalogRetailSearchPricingResponseSchema,
   catalogRetailSearchPricingMatchesRequest,
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
+import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import {
   SignedInStorefrontDiscoveryContextRequestSchema,
   SignedInStorefrontDiscoveryContextSchema,
@@ -13,9 +15,12 @@ import { DateTime, Schema, SchemaParser } from 'effect';
 import { constTrue, constUndefined } from 'effect/Function';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
+import { RetailPriceCohortSchema } from '../domain/retail-price-order.ts';
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
   StorefrontListingRequestSchema,
+  asksForPrice,
   StorefrontListingResultsSchema,
   StorefrontSearchEmptySchema,
   StorefrontSearchRestartSchema,
@@ -26,6 +31,7 @@ const { discoveryProof, marketId } = SignedInStorefrontDiscoveryContextRequestSc
 const listing = StorefrontListingRequestSchema.mapFields(
   (fields) => ({
     ...fields,
+    b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
     retail: Schema.optionalKey(
       Schema.Struct({ discoveryProof, marketId, pricing: Schema.optionalKey(Schema.Literal('one_unit')) }),
     ),
@@ -35,6 +41,15 @@ const listing = StorefrontListingRequestSchema.mapFields(
   Schema.makeFilter(
     ({ cursor, retail }) =>
       retail?.pricing === undefined || cursor === undefined || 'Retail pricing requires a first page',
+  ),
+  // One audience per request: a Retail shopper or a buyer acting for one company, never both.
+  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined || 'A listing names one audience'),
+  // Only the customer's own released prices can witness the price metric; a Guest or unpriced listing has none.
+  Schema.makeFilter(
+    (request) =>
+      !asksForPrice(request) ||
+      request.retail?.pricing === 'one_unit' ||
+      'A price range or price order requires a priced Retail listing',
   ),
 );
 
@@ -54,35 +69,70 @@ const value = Schema.declareConstructor<typeof listing.Type>()([], () => (input)
 export const StorefrontProductSearchRequestSchema = wire.pipe(Schema.decodeTo(listing), Schema.decodeTo(value));
 export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
 
+const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
+
+/** A Product's relevant selections must be distinct Catalog selections of that Product in this roster. */
+const cohortsMatchRoster = (
+  cohorts: readonly (typeof RetailPriceCohortSchema.Type)[],
+  roster: (typeof CatalogRetailSearchPricingResponseSchema.members)[0]['Type']['selections']['products'],
+) =>
+  cohorts.length === roster.length &&
+  cohorts.every(({ productRef, selections }, index) => {
+    const product = roster[index];
+    return (
+      product !== undefined &&
+      catalogSearchRefKey(product.productRef) === catalogSearchRefKey(productRef) &&
+      selections.every(
+        (selection, position) =>
+          product.selections.some((choice) => sameSelection(choice.selection, selection)) &&
+          selections.findIndex((other) => sameSelection(other, selection)) === position,
+      )
+    );
+  });
+
 export const RetailListingPricingSchema = Schema.Struct({
   catalog: CatalogRetailSearchPricingResponseSchema.members[0],
   context: SignedInStorefrontDiscoveryContextSchema,
+  /**
+   * Present exactly when the listing asked for a price range or price order: per roster Product, in roster order, the
+   * selections whose prices make its metric under the effective policies. The edge orders only after Pricing answers.
+   */
+  priceCohorts: Schema.optionalKey(Schema.Array(RetailPriceCohortSchema)),
   publication: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
   validUntil: Schema.DateTimeUtcFromString,
-}).check(
-  Schema.makeFilter(({ catalog, context, validUntil }) => {
-    const { basis, products } = catalog.selections;
-    return (
-      (basis.tenantId === context.tenantId &&
-        basis.locale === context.languageTag &&
-        DateTime.isLessThan(context.evaluatedAt, validUntil) &&
-        DateTime.isLessThanOrEqualTo(validUntil, context.nextApplicabilityBoundary) &&
-        (basis.nextBoundary === undefined ||
-          DateTime.formatIso(validUntil).replace(/Z$/u, '000Z') <= basis.nextBoundary) &&
-        catalog.pricing.handoffs.every(
-          ({ evidence }) =>
-            evidence.validUntil !== undefined &&
-            DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), validUntil) &&
-            DateTime.isLessThanOrEqualTo(validUntil, DateTime.makeUnsafe(evidence.validUntil)),
-        ) &&
-        catalogRetailSearchPricingMatchesRequest(
-          { amount: '1', expectedBasis: basis, productRefs: products.map(({ productRef }) => productRef) },
-          catalog,
-        )) ||
-      'Expected one-unit Catalog pricing within the Retail context'
-    );
-  }),
-);
+})
+  .check(
+    Schema.makeFilter(
+      ({ catalog, priceCohorts }) =>
+        priceCohorts === undefined ||
+        cohortsMatchRoster(priceCohorts, catalog.selections.products) ||
+        'Expected one price cohort per roster Product, naming only its own Catalog selections',
+    ),
+  )
+  .check(
+    Schema.makeFilter(({ catalog, context, validUntil }) => {
+      const { basis, products } = catalog.selections;
+      return (
+        (basis.tenantId === context.tenantId &&
+          basis.locale === context.languageTag &&
+          DateTime.isLessThan(context.evaluatedAt, validUntil) &&
+          DateTime.isLessThanOrEqualTo(validUntil, context.nextApplicabilityBoundary) &&
+          (basis.nextBoundary === undefined ||
+            DateTime.formatIso(validUntil).replace(/Z$/u, '000Z') <= basis.nextBoundary) &&
+          catalog.pricing.handoffs.every(
+            ({ evidence }) =>
+              evidence.validUntil !== undefined &&
+              DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), validUntil) &&
+              DateTime.isLessThanOrEqualTo(validUntil, DateTime.makeUnsafe(evidence.validUntil)),
+          ) &&
+          catalogRetailSearchPricingMatchesRequest(
+            { amount: '1', expectedBasis: basis, productRefs: products.map(({ productRef }) => productRef) },
+            catalog,
+          )) ||
+        'Expected one-unit Catalog pricing within the Retail context'
+      );
+    }),
+  );
 export type RetailListingPricing = typeof RetailListingPricingSchema.Type;
 
 const results = StorefrontListingResultsSchema.mapFields((fields) => ({

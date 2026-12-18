@@ -1,10 +1,11 @@
 import { Effect } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { judgeAll } from '../bench/search-foundation/measure.mts';
 import type { AttemptOutcome, AttemptRecord } from '../bench/search-foundation/measure.mts';
 import { probeRoutes } from '../bench/search-foundation/probe.mts';
 import { buildCapacitySchedule } from '../bench/search-foundation/schedule.mts';
+import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
 import type { CapacityQuestion } from '../bench/search-foundation/manifest.mts';
 
 const LISTING = 'storefront.listing';
@@ -58,8 +59,14 @@ describe('search capacity verdicts', () => {
     expect(verdict?.pass).toBe(false);
   });
 
-  it('compares unrounded p99s against inclusive staff limits and the strict operator limit', () => {
+  it('compares unrounded percentiles against inclusive D24 and staff limits and the strict operator limit', () => {
     for (const [capacityClass, elapsedMs, pass] of [
+      [LISTING, 800, true],
+      [LISTING, 800.01, false],
+      ['storefront.full', 800, true],
+      ['storefront.full', 800.01, false],
+      ['storefront.suggestions', 300, true],
+      ['storefront.suggestions', 300.01, false],
       [STAFF, 800, true],
       [STAFF, 800.01, false],
       ['staff.suggestions', 300, true],
@@ -73,6 +80,7 @@ describe('search capacity verdicts', () => {
         elapsedMs,
       }));
       const verdict = judgeAll(records).find((entry) => entry.capacityClass === capacityClass);
+      expect(verdict?.overall.p95).toBe(elapsedMs);
       expect(verdict?.overall.p99).toBe(elapsedMs);
       expect(verdict?.pass).toBe(pass);
     }
@@ -114,30 +122,57 @@ describe('search capacity verdicts', () => {
 });
 
 describe('search capacity schedule', () => {
-  it('runs every class mixed, then each class alone at 50 in flight, in each of the three windows', () => {
-    const schedule = buildCapacitySchedule({
-      attemptsPerClass: {
-        [LISTING]: 10,
-        operator: 0,
-        [STAFF]: 10,
-        'staff.suggestions': 0,
-        'storefront.full': 0,
-        'storefront.suggestions': 0,
-      },
-      interleaveSeed: 1599,
-      questions: [questionOf(STAFF), questionOf(LISTING)],
-      sustainedAttemptsPerClass: 7,
-    });
-    expect(schedule.windows).toHaveLength(3);
-    for (const segments of schedule.windows) {
-      expect(segments.map(({ attempts: asked, label }) => [label, asked.length])).toEqual([
-        ['mixed', 20],
-        [STAFF, 7],
-        [LISTING, 7],
-      ]);
-      expect(new Set(segments[1]?.attempts.map(({ question: asked }) => asked.class))).toEqual(new Set([STAFF]));
-    }
-  });
+  it.effect('reserves the sustained listing segment for real filters with facets, never plain Product lookups', () =>
+    Effect.gen(function* scheduleListings() {
+      const filtered = yield* decodeCapacityQuestion({
+        class: LISTING,
+        cohort: ORDINARY,
+        expect: {
+          facets: 'present',
+          requiredProductIds: ['00000000-0000-4000-8000-000000000002'],
+          state: 'results',
+          total: { exact: 1 },
+        },
+        id: 'filtered',
+        request: { facets: true, filters: { categoryIds: ['00000000-0000-4000-8000-000000000001'] }, locale: 'cs-CZ' },
+      });
+      assert(filtered.class === LISTING);
+      const schedule = buildCapacitySchedule({
+        attemptsPerClass: {
+          [LISTING]: 10,
+          operator: 0,
+          [STAFF]: 10,
+          'staff.suggestions': 0,
+          'storefront.full': 0,
+          'storefront.suggestions': 0,
+        },
+        interleaveSeed: 1599,
+        questions: [
+          questionOf(STAFF),
+          questionOf(LISTING),
+          {
+            ...filtered,
+            id: 'empty-filter',
+            request: { facets: true, filters: { brandIds: [] }, locale: 'cs', query: 'nov' },
+          },
+          { ...filtered, id: 'no-facets', request: { ...filtered.request, facets: false } },
+          filtered,
+        ],
+        sustainedAttemptsPerClass: 7,
+      });
+      expect(schedule.windows).toHaveLength(3);
+      for (const segments of schedule.windows) {
+        expect(segments.map(({ attempts: asked, label }) => [label, asked.length])).toEqual([
+          ['mixed', 20],
+          [STAFF, 7],
+          [LISTING, 7],
+        ]);
+        expect(new Set(segments[1]?.attempts.map(({ question: asked }) => asked.class))).toEqual(new Set([STAFF]));
+        expect(segments[0]?.attempts.some(({ question }) => question.id === 'listing')).toBe(true);
+        expect(new Set(segments[2]?.attempts.map(({ question }) => question.id))).toEqual(new Set(['filtered']));
+      }
+    }),
+  );
 });
 
 describe('controlled search probe', () => {

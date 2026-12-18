@@ -71,7 +71,6 @@ const emptyQuery = 'empty_query';
 interface SkippedDiscoveryPlan {
   readonly kind: typeof emptyQuery | 'no_suggestions';
 }
-export type CommerceDiscoveryPlan = CandidateDiscoveryPlan | CompleteDiscoveryPlan | SkippedDiscoveryPlan;
 
 type DiscoveryStepInput = Pick<CommercePlanInput, 'intent' | 'suggestionCaps'>;
 const discoveryRead = ({ intent, suggestionCaps }: DiscoveryStepInput) => {

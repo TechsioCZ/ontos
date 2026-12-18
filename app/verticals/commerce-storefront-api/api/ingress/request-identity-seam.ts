@@ -4,7 +4,14 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, Headers, HttpTraceContext, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
-const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-session', 'set-cookie', 'x-api-key'];
+const credentialHeaderNames = [
+  'authorization',
+  'cookie',
+  'ontos-customer-session',
+  'ontos-guest-session',
+  'set-cookie',
+  'x-api-key',
+];
 
 /** Redacts the credential headers and every query value from the platform's request diagnostics. */
 export const channelHeaderRedaction = Context.make(Headers.CurrentRedactedNames, credentialHeaderNames).pipe(
@@ -95,13 +102,8 @@ const withTraceHeaders =
     return send(input, { ...init, headers });
   };
 
-/**
- * The outbound transport of one request with its trace context. The published owner clients propagate none of their own,
- * so a call that states no `traceparent` takes the one of the request's span, which continues a valid inbound trace,
- * and every call names that trace as the identifier Core records.
- */
-export const channelTracePropagation = Effect.gen(function* tracePropagation() {
-  const fetch = yield* FetchHttpClient.Fetch;
+/** `fetch` with the trace of the current span on every call, when there is one. */
+const tracedOver = Effect.fnUntraced(function* tracedOver(fetch: typeof globalThis.fetch) {
   const span = yield* Effect.option(Effect.currentSpan);
   if (Option.isNone(span)) {
     return Context.make(FetchHttpClient.Fetch, fetch);
@@ -109,3 +111,34 @@ export const channelTracePropagation = Effect.gen(function* tracePropagation() {
   const { traceparent: parent = '' } = HttpTraceContext.toHeaders(span.value);
   return Context.make(FetchHttpClient.Fetch, withTraceHeaders(fetch, { id: span.value.traceId, parent }));
 });
+
+/**
+ * The outbound transport of one request with its trace context. The published owner clients propagate none of their own,
+ * so a call that states no `traceparent` takes the one of the request's span, which continues a valid inbound trace,
+ * and every call names that trace as the identifier Core records.
+ */
+export const channelTracePropagation = Effect.gen(function* tracePropagation() {
+  return yield* tracedOver(yield* FetchHttpClient.Fetch);
+});
+
+/**
+ * Runs work a request started but does not wait for (the renewal of a shared answer) as work of its own: a generated
+ * correlation, a root span and that span's trace on every call it makes over `fetch`, the host's transport before any
+ * request's trace was put on it. Nothing it sends or records names the request that started it.
+ */
+export const asOwnWork = (fetch: typeof globalThis.fetch, crypto: typeof SecureRandom.SecureRandom.Service) =>
+  Effect.fn('ChannelGateway.renewal', { root: true })(function* ownWork<Value, Failure, Requirements>(
+    work: Effect.Effect<Value, Failure, Requirements>,
+  ) {
+    const correlationId = yield* crypto.uuidV4();
+    yield* Effect.annotateCurrentSpan('correlationId', correlationId);
+    const propagation = yield* tracedOver(fetch);
+    return yield* work.pipe(
+      Effect.provideContext(
+        Context.add(propagation, ChannelRequestIdentity, ChannelRequestIdentity.of({ correlationId })),
+      ),
+      Effect.annotateLogs({ correlationId }),
+    );
+  });
+
+export type OwnWork = ReturnType<typeof asOwnWork>;

@@ -1,3 +1,4 @@
+import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import {
   ClearRetailPaymentTermPreferenceViewRequestSchema,
   SetRetailPaymentTermPreferenceViewRequestSchema,
@@ -31,7 +32,7 @@ import {
   Struct,
 } from 'effect';
 import { TestClock } from 'effect/testing';
-import { Aead, SecureRandom } from 'effect/crypto';
+import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -45,7 +46,7 @@ import type { ContentCursorBinding } from '../../api/ingress/content-cursor.ts';
 import { contentOutcomeRefusals, mapContentReadFailure } from '../../api/ingress/content-outcome-mapping.ts';
 import { namedCatalog, projectContent } from '../../api/ingress/content-withholding.ts';
 import type { ShownCatalog } from '../../api/ingress/content-withholding.ts';
-import { answerChanges, answerRead, answerVariantRead } from '../../api/ingress/contents-ingress.ts';
+import { answerChanges, answerList, answerRead, answerVariantRead } from '../../api/application/read-content.ts';
 import {
   answerCreate,
   answerDeliver,
@@ -233,8 +234,10 @@ describe('Content outcomes', () => {
 
 describe('Content discovery cursor', () => {
   const binding: ContentCursorBinding = {
+    channel: 'B2C',
     language: 'cs-CZ',
     marketSelector: null,
+    scope: 'TENANT',
     sellingLegalEntityId: company,
     storefrontAppId: 'shop-cz',
     tenantId,
@@ -251,9 +254,9 @@ describe('Content discovery cursor', () => {
   it.effect('leaves the edge sealed and opens only for the storefront and filters it was answered for', () =>
     Effect.gen(function* cursor() {
       const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
-      const sealed = yield* sealContentCursor(key, binding, position);
+      const sealed = yield* sealContentCursor(key, binding, { position, undecidedUseLeftOut: false });
       expect(sealed).not.toContain(hiddenProduct);
-      expect(yield* openContentCursor(key, binding, sealed)).toStrictEqual(position);
+      expect(yield* openContentCursor(key, binding, sealed)).toStrictEqual({ position, undecidedUseLeftOut: false });
       const foreign = yield* openContentCursor(key, { ...binding, storefrontAppId: 'shop-sk' }, sealed).pipe(
         Effect.flip,
       );
@@ -304,6 +307,8 @@ type Owners = Readonly<Record<string, (sent: string) => Response | typeof HANGS>
 const routeDeadlineMillis = 8000;
 /** The deployment document of the route limits, as the edge reads it per request. */
 const routeLimits = ConfigProvider.fromUnknown({
+  /** 32 bytes of 7, base64: the key the discovery cursor is sealed with. */
+  ONTOS_STOREFRONT_CURSOR_KEY: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=',
   ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify(
     Object.fromEntries(
       Struct.keys(channelRoutes).map((routeKey) => [
@@ -364,6 +369,7 @@ const run = <Answer, Failure, Requirements>(
       Effect.provideContext(channelOutboundTransport),
       Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
       Effect.provide(ConfigProvider.layer(routeLimits)),
+      Effect.provide(Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
     );
     return { calls, replayed: yield* Ref.get(replayed), result, trail: yield* Ref.get(trail) };
   });
@@ -473,6 +479,159 @@ describe('Content routes', () => {
         '/content-api/reads/content-changes': ownerProblem('ContentChangesPolicyConflictProblem', 409),
       });
       expect(result).toMatchObject({ problem: { code: 'CONTENT_CHANGES_RESTART_REQUIRED', status: 409 } });
+    }),
+  );
+});
+
+const contentSetRead = '/content-api/reads/published-content-set';
+const contentChangesRead = '/content-api/reads/content-changes';
+const completeness = {
+  observedAt: '2026-12-11T10:00:00.000Z',
+  ownerRevision: 'rev-1',
+  scope: { kind: 'EXACT_PREDICATE', predicateRef: 'all' },
+};
+const afterPage = { changePosition: 7, language: 'cs-CZ', predicateRef: 'all', subjectKey: '', useKey: 'a' };
+type CatalogSubject = ReturnType<typeof catalog>;
+const unselected = (subject: CatalogSubject, useKey: string) => ({
+  language: 'cs-CZ',
+  outcome: 'NO_SELECTION',
+  use: { subject, useKey },
+});
+const disclosing =
+  (...productIds: readonly string[]) =>
+  () =>
+    Response.json({ channel: 'B2C', disclosableProductIds: productIds, marketId: tenantId, outcome: 'EVALUATED' });
+const listed = (entries: readonly ReturnType<typeof unselected>[], next?: typeof afterPage) => () =>
+  Response.json({
+    changePosition: 7,
+    entries,
+    traversalFinished: next === undefined,
+    ...(next === undefined ? { completeness } : { nextCursor: next }),
+  });
+const selection = (subject: CatalogSubject, changePosition: number) => ({
+  changePosition,
+  kind: 'SELECTION_CHANGED',
+  language: 'cs-CZ',
+  target: { kind: 'TENANT' },
+  use: { subject, useKey: 'variant-description' },
+});
+const sealedWith = Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)));
+const listPage =
+  (query: { readonly cursor?: string } = {}) =>
+  (channel: StorefrontChannelRequestContext) =>
+    answerList({ query }, channel).pipe(sealedWith);
+
+it.effect('bounds list and feed visibility to one batch per 50 distinct products and refuses over-delivery', () =>
+  Effect.gen(function* boundedVisibility() {
+    for (const size of [1, 100]) {
+      const ids = Array.from({ length: size }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`);
+      const subjects = ids.map((id) => catalog('product', id));
+      const visibility = (text: string) => {
+        const { productIds } = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema))(
+          text,
+        );
+        return disclosing(...productIds)();
+      };
+      const scripted = {
+        [contentChangesRead]: () =>
+          Response.json({
+            changes: subjects.map((subject, i) => selection(subject, i + 2)),
+            complete: true,
+            nextPosition: size + 1,
+          }),
+        [contentSetRead]: listed(subjects.map((subject) => unselected(subject, 'product-description'))),
+        [productListing]: visibility,
+      };
+      for (const limit of size === 1 ? [1] : [100, 99]) {
+        const list = yield* run((channel) => answerList({ query: { limit } }, channel).pipe(sealedWith), scripted);
+        const feed = yield* run((channel) => answerChanges({ query: { after: 1, limit } }, channel), scripted);
+        for (const { calls, result } of [list, feed]) {
+          if (size > limit) {
+            expect(result).toMatchObject({ problem: { code: 'CONTENT_UNAVAILABLE' } });
+            expect(calls).toHaveLength(1);
+          } else {
+            expect(calls.filter(({ url }) => url.endsWith(productListing)).map(({ body }) => body)).toStrictEqual(
+              size === 1 ? [{ productIds: ids }] : [{ productIds: ids.slice(0, 50) }, { productIds: ids.slice(50) }],
+            );
+            expect(result).toMatchObject({ answer: { complete: true } });
+          }
+        }
+        if (size <= limit) {
+          expect('answer' in list.result && list.result.answer.entries.length).toBe(size);
+          expect('answer' in feed.result && feed.result.answer.changes.length).toBe(size);
+        }
+      }
+    }
+  }),
+);
+
+/*
+ * No owner states the Product of a Variant, so the edge cannot decide whether a Variant use is one the storefront shows
+ * (`contents.variant-read` can: the Product is in its path). A list that leaves such a use out must not say the
+ * traversal is complete, or a consumer would drop the Variant text it holds by that read. The feed cannot state a
+ * Variant selection change either, and has no traversal to flag: that gap is told by the list never completing.
+ */
+describe('Content discovery of Variant uses', () => {
+  it.effect('leaves a Variant use out and then does not answer complete', () =>
+    Effect.gen(function* variantInList() {
+      const { result } = yield* run(listPage(), {
+        [contentSetRead]: listed([
+          unselected(catalog('product', shownProduct), 'product-description'),
+          unselected(catalog('variant', variantId), 'variant-description'),
+        ]),
+        [productListing]: disclosing(shownProduct),
+      });
+      expect(result).toMatchObject({ answer: { complete: false } });
+      const { entries } = 'answer' in result ? result.answer : { entries: [] };
+      expect(entries.map(({ useKey }) => useKey)).toStrictEqual(['product-description']);
+    }),
+  );
+
+  it.effect('still answers complete for a set whose only withheld uses are about hidden Products', () =>
+    Effect.gen(function* hiddenOnly() {
+      const { result } = yield* run(listPage(), {
+        [contentSetRead]: listed([
+          unselected(catalog('product', shownProduct), 'product-description'),
+          unselected(catalog('product', hiddenProduct), 'product-description'),
+        ]),
+        [productListing]: disclosing(shownProduct),
+      });
+      expect(result).toMatchObject({ answer: { complete: true } });
+    }),
+  );
+
+  it.effect('remembers a Variant use left out of an earlier page in the sealed cursor of the traversal', () =>
+    Effect.gen(function* acrossPages() {
+      const first = yield* run(listPage(), {
+        [contentSetRead]: listed([unselected(catalog('variant', variantId), 'variant-description')], afterPage),
+        [productListing]: disclosing(),
+      });
+      const cursor = 'answer' in first.result ? first.result.answer.nextCursor : undefined;
+      expect(cursor).toBeDefined();
+      const last = yield* run(listPage({ cursor: cursor ?? '' }), {
+        [contentSetRead]: listed([unselected(catalog('product', shownProduct), 'product-description')]),
+        [productListing]: disclosing(shownProduct),
+      });
+      expect(last.result).toMatchObject({ answer: { complete: false } });
+    }),
+  );
+
+  it.effect('keeps a Variant selection out of the change feed, which only tells the owner position it reached', () =>
+    Effect.gen(function* variantInFeed() {
+      const { result } = yield* run((channel) => answerChanges({ query: { after: 1 } }, channel), {
+        [contentChangesRead]: () =>
+          Response.json({
+            changes: [selection(catalog('variant', variantId), 2), selection(catalog('product', shownProduct), 3)],
+            complete: true,
+            nextPosition: 3,
+          }),
+        [productListing]: disclosing(shownProduct),
+      });
+      expect(result).toMatchObject({ answer: { complete: true, nextPosition: 3 } });
+      const changes = 'answer' in result ? result.answer.changes : [];
+      expect(changes.map((change) => ('subject' in change ? change.subject : undefined))).toStrictEqual([
+        { productId: shownProduct },
+      ]);
     }),
   );
 });

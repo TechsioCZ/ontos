@@ -117,7 +117,7 @@ export const repeatOrForwardChange = Effect.fnUntraced(function* repeatOrForward
  * carries nothing the edge chooses per send, such as its own clock.
  */
 export const forwardOwnerIdempotentChange = <Value, Failure, Requirements>(
-  channel: StorefrontChangeChannelContext,
+  channel: Pick<StorefrontChangeChannelContext, 'change' | 'refuse'>,
   send: Effect.Effect<Value, Failure, Requirements>,
   operation: 'invitation' | 'invitation-acceptance' | 'other' = 'other',
 ) => forwardCustomerChange(channel, send, restCauseOf(channel, 'UNRECORDED', operation));

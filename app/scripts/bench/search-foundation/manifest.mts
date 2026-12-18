@@ -1,6 +1,19 @@
-import { Schema } from 'effect';
+import { createHash } from 'node:crypto';
+
+import { DateTime, Effect, Predicate, Result, Schema } from 'effect';
 
 import { OntosSearchRequestSchema, ResourceRefSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import {
+  CATALOG_SEARCH_PARSE_OPTIONS,
+  CatalogSearchCandidateSchema,
+} from '../../../packages/catalog-selection-contracts/src/domain/catalog-search-facts.ts';
+import type {
+  CatalogSearchCandidate,
+  CatalogSearchRecordedMember,
+} from '../../../packages/catalog-selection-contracts/src/domain/catalog-search-facts.ts';
+import { catalogSearchDocumentDigestInput } from '../../../packages/catalog-selection-contracts/src/domain/catalog-search-source-contract.ts';
+import { ProductRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/product.ts';
+import { VariantRefSchema } from '../../../packages/catalog-selection-contracts/src/resources/variant.ts';
 import {
   StorefrontProductSearchRequestSchema,
   StorefrontSearchRequestSchema,
@@ -11,18 +24,18 @@ import { SearchConfigurationRevisionsRequestSchema } from '../../../verticals/co
 
 /*
  * The fixture manifest of the DEV capacity job (P-8, F-7 T4): which owner-seeded population the job measures, and
- * every question it asks with the typed answer it must get. The manifest is produced when the worst-case population is
- * seeded on DEV and is committed with the run, so the questions and their oracles are pinned with the SHA. It holds no
- * secret: staff accounts are named by email (their passwords are read from the accounts file inside the job), the
- * storefront client by the managed key the job reads from its environment.
+ * every question it asks with the typed answer it must get. Pin the private file by SHA-256, never commit it: it
+ * contains staff emails, queries and visibility references. Passwords and the managed client key travel separately.
  */
+
+const STOREFRONT_FULL = 'storefront.full';
 
 /** The request classes the owner's budgets name, each with its own p99 bound. */
 export const capacityClasses = [
   'staff.full',
   'staff.suggestions',
   'storefront.listing',
-  'storefront.full',
+  STOREFRONT_FULL,
   'storefront.suggestions',
   'operator',
 ] as const;
@@ -49,6 +62,7 @@ const accountKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 /** The public identifiers of the Storefront API: a Product and a Category are never interchangeable here. */
 const CapacityProductIdSchema = uuid.pipe(Schema.brand('CapacityProductId'));
+const CapacityVariantIdSchema = uuid.pipe(Schema.brand('CapacityVariantId'));
 const CapacityCategoryIdSchema = uuid.pipe(Schema.brand('CapacityCategoryId'));
 const CapacityLegalEntityIdSchema = uuid.pipe(Schema.brand('CapacityLegalEntityId'));
 const CapacityTenantIdSchema = uuid.pipe(Schema.brand('CapacityTenantId'));
@@ -81,6 +95,9 @@ export type TotalExpectation = typeof TotalExpectationSchema.Type;
 /** What one page of Products must show: the oracle the seeding recorded, never derived from a response. */
 const ProductPageExpectationFields = {
   excludedProductIds: Schema.optionalKey(productIds),
+  firstCode: Schema.optionalKey(
+    Schema.Struct({ code: Schema.Literals(['SKU', 'GTIN']), variantId: CapacityVariantIdSchema }),
+  ),
   firstProductId: Schema.optionalKey(CapacityProductIdSchema),
   requiredProductIds: Schema.optionalKey(productIds),
   total: Schema.optionalKey(TotalExpectationSchema),
@@ -167,7 +184,7 @@ const StorefrontListingQuestionSchema = Schema.Struct({
 });
 const StorefrontFullQuestionSchema = Schema.Struct({
   ...questionFields,
-  class: Schema.Literal('storefront.full'),
+  class: Schema.Literal(STOREFRONT_FULL),
   expect: FullExpectationSchema,
   request: StorefrontSearchRequestSchema,
 });
@@ -206,8 +223,8 @@ const OperatorOperationSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('open-hit'), ref: StaffRefSchema }),
   Schema.Struct({
     kind: Schema.Literal('projection-status'),
-    /** The slices that must be ACTIVE with a serving lane: a lane that stopped serving is a wrong answer. */
-    minServingSlices: count,
+    languageTag: text,
+    storefrontAppId: CapacityStorefrontAppIdSchema,
   }),
   Schema.Struct({ kind: Schema.Literal('configuration-current'), request: SearchConfigurationCurrentRequestSchema }),
   Schema.Struct({
@@ -249,7 +266,7 @@ const StaffAccountSchema = Schema.Struct({
 });
 export type StaffAccount = typeof StaffAccountSchema.Type;
 
-/** The worst case the seeding produced, as the seeder verified it; recorded verbatim in the report. */
+/** The worst case the seeder reports. Only the locale count is public. */
 const PopulationSchema = Schema.Struct({
   categoryDepth: count,
   locales: Schema.Array(Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64))).check(
@@ -319,3 +336,170 @@ export type CapacityFixtureManifestJson = typeof CapacityFixtureManifestSchema.E
 export const decodeCapacityFixtureManifest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(CapacityFixtureManifestSchema),
 );
+
+// The staff readback proves population, not what is searchable. The latter requires one assembled
+// Catalog Search Source candidate, from the same Product and Variant revisions as the readback.
+const revisionSchema = Schema.Int.check(Schema.isGreaterThan(0));
+const catalogReadback = Schema.Struct({
+  products: Schema.NonEmptyArray(
+    Schema.Struct({
+      productRef: ProductRefSchema,
+      revision: revisionSchema,
+      variants: Schema.NonEmptyArray(Schema.Struct({ revision: revisionSchema, variantRef: VariantRefSchema })),
+    }),
+  ),
+  searchCandidate: Schema.optionalKey(CatalogSearchCandidateSchema),
+  tenantId: CapacityTenantIdSchema,
+});
+
+export const variantCodeProbes = (questions: readonly CapacityQuestion[]) =>
+  questions.flatMap((question) => {
+    if (
+      question.class !== STOREFRONT_FULL ||
+      question.cohort !== 'variants-1000' ||
+      question.expect.state !== 'results'
+    ) {
+      return [];
+    }
+    const { firstCode, firstProductId } = question.expect.products;
+    return firstCode === undefined ? [] : [{ ...question.request, ...firstCode, firstProductId, id: question.id }];
+  });
+
+const candidateMatchesReadback = (
+  candidate: CatalogSearchCandidate,
+  products: typeof catalogReadback.Type.products,
+  questions: readonly CapacityQuestion[],
+) => {
+  const input = catalogSearchDocumentDigestInput(candidate);
+  if (Result.isFailure(input) || createHash('sha256').update(input.success).digest('hex') !== candidate.docDigest) {
+    return false;
+  }
+  const productId = candidate.productRef.resourceId;
+  const product = products.find(({ productRef }) => productRef.resourceId.toLowerCase() === productId);
+  if (
+    product === undefined ||
+    candidate.productRef.tenantId !== product.productRef.tenantId ||
+    candidate.vector.product !== product.revision
+  ) {
+    return false;
+  }
+  const revisions = new Map(
+    product.variants.map(({ revision, variantRef }) => [variantRef.resourceId.toLowerCase(), revision]),
+  );
+  if (candidate.variants.some(({ revision, variantRef }) => revisions.get(variantRef.resourceId) !== revision)) {
+    return false;
+  }
+  const probes = variantCodeProbes(questions);
+  return (
+    probes.length > 0 &&
+    probes.every((probe) => {
+      const member = candidate.variants.find(({ variantRef }) => variantRef.resourceId === probe.variantId);
+      return (
+        probe.firstProductId === productId &&
+        probe.locale === candidate.locale &&
+        member !== undefined &&
+        member.identityUses.includes('DISPLAY') &&
+        member.codes.some(
+          (code) =>
+            code.target.kind === 'VARIANT' &&
+            code.uses.includes('LOOKUP') &&
+            code.uses.includes('MATCH') &&
+            (probe.code === 'SKU'
+              ? Predicate.isTagged(code, 'CURRENT_SKU') && code.comparisonKey === probe.query.trim().toUpperCase()
+              : Predicate.isTagged(code, 'CONFIRMED_GTIN') && code.digits === probe.query),
+        )
+      );
+    })
+  );
+};
+
+/** LOOKUP is the indexing grant. A retained SKU additionally needs its original target visible. */
+const searchableCodeCount = (member: CatalogSearchRecordedMember) => {
+  const display = member.identityUses.includes('DISPLAY');
+  return member.codes.filter((code) => {
+    if (!code.uses.includes('LOOKUP')) {
+      return false;
+    }
+    if (!Predicate.isTagged(code, 'HISTORICAL_SKU')) {
+      return true;
+    }
+    const { target } = code;
+    return (
+      display &&
+      (target.kind === 'VARIANT' ||
+        member.packages.some(
+          ({ definitionRef, uses }) =>
+            definitionRef.resourceId === target.definitionRef.resourceId && uses.includes('DISPLAY'),
+        ))
+    );
+  }).length;
+};
+
+/** Pin only counts, the validity deadline and a digest. The owner readback is private and never enters a capacity report. */
+export const catalogEvidence = (json: string, manifest: Pick<CapacityFixtureManifest, 'questions' | 'storefront'>) => {
+  const check = Schema.makeFilter(({ products, searchCandidate, tenantId }: typeof catalogReadback.Type) => {
+    if (tenantId !== manifest.storefront.tenantId) {
+      return 'wrong capacity tenant';
+    }
+    const parents = new Set<string>();
+    const members = new Map<string, string>();
+    for (const { productRef, variants } of products) {
+      if (productRef.tenantId !== tenantId || parents.has(productRef.resourceId.toLowerCase())) {
+        return 'foreign or duplicate Product';
+      }
+      parents.add(productRef.resourceId.toLowerCase());
+      for (const { variantRef } of variants) {
+        if (variantRef.tenantId !== tenantId || members.has(variantRef.resourceId.toLowerCase())) {
+          return 'foreign or duplicate Variant';
+        }
+        members.set(variantRef.resourceId.toLowerCase(), productRef.resourceId.toLowerCase());
+      }
+    }
+    for (const question of manifest.questions) {
+      if ('account' in question) {
+        continue;
+      }
+      const expected = 'products' in question.expect ? question.expect.products : question.expect;
+      if (
+        ('firstCode' in expected &&
+          (expected.firstProductId === undefined ||
+            members.get(expected.firstCode.variantId) !== expected.firstProductId)) ||
+        ('firstProductId' in expected && !parents.has(expected.firstProductId)) ||
+        ('requiredProductIds' in expected && expected.requiredProductIds.some((id) => !parents.has(id)))
+      ) {
+        return 'fixture Product or Variant absent from owner readback';
+      }
+    }
+    if (searchCandidate !== undefined && !candidateMatchesReadback(searchCandidate, products, manifest.questions)) {
+      return 'Catalog candidate does not match its document digest, owner revisions or measured code probes';
+    }
+    return true;
+  });
+  return Schema.decodeUnknownEffect(
+    Schema.fromJsonString(catalogReadback.check(check)),
+    CATALOG_SEARCH_PARSE_OPTIONS,
+  )(json).pipe(
+    Effect.map(({ products, searchCandidate }) => {
+      let maxVariantsPerProduct = 0;
+      let variants = 0;
+      for (const product of products) {
+        maxVariantsPerProduct = Math.max(maxVariantsPerProduct, product.variants.length);
+        variants += product.variants.length;
+      }
+      return {
+        digest: createHash('sha256').update(json).digest('hex'),
+        maxVariantsPerProduct,
+        products: products.length,
+        searchableCodes:
+          searchCandidate?.variants.reduce((total, member) => total + searchableCodeCount(member), 0) ?? 0,
+        searchableVariants: searchCandidate?.variants.length ?? 0,
+        validUntilEpochMs:
+          searchCandidate?.validUntil.kind === 'BOUNDED'
+            ? DateTime.toEpochMillis(DateTime.makeUnsafe(searchCandidate.validUntil.at))
+            : null,
+        variants,
+      };
+    }),
+  );
+};
+export type CatalogEvidence = Effect.Success<ReturnType<typeof catalogEvidence>>;

@@ -1,7 +1,9 @@
+import { fileURLToPath } from 'node:url';
+
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Clock, Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from 'effect';
+import { Clock, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -23,6 +25,7 @@ import { AccessTeamStoreLive } from '../../src/access/intent/teams.ts';
 import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { TenantAccessBootstrapLive } from '../../src/access/bootstrap/bootstrap-tenant-access.ts';
+import { AccessCatalogModulesSchema } from '../../src/access/catalog/module-schema.ts';
 import { legalEntityScopeId, tenantContextScopeId } from '../../src/access/bootstrap/persistence.ts';
 import {
   AccessDecisionLogLive,
@@ -50,6 +53,7 @@ import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
 import {
   STAGE_RETIREMENT_REASON,
   completedStageRetirementsOf,
+  installedModuleKeysOf,
   reconcileStageContextBootstraps,
 } from '../../src/install/stage-context-bootstrap.ts';
 import type {
@@ -216,6 +220,17 @@ const INSTALLATION_OPTIONS = { authenticationNamespaceId: 'staff', composition: 
 /** A stage run that reconciles nothing; each case names only what its operator file adds. */
 const emptyRun = { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [] } as const;
 
+/** The catalog artifact a stage run ships and reads (O69), decoded exactly as the operator command decodes it. */
+const SHIPPED_CATALOG = fileURLToPath(new URL('../../../../topology/authorization-catalog.json', import.meta.url));
+const shippedModules = Effect.gen(function* readShippedModules() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const source = yield* fileSystem.readFileString(SHIPPED_CATALOG);
+  const artifact = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema })),
+  )(source);
+  return artifact.modules;
+}).pipe(Effect.orDie);
+
 /** A failure travels as text: a bootstrap or a reconcile reports a phase plus the reason it recorded. */
 class StageFailure extends Schema.TaggedError<StageFailure>()('StageFailure', { reason: Schema.String }) {}
 
@@ -249,14 +264,20 @@ interface Stage {
     { readonly deletions: number; readonly touches: number; readonly verified: boolean },
     StageFailure
   >;
-  /** The stage bootstrap of one operator accounts file, over this suite's tenant runtime. */
+  /**
+   * The stage bootstrap of one operator accounts file, over this suite's tenant runtime. `declarations`
+   * replaces the composition.
+   */
   readonly reconcile: (
     input: Parameters<typeof reconcileStageContextBootstraps>[0],
+    options?: { readonly declarations?: readonly AccessCatalogModule[] },
   ) => Effect.Effect<StageContextBootstrapRun, StageFailure>;
   /** The same run, stopped after its intent committed: the single writer never gets to project it. */
   readonly reconcileInterrupted: (
     input: Parameters<typeof reconcileStageContextBootstraps>[0],
   ) => Effect.Effect<StageContextBootstrapRun, StageFailure>;
+  /** The declarations of the catalog artifact the deployment ships. */
+  readonly shipped: Effect.Effect<readonly AccessCatalogModule[]>;
   /** The case's own tenant: random, so no case reads another case's tuples in the shared engine. */
   readonly tenantId: string;
 }
@@ -333,6 +354,7 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
     );
     const gate = Context.get(context, AccessDecisionGate);
     const projectionWriter = Context.get(context, AccessProjectionWriter);
+    const fileSystem = yield* FileSystem.FileSystem;
     return yield* run({
       admin,
       completed: (retiredPrincipals) =>
@@ -347,11 +369,11 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
       destinationTenantId: yield* crypto.uuidV4(),
       project: (scope) =>
         projectionWriter.reconcileTenant({ scope }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
-      reconcile: (input) =>
-        reconcileStageContextBootstraps(input, INSTALLATION_OPTIONS).pipe(
-          Effect.mapError(asStageFailure),
-          Effect.provide(context),
-        ),
+      reconcile: (input, options) =>
+        reconcileStageContextBootstraps(input, {
+          ...INSTALLATION_OPTIONS,
+          modules: options?.declarations ?? modules,
+        }).pipe(Effect.mapError(asStageFailure), Effect.provide(context)),
       reconcileInterrupted: (input) =>
         reconcileStageContextBootstraps(input, INSTALLATION_OPTIONS).pipe(
           Effect.mapError(asStageFailure),
@@ -364,9 +386,56 @@ const withStage = <Value, Failure>(run: (stage: Stage) => Effect.Effect<Value, F
             }),
           ),
         ),
+      shipped: Effect.provideService(shippedModules, FileSystem.FileSystem, fileSystem),
       tenantId: yield* crypto.uuidV4(),
     });
   }).pipe(Effect.scoped);
+
+/** The first governed read a module of a composition declares, as the gate takes it. */
+const readCarrierOf = (declarations: readonly AccessCatalogModule[], moduleKey: string) => {
+  const descriptor = declarations
+    .find(({ moduleId }) => moduleId === moduleKey)
+    ?.descriptors.find(({ accessDeclaration }) => accessDeclaration?.kind === 'read');
+  return descriptor?.accessDeclaration === undefined
+    ? undefined
+    : { accessDeclaration: decodeAccessDeclarationOrThrow(descriptor.accessDeclaration, descriptor.entrypoint) };
+};
+
+/** Every identity, intent and binding row a stage run may write for one tenant, counted. */
+const stageRowCounts = (stage: Stage) =>
+  stage.admin
+    .unsafe<Record<string, number>>(
+      `select
+         (select count(*)::int from core.principals where tenant_id = '${stage.tenantId}') as principals,
+         (select count(*)::int from core.principal_auth_bindings where tenant_id = '${stage.tenantId}') as auth_bindings,
+         (select count(*)::int from core.tenant_module_states where tenant_id = '${stage.tenantId}') as module_states,
+         (select count(*)::int from core.access_scopes where tenant_id = '${stage.tenantId}') as scopes,
+         (select count(*)::int from core.access_memberships where tenant_id = '${stage.tenantId}') as memberships,
+         (select count(*)::int from core.access_roles where tenant_id = '${stage.tenantId}') as roles,
+         (select count(*)::int from core.access_assignments where tenant_id = '${stage.tenantId}') as assignments,
+         (select count(*)::int from core.access_workload_bindings where tenant_id = '${stage.tenantId}') as workload_bindings,
+         (select count(*)::int from core.access_catalog_snapshots) as releases`,
+    )
+    .pipe(
+      Effect.orDie,
+      Effect.map(([counts]) => counts),
+    );
+
+const workloadBindingsOf = (stage: Stage) =>
+  stage.admin
+    .unsafe<{ principal_id: string; status: string; workload_key: string }>(
+      `select principal_id, status, workload_key from core.access_workload_bindings
+       where tenant_id = '${stage.tenantId}' order by workload_key`,
+    )
+    .pipe(Effect.orDie);
+
+const WORKLOAD = 'payment.provider-reconciliation';
+
+/** The operator entry with one declared workload of the colleague account. */
+const tenantWithWorkload = (tenantId: string): StageTenantBootstrap => {
+  const entry = tenantBootstrap(tenantId);
+  return { ...entry, tenant: { ...entry.tenant, workloads: [{ principalId: colleague, workloadKey: WORKLOAD }] } };
+};
 
 const bystander = uid(7);
 
@@ -961,6 +1030,51 @@ it.layer(nativeServices)('stage context bootstrap', (suite) => {
           )
           .pipe(Effect.orDie);
         expect(counts.map(({ count }) => count)).toEqual(['0']);
+      }),
+    ),
+  );
+
+  suite.effect('releases the whole shipped catalog, grants installed modules only, and a retry adds nothing', () =>
+    withStage((stage) =>
+      Effect.gen(function* projectsShippedCatalog() {
+        const { tenantId } = stage;
+        const declarations = yield* stage.shipped;
+        const installed = new Set(installedModuleKeysOf([MODULE], declarations));
+        const partyRead = readCarrierOf(declarations, MODULE);
+        // A module the shipped artifact declares and the stage tenant does not install.
+        const omittedRead = readCarrierOf(declarations, 'commerce.catalog');
+        if (partyRead === undefined || omittedRead === undefined) {
+          return yield* Effect.die(new Error('the shipped artifact must declare reads of both modules'));
+        }
+        const ask = () => stage.decide({ carrier: partyRead, principalId: owner, tenantId });
+        // Nothing is pre-granted: before the run the gate has no answer for the owner.
+        expect((yield* ask()).outcome).not.toBe('ALLOWED');
+
+        const input = { ...emptyRun, tenants: [tenantWithWorkload(tenantId)] };
+        yield* stage.reconcile(input, { declarations }).pipe(failClosed);
+        // The first projection: the real engine answers from the tuples this run wrote.
+        expect((yield* ask()).outcome).toBe('ALLOWED');
+        expect((yield* stage.decide({ carrier: omittedRead, principalId: owner, tenantId })).outcome).toBe('DENIED');
+        const released = yield* stage.admin
+          .unsafe<{ module_key: string }>(
+            `select distinct entry_json->>'moduleKey' as module_key from core.access_catalog_entries order by 1`,
+          )
+          .pipe(Effect.orDie);
+        // The release is global (#2250): it declares modules this tenant does not install, which grant nothing.
+        expect(installed.has('commerce.catalog')).toBe(false);
+        expect(released.map(({ module_key: moduleKey }) => moduleKey)).toEqual(
+          declarations.map(({ moduleId }) => moduleId).toSorted(),
+        );
+        expect(yield* workloadBindingsOf(stage)).toEqual([
+          { principal_id: colleague, status: 'active', workload_key: WORKLOAD },
+        ]);
+
+        const first = yield* stageRowCounts(stage);
+        yield* stage.reconcile(input, { declarations }).pipe(failClosed);
+        expect(yield* stageRowCounts(stage)).toEqual(first);
+        const projected = yield* scopeFor(tenantId, owner).pipe(Effect.flatMap(stage.project), failClosed);
+        expect(projected).toMatchObject({ deletions: 0, touches: 0, verified: true });
+        return yield* Effect.void;
       }),
     ),
   );

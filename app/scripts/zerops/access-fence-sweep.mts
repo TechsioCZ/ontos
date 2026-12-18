@@ -2,7 +2,6 @@ import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/sr
 import { NodeCrypto } from '@effect/platform-node';
 import { Clock, Console, Context, Duration, Effect, Layer, Ref } from 'effect';
 
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import {
   ACCESS_FENCE_SWEEP_INTERVAL,
   sweepLapsedAccessFences,
@@ -43,7 +42,6 @@ const database = CoreDatabaseLive.pipe(
 const stores = Layer.mergeAll(
   TenantIntentLoaderLive,
   AccessWriteJournalStoreLive,
-  AccessReleaseStoreLive,
   CoreAuthorizationProjectionCompilerLive.pipe(Layer.provide(SpiceDbConfigLive)),
 ).pipe(Layer.provideMerge(database));
 export const AccessFenceSweepLive = Layer.mergeAll(

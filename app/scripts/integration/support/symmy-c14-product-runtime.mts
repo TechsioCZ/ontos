@@ -180,60 +180,69 @@ export const symmyOwnerProviderContractProof = (contracts: readonly OntosModuleD
   return { checked: requirements.length, missing: missing.map(({ provider }) => provider.entrypointKey) };
 };
 
+export const publishedOwnerContracts = (owners: readonly string[]) =>
+  Effect.forEach(owners, derivePublishedContract, { concurrency: 3 });
+
+/** The admitted Composition of exactly these published owner contracts and the published Shell. */
+export const publishedComposition = Effect.fn('SymmyC14ProductFixture.publishedComposition')(
+  function* publishedComposition(
+    contracts: readonly OntosModuleDeploymentContract[],
+    backends: Readonly<Record<string, string>>,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const runtimeDocument = yield* fs.readFileString(
+      `${c14AppRoot}/apps/shell-super-app/dist/public/.well-known/ontos-shell-runtime.json`,
+    );
+    const runtime = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
+      runtimeDocument,
+    );
+    const base = yield* makePublishedApplicationCompositionSnapshotFixture({
+      contractInputs: contracts,
+      publishedShellRuntime: { document: runtimeDocument, receiverDeployment: runtime.deployment },
+      validityMs: Duration.toMillis(Duration.minutes(30)),
+    }).pipe(Effect.mapError(compositionFailure));
+    const composition = {
+      ...base.composition,
+      modules: base.composition.modules.map((module) => ({
+        ...module,
+        backend: {
+          baseUrl: backends[module.deployment.appId] ?? `https://${module.deployment.appId}.example.test/`,
+          transport: 'node-http' as const,
+        },
+      })),
+    };
+    const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+      ...base,
+      composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
+    }).pipe(Effect.mapError(compositionFailure));
+    return { contracts, snapshot };
+  },
+);
+
 export const productComposition = Effect.fn('SymmyC14ProductFixture.composition')(function* productComposition(
   backends: Readonly<Record<string, string>>,
   fixtureOwners: readonly C14PolicyFixtureOwner[] = [],
 ) {
-  const contracts = yield* Effect.forEach(
-    [
-      'symmy-integration',
-      'catalog',
-      'pricing',
-      'price-group-catalog',
-      'inventory',
-      'party-registry',
-      'commerce-customer-context',
-      'privacy',
-      'commerce-market-catalog',
-      ...(fixtureOwners.includes('assortment') ? ['storefront-registry'] : []),
-      ...fixtureOwners,
-    ],
-    derivePublishedContract,
-    { concurrency: 3 },
-  );
+  const contracts = yield* publishedOwnerContracts([
+    'symmy-integration',
+    'catalog',
+    'pricing',
+    'price-group-catalog',
+    'inventory',
+    'party-registry',
+    'commerce-customer-context',
+    'privacy',
+    'commerce-market-catalog',
+    ...(fixtureOwners.includes('assortment') ? ['storefront-registry'] : []),
+    ...fixtureOwners,
+  ]);
   const providerProof = symmyOwnerProviderContractProof(contracts);
   if (providerProof.checked === 0 || providerProof.missing.length !== 0) {
     return yield* unavailable(
       `Published Symmy owner operation contracts are incomplete: checked ${providerProof.checked}; missing ${providerProof.missing.join(', ')}`,
     );
   }
-  const fs = yield* FileSystem.FileSystem;
-  const runtimeDocument = yield* fs.readFileString(
-    `${c14AppRoot}/apps/shell-super-app/dist/public/.well-known/ontos-shell-runtime.json`,
-  );
-  const runtime = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
-    runtimeDocument,
-  );
-  const base = yield* makePublishedApplicationCompositionSnapshotFixture({
-    contractInputs: contracts,
-    publishedShellRuntime: { document: runtimeDocument, receiverDeployment: runtime.deployment },
-    validityMs: Duration.toMillis(Duration.minutes(30)),
-  }).pipe(Effect.mapError(compositionFailure));
-  const composition = {
-    ...base.composition,
-    modules: base.composition.modules.map((module) => ({
-      ...module,
-      backend: {
-        baseUrl: backends[module.deployment.appId] ?? `https://${module.deployment.appId}.example.test/`,
-        transport: 'node-http' as const,
-      },
-    })),
-  };
-  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
-    ...base,
-    composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
-  }).pipe(Effect.mapError(compositionFailure));
-  return { contracts, snapshot };
+  return yield* publishedComposition(contracts, backends);
 });
 
 const command = Effect.fn('SymmyC14ProductFixture.command')(function* command(args: readonly string[], cwd: string) {
@@ -419,6 +428,14 @@ const readySchema = Schema.Struct({
   port: Schema.Int,
   type: Schema.Literal('ready'),
 });
+/** The database identities an owner process may connect as besides the shared runtime role (DATABASE_URL). */
+const ownerIdentityUrlKeys = [
+  'ASSORTMENT_DATABASE_URL',
+  'ASSORTMENT_WORKER_DATABASE_URL',
+  'PARTY_REGISTRY_DATABASE_URL',
+  'PARTY_REGISTRY_WORKER_DATABASE_URL',
+] as const;
+
 export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(function* startOwner(input: {
   readonly artifacts: Effect.Success<ReturnType<typeof buildProductOwner>>;
   readonly contract: OntosModuleDeploymentContract;
@@ -430,6 +447,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   readonly portalAuthRealm?: boolean;
   readonly prefix:
     | '/catalog-api'
+    | '/commerce-cart-api'
     | '/commerce-search-api'
     | '/symmy-integration-api'
     | '/pricing-api'
@@ -445,7 +463,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/storefront-registry-api'
     | '/commerce-storefront-api-api'
     | '/payment-term-catalog-api'
-    | '/content-api';
+    | '/content-api'
+    | '/promotion-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
   // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.
@@ -463,14 +482,31 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     process.execPath,
     input.artifacts.receiverArtifact,
   ];
-  const ownerEnvironment = {
-    ...input.environment,
-    ONTOS_C14_OWNER_ARTIFACT: input.artifacts.ownerArtifact,
-    ONTOS_C14_OWNER_PORT: String(input.port),
-    ONTOS_C14_OWNER_PREFIX: input.prefix,
-  };
+  const ownerEnvironment = { ...input.environment };
+  // The child inherits this process's environment. Every owner identity the environment names but the fixture did
+  // not set itself must reach the fixture's own database clone, never the database the environment was made for.
+  const clone = yield* Schema.decodeUnknownEffect(Schema.URLFromString)(ownerEnvironment['DATABASE_URL']);
+  for (const key of ownerIdentityUrlKeys) {
+    const inherited = yield* Config.option(Config.schema(Schema.URLFromString, key));
+    if (ownerEnvironment[key] === undefined && Option.isSome(inherited)) {
+      const target = inherited.value;
+      target.pathname = clone.pathname;
+      target.hostname = clone.hostname;
+      target.port = clone.port;
+      ownerEnvironment[key] = target.href;
+    }
+  }
   const child = yield* ChildProcess.make('env', args, {
-    ...(yield* productChildOptions(input.contract.deployment.appId, ownerEnvironment, input.moduleKey)),
+    ...(yield* productChildOptions(
+      input.contract.deployment.appId,
+      {
+        ...ownerEnvironment,
+        ONTOS_C14_OWNER_ARTIFACT: input.artifacts.ownerArtifact,
+        ONTOS_C14_OWNER_PORT: String(input.port),
+        ONTOS_C14_OWNER_PREFIX: input.prefix,
+      },
+      input.moduleKey,
+    )),
     cwd: `${c14AppRoot}/verticals/${input.contract.deployment.appId}`,
     stderr: 'pipe',
     stdout: 'pipe',
@@ -562,10 +598,13 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = `${c14AppRoot}/verticals/symmy-integration`;
+  // The child imports the Symmy host name; the alias below binds it to the contract owner's own host.
+  const directory = `${c14AppRoot}/verticals/${contract.deployment.appId}`;
   const cache = `${directory}/node_modules/.cache/INTERNAL_C14_PRODUCT`;
   yield* fs.makeDirectory(cache, { recursive: true });
-  const workerHost = createRequire(`${c14AppRoot}/package.json`).resolve('@app/symmy-integration/outbox-worker-host');
+  const workerHost = createRequire(`${c14AppRoot}/package.json`).resolve(
+    `@app/${contract.deployment.appId}/outbox-worker-host`,
+  );
   const identity = createHash('sha256')
     .update(yield* fs.readFileString(workerChild))
     .update(contract.deployment.buildMarker)
@@ -596,15 +635,19 @@ const decodeWorkerReady = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('ready') })),
 );
 
-/** The Symmy Outbox Worker child; its module key, if any, is handed over on its private channel. */
+/**
+ * An owner's Outbox Worker child, built by `buildProductWorker` for that owner's contract; the C14 worker is Symmy's.
+ * Its module key, if any, is handed over on its private channel for `appId`, the module the worker serves.
+ */
 export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker')(function* startWorker(
   artifact: string,
   environment: Readonly<Record<string, string>>,
   moduleKey?: Redacted.Redacted,
+  appId: 'commerce-search' | 'symmy-integration' = 'symmy-integration',
 ) {
   const child = yield* ChildProcess.make(process.execPath, [artifact], {
-    ...(yield* productChildOptions('symmy-integration', environment, moduleKey)),
-    cwd: `${c14AppRoot}/verticals/symmy-integration`,
+    ...(yield* productChildOptions(appId, { ...environment, ONTOS_C14_WORKER_APP_ID: appId }, moduleKey)),
+    cwd: `${c14AppRoot}/verticals/${appId}`,
     stderr: 'pipe',
     stdout: 'pipe',
   });

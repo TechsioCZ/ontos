@@ -103,6 +103,19 @@ const revoke = (runtime: Runtime, index: number, client: string, expectedRevisio
   });
 const resolve = (runtime: Runtime, client: string, tenant = tenantId) =>
   call(runtime, tenant, 'read_storefront_client_binding', { principalId: client });
+/** The Registry generation Commerce Search's storefront fence reads, as the runtime role reads it. */
+const generation = (runtime: Runtime) =>
+  runtime
+    .withTransaction(
+      Effect.gen(function* readGeneration() {
+        yield* runtime.unsafe("select set_config('ontos.tenant_id', $1, true)", [tenantId]);
+        const rows = yield* runtime.unsafe<{ readonly generation: number }>(
+          'select storefront_registry.registry_generation() as generation',
+        );
+        return rows[0]?.generation;
+      }),
+    )
+    .pipe(Effect.orDie);
 const registerApplication = (runtime: Runtime, index: number, storefrontAppId: string) =>
   call(runtime, tenantId, 'register_storefront_application', {
     ...context(index),
@@ -153,13 +166,19 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
           const unknown = yield* bind(runtime, 6, 'shop-unknown', secondClientId, [entityId]);
           expect(unknown).toEqual({ outcome: 'application_not_found' });
 
+          // A Guest admission made while the client was bound stands only while this generation is unchanged: the
+          // application's registration advanced it, the binding did not.
+          expect(yield* generation(runtime)).toBe(1);
           expect(yield* revoke(runtime, 7, clientId, 5)).toEqual({ actualRevision: 1, outcome: 'revision_conflict' });
+          expect(yield* generation(runtime)).toBe(1);
           expect(yield* revoke(runtime, 8, clientId, 1)).toMatchObject({
             changed: true,
             outcome: 'revoked',
             previousRevision: 1,
             revision: 2,
           });
+          // The revocation ends every admission made under the earlier generation, in its own transaction.
+          expect(yield* generation(runtime)).toBe(2);
           expect(yield* revoke(runtime, 9, clientId, 1)).toMatchObject({
             changed: false,
             outcome: 'reused',
@@ -167,6 +186,7 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
           });
           expect(yield* revoke(runtime, 8, clientId, 1)).toMatchObject({ changed: false, outcome: 'reused' });
           expect(yield* revoke(runtime, 10, secondClientId, 1)).toEqual({ outcome: 'binding_not_found' });
+          expect(yield* generation(runtime)).toBe(2);
           expect(yield* resolve(runtime, clientId)).toEqual({ outcome: 'not_bound' });
 
           expect(yield* bind(runtime, 11, 'shop-cz', clientId, [entityId])).toEqual({ outcome: 'binding_revoked' });

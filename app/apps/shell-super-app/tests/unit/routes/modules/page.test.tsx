@@ -981,6 +981,27 @@ it.live('does not load a remote when native registration fails', () =>
   }),
 );
 
+it.live('keeps one pending load across route revalidation and renders only the current route parameters', () =>
+  Effect.gen(function* revalidatesPendingPage() {
+    const held = heldExpose();
+    const request = exposeRequest(resolvedModel.target);
+    const fx = yield* federation({ scripted: answering({ [request]: Deferred.await(held) }) });
+    try {
+      const { show } = yield* renderModulePage(resolvedModel);
+      expect(yield* fx.nextRequest).toBe(request);
+      const next = { ...resolvedModel, routeParams: { id: 'customer-2' } };
+      yield* show(next);
+      expect(fx.renders).toEqual([]);
+      yield* settle(fx, request, held, { default: fx.page });
+      expect(yield* Effect.promise(() => screen.findByText('contacts.core.page-customers:customer-2'))).toBeTruthy();
+      expect(fx.requests).toEqual([request]);
+      expect(fx.renders).not.toContainEqual({ routeParams: resolvedModel.routeParams, target: resolvedModel.target });
+    } finally {
+      Deferred.doneUnsafe(held, Effect.succeed({ default: fx.page }));
+    }
+  }),
+);
+
 it.live('ignores a previous remote load that settles after navigation to another approved target', () =>
   Effect.gen(function* ignoresStaleLoadAfterNavigation() {
     const oldRemote = heldExpose();
@@ -1159,5 +1180,91 @@ it.live('a prepared page renders its content in the first commit, without any pl
     expect(screen.getByText('ready at once')).toBeTruthy();
     expect(skeletonOf(view.container)).toBeNull();
     expect(screen.queryByText('shell.moduleTarget.loading')).toBeNull();
+  }),
+);
+
+/** A target whose document carried the owner's own server-rendered page, as the Shell resolves a document request. */
+const ownerRenderedModel = (): ResolvedPageModel => ({
+  ...resolvedModel,
+  target: Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
+    ...resolvedModel.target,
+    initialPage: {
+      attributes: { 'data-owner-page': 'customers' },
+      children: [{ attributes: {}, children: ['Customers from the owner'], tag: 'h1' }],
+      tag: 'section',
+    },
+  }),
+});
+
+/** Runs `renderPage` as the Shell's server render runs: there is no browser document. */
+const withoutDocument = <Rendered,>(renderPage: () => Rendered): Rendered => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  if (descriptor === undefined) {
+    throw new Error('The browser test environment has no document to withhold');
+  }
+  Reflect.deleteProperty(globalThis, 'document');
+  try {
+    return renderPage();
+  } finally {
+    Object.defineProperty(globalThis, 'document', descriptor);
+  }
+};
+
+it.live('server-renders the owner page a document carried, marked not ready, without initializing Federation', () =>
+  Effect.gen(function* rendersOwnerMarkupOnTheServer() {
+    const fx = yield* federation();
+    const model = ownerRenderedModel();
+    const router = makeShellRouter({
+      page: { component: ModuleTargetPage, loaderData: () => model, path: 'modules/$moduleId' },
+      url: '/en/modules/contacts.core',
+    });
+    yield* Effect.promise(() => router.load());
+
+    const html = withoutDocument(() =>
+      renderToString(
+        <ShellI18n translations={translations}>
+          <RouterProvider router={router} />
+        </ShellI18n>,
+      ),
+    );
+
+    // The owner's markup itself, inside the marker browser checks wait on, instead of the neutral skeleton.
+    expect(html).toMatch(
+      /data-module-ready="false"><section data-owner-page="customers"><h1>Customers from the owner<\/h1><\/section>/u,
+    );
+    expect(html).not.toContain('data-module-page-skeleton');
+    expect(fx.registered).toEqual([]);
+    expect(fx.requests).toEqual([]);
+    expect(fx.renders).toEqual([]);
+  }),
+);
+
+const OwnerPage = () => <div>owner component</div>;
+
+it.live('prepares an owner-rendered cold page once, then shows its component marked ready', () =>
+  Effect.gen(function* preparesOwnerRenderedPageOnce() {
+    const preloads: ModulePageProps[] = [];
+    const data = Deferred.makeUnsafe<true>();
+    const preloadPage = (props: ModulePageProps) => {
+      preloads.push(props);
+      return browserRuntime.runPromise(Deferred.await(data));
+    };
+    const model = ownerRenderedModel();
+    const fx = yield* federation({
+      scripted: answeringOnce({ [exposeRequest(model.target)]: Effect.succeed({ default: OwnerPage, preloadPage }) }),
+    });
+    const { view } = yield* renderModulePage(model);
+    // The page suspends on its one cold preparation.
+    expect(skeletonOf(view.container)).not.toBeNull();
+    expect(screen.queryByText('owner component')).toBeNull();
+
+    yield* Deferred.succeed(data, true);
+    expect(yield* Effect.promise(() => screen.findByText('owner component'))).toBeTruthy();
+    yield* sdkSettled(fx, model.target);
+    expect(view.container.querySelector('[data-module-ready="true"]')?.textContent).toBe('owner component');
+    expect(skeletonOf(view.container)).toBeNull();
+    // Its hydration prepared it; the page's own preparation effect never ran a second one.
+    expect(preloads).toEqual([expectedPageProps(model)]);
+    expect(fx.requests).toHaveLength(1);
   }),
 );

@@ -471,6 +471,81 @@ it.live(
     }),
 );
 
+it.live('rejects production imports of the storefront foundation test doubles', () =>
+  Effect.gen(function* storefrontTestDoubles() {
+    const root = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), 'ontos-db-boundary-storefront-doubles-'))),
+      (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
+    );
+    const doubleImport = "import { hostAdmissionDouble } from '@app/storefront-foundation/testing';\n";
+    const files = {
+      'apps/storefront-reference/server/allowed-type-import.ts':
+        "import type { AddressStoreService } from '@app/storefront-foundation/address';\nexport type { HostAdmissionService } from '@app/storefront-foundation/host';\n",
+      'apps/storefront-reference/server/broken.cjs':
+        "const doubles = require('@app/storefront-foundation/testing');\n@@@ not a program\n",
+      'apps/storefront-reference/server/commented.ts':
+        "// import { hostAdmissionDouble } from '@app/storefront-foundation/testing';\n/* require('@app/storefront-foundation/testing') */\nexport const note = 'see @app/storefront-foundation/testing';\n",
+      'apps/storefront-reference/server/created-inline.mts':
+        "import * as nodeModule from 'node:module';\nexport const doubles = nodeModule.createRequire(import.meta.url)('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/server/created-require.mts':
+        "import { createRequire as make } from 'node:module';\nconst load = make(import.meta.url);\nexport const doubles = load('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/server/created-required.cjs':
+        "const { createRequire } = require('node:module');\nconst load = createRequire(__filename);\nmodule.exports = load('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/server/dynamic-template.ts':
+        'export const doubles = await import(`@app/storefront-foundation/testing`);\n',
+      'apps/storefront-reference/server/import-equals.ts':
+        "import doubles = require('@app/storefront-foundation/testing');\nexport const again = doubles;\n",
+      'apps/storefront-reference/server/leak.ts': doubleImport,
+      'apps/storefront-reference/server/legacy.cjs':
+        "const doubles = require('@app/storefront-foundation/testing');\nmodule.exports = doubles;\n",
+      'apps/storefront-reference/server/module-require.cjs':
+        "const doubles = module.require('@app/storefront-foundation/testing');\nmodule.exports = doubles;\n",
+      'apps/storefront-reference/server/other-require.mts':
+        "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nexport const yaml = load('yaml');\nexport const here = module.require('./local.cjs');\n",
+      'apps/storefront-reference/server/own-create-require.mts':
+        "const createRequire = (value: string) => value;\nexport const spelled = createRequire('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/server/require-resolve.cjs':
+        "module.exports = require.resolve('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/server/resolved.mts':
+        "export const where = import.meta.resolve('@app/storefront-foundation/testing');\n",
+      'apps/storefront-reference/tests/unit/server.test.ts': doubleImport,
+      'packages/storefront-foundation/src/host/leak.ts': "export * from '../testing/index.ts';\n",
+      'packages/storefront-foundation/src/testing/host.ts': 'export const hostAdmissionDouble = () => undefined;\n',
+      'packages/storefront-foundation/src/testing/index.ts': "export { hostAdmissionDouble } from './host.ts';\n",
+    };
+    yield* Effect.all(
+      Object.entries(files).map(([relative, source]) =>
+        Effect.gen(function* writeDoubleFixture() {
+          const file = path.join(root, relative);
+          yield* Effect.tryPromise(() => mkdir(path.dirname(file), { recursive: true }));
+          yield* Effect.tryPromise(() => writeFile(file, source));
+        }),
+      ),
+      { concurrency: 'unbounded' },
+    );
+    const violations = yield* checkDatabaseAccessBoundaries(root).pipe(Effect.provide(NodeServices.layer));
+    expect(violations.map(({ file, reason }) => ({ file, reason }))).toEqual(
+      [
+        'apps/storefront-reference/server/broken.cjs',
+        'apps/storefront-reference/server/created-inline.mts',
+        'apps/storefront-reference/server/created-require.mts',
+        'apps/storefront-reference/server/created-required.cjs',
+        'apps/storefront-reference/server/dynamic-template.ts',
+        'apps/storefront-reference/server/import-equals.ts',
+        'apps/storefront-reference/server/leak.ts',
+        'apps/storefront-reference/server/legacy.cjs',
+        'apps/storefront-reference/server/module-require.cjs',
+        'apps/storefront-reference/server/require-resolve.cjs',
+        'apps/storefront-reference/server/resolved.mts',
+        'packages/storefront-foundation/src/host/leak.ts',
+      ].map((file) => ({
+        file,
+        reason: 'test-only storefront foundation doubles imported by production source',
+      })),
+    );
+  }),
+);
+
 const DB_OWNERSHIP_CONSUMER = 'verticals/stock/src/owner-services.ts';
 const makeDatabaseOwnershipFixture = Effect.fn(function* databaseOwnershipFixture() {
   const root = yield* Effect.acquireRelease(

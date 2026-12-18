@@ -7,6 +7,7 @@ import {
   loadDatabaseConnectionPair,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
+import { readAccessCatalogArtifact } from '@app/core-runtime/access/catalog';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -14,6 +15,7 @@ import { CoreDatabase } from '@app/core-runtime/db/client';
 import { STAGE_RETIREMENT_REASON } from '@app/core-runtime/install/stage-context-bootstrap';
 import { STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY } from '@app/core-runtime/install/stage-accounts-file';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
@@ -71,7 +73,7 @@ import {
   makeStageAccountsAuthDatabase,
   makeStageAccountsCommand,
   makeStageAccountsRuntime,
-  stageAccessModules,
+  stageDeclaredWorkloadKeys,
 } from '../../scripts/bootstrap-stage-accounts.mts';
 import { newSpiceDbGrpcClient } from '../../../../packages/core-runtime/src/permissions/spicedb-grpc-rpc.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../../../packages/core-runtime/src/permissions/schema.ts';
@@ -303,6 +305,14 @@ const stageRunRowsOf = (
 
 /** These cases prove accounts and grants; the composition they run under declares no OntOS Search staff unit. */
 const NO_STAFF_SEARCH_UNITS = { contracts: [] };
+
+/**
+ * Every declaration of the pinned catalog artifact, which the stage release of these cases is compiled from. The
+ * operator command selects the approved owners of the live composition instead; these cases install no composition.
+ */
+const stageCatalogModules = readAccessCatalogArtifact(
+  fileURLToPath(new URL('../../../../topology/authorization-catalog.json', import.meta.url)),
+).pipe(Effect.orDie);
 
 /** One kind of run of an operator file, through the operator composition a case built. */
 const runOperatorFile =
@@ -640,7 +650,8 @@ describe('stage-accounts-bootstrap', () => {
             expect(yield* core.execute<{ readonly role: string }>(sessionRole, 'objects')).toEqual([
               { role: connections.runtime.user },
             ]);
-            const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            const declaredWorkloadKeys = yield* stageDeclaredWorkloadKeys;
+            const modules = yield* stageCatalogModules;
             const tenantId = randomUUID();
             const legalEntityId = randomUUID();
             const owner = randomUUID();
@@ -929,7 +940,8 @@ describe('stage-accounts-bootstrap', () => {
               makeStageAccountsRuntime({ databases: connections, spiceDb: Redacted.make(spiceDb) }),
             );
             const auth = Context.get(context, AuthDatabase).executor;
-            const { declaredWorkloadKeys, modules } = yield* stageAccessModules;
+            const declaredWorkloadKeys = yield* stageDeclaredWorkloadKeys;
+            const modules = yield* stageCatalogModules;
             // The tenant an e-shop login leaves, and AKROS, where the same login gets a Principal of its own.
             const source = randomUUID();
             const destination = randomUUID();

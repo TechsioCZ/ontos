@@ -49,12 +49,50 @@ describe('governed preview contracts', () => {
   });
 
   it('releases only an empty outcome or two complete comparison sides', () => {
-    const live = { productRefs: [], total: 0 };
+    const live = { groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'], productRefs: [], total: 0 };
     const comparison = { kind: 'comparison', live, proposed: live };
+    expect(
+      Option.isSome(
+        result({ ...comparison, proposed: { ...live, groupOrder: ['CONTENT', 'CATEGORIES', 'PRODUCTS'] } }),
+      ),
+    ).toBe(true);
+    const { groupOrder: _order, ...unordered } = live;
+    expect(Option.isNone(result({ ...comparison, live: unordered }))).toBe(true);
+    expect(Option.isNone(result({ ...comparison, live: { ...live, groupOrder: ['PRODUCTS', 'CONTENT'] } }))).toBe(true);
     expect(Option.isSome(result({ kind: 'empty_query' }))).toBe(true);
     expect(Option.isSome(result(comparison))).toBe(true);
     expect(Option.isNone(result({ ...comparison, live: { ...live, facets: { state: 'unavailable' } } }))).toBe(true);
     expect(Option.isNone(result({ ...comparison, proposed: { ...live, next: 'cursor' } }))).toBe(true);
     expect(Option.isNone(result({ ...comparison, proof }))).toBe(true);
+  });
+
+  it('explains one Product per side by position, pin and public reasons only', () => {
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      resourceType: 'commerce.catalog.product',
+      tenantId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    };
+    expect(Option.isSome(staff({ ...request, explain: productRef }))).toBe(true);
+    expect(
+      Option.isNone(staff({ ...request, explain: { ...productRef, resourceType: 'commerce.catalog.variant' } })),
+    ).toBe(true);
+    const reason = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'typo' };
+    const shown = { kind: 'in_answer', matches: [{ queryTerms: ['tabel'], reason }], pinned: false, position: 3 };
+    const absent = { kind: 'not_in_answer' };
+    const explanation = { kind: 'explanation', live: shown, proposed: absent };
+    expect(Option.isSome(result(explanation))).toBe(true);
+    for (const invalid of [
+      { ...explanation, live: { ...shown, position: 0 } },
+      { ...explanation, live: { ...shown, position: 25 } },
+      { ...explanation, live: { ...shown, score: 1 } },
+      { ...explanation, proposed: { ...absent, reason: 'hidden' } },
+      {
+        ...explanation,
+        live: { ...shown, matches: [{ queryTerms: [], reason: { ...reason, field: 'INTERNAL_NOTE' } }] },
+      },
+    ]) {
+      expect(Option.isNone(result(invalid))).toBe(true);
+    }
   });
 });

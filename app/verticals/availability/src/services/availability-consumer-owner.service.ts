@@ -1,6 +1,6 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 
 import type { AvailabilityConsumerRequest } from '../../shared/domain/availability-consumer-contract.ts';
 import type {
@@ -11,8 +11,11 @@ import type { AvailabilityMaterialEvidence } from '../../shared/domain/availabil
 import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/availability-currentness-owner-port.ts';
 import { AvailabilityOwnerQualificationSchema } from '../../shared/domain/availability-decision.ts';
 import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
-import { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
-import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
+import type { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
+import type {
+  AvailabilityCatalogOwner,
+  AvailabilityExactSelectionMeaning,
+} from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
 import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
@@ -31,6 +34,8 @@ type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
 
 /** What is specific to one governed execution. */
 export interface AvailabilityOwnerExecution {
+  readonly assortment: AvailabilityAssortmentOwner;
+  readonly catalog: AvailabilityCatalogOwner;
   /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
   readonly customerConfigurationId: Option.Option<string>;
   readonly inventory: AvailabilityInventoryReads;
@@ -143,23 +148,26 @@ const policyEvidence = (
  * The consumer owner of one governed execution: the trusted scope, the published owner reads and nothing retained.
  * Every use reads Current facts again, so an earlier result never authorizes a later one.
  */
-export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerOwnerService')(function* build({
+export const availabilityConsumerOwnerService = ({
+  assortment,
+  catalog,
   customerConfigurationId,
   inventory,
   purchasingContext: context,
   scope,
-}: AvailabilityOwnerExecution) {
-  const assortment = yield* AvailabilityAssortmentOwner;
-  const catalog = yield* AvailabilityCatalogOwner;
-
+}: AvailabilityOwnerExecution) => {
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,
-    previousCompleteness?: AvailabilityPreviousCompleteness,
+    verification?: {
+      readonly exactSelectionMeaning: AvailabilityExactSelectionMeaning;
+      readonly previousCompleteness: AvailabilityPreviousCompleteness;
+    },
   ) {
     if (Option.isNone(customerConfigurationId)) {
       return yield* new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
     }
-    const exactSelectionMeaning = yield* catalog.resolveStockMeaning({ scope, subject });
+    const exactSelectionMeaning =
+      verification === undefined ? yield* catalog.resolveStockMeaning({ subject }) : verification.exactSelectionMeaning;
     const question = {
       customerConfigurationId: customerConfigurationId.value,
       demandOccurrenceId: `availability:${scope.correlationId}`.slice(0, 300),
@@ -168,7 +176,7 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
     };
     return yield* availabilityInventoryEvidenceService(
       inventory,
-      previousCompleteness === undefined ? question : { ...question, previousCompleteness },
+      verification === undefined ? question : { ...question, previousCompleteness: verification.previousCompleteness },
     );
   });
 
@@ -206,9 +214,10 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
   const verifyInventory = Effect.fn('AvailabilityConsumerOwner.verifyInventory')(function* verifyInventory(
     { evidence, subject, useBoundary }: AvailabilityOwnerVerificationRequest,
     completeness: AvailabilityPreviousCompleteness,
+    exactSelectionMeaning: AvailabilityExactSelectionMeaning,
     attested: readonly AvailabilityMaterialEvidence[],
   ) {
-    const snapshot = yield* collect(subject, completeness);
+    const snapshot = yield* collect(subject, { exactSelectionMeaning, previousCompleteness: completeness });
     if (snapshot.set?.previousProof !== 'CURRENT') {
       return invalid('STOCK_POSITION_SET_CHANGED');
     }
@@ -242,21 +251,28 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
     completeness: AvailabilityPreviousCompleteness,
   ) {
     const question: AvailabilityAttestationRequest = { scope, subject: input.subject, useBoundary: input.useBoundary };
-    const attestations = yield* Effect.all(
+    const [contextAnswer, catalogAnswer, assortmentAnswer] = yield* Effect.all(
       [context.attest(question), catalog.attest(question), assortment.attest(question)] as const,
       { concurrency: 3 },
     );
-    const attested: AvailabilityMaterialEvidence[] = [];
-    const refusals: string[] = [];
-    for (const attestation of attestations) {
-      Match.value(attestation).pipe(
-        Match.tag('CURRENT', ({ materialEvidence }) => attested.push(materialEvidence)),
-        Match.tag('NOT_CURRENT', ({ reason }) => refusals.push(reason)),
-        Match.exhaustive,
-      );
+    if (Predicate.isTagged(contextAnswer, 'NOT_CURRENT')) {
+      return invalid(contextAnswer.reason);
     }
-    const [refusal] = refusals;
-    return refusal === undefined ? yield* verifyInventory(input, completeness, attested) : invalid(refusal);
+    if (Predicate.isTagged(catalogAnswer, 'NOT_CURRENT')) {
+      return invalid(catalogAnswer.reason);
+    }
+    if (Predicate.isTagged(assortmentAnswer, 'NOT_CURRENT')) {
+      return invalid(assortmentAnswer.reason);
+    }
+    const { exactSelectionMeaning, materialEvidence } = catalogAnswer;
+    if (materialEvidence.owner !== 'CATALOG' || materialEvidence.evidenceRef !== exactSelectionMeaning.id) {
+      return invalid('CATALOG_EVIDENCE_MISMATCH');
+    }
+    return yield* verifyInventory(input, completeness, exactSelectionMeaning, [
+      contextAnswer.materialEvidence,
+      materialEvidence,
+      assortmentAnswer.materialEvidence,
+    ]);
   });
 
   const verify = (input: AvailabilityOwnerVerificationRequest) =>
@@ -272,4 +288,4 @@ export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerO
     resolve,
     verify,
   } satisfies ConsumerOwner;
-});
+};

@@ -37,9 +37,10 @@ import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } f
  * keeps, per storefront slice key, the Guest admission Customer Context answered (with the three owner generations
  * read before it) and the serving lane with its effective configuration. A warm read then runs Core's page in its own
  * snapshot and ONE governed Search transaction with ONE fence statement (beside the Category and Content routine
- * reads and a Catalog source stamp for Category titles); the verdict is decided here. Where Assortment's policy moved past the seal,
- * Assortment decides the page again live (`decide-guest-discovery-now`, one hop). Only that path takes a second
- * fence after the call to check for changes during the owner round trip. Where the fence cannot decide
+ * reads and a Catalog source stamp for Category titles); the verdict is decided here. Where Assortment's policy
+ * moved past the seal, Assortment decides the page again live (`decide-guest-discovery-now`, one hop), followed
+ * by a fresh fence. An attempted Registry address lookup also requires a fresh check after that round trip,
+ * even if the lookup failed (see `storefront-links.ts`). Where the fence cannot decide
  * (Catalog stale without a keyed suffix, an owner function unavailable, no live decision at the observed generation)
  * the read takes the full path of today's release check instead.
  */
@@ -133,8 +134,18 @@ export interface StorefrontFastHandle {
   ) => Effect.Effect<VerifiedDiscoveryRelease, Unavailable, R>;
 }
 
-const memoKey = (key: DiscoveryLaneKey): string =>
-  [key.tenantId, key.sellingLegalEntityId, key.storefrontAppId, key.channel, key.languageTag, key.marketId ?? '']
+/** One memo per lane audience: a company's lane never shares a memo with the Guest lane or another company. */
+const memoKey = (key: DiscoveryLaneKey, registration: string | undefined): string =>
+  [
+    key.tenantId,
+    key.sellingLegalEntityId,
+    key.storefrontAppId,
+    key.channel,
+    key.languageTag,
+    key.marketId ?? '',
+    ...(key.counterpartyId === undefined ? [] : [key.counterpartyId]),
+    registration ?? '',
+  ]
     .map((part) => `${String(part.length)}:${part}`)
     .join('');
 
@@ -494,11 +505,14 @@ const servedLane = (
 
 const makeHandle = ({
   context,
+  fenced,
   prepared: { admission, lane },
   signal,
   slot,
 }: {
   readonly context: FastContext;
+  /** Set once a fence statement found the admission standing; an answer without it is confirmed separately. */
+  readonly fenced: Ref.Ref<boolean>;
   readonly prepared: Prepared;
   readonly signal: Ref.Ref<FastSignal>;
   readonly slot: MemoSlot;
@@ -594,8 +608,13 @@ const makeHandle = ({
     call: DiscoveryReleaseContext['call'],
   ): Effect.fn.Return<VerifiedDiscoveryRelease, Unavailable, RR> {
     const decision = yield* checkFence(evidence, recheck, groupReads, evidence.seal.policyEpoch);
+    yield* Ref.set(fenced, true);
+    const ownerFence = {
+      policyEpoch: decision.livePolicyEpoch ?? evidence.seal.policyEpoch,
+      sourceEpoch: decision.sourceEpoch,
+    };
     if (decision.livePolicyEpoch === undefined) {
-      return yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected);
+      return { ...(yield* releaseProof(evidence, scope, decision.coverageEnd, decision.rejected)), ownerFence };
     }
     // Assortment's policy moved past the seal while the runner reseals: the page is decided again under the live
     // policy, at the generation this fence observed, and a Product it does not admit now is dropped.
@@ -616,12 +635,13 @@ const makeHandle = ({
       return yield* moved('lane');
     }
     const { eligibleProductIds, validUntil } = live.value;
-    return yield* releaseProof(
+    const proof = yield* releaseProof(
       evidence,
       scope,
       earliest(decision.coverageEnd, latest.coverageEnd, validUntil),
       evidence.productRefs.filter(({ resourceId }) => rejected.has(resourceId) || !eligibleProductIds.has(resourceId)),
     );
+    return { ...proof, ownerFence };
   });
   return {
     cancelRestart: Ref.set(signal, 'none'),
@@ -644,6 +664,28 @@ const makeHandle = ({
 };
 
 /**
+ * An answer the attempt gave without a fence statement (a blank query, a listing without query or filter, suggestions
+ * switched off or with every limit zero) stands on the memoized admission only while its owner generations do: one
+ * statement reads them, as the fence would. A moved generation retires the admission and the read runs again, admitting
+ * afresh; generations no owner function can state send it to the full path.
+ */
+const confirmAdmission = Effect.fnUntraced(function* confirmAdmission(
+  slot: MemoSlot,
+  context: FastContext,
+  { admission }: Prepared,
+) {
+  const generations = yield* readGenerations(context);
+  if (Option.isNone(generations)) {
+    return 'undecided' as const;
+  }
+  if (sameGenerations(generations.value, admission.generations) && admissionLive(admission, yield* DateTime.now)) {
+    return 'stands' as const;
+  }
+  yield* forgetObserved(slot, { admission });
+  return 'moved' as const;
+});
+
+/**
  * Serve a storefront read on the fast path: memoized admission and lane, Core's page, one fence statement. A read the
  * fence cannot decide, a storefront without a memo service, a scope that is not a storefront edge relay or a slice
  * whose admission disagrees with its lane runs `full` (today's release check) instead. A read whose memoized lane or
@@ -663,10 +705,11 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
 ): Effect.fn.Return<A, E | FastError, R | FastServicesRequired> {
   const memo = yield* Effect.serviceOption(StorefrontFastPathMemo);
   const relayed = unadmittedLaneKey(context.scope, languageTag, requestedMarketId);
-  if (Option.isNone(memo) || Option.isNone(relayed)) {
+  // A business buyer is never served from a memoized admission or lane.
+  if (Option.isNone(memo) || Option.isNone(relayed) || context.company !== undefined) {
     return yield* full;
   }
-  const slot: MemoSlot = { key: memoKey(relayed.value), memos: memo.value };
+  const slot: MemoSlot = { key: memoKey(relayed.value, context.scope.trustedStorefrontResourceId), memos: memo.value };
   const guest: GuestRequest = { languageTag, requestedMarketId };
   const run = Effect.fnUntraced(function* runFastAttempt(
     restarts: number,
@@ -676,9 +719,22 @@ export const withStorefrontFastPath = Effect.fnUntraced(function* serveStorefron
       return yield* full;
     }
     const signal = yield* Ref.make<FastSignal>('none');
+    const fenced = yield* Ref.make(false);
     const exit = yield* Effect.exit(
-      attempt({ ...context, fast: makeHandle({ context, prepared: prepared.value, signal, slot }) }),
+      attempt({ ...context, fast: makeHandle({ context, fenced, prepared: prepared.value, signal, slot }) }),
     );
+    // No answer is given from the memo alone: one the fence never saw is confirmed by the admission's generations.
+    if (Exit.isSuccess(exit) && !(yield* Ref.get(fenced))) {
+      const confirmed = yield* confirmAdmission(slot, context, prepared.value);
+      if (confirmed === 'undecided') {
+        return yield* full;
+      }
+      if (confirmed === 'moved') {
+        return restarts === FAST_RESTARTS
+          ? yield* fenceUnavailable(context.scope, 'FastAdmissionMoved')
+          : yield* run(restarts + 1);
+      }
+    }
     const outcome = yield* Ref.get(signal);
     if (Exit.isSuccess(exit) || Exit.hasInterrupts(exit) || outcome === 'none') {
       return yield* exit;

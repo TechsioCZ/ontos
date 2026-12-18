@@ -1,5 +1,5 @@
 import { GuestCoverageProductRefSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type { GuestCoveragePageInterval, GuestCoverageSlice } from '@app/assortment-contracts/guest-discovery-coverage';
+import type { GuestCoveragePageInterval } from '@app/assortment-contracts/guest-discovery-coverage';
 import {
   CatalogSearchIntervalSchema,
   CatalogSearchPositionSchema,
@@ -19,12 +19,22 @@ import type {
   DiscoveryClassificationsResponse,
 } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import {
+  GuestMaterialBasisSchema,
+  GuestProjectionTupleSchema,
+} from '@app/commerce-customer-context-contracts/guest-projection-basis';
+import {
   GuestDiscoverySliceBasisRequestSchema,
   GuestDiscoverySliceBasisResponseSchema,
   guestDiscoverySliceBasisOperation,
 } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import type { GuestDiscoverySliceBasisRequest } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { executeGuestDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis/client';
+import {
+  B2bDiscoverySliceBasisRequestSchema,
+  b2bDiscoverySliceBasisOperation,
+} from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import type { B2bDiscoverySliceBasisRequest } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
+import { executeB2bDiscoverySliceBasisWithAuthorization } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis/client';
 import { readVerifiedGatewayCompositionRevision } from '@app/core-runtime';
 import type {
   OntosOperationRequirementSchema,
@@ -34,6 +44,8 @@ import type {
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+
+import type { CoverageSlice } from '../services/coverage-audience.ts';
 
 /** A retryable failure: an owner, its transport or Assortment's own store could not answer now. */
 export class GuestBuildOwnerUnavailable extends Schema.TaggedError<GuestBuildOwnerUnavailable>()(
@@ -62,15 +74,41 @@ export const guestBuildSliceBasisCall = {
   provider: guestDiscoverySliceBasisOperation.provider,
 } as const;
 
-type GuestBuildCall = typeof guestBuildClassificationsCall | typeof guestBuildSliceBasisCall;
-const guestBuildCalls: readonly GuestBuildCall[] = [guestBuildClassificationsCall, guestBuildSliceBasisCall];
+const counterpartyBuildEntrypoint = 'commerce.assortment.api.seal-counterparty-discovery-coverage';
+
+/** A company build reads Catalog under its own requirement: the same Catalog declaration as the Guest build. */
+export const counterpartyBuildClassificationsCall = {
+  ...guestBuildClassificationsCall,
+  operationRequirementKey: 'commerce.assortment.requirement.counterparty-build-classifications',
+} as const;
+
+/** A company build is sealed on Customer Context's B2B slice basis of its storefront tuple, never on a Guest one. */
+export const counterpartyBuildSliceBasisCall = {
+  audience: 'commerce-customer-context',
+  declarationKey: 'commerce.customer-context.b2b-discovery-slice-basis.read',
+  evidence: 'commerce.customer-context.evidence.b2b-discovery-slice-basis',
+  operationRequirementKey: 'commerce.assortment.requirement.counterparty-build-slice-basis',
+  provider: b2bDiscoverySliceBasisOperation.provider,
+} as const;
+
+/** One delegated owner call of a build read: which owner, under which declaration and requirement. */
+interface BuildOwnerCall {
+  readonly audience: string;
+  readonly declarationKey: string;
+  readonly evidence: string;
+  readonly operationRequirementKey: string;
+  readonly provider: { readonly entrypointKey: string; readonly moduleId: string; readonly schemaVersion: string };
+}
+
+const guestBuildCalls = [guestBuildClassificationsCall, guestBuildSliceBasisCall] as const;
+const counterpartyBuildCalls = [counterpartyBuildClassificationsCall, counterpartyBuildSliceBasisCall] as const;
 
 /**
  * The delegated calls the build read makes. Each is relayed from the authenticated Search build scope: the
  * source workload is Search's discovery projection, the target is Assortment's own build facts, and no worker
  * runs in Assortment, so no row names a worker.
  */
-export const guestBuildWorkloadCalls = guestBuildCalls.map((call) => ({
+const buildWorkloadCall = (call: BuildOwnerCall) => ({
   audience: call.audience,
   declarationKey: call.declarationKey,
   entrypointKey: call.provider.entrypointKey,
@@ -79,23 +117,48 @@ export const guestBuildWorkloadCalls = guestBuildCalls.map((call) => ({
   schemaVersion: call.provider.schemaVersion,
   sourceWorkloadKey: buildSourceWorkload,
   workloadKey: buildWorkload,
-})) satisfies readonly OntosRegisteredWorkloadCallInput[];
+});
 
-export const guestBuildOperationRequirements = guestBuildCalls.map((call) => ({
-  callers: [
-    {
-      declarationKey: call.declarationKey,
-      kind: 'registered' as const,
-      legalEntityScope: 'subject' as const,
-      pinPrincipal: false,
-    },
-  ],
-  condition: 'commerce.assortment.condition.guest-discovery-build-required',
-  entrypointKey: buildEntrypoint,
-  evidence: [call.evidence],
-  key: call.operationRequirementKey,
-  provider: call.provider,
-})) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+/**
+ * The delegated calls the build reads make. Each is relayed from the authenticated Search build scope: the source
+ * workload is Search's discovery projection, the target is Assortment's own build facts, and no worker runs in
+ * Assortment, so no row names a worker. The company build's Catalog call is the Guest build's registration; its B2B
+ * slice basis call is its own.
+ */
+export const guestBuildWorkloadCalls = guestBuildCalls.map(
+  buildWorkloadCall,
+) satisfies readonly OntosRegisteredWorkloadCallInput[];
+export const counterpartyBuildWorkloadCalls = [counterpartyBuildSliceBasisCall].map(
+  buildWorkloadCall,
+) satisfies readonly OntosRegisteredWorkloadCallInput[];
+
+const buildRequirements = (calls: readonly BuildOwnerCall[], entrypointKey: string, condition: string) =>
+  calls.map((call) => ({
+    callers: [
+      {
+        declarationKey: call.declarationKey,
+        kind: 'registered' as const,
+        legalEntityScope: 'subject' as const,
+        pinPrincipal: false,
+      },
+    ],
+    condition,
+    entrypointKey,
+    evidence: [call.evidence],
+    key: call.operationRequirementKey,
+    provider: call.provider,
+  })) satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
+export const guestBuildOperationRequirements = buildRequirements(
+  guestBuildCalls,
+  buildEntrypoint,
+  'commerce.assortment.condition.guest-discovery-build-required',
+);
+export const counterpartyBuildOperationRequirements = buildRequirements(
+  counterpartyBuildCalls,
+  counterpartyBuildEntrypoint,
+  'commerce.assortment.condition.counterparty-discovery-build-required',
+);
 
 type ProductRefs = readonly (typeof GuestCoverageProductRefSchema.Type)[];
 
@@ -109,7 +172,28 @@ export const GuestBuildSliceAnswerSchema = Schema.Union([
   verdict('NOT_APPLICABLE'),
 ]);
 export type GuestBuildSliceAnswer = typeof GuestBuildSliceAnswerSchema.Type;
-export type GuestBuildSliceBasis = Extract<GuestBuildSliceAnswer, { readonly basis: unknown }>['basis'];
+
+/**
+ * The owner-attested material basis of one exact storefront slice, of either Channel: the storefront, Market, seller
+ * and language tuple, the Storefront Registry application the slug names, the stable key issued over those facts and
+ * how long they hold. Customer Context attests it; Assortment never takes it from a caller. A Counterparty slice is
+ * attested by the B2B basis of its storefront tuple: the basis names no Counterparty.
+ */
+const materialFields = GuestMaterialBasisSchema.fields;
+export const CoverageSliceBasisSchema = Schema.Struct({
+  basisKey: materialFields.basisKey,
+  interval: materialFields.interval,
+  storefrontApplicationId: materialFields.storefrontApplicationId,
+  tuple: Schema.Struct({ ...GuestProjectionTupleSchema.fields, channel: Schema.Literals(['B2B', 'B2C']) }),
+});
+export type CoverageSliceBasis = typeof CoverageSliceBasisSchema.Type;
+
+/** The basis of the exact slice, or the owner's statement that the slice has none. */
+export const CoverageSliceAnswerSchema = Schema.Union([
+  Schema.TaggedStruct('ELIGIBLE', { basis: CoverageSliceBasisSchema }),
+  verdict('NOT_APPLICABLE'),
+]);
+export type CoverageSliceAnswer = typeof CoverageSliceAnswerSchema.Type;
 
 /** The Catalog-attested page, in the form the coverage store takes as its trusted owner cover. */
 export const GuestBuildOwnerCoverSchema = Schema.Struct({
@@ -173,7 +257,7 @@ export interface GuestBuildOwnerCalls {
     productRefs: ProductRefs,
   ) => Effect.Effect<GuestBuildObserveAnswer, GuestBuildOwnerUnavailable>;
   readonly observeFence: () => Effect.Effect<GuestBuildFenceAnswer, GuestBuildOwnerUnavailable>;
-  readonly sliceBasis: (slice: GuestCoverageSlice) => Effect.Effect<GuestBuildSliceAnswer, GuestBuildOwnerUnavailable>;
+  readonly sliceBasis: (slice: CoverageSlice) => Effect.Effect<CoverageSliceAnswer, GuestBuildOwnerUnavailable>;
   readonly verify: (
     observations: readonly DiscoveryClassificationObservation[],
   ) => Effect.Effect<GuestBuildVerifyAnswer, GuestBuildOwnerUnavailable>;
@@ -204,6 +288,12 @@ const ownerPorts = {
   acquire: acquireDelegatedGatewayContext,
   classifications: executeDiscoveryClassificationsWithAuthorization,
   sliceBasis: executeGuestDiscoverySliceBasisWithAuthorization,
+};
+
+const counterpartyOwnerPorts = {
+  acquire: acquireDelegatedGatewayContext,
+  classifications: executeDiscoveryClassificationsWithAuthorization,
+  sliceBasis: executeB2bDiscoverySliceBasisWithAuthorization,
 };
 
 const UNAVAILABLE_ANSWER = { _tag: 'UNAVAILABLE' } as const;
@@ -237,32 +327,24 @@ const coverRequest = (basis: CatalogSearchBasis, interval: GuestCoveragePageInte
   });
 };
 
-/**
- * The production binding. Every owner call acquires its own delegated assertion from the verified build scope
- * and refuses an assertion of another composition revision or one that already expired.
- */
-export const guestBuildOwnerCalls = (
-  scope: OperationalScope,
-  ports: typeof ownerPorts = ownerPorts,
-): GuestBuildOwnerCalls => {
-  const issue = Effect.fn('GuestBuildOwnerCalls.issue')(function* issue(call: GuestBuildCall) {
-    const authority = yield* ports
-      .acquire(
-        {
-          audience: call.audience,
-          callingAppId: 'assortment',
-          legalEntityScope: 'subject',
-          requestCorrelation: scope.correlationId,
-          subject: {
-            _tag: 'RegisteredAssertion',
-            declarationKey: call.declarationKey,
-            operationRequirementKey: call.operationRequirementKey,
-            scope,
-          },
+/** Issues one delegated owner assertion from the verified build scope, current under its own composition. */
+const issuer = (scope: OperationalScope, acquire: (typeof ownerPorts)['acquire']) =>
+  Effect.fn('GuestBuildOwnerCalls.issue')(function* issue(call: BuildOwnerCall) {
+    const authority = yield* acquire(
+      {
+        audience: call.audience,
+        callingAppId: 'assortment',
+        legalEntityScope: 'subject',
+        requestCorrelation: scope.correlationId,
+        subject: {
+          _tag: 'RegisteredAssertion',
+          declarationKey: call.declarationKey,
+          operationRequirementKey: call.operationRequirementKey,
+          scope,
         },
-        crypto,
-      )
-      .pipe(Effect.mapError((cause) => unavailable('Could not acquire the delegated owner assertion', cause)));
+      },
+      crypto,
+    ).pipe(Effect.mapError((cause) => unavailable('Could not acquire the delegated owner assertion', cause)));
     const now = yield* DateTime.now;
     const expected = readVerifiedGatewayCompositionRevision(scope);
     if (
@@ -279,54 +361,29 @@ export const guestBuildOwnerCalls = (
     ] as const;
   });
 
+type IssueAuthorization = ReturnType<typeof issuer>;
+
+/** The owner calls of one build read, from its Catalog call and its Customer Context slice basis binding. */
+const coverageBuildOwnerCalls = (
+  scope: OperationalScope,
+  ports: Pick<typeof ownerPorts, 'acquire' | 'classifications'>,
+  classificationsCall: BuildOwnerCall,
+  sliceBasisFor: (issue: IssueAuthorization) => GuestBuildOwnerCalls['sliceBasis'],
+): GuestBuildOwnerCalls => {
+  const issue = issuer(scope, ports.acquire);
+
   /** A Catalog answer that does not answer its own request is treated like Catalog's own UNAVAILABLE. */
   const classifications = Effect.fn('GuestBuildOwnerCalls.classifications')(function* classify(
     request: DiscoveryClassificationsRequest,
   ) {
-    const authorization = yield* issue(guestBuildClassificationsCall);
+    const authorization = yield* issue(classificationsCall);
     const answer = yield* ports
       .classifications(request, ...authorization)
       .pipe(Effect.mapError((cause) => unavailable('Could not read Catalog discovery classifications', cause)));
     return discoveryClassificationsMatchRequest(request, answer) ? answer : UNAVAILABLE_ANSWER;
   });
 
-  const sliceBasis = Effect.fn('GuestBuildOwnerCalls.sliceBasis')(function* sliceBasis(slice: GuestCoverageSlice) {
-    const decoded = Schema.decodeUnknownOption(GuestDiscoverySliceBasisRequestSchema)(
-      {
-        channel: slice.channel,
-        languageTag: slice.languageTag,
-        marketId: slice.marketId,
-        storefrontAppId: slice.storefrontAppId,
-      },
-      { onExcessProperty: 'error' },
-    );
-    if (Option.isNone(decoded)) {
-      return { _tag: 'NOT_APPLICABLE' } as const;
-    }
-    const request: GuestDiscoverySliceBasisRequest = decoded.value;
-    const authorization = yield* issue(guestBuildSliceBasisCall);
-    const answer = yield* ports
-      .sliceBasis(request, ...authorization)
-      .pipe(Effect.mapError((cause) => unavailable('Could not read the Customer Context slice basis', cause)));
-    if (answer.outcome === 'UNAVAILABLE') {
-      return yield* unavailable('Customer Context could not attest the slice basis');
-    }
-    if (answer.outcome === 'NOT_APPLICABLE') {
-      return { _tag: 'NOT_APPLICABLE' } as const;
-    }
-    const { tuple } = answer.basis;
-    if (
-      tuple.tenantId !== scope.tenantId ||
-      tuple.sellingLegalEntityId !== scope.legalEntityId ||
-      tuple.channel !== request.channel ||
-      tuple.languageTag !== request.languageTag ||
-      tuple.marketId !== request.marketId ||
-      tuple.storefrontAppId !== request.storefrontAppId
-    ) {
-      return yield* unavailable('Customer Context did not answer the exact slice');
-    }
-    return { _tag: 'ELIGIBLE', basis: answer.basis } as const;
-  });
+  const sliceBasis = sliceBasisFor(issue);
 
   const coverPage = Effect.fn('GuestBuildOwnerCalls.coverPage')(function* coverPage(
     catalogBasis: string,
@@ -406,3 +463,118 @@ export const guestBuildOwnerCalls = (
 
   return { coverPage, impacted, observe, observeFence, sliceBasis, verify };
 };
+
+/** Customer Context's Guest basis attests B2C slices only: a Counterparty slice is never a Guest slice. */
+const guestSliceBasis =
+  (scope: OperationalScope, port: (typeof ownerPorts)['sliceBasis']) =>
+  (issue: IssueAuthorization): GuestBuildOwnerCalls['sliceBasis'] =>
+    Effect.fn('GuestBuildOwnerCalls.sliceBasis')(function* sliceBasis(slice: CoverageSlice) {
+      if (slice.channel !== 'B2C') {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const decoded = Schema.decodeUnknownOption(GuestDiscoverySliceBasisRequestSchema)(
+        {
+          channel: slice.channel,
+          languageTag: slice.languageTag,
+          marketId: slice.marketId,
+          storefrontAppId: slice.storefrontAppId,
+        },
+        { onExcessProperty: 'error' },
+      );
+      if (Option.isNone(decoded)) {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const request: GuestDiscoverySliceBasisRequest = decoded.value;
+      const authorization = yield* issue(guestBuildSliceBasisCall);
+      const answer = yield* port(request, ...authorization).pipe(
+        Effect.mapError((cause) => unavailable('Could not read the Customer Context slice basis', cause)),
+      );
+      if (answer.outcome === 'UNAVAILABLE') {
+        return yield* unavailable('Customer Context could not attest the slice basis');
+      }
+      if (answer.outcome === 'NOT_APPLICABLE') {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const { tuple } = answer.basis;
+      if (
+        tuple.tenantId !== scope.tenantId ||
+        tuple.sellingLegalEntityId !== scope.legalEntityId ||
+        tuple.channel !== request.channel ||
+        tuple.languageTag !== request.languageTag ||
+        tuple.marketId !== request.marketId ||
+        tuple.storefrontAppId !== request.storefrontAppId
+      ) {
+        return yield* unavailable('Customer Context did not answer the exact slice');
+      }
+      return { _tag: 'ELIGIBLE', basis: answer.basis } as const;
+    });
+
+/**
+ * Customer Context's B2B basis attests the storefront tuple of a company slice; it names no Counterparty, so the
+ * company is dropped from the request. A Guest slice is never a B2B slice.
+ */
+const counterpartySliceBasis =
+  (scope: OperationalScope, port: (typeof counterpartyOwnerPorts)['sliceBasis']) =>
+  (issue: IssueAuthorization): GuestBuildOwnerCalls['sliceBasis'] =>
+    Effect.fn('CounterpartyBuildOwnerCalls.sliceBasis')(function* sliceBasis(slice: CoverageSlice) {
+      if (slice.channel !== 'B2B') {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const decoded = Schema.decodeUnknownOption(B2bDiscoverySliceBasisRequestSchema)(
+        {
+          channel: slice.channel,
+          languageTag: slice.languageTag,
+          marketId: slice.marketId,
+          storefrontAppId: slice.storefrontAppId,
+        },
+        { onExcessProperty: 'error' },
+      );
+      if (Option.isNone(decoded)) {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const request: B2bDiscoverySliceBasisRequest = decoded.value;
+      const authorization = yield* issue(counterpartyBuildSliceBasisCall);
+      const answer = yield* port(request, ...authorization).pipe(
+        Effect.mapError((cause) => unavailable('Could not read the Customer Context B2B slice basis', cause)),
+      );
+      if (answer.outcome === 'UNAVAILABLE') {
+        return yield* unavailable('Customer Context could not attest the B2B slice basis');
+      }
+      if (answer.outcome === 'NOT_APPLICABLE') {
+        return { _tag: 'NOT_APPLICABLE' } as const;
+      }
+      const { tuple } = answer.basis;
+      if (
+        tuple.tenantId !== scope.tenantId ||
+        tuple.sellingLegalEntityId !== scope.legalEntityId ||
+        tuple.channel !== request.channel ||
+        tuple.languageTag !== request.languageTag ||
+        tuple.marketId !== request.marketId ||
+        tuple.storefrontAppId !== request.storefrontAppId
+      ) {
+        return yield* unavailable('Customer Context did not answer the exact B2B slice');
+      }
+      return { _tag: 'ELIGIBLE', basis: answer.basis } as const;
+    });
+
+/**
+ * The production binding of the Guest build. Every owner call acquires its own delegated assertion from the verified
+ * build scope and refuses an assertion of another composition revision or one that already expired.
+ */
+export const guestBuildOwnerCalls = (
+  scope: OperationalScope,
+  ports: typeof ownerPorts = ownerPorts,
+): GuestBuildOwnerCalls =>
+  coverageBuildOwnerCalls(scope, ports, guestBuildClassificationsCall, guestSliceBasis(scope, ports.sliceBasis));
+
+/** The production binding of a company build: the same Catalog evidence under its own requirement, the B2B basis. */
+export const counterpartyBuildOwnerCalls = (
+  scope: OperationalScope,
+  ports: typeof counterpartyOwnerPorts = counterpartyOwnerPorts,
+): GuestBuildOwnerCalls =>
+  coverageBuildOwnerCalls(
+    scope,
+    ports,
+    counterpartyBuildClassificationsCall,
+    counterpartySliceBasis(scope, ports.sliceBasis),
+  );

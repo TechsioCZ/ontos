@@ -39,6 +39,21 @@ describe('Storefront live changes (demo)', () => {
     }),
   );
 
+  it.live('relays a stream past the owner response budget, which bounds owner answers, never the relayed feed', () =>
+    Effect.gen(function* longFeed() {
+      // More than the 8 MiB one owner answer may carry: a feed reaches that after hours of small frames.
+      const feed = `${frame}id: 1765612800001.0\nevent: change\ndata: ${'catalog,'.repeat(1_200_000)}merchandise\n\n`;
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === SHELL_STREAM
+          ? new Response(feed, { headers: { 'content-type': 'text/event-stream' }, status: 200 })
+          : undefined,
+      );
+      const answer = yield* wire.send(listen('merchandise,catalog'));
+      expect(answer.status).toBe(200);
+      expect(answer.text.length).toBe(feed.length);
+    }),
+  );
+
   it.live('ID-03 RD-08 refuses a stream without a token, from an unlisted origin, or for malformed owners', () =>
     Effect.gen(function* refused() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, shell);

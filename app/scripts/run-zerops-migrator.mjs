@@ -9,7 +9,6 @@ import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { Cause, Config, Console, Duration, Effect, Layer, Option } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
-import { accessReleaseActivationArguments } from './access-release-activation-child.mts';
 import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
 import { timedBootStage } from './zerops/boot-stage-timing.mts';
 import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/commerce-customer-context/scripts/portal-auth-database-config.mts';
@@ -17,8 +16,8 @@ import { loadOptionalCommercePortalAuthDatabaseConfig } from '../verticals/comme
 const appDirectory = fileURLToPath(new URL('../', import.meta.url));
 const { spawn } = process.getBuiltinModule('node:child_process');
 const migratorPort = Config.Int('MIGRATOR_PORT').pipe(Config.withDefault(8080));
-/** How long the access catalog release activation may take before the release goes on without it. */
-const ACCESS_RELEASE_ACTIVATION_BUDGET = Duration.minutes(5);
+/** How long the read-only access catalog check may take before the release goes on without its verdict. */
+const ACCESS_CATALOG_CHECK_BUDGET = Duration.minutes(5);
 // The app host runs the same chain once before it publishes; the standalone migrator stays up for readiness.
 const migrateOnce = Config.Boolean('MIGRATOR_ONCE').pipe(Config.withDefault(false));
 
@@ -38,8 +37,8 @@ const CHILD_STOP_GRACE = Duration.minutes(2);
 
 /**
  * Stops a child that is still running: SIGTERM, then wait for it to exit, and SIGKILL only once the grace is spent.
- * The access release activation turns SIGTERM into an interrupt and finishes a tenant projection that holds the
- * tenant's access fence before it exits, so the fence is never left held by a child stopped for time.
+ * A child that turns SIGTERM into an interrupt finishes the work under way before it exits, so nothing it holds is
+ * left half done by a child stopped for time.
  * @param {ReturnType<typeof spawn>} child - Child process owned by the Effect scope.
  */
 const stopChild = (child) =>
@@ -207,26 +206,32 @@ const serveReadiness = Effect.fn('serveReadiness')(
 );
 
 /**
- * Access catalog release activation: publishes the deployed catalog when it is newer, lets "Plný přístup" follow it
- * and records Novinky for every other role. It never fails the release: authorization then stays at the previous
- * release, which keeps every new capability denied, and the next activation retries. It is bounded, and its child
- * process is stopped on expiry, so an unreachable engine never holds a deployment.
+ * The access catalog release is deliberately not published here (#1553, #2249). The migrator runs before the
+ * application serves, and an instance of the previous build cannot read the items a release records: publication is
+ * the last step of a promotion, run once every instance serves the new build (docs/architecture/DEPLOYMENT.md, Access
+ * catalog release). Read-only, this only says whether that step is owed for the approved Composition revision of this
+ * moment, so a forgotten one shows in the migrator's log. The check prints that revision; it may still be the
+ * predecessor of this build. It never fails the release, and it is bounded, so an unreachable source never holds a
+ * deployment.
  */
-const activateAccessRelease = Effect.scoped(
-  run(process.execPath, [...accessReleaseActivationArguments(appDirectory)]),
+const checkAccessCatalogPublication = Effect.scoped(
+  runAppScript('scripts/authorization-catalog-publish.mts', ['--check', '--keep-superseded']),
 ).pipe(
   Effect.timeoutOrElse({
-    duration: ACCESS_RELEASE_ACTIVATION_BUDGET,
-    orElse: () => Effect.fail(new MigratorError('the activation exceeded its time budget')),
+    duration: ACCESS_CATALOG_CHECK_BUDGET,
+    orElse: () => Effect.fail(new MigratorError('the access catalog check exceeded its time budget')),
   }),
-  // Timed before the failure is reported and let go, so a failed or overrun activation logs `outcome=failed`.
-  timedBootStage('migrator.access-release-activation'),
+  // Timed before the verdict is logged, so a failed or overrun check logs `outcome=failed`.
+  timedBootStage('migrator.access-catalog-check'),
   Effect.matchEffect({
-    onFailure: (error) =>
-      Effect.logError(
-        `ACCESS CATALOG RELEASE ACTIVATION FAILED (${error.message}); authorization stays at the previous release until the next activation`,
+    onFailure: () =>
+      Effect.logWarning(
+        'Access catalog release publication is pending or could not be checked. After every instance serves this build, run on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --keep-superseded --application-live . If the output names capabilities the kept release leaves unpublished: during an application rollback, publish nothing and recover forward; for a deliberate removal or change, run without --keep-superseded',
       ),
-    onSuccess: () => Effect.void,
+    onSuccess: () =>
+      Effect.logInfo(
+        'Access catalog check passed for the approved Composition revision named above; its verdict says whether the release matches it or was only kept. A build that revision does not approve was not checked: after every instance serves this build, repeat on this service: cd app && PATH="$PWD/.zerops/node/bin:$PATH" node scripts/authorization-catalog-publish.mts --check --keep-superseded',
+      ),
   }),
 );
 
@@ -303,24 +308,24 @@ const migrations = Effect.gen(function* migrationsEffect() {
 const OWNER_VERIFIER_CONCURRENCY = 6;
 
 /**
- * The old gate order, serial: every owner's schema is verified, the staff search release step provisions every
- * Tenant's staff units, and only then does the access catalog release activation start. A schema that fails its check
- * stops the boot before the activation can publish a catalog, extend "Plný přístup" or reconcile SpiceDB.
+ * Serial: every owner's schema is verified, the staff search release step provisions every Tenant's staff units, and
+ * only then is the access catalog publication checked. A schema that fails its check stops the boot.
  */
-const verificationAndActivation = Effect.gen(function* verificationAndActivationEffect() {
+const verificationAndReleaseCheck = Effect.gen(function* verificationAndReleaseCheckEffect() {
   yield* runAppScript('scripts/verify-application-db-schema.mts', [
     '--concurrency',
     String(OWNER_VERIFIER_CONCURRENCY),
   ]).pipe(timedBootStage('migrator.schema-verification'));
   // The release step: every Tenant's OntOS Search staff units follow this release's own composition before its owners
-  // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled.
+  // take traffic. It is idempotent and fails the deploy when a Tenant cannot be reconciled. Access follows only after
+  // live publication.
   yield* runAppScript('scripts/release-staff-search.mts').pipe(timedBootStage('migrator.release-staff-search'));
-  return yield* activateAccessRelease;
+  return yield* checkAccessCatalogPublication;
 });
 
 const main = Effect.scoped(
   Effect.gen(function* migratorEffect() {
-    yield* Effect.andThen(migrations, verificationAndActivation).pipe(timedBootStage('migrator.total'));
+    yield* Effect.andThen(migrations, verificationAndReleaseCheck).pipe(timedBootStage('migrator.total'));
     if (!(yield* migrateOnce)) {
       yield* serveReadiness(yield* migratorPort);
     }

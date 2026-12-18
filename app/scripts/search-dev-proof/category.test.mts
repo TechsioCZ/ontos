@@ -119,6 +119,7 @@ const guestToken = (iat: number) =>
         principalId: clientId,
         tenantId,
         trustedStorefrontId: storefrontAppId,
+        trustedStorefrontResourceId: runId,
       },
       sub: clientId,
       targetBuildMarker: build,
@@ -146,15 +147,18 @@ const grant = 'govern-discovery-authority';
 const retire = 'retire-product-category';
 const writes = [create, grant, retire];
 const afterGrant = 'searches-2';
-const hit = { categoryId, name: `Šroubováky ${word}` };
+// Every hit carries the address its storefront confirmed; none is confirmed here.
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
+const hit = { categoryId, link, name: `Šroubováky ${word}` };
 const listing = {
-  items: [{ matches: [], name: 'Kleště', productId: product.productId }],
+  items: [{ link, matches: [], name: 'Kleště', productId: product.productId }],
   sort: 'RELEVANCE',
   state: 'results',
 };
 const full = (items: readonly (typeof hit)[]) => ({
   categories: { items, state: 'ready' },
   content: { items: [], state: 'ready' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: { items: [] },
   state: 'results',
 });
@@ -365,7 +369,7 @@ it.live('requires the deployed SHA, an empty baseline and a fresh owned revision
         { identity: { ...owner, legalEntityId, legalName: 'Demo', principalId: categoryId }, state: 'authenticated' },
         [create],
       ],
-      ['product-searches-0', { ...listing, items: [{ matches: [], name: 'Other', productId: categoryId }] }, []],
+      ['product-searches-0', { ...listing, items: [{ link, matches: [], name: 'Other', productId: categoryId }] }, []],
       [
         'gateway-context-2',
         {

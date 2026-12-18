@@ -14,6 +14,7 @@ import type {
   RoleRevisionId,
   TenantId,
 } from '../ids.ts';
+import type { CellMeaning } from '../catalog/compatibility.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import type { AccessConfigureBasis } from '../changes/authority.ts';
@@ -135,6 +136,7 @@ export interface AuthorityCell {
   readonly deadline?: Date;
   readonly grantIncarnationId: GrantIncarnationId;
   readonly holder: Holder;
+  readonly meaning?: CellMeaning;
   readonly mode: AccessMode;
   readonly roleId: RoleId;
   readonly roleRevisionId: RoleRevisionId;

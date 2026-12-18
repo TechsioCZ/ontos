@@ -2,16 +2,20 @@
  * What Guest storefront searches (`search.list`, `search.full`, `search.suggestions`) share across requests
  * in one edge process (owner decision of 11 December 2026, ADR-0034 and ADR-0039 decision 2): the module state of the
  * Tenant, the Current application of the Storefront and the storefront search read assertion of the Storefront Client
- * and selling company. Each is kept at most five seconds and only as a success; a refusal or a failure is asked again
- * by the next request. A Retail listing bypasses both held and in-flight answers for every page.
+ * and selling company. Each is kept at most five seconds from the moment it was asked and only as a success; a refusal
+ * or a failure is asked again by the next request. A Retail listing bypasses both held and in-flight answers for every
+ * page.
  *
- * A suspended or retired Storefront still stops searching at the next request: Commerce Search admits every search
- * against Storefront Registry itself (its Guest admission, and the Registry generation it is admitted under), so only
- * the origin list the edge checks may lag the Registry by up to five seconds.
+ * A suspended or retired Storefront, or a revoked client binding, still stops searching at the next request: Commerce
+ * Search admits every search against Storefront Registry itself (its Guest admission, and the Registry generation it
+ * is admitted under, which a revocation advances), so only the origin list the edge checks may lag the Registry by up
+ * to five seconds.
  */
 import type { StorefrontOwnerDelegation } from '@app/commerce-storefront-api-contracts/channel-request';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Predicate } from 'effect';
+import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
+import { Clock, Context, DateTime, Deferred, Duration, Effect, Layer, Option, Predicate } from 'effect';
+import type { Scope } from 'effect';
 
 /** The longest a search route serves on a shared answer; the owner-approved revocation lag. */
 const SEARCH_READ_SHARE_MILLIS = 5000;
@@ -22,58 +26,61 @@ const SEARCH_READ_SHARE_MILLIS = 5000;
 const SEARCH_READ_ASSERTION_MARGIN_MILLIS = 2000;
 /** How many shared answers one process keeps before it drops the expired ones. */
 const SWEEP_SIZE = 1024;
-/**
- * How long before a shared answer ends one request starts asking again. Only that request waits for the new answer;
- * every other one keeps the held answer until it ends, so no burst of searches asks Shell or an owner at once.
- */
-const REFRESH_AHEAD_MILLIS = 1000;
 
 /** An answer the edge could not get (a 5xx problem), as opposed to a refusal. */
 const isOutage = <Failure>(failure: Failure): boolean =>
   Predicate.hasProperty(failure, 'status') && Predicate.isNumber(failure.status) && failure.status >= 500;
 
+/** A renewal still unanswered when the answer it renews ends: the edge got no answer in time, an outage. */
+const renewalOutlivedHold = { _tag: 'RenewalOutlivedHold', status: 504 } as const;
+
 type CurrentApplication = Extract<CurrentStorefrontApplicationResponse, { readonly outcome: 'CURRENT' }>;
 
 interface Held<Value> {
   readonly endsAtMillis: number;
-  readonly refreshAtMillis: number;
+  /** Half of the answer's hold: from here a request renews it in the background. */
+  readonly renewAtMillis: number;
   readonly value: Value;
 }
 
 /**
- * Shared answers by key. An answer is asked once at a time per key: while no answer is held, concurrent requests
- * wait for the one being asked (and ask themselves only when it failed); while one is held, the first request in its
- * last `REFRESH_AHEAD_MILLIS` asks again and the others keep the held answer; when that ask fails, it keeps the held
- * answer too, until its end, when the ask met an outage (a refusal is answered). A failure is never kept.
+ * Shared answers by key. An answer is asked once at a time per key. While none is held, the requests wait for the one
+ * being asked, and each asks itself only when that one failed: only a cold key (the first request, or the first after
+ * a whole hold without a request) makes a request wait for an owner. While one is held, every request takes it, and
+ * the first in the second half of its hold starts its renewal in the background (`renew`), which no request waits
+ * for: a renewal outlives the request that started it, so it takes nothing of that request's own, and it ends with the
+ * answer it renews at the latest. A renewed success replaces the held answer; a refusal drops it, so the next request
+ * asks and is answered the refusal; an outage keeps it until its end. A failure is never kept, and nothing is served
+ * past the end its ask gave it.
  */
-const makeShelf = <Value>() => {
+const makeShelf = <Value>(renewals: Scope.Scope) => {
   const held = new Map<string, Held<Value>>();
   const asking = new Map<string, Deferred.Deferred<boolean>>();
-  const keep = (key: string, value: Value, endsAtMillis: number, nowMillis: number) => {
+  const keep = (key: string, value: Value, endsAtMillis: number, askedAtMillis: number) => {
     if (held.size >= SWEEP_SIZE) {
       for (const [candidate, entry] of held) {
-        if (entry.endsAtMillis <= nowMillis) {
+        if (entry.endsAtMillis <= askedAtMillis) {
           held.delete(candidate);
         }
       }
     }
     held.set(key, {
       endsAtMillis,
-      refreshAtMillis: Math.max(nowMillis, endsAtMillis - REFRESH_AHEAD_MILLIS),
+      renewAtMillis: askedAtMillis + Math.max(0, endsAtMillis - askedAtMillis) / 2,
       value,
     });
   };
   /** Asks for `key` as the one request doing so, keeping a success until `endOf` says it ends. */
   const askAlone = <Failure, Requirements>(
     key: string,
-    nowMillis: number,
+    askedAtMillis: number,
     ask: Effect.Effect<Value, Failure, Requirements>,
     endOf: (value: Value) => number,
   ) => {
     const answered = Deferred.makeUnsafe<boolean>();
     asking.set(key, answered);
     return ask.pipe(
-      Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value), nowMillis))),
+      Effect.tap((value) => Effect.sync(() => keep(key, value, endOf(value), askedAtMillis))),
       Effect.tapError((failure) =>
         Effect.sync(() => {
           if (!isOutage(failure)) {
@@ -84,39 +91,61 @@ const makeShelf = <Value>() => {
       Effect.ensuring(Effect.sync(() => asking.delete(key)).pipe(Effect.andThen(Deferred.succeed(answered, true)))),
     );
   };
+  /**
+   * A renewal in the background, bounded by the end of the answer it renews (`heldUntilMillis`), which is also the
+   * deadline it states onward: past that end the next request asks itself instead of waiting for it. One that has not
+   * answered by then is an outage. Its failure is no request's answer; an outage is logged, without its cause.
+   */
+  const renewAlone = <Failure, Requirements>(
+    key: string,
+    askedAtMillis: number,
+    heldUntilMillis: number,
+    renew: Effect.Effect<Value, Failure, Requirements>,
+    endOf: (value: Value) => number,
+  ) =>
+    askAlone(
+      key,
+      askedAtMillis,
+      renew.pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(Math.max(0, heldUntilMillis - askedAtMillis)),
+          orElse: () => Effect.fail(renewalOutlivedHold),
+        }),
+        Effect.updateService(RequestDeadline, () => Option.some(heldUntilMillis)),
+      ),
+      endOf,
+    ).pipe(
+      Effect.tapError((failure) =>
+        isOutage(failure)
+          ? Effect.logWarning('A shared storefront search answer could not be renewed; the held one serves to its end')
+          : Effect.void,
+      ),
+      Effect.ignore,
+    );
   return {
-    share: Effect.fnUntraced(function* share<Failure, Requirements>(
+    share: Effect.fnUntraced(function* share<Failure, Requirements, RenewFailure, RenewRequirements>(
       key: string,
       nowMillis: number,
       ask: Effect.Effect<Value, Failure, Requirements>,
+      renew: Effect.Effect<Value, RenewFailure, RenewRequirements>,
       endOf: (value: Value) => number,
-      waited = false,
-    ): Effect.fn.Return<Value, Failure, Requirements> {
+    ): Effect.fn.Return<Value, Failure, Requirements | RenewRequirements> {
       const now = Math.max(nowMillis, yield* Clock.currentTimeMillis);
       const entry = held.get(key);
-      const pending = asking.get(key);
       if (entry !== undefined && now < entry.endsAtMillis) {
-        if (waited || now < entry.refreshAtMillis || pending !== undefined) {
-          return entry.value;
+        if (now >= entry.renewAtMillis && !asking.has(key)) {
+          // Registered before the fork returns, so the next request already sees the renewal in flight.
+          yield* Effect.forkIn(renewAlone(key, now, entry.endsAtMillis, renew, endOf), renewals);
         }
-        return yield* askAlone(key, nowMillis, ask, endOf).pipe(
-          Effect.catchIf(isOutage, (failure) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((time) =>
-                time < entry.endsAtMillis && held.get(key) === entry
-                  ? Effect.succeed(entry.value)
-                  : Effect.fail(failure),
-              ),
-            ),
-          ),
-        );
+        return entry.value;
       }
+      const pending = asking.get(key);
       if (pending === undefined) {
         return yield* askAlone(key, nowMillis, ask, endOf);
       }
       // A wake-up is not authorization: check the current answer and its deadline again.
       yield* Deferred.await(pending);
-      return yield* share(key, nowMillis, ask, endOf, true);
+      return yield* share(key, nowMillis, ask, renew, endOf);
     }),
   };
 };
@@ -133,60 +162,68 @@ const applicableUntilMillis = (answer: CurrentApplication): number =>
     Number.POSITIVE_INFINITY,
   );
 
-/** The shared answers of one edge process, for the storefront search routes only. */
-export const makeSearchReadShares = () => {
-  const moduleStates = makeShelf<true>();
-  const applications = makeShelf<CurrentApplication>();
-  const delegations = makeShelf<{
-    readonly delegation: StorefrontOwnerDelegation;
-    readonly expiresAtEpochSeconds: number;
-  }>();
+interface IssuedSearchDelegation {
+  readonly delegation: StorefrontOwnerDelegation;
+  readonly expiresAtEpochSeconds: number;
+}
+
+/**
+ * The shared answers of one edge process, for the storefront search routes only. Each is asked by the request that
+ * needs it (`ask`) and renewed off every request (`renew`), in `renewals`, which ends with the process.
+ */
+export const makeSearchReadShares = (renewals: Scope.Scope) => {
+  const moduleStates = makeShelf<true>(renewals);
+  const applications = makeShelf<CurrentApplication>(renewals);
+  const delegations = makeShelf<IssuedSearchDelegation>(renewals);
   return {
-    /** The Tenant's module state check, shared after it admitted the route. */
+    /** The Tenant's module state check, shared after it admitted the route; the check holds no request state. */
     moduleState: <Failure, Requirements>(
       tenantId: string,
       entrypointKey: string,
       nowMillis: number,
       check: Effect.Effect<void, Failure, Requirements>,
-    ) =>
-      moduleStates
+    ) => {
+      const admitted = Effect.as(check, true as const);
+      return moduleStates
         .share(
           `${tenantId}\u0000${entrypointKey}`,
           nowMillis,
-          Effect.as(check, true as const),
+          admitted,
+          admitted,
           () => nowMillis + SEARCH_READ_SHARE_MILLIS,
         )
-        .pipe(Effect.asVoid),
+        .pipe(Effect.asVoid);
+    },
     /** The Current application, shared until it stops being applicable on its own, five seconds at most. */
-    currentApplication: <Failure, Requirements>(
+    currentApplication: <Failure, Requirements, RenewFailure, RenewRequirements>(
       scope: { readonly channel: string; readonly storefrontAppId: string; readonly tenantId: string },
       nowMillis: number,
       ask: Effect.Effect<CurrentApplication, Failure, Requirements>,
+      renew: Effect.Effect<CurrentApplication, RenewFailure, RenewRequirements>,
     ) =>
       applications.share(
         applicationKey(scope.tenantId, scope.storefrontAppId, scope.channel),
         nowMillis,
         ask,
+        renew,
         (answer) => Math.min(nowMillis + SEARCH_READ_SHARE_MILLIS, applicableUntilMillis(answer)),
       ),
     /**
      * The storefront search read assertion of one Storefront Client for one selling company and Storefront, shared
      * until `SEARCH_READ_ASSERTION_MARGIN_MILLIS` before it expires. Shell mints it at most that often per process.
      */
-    searchDelegation: <Failure, Requirements>(
+    searchDelegation: <Failure, Requirements, RenewFailure, RenewRequirements>(
       key: string,
       nowMillis: number,
-      issue: Effect.Effect<
-        { readonly delegation: StorefrontOwnerDelegation; readonly expiresAtEpochSeconds: number },
-        Failure,
-        Requirements
-      >,
+      issue: Effect.Effect<IssuedSearchDelegation, Failure, Requirements>,
+      renew: Effect.Effect<IssuedSearchDelegation, RenewFailure, RenewRequirements>,
     ) =>
       delegations
         .share(
           key,
           nowMillis,
           issue,
+          renew,
           ({ expiresAtEpochSeconds }) =>
             nowMillis +
             Math.min(SEARCH_READ_SHARE_MILLIS, Duration.toMillis(Duration.seconds(expiresAtEpochSeconds)) - nowMillis) -
@@ -202,5 +239,8 @@ export class SearchReadShares extends Context.Service<SearchReadShares, SearchRe
   '@app/commerce-storefront-api/api/ingress/search-read-shares/SearchReadShares',
 ) {}
 
-/** One set of shared search answers per edge process. */
-export const SearchReadSharesLive = Layer.sync(SearchReadShares, () => makeSearchReadShares());
+/** One set of shared search answers per edge process; their renewals end with it. */
+export const SearchReadSharesLive = Layer.effect(
+  SearchReadShares,
+  Effect.scope.pipe(Effect.map((renewals) => makeSearchReadShares(renewals))),
+);

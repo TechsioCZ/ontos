@@ -67,8 +67,8 @@ export const SEARCH_LOCAL_CAPABILITIES = {
   },
   moduleCredentials: {
     needed:
-      'Module credentials locally: local development sets ONTOS_GATEWAY_MODULE_BINDINGS=[], so every module-to-module call fails closed (the Commerce Search worker and storefront reads calling Assortment and Customer Context, the edge delegating to Search). Provision one service Principal + managed API key per module (docs/architecture/DEPLOYMENT.md "Module credentials and bindings"), list them in the Shell\'s ONTOS_GATEWAY_MODULE_BINDINGS, give each owner its ONTOS_GATEWAY_MODULE_API_KEY, and pass the commerce-storefront-api key to the harness as SEARCH_LOCAL_STOREFRONT_MODULE_API_KEY.',
-    owner: 'shell-super-app (gateway) + local environment',
+      'Module credentials locally: an owner holds a module key only when its host provisions one, so outside `mise run demo:up` every module-to-module call fails closed (the Commerce Search worker and storefront reads calling Assortment and Customer Context, the edge delegating to Search). The platform provisions them itself (docs/architecture/DEPLOYMENT.md "Module credentials and bindings"): the local demo runs scripts/zerops/provision-module-credentials.mts issue-installed once its composition is published and hands each calling owner its key on file descriptor 3, and the Shell derives the bindings from that attested enrolment. No module key comes from the environment, so the harness itself holds none.',
+    owner: 'shell-super-app (gateway) + local demo host',
     status: 'missing',
   },
   parties: { entrypoint: 'party-registry createParty / updateParty', owner: 'party-registry', status: 'present' },

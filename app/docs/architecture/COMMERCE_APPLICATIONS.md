@@ -4,6 +4,11 @@ This document is the authoritative app-local implementation boundary for OntOS C
 
 The accepted product decision is [ADR-0017](../../../docs/adr/0017-commerce-application-boundaries.md). Canonical vocabulary is defined in [`docs/contexts/ontos/CONTEXT.md`](../../../docs/contexts/ontos/CONTEXT.md) and [`docs/contexts/commerce/CONTEXT.md`](../../../docs/contexts/commerce/CONTEXT.md).
 
+[ADR-0038](../../../docs/adr/0038-storefront-registry-owns-public-addresses.md) assigns hosts,
+languages, address reservations and history to Storefront Registry. Each independently deployed
+storefront reads current public routes via D24 and owns presentation. Search and Channel Publication
+require separately authorized Registry Reads and current disclosure checks.
+
 ## Application inventory
 
 This inventory describes channel and application edges; it is not a list of every business

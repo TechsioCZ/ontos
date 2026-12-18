@@ -11,13 +11,14 @@ import { Data, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import {
   PROJECTION_WORK_PARSE_OPTIONS,
+  ProjectionWorkTupleSchema,
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../../shared/actions/request-search-projection-work.ts';
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
 import { SliceMetricLayoutSchema } from '../../configuration/lifecycle/lane-routines.ts';
 import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routines.ts';
-import { DiscoverySliceKeySchema } from '../slice/identity.ts';
+import { DiscoverySliceCounterpartyIdSchema, DiscoverySliceKeySchema } from '../slice/identity.ts';
 import type { StoredSlice } from '../slice/planner.ts';
 import { runRoutines } from './routines.sql.ts';
 import { RunStateService } from './run-state-service.ts';
@@ -60,12 +61,14 @@ const rejectedRow = (routineKey: string) => (cause: unknown) =>
   unavailable(`Projection routine ${routineKey} returned a row outside its contract`, cause);
 
 const requestIdSchema = RequestSearchProjectionWorkResultSchema.fields.requestId;
+const sliceIdSchema = Schema.String.pipe(Schema.brand('DiscoverySliceId'));
+/** A lane rebuild the runner queues itself names its exact slice; an Action request names only its tuple. */
 const QueuedRequestSchema = Schema.Struct({
   request: RequestSearchProjectionWorkPayloadSchema,
   requestId: requestIdSchema,
+  sliceId: Schema.optionalKey(sliceIdSchema),
 });
 const isRequestIdList = Schema.is(Schema.Array(requestIdSchema));
-const sliceIdSchema = Schema.String.pipe(Schema.brand('DiscoverySliceId'));
 const pageRow = Schema.Struct({
   cursorAfter: Schema.Unknown,
   documentCount: Schema.Number,
@@ -124,6 +127,8 @@ const RunRecordSectionSchema = Schema.Literals([
 export type RunRecordSection = typeof RunRecordSectionSchema.Type;
 const ReconcileLaneRowSchema = Schema.Struct({
   catalogBasis: CatalogSearchBasisSchema,
+  // The one company a B2B lane serves; absent for the Guest lane.
+  counterpartyId: Schema.OptionFromNullOr(DiscoverySliceCounterpartyIdSchema),
   coverageDigest: GuestCoverageDigestSchema,
   coverageSetId: GuestCoverageSetIdSchema,
   evidenceKey: DiscoveryLaneEvidenceKeySchema,
@@ -170,6 +175,8 @@ const definitions = {
   noteRunnerWake: define(runRoutines.noteRunnerWake, Schema.toEncoded(DueRowSchema)),
   promoteLane: define(runRoutines.promoteLane, applied),
   readClaimStatus: define(runRoutines.readClaimStatus, Schema.Struct({ claimStatus: ClaimStatusSchema })),
+  // An enrolled tuple is exactly the tuple an ENROLL named, under the same published contract.
+  readDiscoveryTuples: define(runRoutines.readDiscoveryTuples, ProjectionWorkTupleSchema),
   readLaneSlice: define(
     runRoutines.readLaneSlice,
     Schema.Struct({
@@ -185,6 +192,7 @@ const definitions = {
   readRunPages: define(runRoutines.readRunPages, pageRow),
   readRunRecord: define(runRoutines.readRunRecord, RunRecordRowSchema),
   readSlices: define(runRoutines.readSlices, SliceWireRowSchema),
+  recordDiscoveryTuple: define(runRoutines.recordDiscoveryTuple, applied),
   recordRunPage: define(runRoutines.recordRunPage, applied),
   recoverSeller: define(runRoutines.recoverSeller, recoveryReceipt),
   releaseRunnerLease: define(runRoutines.releaseRunnerLease, Schema.toEncoded(ReleaseRowSchema)),
@@ -606,6 +614,11 @@ export const makeRunState = (
         }),
       ),
     ),
+  /** Every tuple an acknowledged ENROLL of the seller named, whether or not any slice exists for it. */
+  readDiscoveryTuples: () =>
+    invoker
+      .invoke(definitions.readDiscoveryTuples, [])
+      .pipe(Effect.mapError(failedRoutine(runRoutines.readDiscoveryTuples.routineKey))),
   /** Enrolled slices of the seller that no lane serves, at the current committed recovery epoch. */
   readPendingSlices: () =>
     invoker.invoke(definitions.readPendingSlices, []).pipe(Effect.map((rows) => rows.map(({ sliceId }) => sliceId))),
@@ -629,6 +642,18 @@ export const makeRunState = (
     ),
   /** Stored slices of the verified seller for the planner, retired ones included. */
   readSlices: () => readSlices(invoker),
+  /** Remember the tuple of an ENROLL in the transaction that acknowledges it; fails when the runner row is missing. */
+  recordDiscoveryTuple: (input: {
+    readonly languageTag: string;
+    readonly marketId: string;
+    readonly storefrontAppId: string;
+  }) =>
+    invoker.invoke(definitions.recordDiscoveryTuple, [input.storefrontAppId, input.marketId, input.languageTag]).pipe(
+      Effect.mapError(failedRoutine(runRoutines.recordDiscoveryTuple.routineKey)),
+      Effect.flatMap((rows) =>
+        rows.length === 1 ? Effect.void : Effect.fail(unavailable('Projection enrolled tuple could not be recorded')),
+      ),
+    ),
   recordRunPage: (input: Parameters<typeof recordRunPage>[1]) => recordRunPage(invoker, input),
   recoverSeller: (input: { requestId: string }) => recoverSeller(invoker, runnerId, input.requestId),
   requestLane: (input: {
@@ -647,6 +672,8 @@ export const makeRunState = (
   sealLane: (input: Parameters<typeof sealLane>[1]) => sealLane(invoker, input),
   stageLaneSuccessor: (input: Parameters<typeof stageLaneSuccessor>[1]) => stageLaneSuccessor(invoker, input),
   upsertSlicePlan: (input: {
+    /** The one company a B2B slice serves; null plans the B2C Guest slice. */
+    counterpartyId: string | null;
     languageTag: string;
     marketId: string;
     plannedFrom: { readonly metricLayout: SliceMetricLayout; readonly [evidence: string]: Schema.Json };
@@ -661,6 +688,7 @@ export const makeRunState = (
           input.marketId,
           input.languageTag,
           { ...input.plannedFrom, metricLayout },
+          input.counterpartyId,
         ]),
       ),
     ),

@@ -124,6 +124,17 @@ const requireConfirmed = (answer: Option.Option<StorefrontConfirmation>) =>
       ),
   });
 
+/**
+ * The registration a determination is made for: the one the owner just confirmed. A removal asks nobody and stays with
+ * the registration it removes from; the Tenant and channel targets have none.
+ */
+const determinedRegistration = (answer: Option.Option<StorefrontConfirmation>, stored: string | null) =>
+  Option.match(answer, {
+    onNone: () => stored,
+    onSome: (confirmation) =>
+      confirmation.verification === 'ELIGIBLE' ? confirmation.storefrontApplicationId : stored,
+  });
+
 const publish = Effect.fn('ChangeSelectionAction.publish')(function* publishChange(
   payload: OutboxPayload,
   selectionId: string,
@@ -158,8 +169,12 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
   }
   const current = yield* context.services.lockDetermination(key);
   const previous = Option.match(current, {
-    onNone: () => ({ choice: 'UNSET' as const, variantId: null }),
-    onSome: (row) => ({ choice: row.choice, variantId: row.variantId }),
+    onNone: () => ({ choice: 'UNSET' as const, storefrontApplicationId: null, variantId: null }),
+    onSome: (row) => ({
+      choice: row.choice,
+      storefrontApplicationId: row.storefrontApplicationId,
+      variantId: row.variantId,
+    }),
   });
   const versionOf = (stored: typeof current) => Option.match(stored, { onNone: () => 0, onSome: (row) => row.version });
   const version = versionOf(current);
@@ -188,7 +203,13 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     ...determinedIds({ contentId: selected?.contentId, previousVariantId: previous.variantId, variantId }),
     selectionScope,
   };
-  if (previous.choice === choice && previous.variantId === variantId) {
+  const storefrontApplicationId = determinedRegistration(storefront, previous.storefrontApplicationId);
+  // The same choice for an application id registered again is a new determination, not an unchanged one.
+  if (
+    previous.choice === choice &&
+    previous.variantId === variantId &&
+    previous.storefrontApplicationId === storefrontApplicationId
+  ) {
     yield* context.recordAuditEvidence({ ...evidence, outcome: 'UNCHANGED', version });
     return { version };
   }
@@ -196,7 +217,7 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     contentId: selected?.contentId,
     current,
     key,
-    next: { choice, variantId },
+    next: { choice, storefrontApplicationId, variantId },
     previous,
     principalId: context.scope.principalId,
   });

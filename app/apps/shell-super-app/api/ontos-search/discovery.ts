@@ -1,7 +1,9 @@
 import { decideModuleStateAccess, isConnectionReadAllowed } from '@app/core-runtime';
 import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContract } from '@app/core-runtime';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { isPendingFieldGroup } from '@app/core-runtime/access/enforcement';
 import type {
+  ReleasedSearchPathsService,
   AccessDecisionService,
   ListAccessDimension,
   ListManyInput,
@@ -51,7 +53,16 @@ import type {
   InstalledModuleCatalogUnavailableError,
   ShellInstalledCatalog,
 } from '../modules/installed-module-catalog.ts';
-import { ontosSearchAdoption } from './adoption.ts';
+import {
+  aliasContinuityProven,
+  listReadContinuityProven,
+  ontosSearchAdoption,
+  releasedSearchGates,
+  UNKNOWN_FIELD_PATHS,
+  UNISOLATED_FIELD_GATES,
+  UNKNOWN_LIST_READ,
+  UNRECORDED_SEARCH_ALIASES,
+} from './adoption.ts';
 import type {
   OntosSearchAdoption,
   OntosSearchAdoptionReport,
@@ -122,6 +133,7 @@ export interface OntosSearchAdmissionDependencies {
   readonly release: (
     catalog: Pick<ShellInstalledCatalog, 'composition' | 'contracts'>,
   ) => Effect.Effect<OntosSearchRelease, ShellProviderUnavailableError>;
+  readonly releasedFieldPaths: ReleasedSearchPathsService;
 }
 
 /** The governed operation one discovery runs in: its trusted scope and its trusted operation time. */
@@ -446,7 +458,10 @@ const decideQuestion = (
     return [];
   }
   const predicate = row.predicate.value;
-  const covered = carrier.fieldGates.map((_gate, index) => {
+  const covered = carrier.fieldGates.map(({ group }, index) => {
+    if (isPendingFieldGroup(group)) {
+      return false;
+    }
     const field = fields[index];
     return field !== undefined && coversAdmittedRows(field, predicate);
   });
@@ -480,6 +495,34 @@ interface VisibleReport {
 const callerReportOf = ({ report }: VisibleReport): OntosSearchUnitReportInput => {
   const { visibility: _visibility, ...shown } = report;
   return shown;
+};
+
+/** One indexed unit under the released field history: searchable with its gates, or withheld and reported. */
+interface GovernedUnit {
+  readonly units: readonly OntosSearchReleaseUnit[];
+  readonly withheld: readonly VisibleReport[];
+}
+
+/**
+ * A unit whose released history cannot prove what governs its text. It is missing coverage, so a caller
+ * whose list access shows its records is told why, never answered as if there were nothing.
+ */
+const withheldUnit = (indexed: OntosSearchReleaseUnit, reason: string): GovernedUnit => {
+  const { carrier, moduleId, projectedDimensions, unit } = indexed;
+  const visibility: OntosSearchVisibility = {
+    accessDeclaration: carrier.accessDeclaration,
+    legalEntityScope: carrier.legalEntityScope,
+    projectedDimensions,
+  };
+  return {
+    units: [],
+    withheld: [
+      {
+        report: { moduleId, reason, resourceType: unit.resourceType, state: 'blocked', visibility },
+        visibility,
+      },
+    ],
+  };
 };
 
 /** What the one batched access decision admits: the authorized units and the caller's coverage reports. */
@@ -693,27 +736,79 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
   // A connected application (MCP) searches as its acting principal, narrowed to the modules its grant names.
   const granted = (moduleId: string, { key }: { readonly key: string }) =>
     isConnectionReadAllowed(operation.scope, { owningModuleKey: moduleId, readKey: key });
-  const indexed = adoption.indexed.filter(({ carrier, moduleId }) => granted(moduleId, carrier.accessDeclaration));
+  const grantedUnits = adoption.indexed.filter(({ carrier, moduleId }) => granted(moduleId, carrier.accessDeclaration));
   const visible = adoption.reports.flatMap((report): VisibleReport[] =>
     report.visibility === undefined || !granted(report.moduleId, report.visibility.accessDeclaration)
       ? []
       : [{ report, visibility: report.visibility }],
   );
   const none = { ...NO_CALLER(compositionRevision), profileFingerprint: adoption.profileFingerprint };
-  if (indexed.length === 0 && visible.length === 0) {
+  if (grantedUnits.length === 0 && visible.length === 0) {
     return none;
   }
   const readable = yield* readableModules(
     dependencies.moduleStates,
-    [...indexed.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
+    [...grantedUnits.map(({ moduleId }) => moduleId), ...visible.map(({ report }) => report.moduleId)],
     operation.scope.tenantId,
   );
-  const active = indexed.filter(({ moduleId }) => readable.has(moduleId));
+  const active = grantedUnits.filter(({ moduleId }) => readable.has(moduleId));
   const activeReports = visible.filter(({ report }) => readable.has(report.moduleId));
   if (active.length === 0 && activeReports.length === 0) {
     return none;
   }
-  const { authorized, reports } = yield* decideUnits(dependencies.access, active, activeReports, operation);
+  // Publication can advance independently of the cached composition. Rebind the
+  // field gates in this admission's transaction, keeping the owner's fingerprint.
+  const governed = yield* Effect.forEach(
+    active,
+    (indexed): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> => {
+      const { listRead } = indexed.registration;
+      if (listRead === undefined) {
+        return Effect.succeed({ units: [], withheld: [] });
+      }
+      const { releasedFieldPaths } = dependencies;
+      const { key } = listRead.accessDeclaration;
+      const { moduleId, resourceType } = indexed.unit;
+      return Effect.all(
+        [
+          releasedFieldPaths.governed(key, listRead.accessFieldGroups),
+          releasedFieldPaths.otherReadGates({
+            lineage: listRead.accessDeclaration.lineage,
+            moduleId,
+            parentKey: key,
+            resourceType,
+          }),
+        ],
+        // Both read through the admission's one transaction.
+        { concurrency: 1 },
+      ).pipe(
+        Effect.withSpan('OntosSearch.releasedPaths'),
+        Effect.map(([groups, others]): GovernedUnit => {
+          if (!aliasContinuityProven(listRead, groups)) {
+            return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
+          }
+          if (!listReadContinuityProven(listRead, groups, others)) {
+            return withheldUnit(indexed, UNKNOWN_LIST_READ);
+          }
+          const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
+          return fieldGates === undefined
+            ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
+            : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
+        }),
+        Effect.catch((error) =>
+          error.unknownFieldMapping === true
+            ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
+            : Effect.fail(unavailable(error._tag)),
+        ),
+      );
+    },
+    { concurrency: 1 },
+  );
+  const { authorized, reports } = yield* decideUnits(
+    dependencies.access,
+    governed.flatMap(({ units }) => units),
+    [...activeReports, ...governed.flatMap(({ withheld }) => withheld)],
+    operation,
+  );
   return { ...none, authorization: { units: authorized }, reports };
 });
 

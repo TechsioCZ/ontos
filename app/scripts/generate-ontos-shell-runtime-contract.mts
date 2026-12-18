@@ -2,6 +2,7 @@
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
 import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
 import { Effect, FileSystem, Layer, Option, Path, Schema } from 'effect';
+import { accessCatalogOwnerPin } from '../packages/core-runtime/src/access/catalog/approval.ts';
 import { Command, Flag } from 'effect/cli';
 
 import {
@@ -88,9 +89,15 @@ export const generateOntosShellRuntimeContract = Effect.fn('generateOntosShellRu
       onNone: () => release.buildMarker,
       onSome: (identity) => identity.buildMarker,
     });
-    const encoded = yield* Schema.encodeEffect(ShellRuntimeContractJsonSchema)(
-      createShellRuntimeContract(buildMarker),
-    ).pipe(
+    const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(workspaceRoot, 'shell-super-app').pipe(
+      Effect.mapError(
+        (cause) => new ShellRuntimeContractGenerationError({ cause, message: 'cannot pin the Shell access catalog' }),
+      ),
+    );
+    const encoded = yield* Schema.encodeEffect(ShellRuntimeContractJsonSchema)({
+      ...createShellRuntimeContract(buildMarker),
+      accessCatalogSha256,
+    }).pipe(
       Effect.mapError(
         (cause) =>
           new ShellRuntimeContractGenerationError({ cause, message: 'unable to encode the Shell runtime contract' }),

@@ -230,6 +230,20 @@ const manual = new Map([
     'akros-storefront/tests/browser/variant-filter-checks.mjs',
     'Helper imported by the manual variant-filters suite; not a standalone runner and not invoked by CI.',
   ],
+  ...['host-authority', 'retail-authority'].map((name): [string, string] => [
+    `scripts/integration/support/commerce-search-discovery-${name}.spec.mts`,
+    'Support world of the composed discovery suite, imported through commerce-search-discovery-host.spec.mts; it declares no test of its own.',
+  ]),
+  ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
+    (name): [string, string] => [
+      `apps/shell-super-app/tests/storefront-composed/${name}.spec.ts`,
+      'Composed browser row the D25 storefront acceptance (whole:storefront-acceptance) starts itself through playwright-storefront-composed.config.mts over the deployments it built; not a suite of its own.',
+    ],
+  ),
+  ...['product-page', 'real-server'].map((name): [string, string] => [
+    `apps/storefront-reference/tests/served/${name}.test.ts`,
+    "Run by @app/storefront-reference's own build (test:served against the packaged server) in the build shard that lists it under storefronts; the census does not model build shards.",
+  ]),
   [
     'apps/shell-super-app/tests/integration/person-invitation-runtime.test.ts',
     'Operator acceptance requires a people_model_scratch database, Mailpit, and local SpiceDB.',
@@ -836,6 +850,28 @@ const completeRunnerShard = (
   return !duplicate && existing.indices.size === count;
 };
 
+/** A title pattern's complement of a group of alternatives: `^(?!prefix(a|b)suffix)`, without nested groups. */
+const alternativesComplement = /^\^\(\?!(?<prefix>[^()|]*)\((?<alternatives>[^()]+)\)(?<suffix>[^()|]*)\)$/u;
+/**
+ * Whether title patterns together select every test of a file: a pattern `^p` beside its complement `^(?!p)`, or
+ * the complement `^(?!prefix(a|b)suffix)` beside `^prefixasuffix` and `^prefixbsuffix`. Nothing else is modelled.
+ */
+const namePatternsCover = (patterns: ReadonlySet<string>) =>
+  [...patterns].some((pattern) => {
+    if (pattern.startsWith('^') && patterns.has(`^(?!${pattern.slice(1)})`)) {
+      return true;
+    }
+    const complement = alternativesComplement.exec(pattern)?.groups;
+    return (
+      complement !== undefined &&
+      (complement['alternatives'] ?? '')
+        .split('|')
+        .every((alternative) =>
+          patterns.has(`^${complement['prefix'] ?? ''}${alternative}${complement['suffix'] ?? ''}`),
+        )
+    );
+  });
+
 const runnerSelection = (input: readonly string[]) => {
   if (input.includes('list')) {
     return null;
@@ -877,11 +913,14 @@ const runnerSelection = (input: readonly string[]) => {
 // shard, testList, testListInverted, respectGitIgnore, dependencies, repeatEach or maxFailures.
 const playwrightRuntimeOptions = new Set([
   'build',
+  'expect',
   'forbidOnly',
   'fullyParallel',
   'metadata',
+  'outputDir',
   'reporter',
   'retries',
+  'timeout',
   'use',
   'webServer',
   'workers',
@@ -1013,9 +1052,16 @@ const playwrightArguments = (tokens: readonly string[]) => {
   const names: string[] = [];
   const filters: RegExp[] = [];
   let nameFiltered = false;
+  let config = 'playwright.config.ts';
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] ?? '';
-    if (token === '--project') {
+    if (token === '--config') {
+      // Another literal config file of the same package, read by the same model.
+      index += 1;
+      const file = tokens[index];
+      expect(file, 'Unsupported Playwright config').toMatch(/^playwright(?:-[a-z]+)*\.config\.m?ts$/u);
+      config = file ?? config;
+    } else if (token === '--project') {
       index += 1;
       const name = tokens[index];
       expect(name, 'Missing Playwright project').toBeDefined();
@@ -1039,7 +1085,7 @@ const playwrightArguments = (tokens: readonly string[]) => {
       filters.push(new RegExp(token, 'u'));
     }
   }
-  return { filters, nameFiltered, names };
+  return { config, filters, nameFiltered, names };
 };
 interface BrowserInputs {
   appRoot: string;
@@ -1071,11 +1117,11 @@ const browserInvocation = (input: readonly string[], directory: string, packages
     : null;
 };
 const collectPlaywright = (invocation: NonNullable<ReturnType<typeof browserInvocation>>, inputs: BrowserInputs) => {
-  const { filters, names, root } = invocation;
+  const { config, filters, names, root } = invocation;
   if (invocation.nameFiltered) {
     return [];
   }
-  const configFile = path.posix.join(root, 'playwright.config.ts');
+  const configFile = path.posix.join(root, config);
   const projects = playwrightProjects(configFile, inputs.read(configFile));
   for (const name of names) {
     expect(
@@ -1117,6 +1163,8 @@ const browserCollection = (inputs: BrowserInputs) => {
     [
       'Run parallel authenticated browser tests without retries',
       'Verify browser recovery into a newly published release',
+      'Run the storefront browser project without retries',
+      "Run the reference storefront's browser checks without retries",
     ].some((name) => step['name'] === name),
   )) {
     const step = modelStep(inputs.workflow, job, input);
@@ -1299,13 +1347,14 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
         return;
       }
       if (namePattern !== '') {
-        // Name-filtered commands do not prove a whole file. The repo's privacy pair is an exact regex complement;
-        // only both invocations with identical file/project/exclusion selection can collectively receive credit.
+        // Name-filtered commands do not prove a whole file. The repo's privacy pair is an exact regex complement and
+        // the storefront price partitions are alternatives beside the complement of their union; only all
+        // invocations with identical file/project/exclusion selection can collectively receive credit.
         const key = JSON.stringify([directory, names, filters, excludes, selection.shard]);
         const patterns = nameFiltered.get(key) ?? new Set<string>();
         patterns.add(namePattern);
         nameFiltered.set(key, patterns);
-        if (![...patterns].some((pattern) => pattern.startsWith('^') && patterns.has(`^(?!${pattern.slice(1)})`))) {
+        if (!namePatternsCover(patterns)) {
           return;
         }
       }
@@ -1547,7 +1596,17 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
       candidate === task ? 'test:integration:replay' : 'test:integration',
       ...(candidate === task
         ? [file, poolMaxWorkersOption, '1']
-        : [poolMaxWorkersOption, '1', '--shard', candidate.split('#')[1] ?? '']),
+        : [
+            poolMaxWorkersOption,
+            '1',
+            '--shard',
+            candidate.split('#')[1] ?? '',
+            // The storefront acceptance and Current Price worlds run as their own whole: tasks.
+            '--exclude',
+            'tests/integration/storefront-e0-acceptance.test.ts',
+            '--exclude',
+            'tests/integration/commerce-storefront-price.test.ts',
+          ]),
     ]);
   }
 });
@@ -1994,16 +2053,28 @@ it.each([
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'ontos-browser-collection-'));
   const root = path.join(scratch, 'app');
   const shell = 'apps/shell-super-app';
+  const storefrontReference = 'apps/storefront-reference';
   const configFile = `${shell}/playwright.config.ts`;
-  const files = walk(shell).filter((file) => testFilename.test(file) && file.includes('/tests/e2e/'));
-  const manifests = [`${shell}/package.json`];
+  // The browser job also runs the Shell's storefront project and the reference storefront's own browser checks.
+  const configFiles = [
+    configFile,
+    `${shell}/playwright-storefront.config.mts`,
+    `${storefrontReference}/playwright.config.ts`,
+  ];
+  const files = [
+    ...walk(shell).filter(
+      (file) => testFilename.test(file) && (file.includes('/tests/e2e/') || file.includes('/tests/storefront-e2e/')),
+    ),
+    ...walk(storefrontReference).filter((file) => testFilename.test(file) && file.includes('/tests/browser/')),
+  ];
+  const manifests = [`${shell}/package.json`, `${storefrontReference}/package.json`];
   const write = (file: string, text: string) => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
   const readInput = (file: string) => readFileSync(path.join(root, file), 'utf-8');
   const originals = new Map(
-    [workflowFile, configFile, ...manifests, matrixFile, 'scripts/ci-matrices.demo.json', ...files].map((file) => [
+    [workflowFile, ...configFiles, ...manifests, matrixFile, 'scripts/ci-matrices.demo.json', ...files].map((file) => [
       file,
       read(file),
     ]),

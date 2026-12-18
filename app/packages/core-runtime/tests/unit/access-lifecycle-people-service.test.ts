@@ -131,6 +131,7 @@ interface ServiceFixture {
   readonly apply?: (writes: readonly PeopleIntentWrite[]) => Effect.Effect<void, PeopleCommandError>;
   /** The acting person's configure bases, as the tenant intent loader answers them. */
   readonly bases?: readonly AccessConfigureBasis[];
+  readonly changedMeaning?: boolean;
   readonly delegations?: readonly Delegation[];
   /** The tenant's membership rows; the default makes the manager, member and grantor company-B members. */
   readonly memberships?: readonly AccessMembership[];
@@ -163,7 +164,23 @@ const serviceOver = (holdings: readonly ReturnType<typeof holding>[], fixture: S
     ],
   };
   const unused = Effect.die(new Error('not used by the people service'));
+  const previous = {
+    ...catalog,
+    entries: catalog.entries.map((entry) => ({ ...entry, meaningVersion: 'older' })),
+    id: CatalogSnapshotIdSchema.make('00000000-0000-4000-8000-000000000089'),
+  };
   return makeAccessPeopleCommands({
+    changes: {
+      loadReleaseHistory: () => Effect.succeed([previous, catalog]),
+      loadTenantChanges: () =>
+        Effect.succeed({
+          decisions: [],
+          items: [],
+          releaseForGrant: () => (fixture.changedMeaning === true ? previous.id : catalog.id),
+          revisions: intent.roles.map(({ revision }) => revision),
+          roles: intent.roles,
+        }),
+    },
     loader: { loadConfigureBases: () => Effect.succeed(fixture.bases ?? [{ _tag: 'Owner' }]) },
     memberships: {
       loadTenantMemberships: () =>
@@ -192,6 +209,7 @@ const serviceOver = (holdings: readonly ReturnType<typeof holding>[], fixture: S
         ),
       loadCatalogSnapshot: () => Effect.succeed(Option.some(catalog)),
       loadTenantPeople: () => Effect.succeed(intent),
+      loadWriteProvenance: () => Effect.succeed([]),
     },
     projection: {
       reconcileTenant: () =>
@@ -817,4 +835,24 @@ it.effect(
       expect(sole.code).toBe('ownership_transfer_required');
       expect(sole.scopeIds).toEqual([tenantScope]);
     }),
+);
+
+it.effect('refuses delegation and assignment when the grantor holds only a previous meaning', () =>
+  Effect.gen(function* meaningOfGrantor() {
+    yield* TestClock.setTime(AT.getTime());
+    const held = [holding(10, scopeB, 50_000)];
+    const grantor = serviceOver(held, { changedMeaning: true });
+    expect((yield* Effect.flip(grantor.grantDelegation(grantorScope, delegationInB(1000)))).code).toBe(
+      'delegation_outside_grantor_authority',
+    );
+    const delegation = managed();
+    const manager = serviceOver(held, {
+      bases: [delegatedBasis(delegation)],
+      changedMeaning: true,
+      delegations: [delegation],
+    });
+    expect((yield* Effect.flip(manager.assignRole(managerScope, assignInB(MEMBER, 1)))).code).toBe(
+      'delegation_outside_grantor_authority',
+    );
+  }),
 );

@@ -17,6 +17,7 @@ import type {
   OwnerReadPage,
   OwnerReadPolicy,
   OwnerReadRequest,
+  OwnerReadRow,
 } from '../../src/search/owner-coverage/contract.ts';
 import { makeOwnerCoverageReader } from '../../src/search/owner-coverage/runtime.ts';
 import type { OwnerReadPageInput } from '../../src/search/owner-coverage/runtime.ts';
@@ -44,10 +45,10 @@ const fixtures = Effect.gen(function* coverageFixtures() {
     principalId,
     tenantId,
   });
-  const row = (resourceId: string) =>
+  const row = (resourceId: string, tenant = tenantId) =>
     Schema.decodeUnknownEffect(OwnerReadRowSchema)({
       fields: [{ key: 'name', value: resourceId }],
-      ref: { moduleId: 'owner.catalog', resourceId, resourceType: 'owner.catalog.record', tenantId },
+      ref: { moduleId: 'owner.catalog', resourceId, resourceType: 'owner.catalog.record', tenantId: tenant },
       revision: '1',
     });
   const one = yield* row('one');
@@ -153,6 +154,119 @@ it.effect('accumulates a known authorized set across pages, preserving one owner
     expect(f.invocations[1]?.cursor).toBe('page:2');
     expect(f.invocations[1]?.consistency?.kind).toBe('revision');
     expect(f.authorizationChecks()).toBe(6);
+  }),
+);
+
+it.effect('J7-07: equal business numbers retain distinct owner identities and company access across pages', () =>
+  Effect.gen(function* companyRecords() {
+    const { fixture, nextRequest, page, principal, request, row } = yield* fixtures;
+    const companyA = '00000000-0000-4000-8000-000000000008';
+    const companyB = '00000000-0000-4000-8000-000000000009';
+    const fields = [{ key: 'businessNumber', value: 'INV-42' }];
+    const a = { ...(yield* row('record-a')), fields };
+    const b = { ...(yield* row('record-b')), fields };
+    const records = [
+      { company: companyA, record: a },
+      { company: companyB, record: b },
+    ];
+    const grants = new Set([companyA, companyB]);
+    const f = yield* fixture(
+      (input) =>
+        input.cursor === undefined
+          ? page(input, [a], { cursor: 'page:2', kind: 'more' })
+          : page(input, [b], { kind: 'end' }),
+      {
+        authorizeRow: ({ ref }, { scope }) => {
+          const owner = records.find(
+            ({ record }) =>
+              record.ref.tenantId === ref.tenantId &&
+              record.ref.moduleId === ref.moduleId &&
+              record.ref.resourceType === ref.resourceType &&
+              record.ref.resourceId === ref.resourceId,
+          );
+          return Effect.succeed(
+            owner !== undefined &&
+              scope.principalId === principalId &&
+              grants.has(owner.company) &&
+              (scope.legalEntityId === undefined || scope.legalEntityId === owner.company)
+              ? 'allowed'
+              : 'denied',
+          );
+        },
+      },
+    );
+    const both = yield* f.readPage(nextRequest(yield* f.readPage(request)));
+    expect(both.kind).toBe('complete');
+    if (both.kind === 'complete') {
+      expect(both.rows).toEqual([a, b]);
+    }
+
+    const scoped = (legalEntityId: string) =>
+      Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({ ...principal, legalEntityId }).pipe(
+        Effect.map((identity) => ({ ...f.context, scope: { ...identity, correlationId: 'coverage:company' } })),
+      );
+    const onlyA = yield* scoped(companyA);
+    const onlyB = yield* scoped(companyB);
+    const first = yield* f.readPage(request, onlyA);
+    expect(yield* f.readPage(nextRequest(first), onlyA)).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [a],
+    });
+    const resumed = nextRequest(yield* f.readPage(request, onlyA));
+    const before = f.invocations.length;
+    expect(yield* f.readPage(resumed, onlyB)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(before);
+    expect(yield* f.readPage(request, onlyB)).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    const tenantPage = yield* f.readPage(request);
+    grants.delete(companyA);
+    expect(yield* f.readPage(nextRequest(tenantPage))).toEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [b],
+    });
+  }),
+);
+
+it.effect('J9-04: top-k cannot match the authorized set even when the owner claims terminal coverage', () =>
+  Effect.gen(function* authorizedSetOracle() {
+    const { fixture, nextRequest, one, page, request, row } = yield* fixtures;
+    const authorized = new Set(['one', 'two']);
+    const matchesAuthorizedSet = (rows: readonly OwnerReadRow[]) =>
+      rows.length === authorized.size &&
+      new Set(rows.map(({ ref }) => ref.resourceId)).size === rows.length &&
+      rows.every(
+        ({ ref }) =>
+          ref.tenantId === tenantId &&
+          ref.moduleId === 'owner.catalog' &&
+          ref.resourceType === 'owner.catalog.record' &&
+          authorized.has(ref.resourceId),
+      );
+    const observed: string[][] = [];
+    const verifyCoverage: OwnerReadPolicy['verifyCoverage'] = (_coverage, _context, set) => {
+      observed.push(set.rows.map(({ ref }) => ref.resourceId));
+      return Effect.succeed(!set.endOfSet || matchesAuthorizedSet(set.rows) ? 'valid' : 'invalid');
+    };
+
+    expect(matchesAuthorizedSet([one, one])).toBe(false);
+    expect(matchesAuthorizedSet([one, yield* row('three')])).toBe(false);
+    expect(matchesAuthorizedSet([one, yield* row('two', '00000000-0000-4000-8000-000000000004')])).toBe(false);
+    const full = yield* fixture(undefined, { verifyCoverage });
+    const first = yield* full.readPage(request);
+    if (first.kind === 'incomplete') {
+      expect(first.rows).toEqual([one]);
+      expect(matchesAuthorizedSet(first.rows)).toBe(false);
+    }
+    const result = yield* full.readPage(nextRequest(first));
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'complete') {
+      expect(matchesAuthorizedSet(result.rows)).toBe(true);
+    }
+    expect(observed).toEqual([['one'], ['one', 'two']]);
+
+    const truncated = yield* fixture((input) => page(input, [one], { kind: 'end' }), { verifyCoverage });
+    const terminal = yield* truncated.readPage(request);
+    expect(terminal).toEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [one] });
   }),
 );
 
@@ -334,6 +448,58 @@ it.effect('a repeated identity or looping owner cursor cannot double-count or si
   }),
 );
 
+it.effect('J7-04: exhausting 100 unique cursors releases only verified rows and requires a restart', () =>
+  Effect.gen(function* exhaustOwnerCursors() {
+    const { fixture, nextRequest, one, page, request, two } = yield* fixtures;
+    const cursorBudget = 100;
+    let position = 0;
+    const authorized: string[] = [];
+    const verified: string[] = [];
+    const f = yield* fixture(
+      (input) => {
+        expect(input.cursor).toBe(position === 0 ? undefined : `cursor:${position}`);
+        const rows = [];
+        if (position === 0) {
+          rows.push(one);
+        } else if (position === cursorBudget) {
+          rows.push(two);
+        }
+        position += 1;
+        return page(input, rows, { cursor: `cursor:${position}`, kind: 'more' });
+      },
+      {
+        authorizeRow: ({ ref }) => {
+          if (position > cursorBudget) {
+            authorized.push(ref.resourceId);
+          }
+          return Effect.succeed('allowed');
+        },
+        verifyRow: ({ ref }) => {
+          if (position > cursorBudget) {
+            verified.push(ref.resourceId);
+          }
+          return Effect.succeed('valid');
+        },
+      },
+    );
+    let input = request;
+    for (let retained = 0; retained < cursorBudget; retained += 1) {
+      const result = yield* f.readPage(input);
+      expect(result.kind === 'incomplete' && result.next.kind).toBe('continue');
+      input = nextRequest(result);
+    }
+    expect(yield* f.readPage(input)).toStrictEqual({
+      kind: 'incomplete',
+      next: { kind: 'restart' },
+      rows: [one, two],
+    });
+    expect(authorized).toEqual(['one', 'two']);
+    expect(verified).toEqual(['one', 'two']);
+    expect(yield* f.readPage(input)).toStrictEqual({ kind: 'incomplete', next: { kind: 'restart' }, rows: [] });
+    expect(f.invocations).toHaveLength(cursorBudget + 1);
+  }),
+);
+
 it.effect('previously emitted rows are reauthorized and cannot survive revocation in a complete response', () =>
   Effect.gen(function* coverageScenario10() {
     const { fixture, nextRequest, request, two } = yield* fixtures;
@@ -470,28 +636,6 @@ it.effect('revocation during a rejected coverage check also blocks partial relea
       },
     });
     expect(yield* f.readPage(request)).toEqual({ kind: 'unavailable', reason: 'denied' });
-  }),
-);
-
-it.effect('the owner verifier sees the accumulated authorized set, not just pagination metadata', () =>
-  Effect.gen(function* coverageScenario17() {
-    const { fixture, nextRequest, one, page, request } = yield* fixtures;
-    const observed: string[][] = [];
-    const f = yield* fixture(undefined, {
-      verifyCoverage: (_coverage, _context, set) => {
-        const identities = set.rows.map(({ ref }) => ref.resourceId);
-        observed.push(identities);
-        return Effect.succeed(!set.endOfSet || identities.join(',') === 'one,two' ? 'valid' : 'invalid');
-      },
-    });
-    const first = yield* f.readPage(request, f.context);
-    expect((yield* f.readPage(nextRequest(first), f.context)).kind).toBe('complete');
-    expect(observed).toEqual([['one'], ['one', 'two']]);
-    const omitted = yield* fixture((input) => page(input, [one], { kind: 'end' }), {
-      verifyCoverage: (_coverage, _context, set) =>
-        Effect.succeed(set.endOfSet && set.rows.length !== 2 ? 'invalid' : 'valid'),
-    });
-    expect((yield* omitted.readPage(request, omitted.context)).kind).toBe('incomplete');
   }),
 );
 

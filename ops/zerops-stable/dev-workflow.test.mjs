@@ -131,6 +131,32 @@ test('delivery wakes DEV, guards the reduced topology and retires old runtimes o
   assert.ok(workflow.jobs.build.steps.some((step) => step.run?.includes("'ops/zerops-dev/*.test.mjs'")));
 });
 
+test('every app install first adds the missing generated owner keys, so the pushed app starts with them', () => {
+  const steps = workflow.jobs.deploy.steps;
+  const beforeApp = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs before-app'));
+  const ownerKeys = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs owner-keys'));
+  const install = steps.findIndex((step) => step.name === 'Install');
+  assert.ok(beforeApp >= 0 && beforeApp < ownerKeys && ownerKeys < install);
+  assert.equal(steps[ownerKeys].if, steps[install].if);
+  assert.equal(steps[ownerKeys].run, 'node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config "$STABLE_CONFIG" --apply');
+  assert.deepEqual(Object.keys(steps[ownerKeys].env), ['ZEROPS_TOKEN']);
+});
+
+test('once DEV runs the release, the delivery publishes the access catalog and then adds the Search address reader key', () => {
+  const steps = workflow.jobs.deploy.steps;
+  const verified = steps.findLastIndex((step) => step.run?.includes('deploy.mjs verify'));
+  const access = steps.findIndex((step) => step.run?.includes('gha-bootstrap.mjs access-release'));
+  const reader = steps.findIndex((step) => step.run?.includes('demo-storefront.mjs address-reader'));
+  const clear = steps.findIndex((step) => step.name === "Clear this runner's VPN key and configuration");
+  assert.ok(verified >= 0 && verified < access && access < reader && reader < clear);
+  assert.equal(steps[access].if, undefined);
+  assert.equal(steps[access].run, 'node ops/zerops-stable/gha-bootstrap.mjs access-release --config "$STABLE_CONFIG" --apply');
+  assert.deepEqual(Object.keys(steps[access].env), ['ZEROPS_TOKEN']);
+  assert.equal(steps[reader].if, "steps.plan.outputs.bootstrap != 'true'");
+  assert.equal(steps[reader].run, 'node ops/zerops-dev/demo-storefront.mjs address-reader --config "$STABLE_CONFIG" --apply');
+  assert.deepEqual(Object.keys(steps[reader].env).sort(), ['DEV_EXTRA_ACCOUNTS_JSON', 'ZEROPS_TOKEN']);
+});
+
 test('all config consumers allow only the DEV project and exact DEV origins before operations', () => {
   for (const name of ['build', 'deploy', 'verify', 'accounts']) {
     const job = workflow.jobs[name];

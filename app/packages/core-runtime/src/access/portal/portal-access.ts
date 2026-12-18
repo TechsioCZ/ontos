@@ -1,3 +1,4 @@
+import { configuredCell } from '../catalog/compatibility.ts';
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Result, Schema } from 'effect';
@@ -15,6 +16,7 @@ import {
   accessScopes,
   accessTeamMembers,
   accessTeams,
+  accessWriteProvenance,
   principals,
 } from '../../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
@@ -34,7 +36,12 @@ import type { AccessScopeId, RoleId, RoleRevisionId, TenantId } from '../ids.ts'
 import { lockRoles, writeGrantIncarnations } from '../intent/grant-incarnations.ts';
 import type { GrantIncarnationTransaction } from '../intent/grant-incarnations.ts';
 import { asDate } from '../intent/persistence.ts';
-import { ACCESS_MODEL_PARSE_OPTIONS, CatalogSnapshotEntrySchema, CellSchema } from '../model.ts';
+import type {
+  AccessProvenanceChange,
+  AccessProvenanceExecutorKind,
+  AccessProvenanceRecordKind,
+} from '../intent/write-provenance.ts';
+import { ACCESS_MODEL_PARSE_OPTIONS, StoredCatalogEntrySchema, CellSchema } from '../model.ts';
 import type { CatalogSnapshot, CatalogSnapshotEntry, Cell } from '../model.ts';
 import type { AccessPortalRole } from './portal-role.ts';
 
@@ -62,6 +69,8 @@ import type { AccessPortalRole } from './portal-role.ts';
  *
  * Attribution is a person, as every access row requires: the acting person, or — for work a machine does on
  * a person's behalf, such as an enrollment the Storefront client started — the person the access is for.
+ * Those columns never say who acted: every row a write creates or ends also gets its real executor in
+ * `core.access_write_provenance`, in the same transaction (`intent/write-provenance.ts`).
  */
 
 export const ACCESS_PORTAL_FAILURE_CODES = [
@@ -106,6 +115,11 @@ export type AccessPortalTransaction = Pick<ScopedTransactionExecutor, 'insert' |
 export interface AccessPortalGrantInput {
   readonly legalEntityId: string;
   readonly principalId: string;
+  /**
+   * Who asked for this write, when the owner knows: kept as its own fact beside the executor and the subject.
+   * Absent means nobody is on record, never that the executor or the subject asked.
+   */
+  readonly requesterPrincipalId?: string;
   readonly role: AccessPortalRole;
   /**
    * The owner grant this assignment stands for, as a key the owner never gives another grant: a binding
@@ -235,25 +249,60 @@ const lockPrincipal = Effect.fn('AccessPortal.lockPrincipal')(function* lockPrin
   return row;
 });
 
-/** The person a portal row is attributed to: the acting person, or the person a machine acted for. */
-const attributionOf = Effect.fn('AccessPortal.attribution')(function* attributionEffect(
+/** Who runs this request, as Core's identity rows name them: never the person the access is for. */
+const executorKindOf = Effect.fn('AccessPortal.executorKind')(function* executorKindEffect(
   transaction: AccessPortalTransaction,
   scope: OperationalScope,
   tenantId: TenantId,
-  principalId: string,
 ) {
-  if (scope.principalId === principalId) {
-    return principalId;
-  }
   const [actor] = yield* transaction
     .select({ kind: principals.kind })
     .from(principals)
     .where(and(eq(principals.tenantId, tenantId), eq(principals.principalId, scope.principalId)))
     .pipe(unavailable('The acting principal could not be read'));
-  return actor?.kind === 'human' ? scope.principalId : principalId;
+  return actor?.kind ?? 'unknown';
 });
 
-const decodeEntry = Schema.decodeUnknownResult(CatalogSnapshotEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
+/** Records who really changed the named access rows; no rows, nothing written. */
+type RecordProvenance = (
+  change: AccessProvenanceChange,
+  recordKind: AccessProvenanceRecordKind,
+  rows: readonly { readonly id: string }[],
+) => Effect.Effect<void, AccessPortalError>;
+
+const provenanceRecorder =
+  (
+    transaction: AccessPortalTransaction,
+    scope: OperationalScope,
+    input: AccessPortalGrantInput,
+    write: { readonly at: Date; readonly executorKind: AccessProvenanceExecutorKind },
+  ): RecordProvenance =>
+  (change, recordKind, rows) =>
+    rows.length === 0
+      ? Effect.void
+      : transaction
+          .insert(accessWriteProvenance)
+          .values(
+            rows.map(({ id }) => ({
+              change,
+              correlationId: scope.correlationId,
+              executorAuthMethod: scope.authMethod,
+              executorKind: write.executorKind,
+              executorPrincipalId: scope.principalId,
+              impersonatorPrincipalId: scope.impersonatedByPrincipalId ?? null,
+              recordedAt: write.at,
+              recordId: id,
+              recordKind,
+              requesterPrincipalId: input.requesterPrincipalId ?? null,
+              sourceModuleKey: input.role.moduleKey,
+              sourceRef: input.source,
+              subjectPrincipalId: input.principalId,
+              tenantId: scope.tenantId,
+            })),
+          )
+          .pipe(Effect.asVoid, unavailable('The provenance of the portal access could not be written'));
+
+const decodeEntry = Schema.decodeUnknownResult(StoredCatalogEntrySchema, ACCESS_MODEL_PARSE_OPTIONS);
 const decodeCells = Schema.decodeUnknownResult(Schema.Array(CellSchema), ACCESS_MODEL_PARSE_OPTIONS);
 
 interface ReleaseEntryRow {
@@ -370,6 +419,7 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
   input: {
     readonly at: Date;
     readonly attributedTo: string;
+    readonly record: RecordProvenance;
     readonly role: AccessPortalRole;
     readonly tenantId: TenantId;
   },
@@ -397,7 +447,7 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
       .pipe(unavailable('The releases of the portal role could not be read'));
     const release = yield* Effect.fromResult(portalRoleRelease(input.role, rows));
     const cells = yield* Effect.fromResult(compilePortalRole(input.role, release));
-    yield* transaction
+    const writtenRoles = yield* transaction
       .insert(accessRoles)
       .values({
         createdAt: input.at,
@@ -407,8 +457,10 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
         tenantId: input.tenantId,
       })
       .onConflictDoNothing()
+      .returning({ id: accessRoles.roleId })
       .pipe(unavailable('The portal role could not be written'));
-    yield* transaction
+    yield* input.record('created', 'role', writtenRoles);
+    const writtenRevisions = yield* transaction
       .insert(accessRoleRevisions)
       .values({
         catalogSnapshotId: release.id,
@@ -423,7 +475,9 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
         tenantId: input.tenantId,
       })
       .onConflictDoNothing()
+      .returning({ id: accessRoleRevisions.roleRevisionId })
       .pipe(unavailable('The portal role revision could not be written'));
+    yield* input.record('created', 'role_revision', writtenRevisions);
   }
   const [head] = yield* transaction
     .select({ cellsJson: accessRoleRevisions.cellsJson, roleRevisionId: accessRoleRevisions.roleRevisionId })
@@ -435,7 +489,7 @@ const ensurePortalRole = Effect.fn('AccessPortal.ensureRole')(function* ensurePo
   if (head === undefined) {
     return yield* accessPortalRefusal('access_portal_role_refused', `Portal role ${input.role.key} has no revision`);
   }
-  const cells = decodeCells(head.cellsJson);
+  const cells = decodeCells(head.cellsJson.map(configuredCell));
   if (Result.isFailure(cells)) {
     return yield* accessPortalRefusal('access_portal_role_refused', `Portal role ${input.role.key} has invalid cells`);
   }
@@ -483,17 +537,18 @@ const ensureMembership = Effect.fn('AccessPortal.ensureMembership')(function* en
     readonly at: Date;
     readonly attributedTo: string;
     readonly principalId: string;
+    readonly record: RecordProvenance;
     readonly scopeId: AccessScopeId;
     readonly tenantId: TenantId;
   },
 ) {
   const live = yield* liveMembershipOf(transaction, input);
   if (live !== undefined) {
-    return false;
+    return;
   }
   // A membership whose time ran out admits nobody, yet it still holds the one open place a person has in a
   // scope. It is recorded as ended, which is what it already is, so the new membership can be written.
-  yield* transaction
+  const lapsed = yield* transaction
     .update(accessMemberships)
     .set({ status: 'revoked' })
     .where(
@@ -506,7 +561,9 @@ const ensureMembership = Effect.fn('AccessPortal.ensureMembership')(function* en
         lte(accessMemberships.validUntil, input.at),
       ),
     )
+    .returning({ id: accessMemberships.membershipId })
     .pipe(unavailable('The lapsed membership of the portal person could not be ended'));
+  yield* input.record('ended', 'membership', lapsed);
   const written = yield* transaction
     .insert(accessMemberships)
     .values({
@@ -523,9 +580,9 @@ const ensureMembership = Effect.fn('AccessPortal.ensureMembership')(function* en
       validUntil: null,
     })
     .onConflictDoNothing()
-    .returning({ membershipId: accessMemberships.membershipId })
+    .returning({ id: accessMemberships.membershipId })
     .pipe(unavailable('The membership of the portal person could not be written'));
-  return written.length > 0;
+  yield* input.record('created', 'membership', written);
 });
 
 /**
@@ -632,6 +689,7 @@ const endPortalMembership = Effect.fn('AccessPortal.endMembership')(function* en
     readonly at: Date;
     readonly keepScopeIds: readonly string[];
     readonly principalId: string;
+    readonly record: RecordProvenance;
     readonly scopeId: string;
     readonly tenantId: TenantId;
   },
@@ -656,13 +714,19 @@ const endPortalMembership = Effect.fn('AccessPortal.endMembership')(function* en
         ne(accessMemberships.status, 'revoked'),
       ),
     )
-    .returning({ membershipId: accessMemberships.membershipId })
+    .returning({ id: accessMemberships.membershipId })
     .pipe(unavailable('The membership of the portal person could not be ended'));
+  yield* input.record('ended', 'membership', ended);
   return ended.length > 0;
 });
 
 /** Ends one assignment incarnation if it is still active; an ended one stays as it is. */
-const endAssignment = (transaction: AccessPortalTransaction, tenantId: TenantId, incarnationId: string) =>
+const endAssignment = (
+  transaction: AccessPortalTransaction,
+  tenantId: TenantId,
+  incarnationId: string,
+  record: RecordProvenance,
+) =>
   transaction
     .update(accessAssignments)
     .set({ status: 'revoked' })
@@ -673,10 +737,11 @@ const endAssignment = (transaction: AccessPortalTransaction, tenantId: TenantId,
         eq(accessAssignments.status, 'active'),
       ),
     )
-    .returning({ incarnationId: accessAssignments.incarnationId })
+    .returning({ id: accessAssignments.incarnationId })
     .pipe(
-      Effect.map((ended) => ended.length > 0),
       unavailable('The portal assignment could not be ended'),
+      Effect.tap((ended) => record('ended', 'assignment', ended)),
+      Effect.map((ended) => ended.length > 0),
     );
 
 /** Every assignment incarnation the person ever held: the identities Core's own memberships derive from. */
@@ -716,6 +781,7 @@ const endTenantContextMembership = (
     readonly at: Date;
     readonly companyScopeIds: readonly string[];
     readonly principalId: string;
+    readonly record: RecordProvenance;
     readonly tenantContextScopeId: string;
     readonly tenantId: TenantId;
   },
@@ -739,6 +805,7 @@ const endTenantContextMembership = (
             at: input.at,
             keepScopeIds: input.companyScopeIds,
             principalId: input.principalId,
+            record: input.record,
             scopeId: input.tenantContextScopeId,
             tenantId: input.tenantId,
           }),
@@ -755,7 +822,7 @@ const scopeIssueOf = (scope: OperationalScope, transaction: AccessPortalTransact
 
 /**
  * The portal writes of one owner transaction. `scope` is the trusted request scope of the owner Action: its
- * tenant is the only tenant written, and its principal is the actor the rows are attributed to.
+ * tenant is the only tenant written, and its principal is the executor recorded for every change.
  */
 export const accessPortalWritesForTransaction = (
   transaction: AccessPortalTransaction,
@@ -796,7 +863,10 @@ export const accessPortalWritesForTransaction = (
         `The owner grant ${input.source} ended before its access could begin`,
       );
     }
-    const attributedTo = yield* attributionOf(transaction, scope, tenantId, input.principalId);
+    const executorKind = yield* executorKindOf(transaction, scope, tenantId);
+    // Only a person can be named by the access columns, so a machine's write is attributed to its subject.
+    const attributedTo = executorKind === 'human' ? scope.principalId : input.principalId;
+    const record = provenanceRecorder(transaction, scope, input, { at, executorKind });
     // The role's head is read under the same shared role lock an assignment takes, so a concurrent
     // revision cannot commit between the head this grant pins and its insert.
     yield* lockRoles(transaction, {
@@ -804,7 +874,7 @@ export const accessPortalWritesForTransaction = (
       roleIds: [accessPortalRoleId(tenantId, input.role.key)],
       tenantId,
     }).pipe(unavailable('The portal role could not be locked'));
-    const role = yield* ensurePortalRole(transaction, { at, attributedTo, role: input.role, tenantId });
+    const role = yield* ensurePortalRole(transaction, { at, attributedTo, record, role: input.role, tenantId });
     const assignmentIncarnationId = accessPortalAssignmentId({
       principalId: input.principalId,
       roleId: role.roleId,
@@ -850,6 +920,7 @@ export const accessPortalWritesForTransaction = (
         validUntil: input.validUntil ?? null,
       })
       .pipe(unavailable('The portal assignment could not be written'));
+    yield* record('created', 'assignment', [{ id: assignmentIncarnationId }]);
     // One membership per scope, written one after the other in the owner's transaction.
     yield* Effect.forEach(
       [scopes.tenantContext, scopes.company],
@@ -859,6 +930,7 @@ export const accessPortalWritesForTransaction = (
           at,
           attributedTo,
           principalId: input.principalId,
+          record,
           scopeId,
           tenantId,
         }),
@@ -896,19 +968,21 @@ export const accessPortalWritesForTransaction = (
       { concurrency: 1 },
     );
     const at = yield* DateTime.nowAsDate;
-    const membership = { assignmentIds, at, principalId: input.principalId, tenantId };
-    const changed = yield* endAssignment(transaction, tenantId, assignmentIncarnationId).pipe(
-      Effect.zipWith(
-        endPortalMembership(transaction, { ...membership, keepScopeIds: [], scopeId: scopes.company }),
-        (assignmentEnded, companyEnded) => assignmentEnded || companyEnded,
+    const executorKind = yield* executorKindOf(transaction, scope, tenantId);
+    const record = provenanceRecorder(transaction, scope, input, { at, executorKind });
+    const membership = { assignmentIds, at, principalId: input.principalId, record, tenantId };
+    const changed = yield* endAssignment(transaction, tenantId, assignmentIncarnationId, record).pipe(
+      Effect.flatMap((assignmentEnded) =>
+        endPortalMembership(transaction, { ...membership, keepScopeIds: [], scopeId: scopes.company }).pipe(
+          Effect.map((companyEnded) => assignmentEnded || companyEnded),
+        ),
       ),
-      Effect.zipWith(
+      Effect.flatMap((endedSoFar) =>
         endTenantContextMembership(transaction, {
           ...membership,
           companyScopeIds,
           tenantContextScopeId: scopes.tenantContext,
-        }),
-        (endedSoFar, tenantEnded) => endedSoFar || tenantEnded,
+        }).pipe(Effect.map((tenantEnded) => endedSoFar || tenantEnded)),
       ),
     );
     return { assignmentIncarnationId, changed };

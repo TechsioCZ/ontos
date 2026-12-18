@@ -83,6 +83,13 @@ import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds } from '../access/enforcement/actor.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
+import {
+  governByRelease,
+  individualFieldPaths,
+  isPendingFieldGroup,
+  pendingFieldDecision,
+} from '../access/enforcement/released-field-paths.ts';
+import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { recoverSqlTransactionError } from '../actions/repository.ts';
@@ -234,6 +241,11 @@ export interface ReadRuntimeOptions {
    */
   readonly principalKinds?: AccessPrincipalKinds;
   readonly receiverBindings?: CoreReadReceiverBindingRegistry | undefined;
+  /**
+   * The published field groups the redaction also follows (T1-2). A composition without it governs the
+   * deployed descriptor's paths only.
+   */
+  readonly releasedFieldPaths?: ReleasedFieldPathsService;
   readonly shellSystemReads?: ShellSystemReadRegistrations;
 }
 
@@ -1728,12 +1740,12 @@ const readRuntimeFromDependencies = <
       readScope: OperationalScope,
       readTarget: Option.Option<AccessRecordTarget>,
     ): Effect.fn.Return<readonly (readonly string[])[], ReadPermissionUnavailable> {
-      const groups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
+      const declaredGroups = descriptor.accessFieldGroups ?? NO_ACCESS_FIELD_GROUPS;
       const parent = descriptor.accessDeclaration;
-      if (groups.length === 0) {
-        return NO_FIELD_PATHS;
-      }
       if (accessDecision === undefined || parent === undefined) {
+        if (declaredGroups.length === 0) {
+          return NO_FIELD_PATHS;
+        }
         // Definition time refuses a field group without its parent declaration (O58); a registration
         // that lost one is a Core defect, so the read answers a retryable 503, never a projection.
         return yield* new ReadPermissionUnavailable({
@@ -1741,11 +1753,34 @@ const readRuntimeFromDependencies = <
           reason: 'The declared read field groups could not be decided',
         });
       }
+      // The published release also governs what it named before this deploy (T1-2): a path the code
+      // dropped or moved, or a whole group it deleted, stays projected out until a release without it is published.
+      const governed =
+        options.releasedFieldPaths === undefined
+          ? declaredGroups
+          : yield* options.releasedFieldPaths.governed(parent.key, declaredGroups).pipe(
+              Effect.mapError((cause) =>
+                preserveFailureCause(
+                  new ReadPermissionUnavailable({
+                    code: 'read_permission_unavailable',
+                    reason: 'The published read field groups could not be read',
+                  }),
+                  cause,
+                ),
+              ),
+            );
+      const groups = individualFieldPaths(governed);
+      if (groups.length === 0) {
+        return NO_FIELD_PATHS;
+      }
       const rowScoped = ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind);
       const parentRead = parentReadOf(readTarget, parent);
       const answers = yield* Effect.forEach(
         groups,
         (group) => {
+          if (isPendingFieldGroup(group)) {
+            return Effect.succeed(pendingFieldDecision);
+          }
           // A group rides its read's caller contract: a relayed or workload caller the read admits is
           // decided on the group, not refused for a carrier that names no actor (D6).
           const carrier = withOptional({ ...accessCarrier, accessDeclaration: group }, 'accessActor', fieldGroupActor);
@@ -2757,6 +2792,10 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
       : failClosedOwnerAuthorizationOverlay,
     principalKinds,
     receiverBindings: Option.getOrUndefined(receiverBindings),
+    releasedFieldPaths: {
+      governed: (parentKey: string, groups: readonly AccessFieldGroup[], transaction?: CoreDbExecutor) =>
+        governByRelease(transaction ?? database.executor, parentKey, groups),
+    } satisfies ReleasedFieldPathsService,
     scopeResolver,
   };
 });
@@ -2776,6 +2815,7 @@ export const ReadRuntimeLive = Layer.effect(
         ownerAuthorizationOverlay,
         principalKinds,
         receiverBindings,
+        releasedFieldPaths,
         scopeResolver,
       }) =>
         readRuntimeFromDependencies(
@@ -2784,7 +2824,14 @@ export const ReadRuntimeLive = Layer.effect(
           scopeResolver,
           contextAccess,
           withOptional(
-            { accessDecision, databaseIdentities, ownerAuthorizationOverlay, principalKinds, receiverBindings },
+            {
+              accessDecision,
+              databaseIdentities,
+              ownerAuthorizationOverlay,
+              principalKinds,
+              receiverBindings,
+              releasedFieldPaths,
+            },
             'moduleCallRoute',
             Option.getOrUndefined(moduleCallRoute),
           ),
@@ -2816,6 +2863,7 @@ export const makeReadRuntimeLive = (
         ownerAuthorizationOverlay,
         principalKinds,
         receiverBindings,
+        releasedFieldPaths,
         scopeResolver,
       } = yield* readRuntimeDependencies;
       const shellSystemReads =
@@ -2829,6 +2877,7 @@ export const makeReadRuntimeLive = (
           ownerAuthorizationOverlay,
           principalKinds,
           receiverBindings,
+          releasedFieldPaths,
         },
         'moduleCallRoute',
         Option.getOrUndefined(moduleCallRoute),

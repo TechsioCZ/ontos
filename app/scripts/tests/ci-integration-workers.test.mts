@@ -17,6 +17,14 @@ const integrationSuitesScript = fileURLToPath(new URL('../ci/run-integration-sui
 
 const decode = Schema.decodeUnknownResult(IntegrationWorkerSettingsSchema);
 
+const decodeScheduledTasks = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({
+      integration: Schema.Array(Schema.Struct({ tasks: Schema.optionalKey(Schema.Array(Schema.String)) })),
+    }),
+  ),
+);
+
 const environment = {
   ASSORTMENT_DATABASE_URL: 'postgresql://assortment_runtime:assortment@localhost:5433/ontos_ci',
   ASSORTMENT_WORKER_DATABASE_URL: 'postgresql://assortment_worker:assortment_worker@localhost:5433/ontos_ci',
@@ -78,6 +86,24 @@ it('refuses a missing or unprovisioned slot instead of sharing the source cluste
   expect(Result.isFailure(decode({ ...environment, ONTOS_CI_WORKER_SLOT: '5', RSTEST_WORKER_ID: '1' }))).toBe(true);
 });
 
+it('points every scheduled package suite at the services of its own lane', () => {
+  const app = new URL('../../', import.meta.url);
+  const scheduled = Result.getOrThrow(
+    decodeScheduledTasks(readFileSync(new URL('scripts/ci-matrices.json', app), 'utf-8')),
+  ).integration.flatMap(({ tasks }) => tasks ?? []);
+  const packages = new Set(scheduled.filter((task) => task.startsWith('./')).map((task) => task.split('#')[0] ?? task));
+  expect(packages.size).toBeGreaterThan(0);
+  // An owner row runs only the worker clusters: a suite without this setup connects to the job's source database,
+  // which no service of that row listens on.
+  const unprovisioned = [...packages].filter(
+    (directory) =>
+      !readFileSync(new URL(`${directory}/rstest.config.ts`, app), 'utf-8').includes(
+        'scripts/ci/integration-worker-setup.mts',
+      ),
+  );
+  expect(unprovisioned).toEqual([]);
+});
+
 it('keeps a single-worker package process in the scheduler-owned lane', () => {
   const current = Result.getOrThrow(
     decode({ ...environment, ONTOS_CI_WORKER_SLOT: '2', RSTEST_WORKER_ID: '1' }).pipe(
@@ -134,6 +160,10 @@ it('launches package and root suites with the assigned lane and propagates failu
         'exec -- pnpm --filter ./packages/core-runtime run test:integration --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/action-authority-v2-migration.test.ts --exclude tests/integration/application-composition-authority-migration.test.ts --exclude tests/integration/application-composition-durable-work-migration.test.ts --exclude tests/integration/auth-namespace-migration.test.ts --exclude tests/integration/contacts-identity-migration.test.ts --exclude tests/integration/search-v2-cutover-migration.test.ts',
       ],
       [
+        'whole:storefront-acceptance',
+        'exec -- pnpm --filter ./apps/shell-super-app run test:integration tests/integration/storefront-e0-acceptance.test.ts --pool.maxWorkers 1',
+      ],
+      [
         './verticals/party-registry#2/4',
         'exec -- pnpm --filter ./verticals/party-registry run test:integration:shared --pool.maxWorkers 1 --shard 2/4 --exclude tests/integration/official-identifier-original-input-migration.test.ts --exclude tests/integration/verification-removal-migration.test.ts',
       ],
@@ -175,6 +205,25 @@ it('launches package and root suites with the assigned lane and propagates failu
         '2',
         `exec -- pnpm exec rstest --project integration scripts/integration/${file}.test.mts --pool.maxWorkers 1`,
       ]);
+    }
+    const pricePatterns = new Map<string, RegExp>();
+    for (const partition of ['markets', 'availability', 'outcomes']) {
+      execFileSync('/bin/bash', [script, '--task', `whole:storefront-price-${partition}`], { env: launchEnvironment });
+      const command = readFileSync(output, 'utf-8');
+      expect(command).toContain('tests/integration/commerce-storefront-price.test.ts --pool.maxWorkers 1 -t ');
+      pricePatterns.set(partition, new RegExp(command.split(' -t ')[1]?.trim() ?? '', 'u'));
+    }
+    for (const [name, expected] of [
+      ['Market selection > prices the chosen Market', 'markets'],
+      ['Guest and unavailable prices > refuses an unknown session', 'availability'],
+      ['Pricing outcomes > keeps the stale outcome', 'outcomes'],
+      ['a new case outside the named groups', 'outcomes'],
+    ] as const) {
+      const title = `display price on the Commerce Storefront API > ${name}`;
+      expect(
+        [...pricePatterns].filter(([, pattern]) => pattern.test(title)).map(([part]) => part),
+        title,
+      ).toEqual([expected]);
     }
     const privacyAdmissionTask = 'whole:privacy';
     const privacyRecoveryTask = 'whole:privacy-recovery';

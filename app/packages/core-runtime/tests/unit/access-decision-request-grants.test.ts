@@ -14,6 +14,9 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  *   access/workloads/system-enrollment.ts `core.principals` (also status and platform_role),
  *                                          verifying an active executor and its internal-workload marker
  *   access/enforcement/legal-entities.ts   `core.legal_entities` (legal_entity_id, tenant_id)
+ *   access/enforcement/released-field-paths.ts
+ *                                          the three `core.access_catalog_*` release tables: every declared
+ *                                          Action and Read asks which field paths the release governs
  *   access/enforcement/decision-log.ts     `core.access_decision_logs` (insert)
  *   access/workloads/bindings.ts           `core.access_workload_bindings` (the actor's active keys)
  *                                          and `core.access_workload_company_bindings` (the companies a
@@ -24,9 +27,8 @@ import { ACCESS_DECISION_REQUEST_GRANTS } from '../../src/db/database-identity-m
  *                                          `loadConnection`, `loadTeamIds`), and
  *                                          `core.access_projection_tokens` (`loadProjectionToken`)
  *
- * The projection writer's catalog reads (`access_catalog_*`) and the approval store's proposal,
- * mandate and journal writes are worker and admin paths, never the request path, so the constant
- * must not name them.
+ * The approval store's proposal, mandate and journal writes are worker and admin paths, never the
+ * request path, so the constant must not name them.
  */
 interface ExpectedGrant {
   readonly columns: readonly string[];
@@ -44,6 +46,21 @@ const EXPECTED: readonly ExpectedGrant[] = [
     columns: ['kind', 'platform_role', 'principal_id', 'status', 'tenant_id'],
     privilege: 'select',
     table: 'core.principals',
+  },
+  {
+    columns: ['catalog_snapshot_id', 'published_at'],
+    privilege: 'select',
+    table: 'core.access_catalog_snapshots',
+  },
+  {
+    columns: ['capability_key', 'catalog_snapshot_id', 'entry_json'],
+    privilege: 'select',
+    table: 'core.access_catalog_entries',
+  },
+  {
+    columns: ['capability_key', 'catalog_snapshot_id', 'field_path'],
+    privilege: 'select',
+    table: 'core.access_catalog_field_paths',
   },
   { columns: ['legal_entity_id', 'status', 'tenant_id'], privilege: 'select', table: 'core.legal_entities' },
   {
@@ -242,8 +259,6 @@ it('keeps every grant explained, qualified, unique and least-privilege', () => {
 it('never names the projection writer or approval store tables the request path does not touch', () => {
   const tables = new Set(ACCESS_DECISION_REQUEST_GRANTS.map((grant) => grant.table));
   for (const table of [
-    'core.access_catalog_snapshots',
-    'core.access_catalog_entries',
     'core.access_roles',
     'core.access_change_items',
     'core.access_change_decisions',

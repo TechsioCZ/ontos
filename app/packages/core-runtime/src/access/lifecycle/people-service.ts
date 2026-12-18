@@ -1,12 +1,19 @@
 import { Context, DateTime, Effect, Layer, Match, Option, Predicate, Result, Schema } from 'effect';
 
 import type { OperationalScope } from '../../operations/context.ts';
-import { beyondGrantorCell, coveringGrantorAssignments, delegationIsLive } from '../changes/authority.ts';
+import { AccessChangesStore } from '../changes/persistence/store.ts';
+import {
+  beyondGrantorCell,
+  coveringGrantorAssignments,
+  delegationIsLive,
+  withGrantorHistory,
+} from '../changes/authority.ts';
 import type { AccessConfigureBasis, GrantedCell, GrantorCover, GrantorIntent } from '../changes/authority.ts';
 import { AccessScopeIdSchema, PrincipalIdSchema, TenantIdSchema } from '../ids.ts';
 import type {
   AccessScopeId,
   AssignmentIncarnationId,
+  CatalogSnapshotId,
   DelegationId,
   LegalEntityId,
   PrincipalId,
@@ -25,6 +32,7 @@ import { AccessTeamStore } from '../intent/teams.ts';
 import { TenantIntentLoader } from '../intent/tenant-intent-loader.ts';
 import type { TenantIntentLoaderService } from '../intent/tenant-intent-loader.ts';
 import type { AccessTeamMemberId, AccessTeamWithMembers } from '../intent/teams.ts';
+import type { AccessWriteProvenance } from '../intent/write-provenance.ts';
 import type {
   AccessScope,
   AmountCeiling,
@@ -202,6 +210,7 @@ const authorityOf = (
   catalog: readonly CatalogSnapshotEntry[],
   principalId: PrincipalId,
   scopeId: AccessScopeId,
+  grantor: GrantorIntent,
 ) => {
   const revisions = new Map(view.roles.map((entry) => [entry.revision.id, entry] as const));
   const delegations = new Map(view.delegations.map((delegation) => [delegation.id, delegation] as const));
@@ -230,6 +239,9 @@ const authorityOf = (
     const { delegated } = assignment;
     const delegation = delegated === undefined ? undefined : delegations.get(delegated.delegationId);
     for (const cell of entry.revision.cells) {
+      if (grantor.membership.coversMeaning?.(entry.revision, cell) !== true) {
+        continue;
+      }
       if (delegated === undefined) {
         hold(cell, cell.amountCeiling);
       } else if (delegation !== undefined && delegationIsLive(delegation, view.at) && view.at < delegated.until) {
@@ -553,6 +565,14 @@ export interface AccessPeopleCommandsService {
     scope: OperationalScope,
   ) => Effect.Effect<readonly CatalogSnapshotEntry[], PeopleCommandFailure>;
   /**
+   * Who really changed the named access rows (`intent/write-provenance.ts`). The caller decides who may
+   * see it; a row without any has an unknown executor.
+   */
+  readonly readProvenance: (
+    scope: OperationalScope,
+    recordIds: readonly string[],
+  ) => Effect.Effect<readonly AccessWriteProvenance[], PeopleCommandFailure>;
+  /**
    * Projects the tenant's committed intent again. A write commits before it reconciles, so one whose
    * reconcile failed is already in intent: its retry is refused as stale, and the caller converges the
    * projection here instead of waiting for an unrelated write to do it.
@@ -588,6 +608,7 @@ interface LoadedPeopleIntent {
 }
 
 export const makeAccessPeopleCommands = (dependencies: {
+  readonly changes: Pick<Effect.Success<typeof AccessChangesStore>, 'loadTenantChanges' | 'loadReleaseHistory'>;
   readonly loader: Pick<TenantIntentLoaderService, 'loadConfigureBases'>;
   readonly memberships: Effect.Success<typeof AccessMembershipStore>;
   readonly people: Effect.Success<typeof AccessPeopleStore>;
@@ -651,6 +672,9 @@ export const makeAccessPeopleCommands = (dependencies: {
     });
   });
 
+  const readProvenance = (scope: OperationalScope, recordIds: readonly string[]) =>
+    peopleStore.loadWriteProvenance(scope, recordIds).pipe(Effect.mapError(storeFailureOf));
+
   const reconcile = (scope: OperationalScope) =>
     projection.reconcileTenant({ scope }).pipe(Effect.asVoid, Effect.mapError(storeFailureOf));
 
@@ -658,11 +682,22 @@ export const makeAccessPeopleCommands = (dependencies: {
    * Persist one plan in a single transaction, then reconcile and verify the tenant (D9, D24). The plan
    * commits only while the tenant's people intent is still the view it was decided on: the store
    * compares the view's revision under the tenant's people lock, so two plans read at the same instant
-   * (two owners ending each other, an ending racing a new delegation) can never both commit.
+   * (two owners ending each other, an ending racing a new delegation) can never both commit. A plan a
+   * reviewed release governs commits only while that release is still the current one.
    */
-  const applyPlan = (scope: OperationalScope, view: AccessPeopleView, planned: PeopleChangePlan) =>
+  const applyPlan = (
+    scope: OperationalScope,
+    view: AccessPeopleView,
+    planned: PeopleChangePlan,
+    expectedCurrentId?: CatalogSnapshotId,
+  ) =>
     peopleStore
-      .applyPeopleChange(scope, { expectedRevision: view.revision, writes: planned.writes })
+      .applyPeopleChange(
+        scope,
+        expectedCurrentId === undefined
+          ? { expectedRevision: view.revision, writes: planned.writes }
+          : { expectedCurrentId, expectedRevision: view.revision, writes: planned.writes },
+      )
       .pipe(Effect.mapError(storeFailureOf), Effect.andThen(reconcile(scope)));
 
   /** The acting person's configure bases at the view's instant, as the gate reads them (O81). */
@@ -700,6 +735,28 @@ export const makeAccessPeopleCommands = (dependencies: {
   const receipt = (scope: OperationalScope, extra: Omit<PeopleCommandReceipt, 'revision'>) =>
     read(scope).pipe(Effect.map((view): PeopleCommandReceipt => ({ ...extra, revision: view.revision })));
 
+  const reviewedGrantor = Effect.fn('accessPeopleCommands.reviewedGrantor')(function* reviewedGrantorEffect(
+    scope: OperationalScope,
+    view: AccessPeopleView,
+  ) {
+    const [changes, releases] = yield* Effect.all(
+      [dependencies.changes.loadTenantChanges(scope), dependencies.changes.loadReleaseHistory()],
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(storeFailureOf));
+    const current = releases.at(-1);
+    if (current === undefined) {
+      return yield* refuse('people_capability_unknown', 'No release is published for this delegation');
+    }
+    const grantor = grantorIntentOf(view);
+    return {
+      current,
+      grantor: {
+        ...grantor,
+        membership: withGrantorHistory(grantor.membership, changes.releaseForGrant, releases, current.id),
+      },
+    };
+  });
+
   const assignRole = Effect.fn('accessPeopleCommands.assignRole')(function* assignRoleEffect(
     scope: OperationalScope,
     command: AssignRoleCommand,
@@ -715,7 +772,7 @@ export const makeAccessPeopleCommands = (dependencies: {
       );
     }
     const catalog = yield* peopleStore
-      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId)
+      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId, chosen.role.id)
       .pipe(Effect.mapError(storeFailureOf));
     if (Option.isNone(catalog)) {
       return yield* refuse(
@@ -740,19 +797,25 @@ export const makeAccessPeopleCommands = (dependencies: {
       command.validUntil === undefined ? proposal : { ...proposal, validUntil: command.validUntil };
     // A delegated manager assigns through their envelope, so the assignment freezes its limits (D10),
     // and only what the grantor still holds: the role's every cell is checked against their live grants.
-    const granted = grantedCellsOf(chosen, catalog.value.entries);
-    const planned = yield* firstAcceptedPlan(yield* basesIn(scope, view, command.scopeId), (basis) =>
+    const bases = yield* basesIn(scope, view, command.scopeId);
+    const reviewed = bases.some(Option.isSome) ? yield* reviewedGrantor(scope, view) : undefined;
+    const grantor = reviewed?.grantor ?? grantorIntentOf(view);
+    const reviewedEntries = reviewed?.current.entries ?? catalog.value.entries;
+    const granted = grantedCellsOf(chosen, reviewedEntries);
+    const published = new Set(reviewedEntries.map(({ key }) => key));
+    const missing = chosen.revision.cells.find((cell) => !published.has(cell.capabilityKey));
+    const planned = yield* firstAcceptedPlan(bases, (basis) =>
       Option.match(basis, {
         onNone: () => planRoleAssignment(request),
         onSome: (delegated) =>
           planDelegatedRoleAssignment(
             { ...request, delegation: delegated },
-            beyondGrantorCell(grantorIntentOf(view), granted, delegated.delegation, request.scope, view.at),
-            coveringGrantorAssignments(grantorIntentOf(view), granted, delegated.delegation, request.scope, view.at),
+            missing ?? beyondGrantorCell(grantor, granted, delegated.delegation, request.scope, view.at),
+            coveringGrantorAssignments(grantor, granted, delegated.delegation, request.scope, view.at),
           ),
       }),
     );
-    yield* applyPlan(scope, view, planned);
+    yield* applyPlan(scope, view, planned, reviewed?.current.id);
     const written = assignmentOfPlan(planned);
     return yield* Option.match(written, {
       onNone: () => receipt(scope, {}),
@@ -822,17 +885,8 @@ export const makeAccessPeopleCommands = (dependencies: {
     scope: OperationalScope,
     command: GrantDelegationCommand,
   ): Effect.fn.Return<PeopleCommandReceipt, PeopleCommandFailure> {
-    // The form choices and the release are two independent reads, so they are batched in one step.
-    const [view, catalog] = yield* Effect.all(
-      [read(scope), peopleStore.loadCatalogSnapshot(scope).pipe(Effect.mapError(storeFailureOf))],
-      { concurrency: 1 },
-    );
-    if (Option.isNone(catalog)) {
-      return yield* refuse(
-        'people_capability_unknown',
-        'No release is published, so no envelope can name a capability',
-      );
-    }
+    const view = yield* read(scope);
+    const reviewed = yield* reviewedGrantor(scope, view);
     const [firstCapability, ...otherCapabilities] = command.capabilityKeys;
     const [firstPerson, ...otherPeople] = command.people;
     const [firstRole, ...otherRoles] = command.roleIds;
@@ -870,11 +924,11 @@ export const makeAccessPeopleCommands = (dependencies: {
       onNone: () => base,
       onSome: (amountCeiling) => ({ ...base, amountCeiling }),
     });
-    const grantor = authorityOf(view, catalog.value.entries, grantedBy, command.scopeId);
+    const grantor = authorityOf(view, reviewed.current.entries, grantedBy, command.scopeId, reviewed.grantor);
     const envelope = {
       actor: grantedBy,
       at: view.at,
-      catalog: catalog.value.entries,
+      catalog: reviewed.current.entries,
       delegatedCells: view.roles.flatMap((entry) =>
         delegation.roleIds.some((roleId) => roleId === entry.role.id) ? entry.revision.cells : [],
       ),
@@ -891,7 +945,7 @@ export const makeAccessPeopleCommands = (dependencies: {
     const planned = yield* firstAcceptedPlan(yield* basesIn(scope, view, command.scopeId), (basis) =>
       planDelegationGrant({ ...envelope, managerAuthority: managerAuthorityOf(basis) }),
     );
-    yield* applyPlan(scope, view, planned);
+    yield* applyPlan(scope, view, planned, reviewed.current.id);
     return yield* receipt(scope, { delegation });
   });
 
@@ -1083,6 +1137,7 @@ export const makeAccessPeopleCommands = (dependencies: {
     grantDelegation,
     read,
     readCatalog,
+    readProvenance,
     reconcile,
     revokeDelegation,
     setTeamMembership,
@@ -1094,15 +1149,21 @@ export const makeAccessPeopleCommands = (dependencies: {
 export const AccessPeopleCommandsLive: Layer.Layer<
   AccessPeopleCommands,
   never,
-  AccessMembershipStore | AccessPeopleStore | AccessProjectionWriter | AccessTeamStore | TenantIntentLoader
+  | AccessChangesStore
+  | AccessMembershipStore
+  | AccessPeopleStore
+  | AccessProjectionWriter
+  | AccessTeamStore
+  | TenantIntentLoader
 > = Layer.effect(
   AccessPeopleCommands,
   Effect.gen(function* accessPeopleCommandsLayer() {
+    const changes = yield* AccessChangesStore;
     const memberships = yield* AccessMembershipStore;
     const people = yield* AccessPeopleStore;
     const projection = yield* AccessProjectionWriter;
     const teams = yield* AccessTeamStore;
     const loader = yield* TenantIntentLoader;
-    return makeAccessPeopleCommands({ loader, memberships, people, projection, teams });
+    return makeAccessPeopleCommands({ changes, loader, memberships, people, projection, teams });
   }),
 );

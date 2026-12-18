@@ -26,6 +26,8 @@ Shell's side of [Storefront Client identity](#storefront-client-identity) is _Im
 last checked at revision `666edb33f7` and have not been checked again except where a section says otherwise; the file
 and the named symbol are the anchor, a line may have moved.
 
+The [ADR-0041 endpoint audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md) records the current operation inventory, composition guarantees and verification evidence.
+
 ## Deployment shape
 
 _Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
@@ -121,12 +123,16 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 48 operations, `Ontos-Customer-Session` on the 38 customer routes, `Idempotency-Key` on the 23 changes
+(optional) on all 54 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+`Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. The two documentation routes are tokenless and not operations of the document. Six changes read
-an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
-`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create` and
-`invitation-acceptance.accept`; `storefront-rest-conventions.test.ts` lists them, so a seventh fails there. What the
+on every operation. These counts are the main line's 54 operations; the demo trunk's document also holds the 26
+operations the AKROS and N1 shops call (80 in all), listed in
+[the ADR-0041 audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md#demo-trunk-operations). The two documentation routes are
+tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+`.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
+`customer-enrollments.start`; `storefront-rest-conventions.test.ts` lists them, so an eighth
+fails there. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
 does not tell you](./COMMERCE_STOREFRONT_API_CONSUMER.md#what-the-openapi-document-does-not-tell-you).
@@ -192,7 +198,7 @@ _Implemented_ for every published route.
   A read whose input is free text a person typed is a `POST` of the whole question as one strict JSON body to a
   plural noun. It answers `200`, never `201` or `Location`, takes no `Idempotency-Key`, `ETag` or `If-Match`, and has
   no query string and no part of the question in its path. Only a `publicRead` in a `read` group may be one; the
-  route table marks it `body: 'question'` (a guest endpoint sent as `POST`). The three Search routes are the only
+  route table marks it `body: 'question'` (a read sent as `POST`). The three Search routes are the only
   questions; see [Search](#search).
 
 **Where the shipped routes differ from these rules.** The interface is frozen as shipped
@@ -339,7 +345,10 @@ The token is the existing Ed25519 gateway assertion (version 2), audience
 `commerce-storefront-api`, lifetime 300 s
 (`packages/shared-contracts/src/gateway-context.ts`), pinned to the admitted Composition revision
 and target build. Its principal carries `authMethod: api_key`, the staff namespace, `tenantId`,
-`principalId`, `legalEntityId` and `trustedStorefrontId = storefrontAppId`.
+`principalId`, `legalEntityId`, `trustedStorefrontId = storefrontAppId` and
+`trustedStorefrontResourceId = storefrontApplicationId`, both from the Registry binding read for the
+exchange. The second tells apart two registrations of one application id; the schema admits it only
+beside the first.
 
 Only Shell sets `trustedStorefrontId`: Core accepts it solely from a verified gateway assertion
 (`packages/core-runtime/src/auth/system-principal-context-provenance.ts:679`) and requires a Legal
@@ -350,8 +359,8 @@ A staff-namespace assertion for this audience could otherwise come from another 
 Therefore, all _Implemented_:
 
 - the version 2 claims carry `tokenUse: storefront_client_access`, set only by the token endpoint's
-  private issuance wrapper; the schema admits it only with this audience, `api_key`, a company and a
-  Storefront;
+  private issuance wrapper; the schema admits it only with this audience, `api_key`, a company, a
+  Storefront and its registration;
 - Shell refuses audience `commerce-storefront-api` on every other issuance path;
 - the shared verifier's non-consuming `verifyAssertionClaims`
   (`packages/gateway-principal-verifier/src/server.ts`) returns `tokenUse`, and its `verify` and
@@ -367,7 +376,8 @@ key presented to the edge is refused.
 
 Every authenticated request makes at least one Shell exchange carrying the token. _Implemented_:
 each exchange, delegated or external, rechecks the key's enabled state and expiry, the Principal
-binding, the client binding Storefront Registry holds (Principal, Tenant, `storefrontAppId`, company), the active
+binding, the client binding Storefront Registry holds (Principal, Tenant, `storefrontAppId`,
+`storefrontApplicationId`, company), the active
 workload binding, the company and edge module state. A dead credential answers
 `authentication_required` (401), every other refusal `forbidden` (403), an unreadable fact 503. On
 the customer route a 403 that refuses the calling workload or its deployment carries
@@ -409,8 +419,9 @@ refuses it and answers as it does when none is presented. A customer route refus
    one is answered with `Access-Control-Allow-Origin`, `Vary: Origin` and the exposed headers
    ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)). The server guard
    answers an `OPTIONS` preflight of a published path itself, for any well-formed origin.
-6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`,
-   `POST /storefront/v1/customer-enrollments`) does not look at it; a change of either kind needs `Idempotency-Key`.
+6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`:
+   `POST /storefront/v1/customer-enrollments`) does not verify it, and only the
+   enrollment of an existing account hands it to the realm; a change of either kind needs `Idempotency-Key`.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
 session like an unknown one and removes it, so the realm reports no session.
@@ -593,7 +604,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 | under `{p}/default-addresses/{billing,delivery}`                 |                                         |                                    |
 | `GET access-grants`                                              | `counterparty-commerce-access-list`     | `counterparty.access.read`         |
 | `POST access-grants`                                             | `grant-counterparty-commerce-access`    | `counterparty.access.manage`       |
-| `DELETE access-grants/{grantId}`                                 | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
+| `DELETE access-grants/{grantId}`                                 | `counterparty-commerce-access-list`,    | `counterparty.access.read` and     |
+|                                                                  | `revoke-counterparty-commerce-access`   | `counterparty.access.manage`       |
 | `POST invitations`                                               | `create-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `POST invitations/{invitationId}/deliveries?scope=`              | `resend-counterparty-access-invitation` | `counterparty.access.manage`       |
 | `GET invitations/{invitationId}?scope=`                          | `counterparty-access-invitation-read`   | `counterparty.access.read`         |
@@ -900,7 +912,10 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
    "subject"`.
 2. A reviewed pair, in the admitted release: for a [display price](#price), `pricing` to
-   `commerce-customer-context`, `catalog` or `commerce-market-catalog`; for the
+   `commerce-customer-context`, `catalog`, `commerce-market-catalog` or, when Promotion is installed, `promotion`
+   (an agent-made addition of December 2026 for #1803 and #1808: Pricing asks Promotion for the Current proof of
+   every price calculation, offer-free ones included, and Promotion's `pricing-delegation-surface` test pins the two
+   operations admitting `pricing`; it has no Product Owner sign-off or security review yet); for the
    [payment term preference set](#payment-terms) (ADR-0035 amendment of 8 December 2026),
    `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting Customer Context is the
    Current read `current-payment-terms`; for an [invitation](#counterparty-invitations)'s contact,
@@ -942,15 +957,34 @@ refuse a Commerce Portal session themselves.
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
-Guest session. The edge creates and accepts no Guest session, cookie or evidence, and creates no
-Guest Principal. For the display price and the availability it forwards the reference of the display-only context
-Customer Context issues to the storefront ([Price](#price)). That context has a Guest-shaped subject whose references
+Guest session. The edge sets no cookie and creates no Guest Principal; it keeps no Guest session or evidence of its own.
+For the display price and the availability it forwards the reference of the context
+Customer Context issues to the storefront ([Price](#price)). Without a Guest session that context is display-only and has a Guest-shaped subject whose references
 are self-issued placeholders (`ccc:display-only:no-guest-session:…`, `ccc:display-only:no-owner-evidence:…`, in
 `verticals/commerce-customer-context/src/services/storefront-purchasing-context.service.ts:64-69`): they name no Guest
-session and no owner evidence, and the context is not an owner-verified Guest. So "forwards no Guest evidence" holds
-for real evidence only: Pricing and Availability resolve a context whose subject has the shape of a Guest
+session and no owner evidence, and the context is not an owner-verified Guest: Pricing and Availability resolve a
+context whose subject only has the shape of a Guest
 ([ADR-0036](../../../docs/adr/0036-display-price-before-a-cart.md) sanctions it). Owner-protected anonymous operations
-stay unpublished until an owner-backed Guest reader exists (#895, #1419).
+stay unpublished.
+
+#### Guest session
+
+Decided by the implementing agent under owner delegation, not approved by a Product Owner
+([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
+
+- Customer Context owns session issuance. The Storefront API only accepts existing references.
+- Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
+  listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
+- The storefront may send an existing reference in `Ontos-Guest-Session` when asking for Variant price,
+  availability or both on a localized product detail. No other route reads it. The purchasing
+  context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
+  Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
+  revision. The price is still a display price.
+- A malformed, unknown, expired or revoked reference, or one of another Tenant, company or Storefront, is
+  `400 REQUEST_INVALID`. Customer Context not answering is not that refusal.
+- Customer Context holds the record (Tenant, company, Storefront, session identity, issue, expiry and revocation time,
+  revision; no personal data). `ONTOS_GUEST_SESSION_LIFETIME` sets the lifetime, and
+  `commerce.customer-context.revoke-guest-session` revokes one; it has no Storefront route.
 
 Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
 Like every public route they ignore a presented customer session (it neither changes the answer nor
@@ -958,7 +992,7 @@ is refused); customer-specific Assortment is not published in v1.
 
 ### Anonymous Product list and detail
 
-_Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
+_Implemented_ (`api/application/read-products.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
@@ -1168,9 +1202,6 @@ the moved-out staff commands).
 ### Availability of a Variant
 
 _Implemented_ (`api/ingress/product-availability.ts`, `GET products/{productId}/variants/{variantId}/availability`).
-Production answers `INDETERMINATE` or the notice only, because two owner facts it needs have no operation yet
-(below).
-
 A request with `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
 protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
 quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
@@ -1217,29 +1248,63 @@ Those five Inventory Reads admit Availability's call for the storefront workload
 through Availability needs the same Inventory permissions as for calling the Read directly, and
 without them gets `INDETERMINATE`.
 
-**Not available in production.** Availability binds these two to an unavailable implementation
-(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read decides only
-`INDETERMINATE` and the edge answers the notice:
+Before those reads, Availability asks Catalog for the exact selection stock meaning of the asked
+Selection, Unit and Quantity (`commerce.catalog.selection-stock-meaning`). For a plain Variant that
+meaning is `catalog-variant:<variantId>`; a Package Option, configuration or Set composition has none
+published, and a quantity the Variant's Unit rule would round, another Unit or a Selection that is no
+longer sold is not stated. Each of those is `INDETERMINATE`.
 
-| Missing operation                                                                                      | Owner      |
-| ------------------------------------------------------------------------------------------------------ | ---------- |
-| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog    |
-| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability         | Assortment |
+Availability also asks Assortment, on every use, whether the exact Selection may be purchased
+(`commerce.assortment.storefront-purchase-eligibility`). Assortment decides from its own `PURCHASE`
+Rules and `SHARED` Bindings for the anonymous visitor of the verified `B2C` storefront; a `VISIBILITY`
+rule never permits a purchase. Only its `ELIGIBLE` lets Availability claim `AVAILABLE` or
+`UNAVAILABLE`. `INELIGIBLE`, no applicable or conflicting rules, a Selection that is not a plain
+Current Variant and anything that cannot be verified are `INDETERMINATE`. A signed-in buyer and a
+Cart, Checkout or Order use get no Assortment answer, so they are `INDETERMINATE` too. Until a company
+has published a `PURCHASE` rule, its storefront therefore shows no availability.
 
 ## Content
 
-_Implemented_ (`api/ingress/contents-ingress.ts`, `content-withholding.ts`), `B2C` only, anonymous: published
-Content of D23 for the storefront's Tenant (Content answers for the Tenant context only, D23-G16), asked of
-Content's machine reads as the storefront workload with a `tenant`-scoped assertion.
+_Implemented_ (`api/ingress/contents-ingress.ts`, `content-scope.ts`, `content-withholding.ts`), `B2C` only, anonymous:
+published Content of D23, asked of Content's machine reads as the storefront workload. A read states one scope with
+the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-of-11-december-2026-scoped-content-and-the-host-binding-read), #2231).
 
 | Route                                                                           | Route key               | Content read            |
 | ------------------------------------------------------------------------------- | ----------------------- | ----------------------- |
-| `GET contents/{useKey}?language[&marketId&contentId]`                           | `contents.read`         | `published-content`     |
+| `GET contents/{useKey}?language[&marketId&contentId&contentScope]`              | `contents.read`         | `published-content`     |
 | `GET products/{productId}/contents/{useKey}?language[...]`                      | `contents.product-read` | `published-content`     |
 | `GET products/{productId}/variants/{variantId}/contents/{useKey}?language[...]` | `contents.variant-read` | `published-content`     |
-| `GET contents?[useKey&language&limit&cursor&marketId]`                          | `contents.list`         | `published-content-set` |
-| `GET content-changes?after[&limit&marketId]`                                    | `contents.changes`      | `content-changes`       |
+| `GET contents?[useKey&language&limit&cursor&marketId&contentScope]`             | `contents.list`         | `published-content-set` |
+| `GET content-changes?after[&limit&marketId&contentScope]`                       | `contents.changes`      | `content-changes`       |
 
+- **`contentScope`** is `TENANT`, `CHANNEL` or `STOREFRONT` and names a kind only. The Channel is the request's
+  `Ontos-Channel` and the Storefront is the application of the verified token: a client sends neither, and an
+  undeclared member (`storefrontAppId`, `channel`, `appId`) or a repeated or unknown `contentScope` is `400`
+  `REQUEST_INVALID` before any owner is asked. Absent means `TENANT`, and the request, the owner call, the
+  `tenant`-scoped assertion, the answer and the cursor are exactly those of v1.
+
+  | `contentScope`   | Content's context              | Assertion                  | Reads                                                 |
+  | ---------------- | ------------------------------ | -------------------------- | ----------------------------------------------------- |
+  | absent, `TENANT` | `{}`                           | `tenant`                   | the Tenant's own selection                            |
+  | `CHANNEL`        | `{ channel }`                  | `subject`                  | what is selected for the request's Channel            |
+  | `STOREFRONT`     | `{ channel, storefrontAppId }` | `subject`, the token's app | what is selected for this application in that Channel |
+
+  A scope reads its exact target only: a Channel never inherits the Tenant's selection nor a Storefront the
+  Channel's, and nothing is answered with another scope's text when the asked one has none. The routes stay `B2C`:
+  a `B2B` request of any scope is `403` `STOREFRONT_CHANNEL_FORBIDDEN` before an owner (Q4/B opens no `B2B` browse).
+
+- **Positions and cursors of a scope.** A `CHANNEL` or `STOREFRONT` list cursor is sealed with the scope and the
+  Channel as well, so a cursor of another scope, Channel or Storefront is `400` `REQUEST_INVALID`; a Tenant cursor sealed
+  before scopes existed still opens for the Tenant. Content's change position is the Tenant's bare counter and cannot tell
+  one scope from another, so the edge hands a scoped position (`changePosition` of a page and of a point read,
+  `nextPosition` and each change's `changePosition`) out as a whole number bound to the Tenant, application, company, scope and Channel; it opens
+  only there, and a position of another Storefront (#2230, R8), another scope or a plain Tenant number is `400`
+  `REQUEST_INVALID`. `after=0` starts a feed of any scope. Keep one cursor and one position for each scope. A Tenant
+  position is the plain number it was.
+- **A Storefront the owner no longer confirms.** A scoped list page or feed whose owner read is `404` is `403`
+  `STOREFRONT_NOT_CURRENT`: stop serving that scope. A scoped point read the owner cannot select is the usual
+  `CONTENT_NOT_FOUND`, which does not tell a missing selection from an unconfirmed Storefront. A Content outage is
+  `503` `CONTENT_UNAVAILABLE` and never the Tenant's text.
 - `useKey` is a slug of at most 120 characters (`about-us`); `language` a canonical BCP 47 tag (`cs-CZ`).
 - **Product and Variant routes.** The Product is decided as Product detail decides it (Assortment, then Catalog):
   a Product the storefront does not show is `404` `PRODUCT_NOT_FOUND_OR_VISIBLE`, and a Variant route needs a
@@ -1250,10 +1315,16 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
   data block. The title unit cannot be left out, so a text whose title names a hidden Product is not answered. The
   Products a text names are asked of Assortment in batches within a fixed budget; one beyond the budget is not
   shown. Nothing tells that or how many units were withheld. Product Categories are not decided here and stay.
-- **Cursor.** The list cursor is sealed like the Product cursor and bound to the request; `content-changes`
-  pages by the feed position `after`.
+- **Variant uses are not listed.** No owner states the Product of a Variant, so the edge cannot decide whether a
+  Variant use is one the storefront shows; the list and the change feed leave every use about a Variant out (a Variant
+  text is read through `contents.variant-read`, where the Product is in the path). A traversal that left such a use
+  out never answers `complete: true`, on any page, and a consumer then drops no held use; the feed states no Variant
+  selection change, so a consumer re-reads a Variant text it holds rather than wait for a signal. Uses about a hidden
+  Product are left out as before and do not stop `complete`.
+- **Cursor.** The list cursor is sealed like the Product cursor, bound to the request and its scope and carrying whether an earlier
+  page left a Variant use out; `content-changes` pages by the feed position `after`.
 - **A page can be short and still continue.** The edge drops withheld entries after the owner filled the page and does
-  not refill it (`contents-ingress.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
+  not refill it (`api/application/read-content.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
   `limit` and still carry `nextCursor`, and a changes page can hold fewer than `limit` with `complete: false`. The
   Products rule of a complete page or a `503` does not apply to Content. The shape is legal for the owner too (its
   set read may end a page early at its answer-size budget and says only `nextCursor` tells whether more remain), so
@@ -1263,9 +1334,47 @@ Content's machine reads as the storefront workload with a `tenant`-scoped assert
   `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
   feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
 
+## Localized pages
+
+A B2C backend authenticates with OAuth 2.0 Client Credentials. Select the operation for the requested resource.
+
+| Intent            | Example request                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| Product detail    | `GET /storefront/v1/products/%2Fprodukt%2Fvrtacka?host=obchod.example.cz`            |
+| Published article | `GET /storefront/v1/contents/%2Fclanky%2Fo-nas?host=obchod.example.cz`               |
+| Homepage          | `GET /storefront/v1/contents?host=obchod.example.cz&path=%2F&uses=TENANT%3Aabout-us` |
+
+Each operation accepts its own selectors and returns only its declared resource type. A canonical path for a different type yields `UNKNOWN`.
+A verified alias outside the resource namespace returns only a `REDIRECT` with its approved destination, disposition, language and revision.
+
+The application operation in `api/application/read-page.ts` checks the current binding, selects the
+language from Registry configuration and resolves market, disclosure and translations under one deadline.
+It compares the binding snapshot across the Registry reads. A changed snapshot fails closed.
+A public path is an alternate key on the existing product and content item routes. Encode it as one path
+segment. A caller that knows the UUID or use key can supply that key directly with `host` and `language`.
+Known content identities also require the exact `contentId` and `contentScope`. The edge checks the
+Registry result against that identity before reading owner data. Without `host`, the catalog, content
+and paginated collection contracts retain their original selectors and response formats.
+The caller never needs to retrieve that reference from a discovery service.
+
+The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible
+product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
+A product can include up to eight optional scoped notes. The product operation reuses the visible
+product and its variants to verify those notes and omits any it cannot verify.
+With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
+`purchase`. Pricing and Availability share one purchasing context and run concurrently.
+Either can return its own unverified outcome. A missing unit leaves purchase information absent.
+The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
+redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.
+An incomplete alternate set has no entries. A failed mandatory read is a typed failure.
+The limit is 51 owner attempts for a primary and eight alternatives, including up to two calls for
+product links. A list can carry a URL on each localized product. A scoped text can carry up to 16
+product destinations. If optional enrichment is unavailable, render a label without a link.
+
 ## Search
 
-_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`), `B2C` only, anonymous. The routes are
+_Implemented_ (`api/ingress/search-ingress.ts`, `search-outcome-mapping.ts`): anonymous on `B2C` by default, and on `B2B`
+the signed-in representative of one company. The routes are
 mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is proposed; the owner of ADR-0037 decides it.
 
 | Route                     | Route key            | Commerce Search read            |
@@ -1275,17 +1384,71 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
 | `POST search-suggestions` | `search.suggestions` | `storefront-search-suggestions` |
 
 - **Admission and carrier.** Admission is that of every public read; Storefront Registry's Current application is
-  asked first. Commerce Search is then asked once with the edge's delegated assertion: actor the edge, subject the
+  asked first. Commerce Search is asked with the edge's delegated assertion: actor the edge, subject the
   storefront client Principal, `subjectWorkloads` `commerce.storefront-client`, the token's seller scope (ruling
   M-2 of #1599). There is no separate Guest enrollment.
+- **Signed-in public listing.** Only `search.list` accepts `retail: { marketId, retailProfileId }`. The edge
+  requires `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context
+  for a fresh discovery proof under the customer credential. Search receives that proof and Market, not the
+  session or a caller-selected principal. Both exchanges use the same generated request correlation. A session
+  header alone does not select Retail. Failed admission never retries as Guest.
+- **Business buyer** (#1626, #1627). On `B2B` every question carries `b2b: { counterpartyId, marketId }` and
+  `Ontos-Customer-Session`; `B2B` has no Guest question and `b2b` is refused on `B2C` (`STOREFRONT_CHANNEL_FORBIDDEN`).
+  Like Retail, the request bypasses Guest sharing (no shared Registry answer or storefront search read assertion,
+  neither used nor filled), and the edge asks Customer Context for a fresh proof under the customer credential that
+  the session acts for that company on this storefront and Market; a company the session does not hold is `403`
+  `PROFILE_ACCESS_DENIED`. Search receives `b2b: { counterpartyId, discoveryProof, marketId }`, admits the buyer again
+  and serves only that company's index; its `403` for a buyer is `PROFILE_ACCESS_DENIED`, never
+  `STOREFRONT_NOT_PERMITTED`. No prices, so `b2b` excludes `retail`, a price range and a price order. A question takes
+  3 owner attempts (Registry, proof, Search); a Full Search or suggestions route deployed with a Guest's 2 refuses a
+  buyer as `STOREFRONT_CONFIGURATION_UNAVAILABLE` before the proof.
+- **One-unit prices.** Only signed-in `search.list` accepts `retail.pricing: "one_unit"`. It requires no cursor,
+  a complete page of 1–24 Products and at most 30 owner selections. After discovery the edge reads storefront
+  and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),
+  then refreshes the discovery proof and repeats Search before release. This takes 8 owner attempts including
+  Registry, versus a minimum of 3 for unpriced signed-in discovery.
+  Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
+  `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
+  `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no
+  availability.
+- **Price range and price order** (E-PRICE-BASIS/A, #1687/#1696). Only that priced request accepts
+  `filters.price` (`min`/`max`, inclusive) and `sort: PRICE_ASC | PRICE_DESC`; a Guest or unpriced one is
+  `REQUEST_INVALID`. Search admits them only where the storefront's effective configuration offers them (a price
+  sort in `allowedSorts`, the Price facet for a range) and names, per Product, its relevant selections
+  (`MATCHING_SELECTIONS`: the Variants Core matched after every other condition; `STRICT_COMPATIBILITY` with an
+  exact code match: that target; `PRODUCT_LEVEL`: all). After Pricing, the edge applies
+  `orderRetailListingByPrice` of `@app/commerce-search-contracts`: a Product's metric is the lowest released price
+  of those selections, known only when every one is priced in one Unit and currency; the range and both orders use
+  that same minimum over the complete answer; unknown is last in both orders and never matches a range; ties go by
+  Product id. Minima in more than one Unit or currency, or a nonempty answer in which no Product has a minimum, are
+  refused (`CUSTOMER_DATA_UNAVAILABLE`), never labelled as a price order. A range answers `facets: unavailable` and
+  `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
+  the member keys Core matched. The Price facet setting only admits the range: it never turns the storefront's other
+  facet counts off. A priced question with no match answers empty results without asking Pricing; one with more
+  matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
+- **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
+  from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
+  observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.
+  Core checks the exact index and restricts facets, counts, matching, typo correction, ordering and cursors to
+  approved IDs; `[]` admits nothing. Search rechecks before release and fails closed on missing or mismatched
+  inventory, incomplete or stale evidence, or changed approval. Discovery alone grants no private visibility, B2B access or prices.
 - **The question.** Every member of the question, filters, sort, `locale`, `limit` and `cursor` included, is in the
   body. The edge maps it member by member to Search's request (`locale` to `languageTag`, `limit` to `pageSize`)
   and checks it with Search's published codec before any Search credential is taken: a question Search would refuse
   is `400` `REQUEST_INVALID`. An undeclared body member is refused, never dropped.
 - **The answer.** The edge projects Search's answer field by field to its own schemas (`items`, `nextCursor`,
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
-  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
+  `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Full Search `results`
+  answer states `groupOrder`, the three groups in the order the configuration it was computed under gives them (Products,
+  Categories, Content by default; suggestions answer their groups as a list in that same order). It lists a disabled
+  or empty group in its place, so it tells nothing the keyed groups do not. Only `results` carries it: the `200`
+  `empty_query` answer and every refusal state no order. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+  An optional `exactTarget` names a uniquely resolved current Variant or Package Option. Never infer one from
+  match reasons or substitute a different selection.
+- Each hit carries a verified link or an explicit link-unavailable outcome. When Search supplies
+  no destination evidence, the edge reports `TEMPORARILY_UNAVAILABLE`. Each group holds at most 24
+  hits. An oversized group fails the request before any partial results reach the caller.
 - **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
   first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
   (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.
@@ -1343,7 +1506,8 @@ customer is therefore never priced for a Product the storefront shows nobody
 1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
    Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the display-only
    context of the request: valid for five minutes, bound to the Tenant, company, Storefront and Market,
-   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`).
+   and, without `Ontos-Guest-Session`, no Guest session and no owner-verified Guest (its references are
+   `ccc:display-only:…`); with one, the context is of that [Guest session](#guest-session).
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
    reference and the named Retail profile. It applies the profile's Current Market restrictions
    (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no

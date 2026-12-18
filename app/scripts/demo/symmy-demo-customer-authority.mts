@@ -55,7 +55,6 @@ import {
   AccessWorkloadBindingStore,
 } from '../../packages/core-runtime/src/access/workloads/store.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
-import { AccessReleaseStoreLive } from '../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { CoreDatabaseLive, CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
 import {
   checkSymmyDemoCustomerImportReadiness,
@@ -850,11 +849,9 @@ const EnrollmentLive = Layer.unwrap(
     );
     const authority = Layer.mergeAll(
       database,
-      Layer.mergeAll(
-        AccessReleaseStoreLive,
-        AccessWorkloadBindingStoreLive,
-        AccessWorkloadCompanyBindingStoreLive,
-      ).pipe(Layer.provide(database)),
+      Layer.mergeAll(AccessWorkloadBindingStoreLive, AccessWorkloadCompanyBindingStoreLive).pipe(
+        Layer.provide(database),
+      ),
     );
     // Neither enrollment's runtime database nor its stores may come from the host's admin graph.
     return Layer.effectContext(

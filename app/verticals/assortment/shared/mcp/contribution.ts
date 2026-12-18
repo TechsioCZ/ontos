@@ -113,6 +113,7 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
       },
     },
     // System-workload build read of Search's discovery projection worker; never an agent tool.
+    'seal-counterparty-discovery-coverage': OntosMcpHidden,
     'seal-guest-discovery-coverage': OntosMcpHidden,
     'stable-rule-detail': {
       title: {
@@ -123,7 +124,9 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
     // Owner-to-owner reads of the storefront channel; they answer only a verified storefront, never an agent.
     'storefront-product-listing': OntosMcpHidden,
     'storefront-product-visibility': OntosMcpHidden,
+    'storefront-purchase-eligibility': OntosMcpHidden,
     // Storefront Guest verification of a sealed discovery coverage set; never an agent tool.
+    'verify-counterparty-discovery-coverage': OntosMcpHidden,
     'verify-guest-discovery-coverage': OntosMcpHidden,
     // Search's live Guest policy decision for a page of a resealing lane; never an agent tool.
     'decide-guest-discovery-now': OntosMcpHidden,

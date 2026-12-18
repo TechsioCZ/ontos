@@ -17,6 +17,13 @@ import { StorefrontCorrelationIdSchema } from './request-headers.ts';
  */
 const invocationId = Schema.String.check(Schema.isPattern(/^\P{Cc}{1,200}$/u));
 
+/**
+ * Why the Registry says the application does not serve. Only the application's own authenticated client is told, and only
+ * when the Registry states it: an application it does not know at all has no lifecycle to tell.
+ */
+export const StorefrontLifecycleSchema = Schema.Literals(['DRAFT', 'NOT_EFFECTIVE', 'RETIRED', 'SUSPENDED']);
+export type StorefrontLifecycle = typeof StorefrontLifecycleSchema.Type;
+
 const extensions = <const Codes extends readonly StorefrontProblemCode[]>(codes: Codes) => ({
   code: Schema.Literals(codes),
   correlationId: StorefrontCorrelationIdSchema,
@@ -65,10 +72,8 @@ export const StorefrontAuthenticationProblemSchema = problemSchema(
     'STOREFRONT_AUTHENTICATION_FAILED',
   ]),
 );
-export const StorefrontForbiddenProblemSchema = problemSchema(
-  'StorefrontForbiddenProblem',
-  403,
-  extensions([
+export const StorefrontForbiddenProblemSchema = problemSchema('StorefrontForbiddenProblem', 403, {
+  ...extensions([
     'ACTION_APPROVAL_REQUIRED',
     'ACTION_PERMISSION_DENIED',
     'INVITATION_EMAIL_UNVERIFIED',
@@ -83,7 +88,9 @@ export const StorefrontForbiddenProblemSchema = problemSchema(
     'STOREFRONT_NOT_CURRENT',
     'STOREFRONT_NOT_PERMITTED',
   ]),
-);
+  /** Only with `STOREFRONT_NOT_CURRENT`. */
+  storefrontLifecycle: Schema.optionalKey(StorefrontLifecycleSchema),
+});
 /** Hidden and absent resources share this one answer. */
 export const StorefrontNotFoundProblemSchema = problemSchema(
   'StorefrontNotFoundProblem',
@@ -276,7 +283,9 @@ export type StorefrontProblemCause =
   | { readonly code: 'ACTION_REVISION_CONFLICT'; readonly status: 409 | 412 }
   | { readonly code: 'ACTION_INVALID_INPUT'; readonly status: 400 | 422 }
   | { readonly code: 'ACTION_RATE_LIMITED'; readonly retryable: boolean }
-  | { readonly code: 'ACTION_SERVICE_UNAVAILABLE'; readonly retryable: boolean; readonly status: 503 | 504 };
+  | { readonly code: 'ACTION_SERVICE_UNAVAILABLE'; readonly retryable: boolean; readonly status: 503 | 504 }
+  /** The one code whose extra fact is optional, so it also stays among the codes answered from the code alone. */
+  | { readonly code: 'STOREFRONT_NOT_CURRENT'; readonly storefrontLifecycle?: StorefrontLifecycle };
 
 const tagByStatus = new Map<number, string>([
   [400, 'StorefrontInvalidRequestProblem'],
@@ -340,6 +349,7 @@ export const makeStorefrontProblem = (
   const words = code.toLowerCase().split('_');
   const body = {
     ...actionRecovery(cause),
+    ...('storefrontLifecycle' in cause ? { storefrontLifecycle: cause.storefrontLifecycle } : undefined),
     _tag: tagFor(code, status, retryable),
     code,
     correlationId,

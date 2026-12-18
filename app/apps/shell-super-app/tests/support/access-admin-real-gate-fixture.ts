@@ -8,6 +8,7 @@ import {
   AccessDeclarationSchema,
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
+  bindLiveAccessGate,
   loadDatabaseConnectionPair,
   makeDatabaseIdentityEnrollmentLive,
   parseDatabaseConfig,
@@ -19,6 +20,7 @@ import {
 import type {
   AccessDeclaration,
   ActiveApplicationCompositionSnapshot,
+  BoundAccessGate,
   DatabaseConnectionPair,
   TrustedPrincipalContext,
 } from '@app/core-runtime';
@@ -271,6 +273,11 @@ export interface AccessAdminCase {
    * company, its company registration (`core.access_workload_company_bindings`), as the install path writes them.
    */
   readonly bindWorkload: (input: WorkloadBinding) => Effect.Effect<void>;
+  /**
+   * The same real gate bound to its ports, as a Core Read runtime takes it. A test composes the runtime it needs
+   * over `databases.runtime` and hands this in as `accessDecision`, so the Read's own access answer is the engine's.
+   */
+  readonly boundGate: BoundAccessGate;
   /** The published catalog this case bootstrapped: exactly the declarations the gate can decide. */
   readonly catalog: readonly AccessCatalogModule[];
   readonly companies: readonly string[];
@@ -1336,14 +1343,19 @@ const seedPeopleIntent = (
  */
 export const withAccessAdminCase = <Value, Failure>(
   run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
-  /** Companies of the case tenant beyond A and B, which only the bootstrapped owner administers (stage shape). */
-  options: { readonly extraCompanies?: number } = {},
+  options: {
+    /** The older build the tenants are bootstrapped from; the case's catalog stays the current one. */
+    readonly bootstrapCatalog?: (catalog: readonly AccessCatalogModule[]) => readonly AccessCatalogModule[];
+    /** Companies of the case tenant beyond A and B, which only the bootstrapped owner administers (stage shape). */
+    readonly extraCompanies?: number;
+  } = {},
 ) =>
   Effect.scoped(
     Effect.gen(function* accessAdminCase() {
       const crypto = yield* SecureRandom.SecureRandom;
       const catalog = yield* loadCatalog;
       const declarations = yield* declarationsOf(catalog);
+      const bootstrapCatalog = options.bootstrapCatalog?.(catalog) ?? catalog;
       const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
@@ -1416,7 +1428,7 @@ export const withAccessAdminCase = <Value, Failure>(
         'bootstrap-owner',
         graph.bootstrap.bootstrapTenantAccess({
           legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
+          modules: bootstrapCatalog,
           scope: yield* scopeFor('owner'),
         }),
       );
@@ -1424,7 +1436,7 @@ export const withAccessAdminCase = <Value, Failure>(
         'bootstrap-foreign-owner',
         graph.bootstrap.bootstrapTenantAccess({
           legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
+          modules: bootstrapCatalog,
           scope: yield* scopeFor('foreignOwner'),
         }),
       );
@@ -1553,7 +1565,10 @@ export const withAccessAdminCase = <Value, Failure>(
       // One reconcile of the tenant through the single Core writer, exactly as a command would.
       yield* labelled('reconcile', graph.writer.reconcileTenant({ scope: yield* scopeFor('owner') }));
 
-      const live = yield* labelled('gate', buildGate({ configuration, executor: graph.executor }));
+      const liveContext = yield* labelled('gate', buildGateContext({ configuration, executor: graph.executor }));
+      const live = Context.get(liveContext, AccessDecisionGate);
+      // The gate bound to its ports, as a Read runtime takes it (`accessDecision`).
+      const boundGate = yield* bindLiveAccessGate.pipe(Effect.provideContext(liveContext));
       const inspection = yield* labelled('inspection', buildInspection({ configuration, executor: graph.executor }));
       const dead = yield* labelled(
         'gate-unavailable',
@@ -1615,6 +1630,7 @@ export const withAccessAdminCase = <Value, Failure>(
         admin,
         assignRole: grantRole,
         bindWorkload,
+        boundGate,
         catalog,
         companies,
         databases,
@@ -1650,6 +1666,24 @@ export const withAccessAdminCase = <Value, Failure>(
       });
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+/**
+ * The case's Core database as the runtime role reaches it, for a Read or Action runtime a test composes over the case
+ * (`boundGate` is the access gate it hands in). The pool belongs to the caller's scope.
+ */
+export const openRuntimeCoreDatabase = (accessCase: Pick<AccessAdminCase, 'databases'>) =>
+  Effect.gen(function* openRuntimeDatabase() {
+    const configuration = yield* parseDatabaseConfig({
+      DATABASE_URL: accessCase.databases.runtime.connectionString,
+    }).pipe(Effect.orDie);
+    const context = yield* Layer.build(
+      CoreDatabaseLive.pipe(
+        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.ownerRequest)),
+        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      ),
+    );
+    return Context.get(context, CoreDatabase);
+  });
 
 // ---------------------------------------------------------------------------------------------
 // The production Shell API over one case

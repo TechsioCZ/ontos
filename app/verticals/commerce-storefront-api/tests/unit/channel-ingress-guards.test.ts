@@ -1,3 +1,4 @@
+import { decodeRouteLimit } from '@app/commerce-storefront-api-contracts/deployment';
 import { Effect, Exit, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { Headers, HttpServerRequest } from 'effect/http';
@@ -19,8 +20,40 @@ import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
 
+const pageOwners = [
+  'commerce.storefront-registry.api.current-storefront-application',
+  'commerce.customer-context.api.market-bootstrap-resolution',
+  'commerce.storefront-registry.api.storefront-application-hosts',
+  'commerce.assortment.api.storefront-product-visibility',
+  'commerce.catalog.api.customer-product-detail',
+  'commerce.content.api.published-content',
+  'commerce.assortment.api.storefront-product-listing',
+  'commerce.catalog.api.customer-product-page',
+];
+
+const contentListOwners = [...pageOwners, 'commerce.content.api.published-content-set'];
+const localizedProductOwners = [
+  ...pageOwners,
+  'commerce.customer-context.api.storefront-purchasing-context',
+  'commerce.catalog.api.quantity-preparation',
+  'commerce.pricing.api.current-pricing-decision',
+  'commerce.availability.api.current-availability',
+];
+
 /** How many owner calls a route may make, including the storefront registration read. */
 const maximumOwnerCalls = (routeKey: string): number => {
+  if (routeKey === 'products.detail') {
+    return localizedProductOwners.length;
+  }
+  if (routeKey === 'contents.list') {
+    return contentListOwners.length;
+  }
+  if (routeKey === 'contents.read') {
+    return pageOwners.length;
+  }
+  if (routeKey === 'search.list') {
+    return 6;
+  }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
     return 7;
@@ -31,7 +64,7 @@ const maximumOwnerCalls = (routeKey: string): number => {
   }
   // Content about a Product asks Assortment and Catalog about it first, and Assortment about the Products it names.
   if (routeKey === 'contents.product-read' || routeKey === 'contents.variant-read') {
-    return 5;
+    return 7;
   }
   return 4;
 };
@@ -57,14 +90,21 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('restricts context to market selection, the binding and the owners that establish public visibility', () => {
+    expect(channelRoutes['context.read'].ownerCalls).toStrictEqual(pageOwners.slice(0, 2));
+    expect(channelRoutes['products.detail'].ownerCalls).toStrictEqual(localizedProductOwners);
+    expect(channelRoutes['contents.list'].ownerCalls).toStrictEqual(contentListOwners);
+    expect(channelRoutes['contents.read'].ownerCalls).toStrictEqual(pageOwners);
+    expect(channelRoutes['context.read'].form).toBe('publicRead');
+  });
+
+  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       if (
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
-        routeKey.startsWith('search.') ||
         routeKey.startsWith('customer-enrollment') ||
         // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only.
         routeKey.startsWith('portal-account')
@@ -74,7 +114,8 @@ describe('Commerce Storefront route table', () => {
         // an invitation is accepted on a B2B storefront of the inviting company
         expect(channels).toEqual(['B2B']);
       } else {
-        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
+        // The market context, the signed-in customer's own subjects and Search (a Guest of B2C or the buyer of one
+        // company on B2B) answer both Channels, and change nothing.
         expect(channels).toEqual(['B2C', 'B2B']);
         expect(form).not.toBe('customerAction');
       }
@@ -97,11 +138,22 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
-      // The signed-in Product listing asks Registry, Customer Context, then Search.
-      expect(channelRouteOwnerAttempts('search.list')).toBe(3);
-      expect(
-        yield* rejectsLimits({ ...limits, 'search.list': { ...limits['search.list'], maxOwnerAttempts: 2 } }),
-      ).toBe(true);
+      expect(channelRouteOwnerAttempts('search.list')).toBe(8);
+      for (const maxOwnerAttempts of [8, 3, 2]) {
+        const search = { ...limits['search.list'], maxOwnerAttempts };
+        expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
+        expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);
+      }
+      // Full Search and suggestions are deployed with their declared Registry, proof and Search attempts: a Guest-only
+      // budget would refuse every business buyer.
+      for (const routeKey of ['search.full', 'search.suggestions'] as const) {
+        expect(channelRouteOwnerAttempts(routeKey)).toBe(3);
+        for (const maxOwnerAttempts of [3, 2]) {
+          const search = { ...limits[routeKey], maxOwnerAttempts };
+          expect(yield* rejectsLimits({ ...limits, [routeKey]: search })).toBe(maxOwnerAttempts < 3);
+          expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit(routeKey)(search)))).toBe(maxOwnerAttempts < 3);
+        }
+      }
       // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
       const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
       expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);

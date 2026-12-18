@@ -30,6 +30,8 @@ const catalog: readonly CatalogSnapshotEntry[] = [
   entry(counterpartyReadKey, { kind: 'read', modes: ['run'] }),
   entry(salaryReadKey, {
     fieldClass: 'salaries',
+    // A field group names the fields it governs, so the release records its paths (#2249).
+    fields: ['salary'],
     kind: 'field_read',
     modes: ['run'],
     parentKey: CapabilityKeySchema.make(counterpartyReadKey),

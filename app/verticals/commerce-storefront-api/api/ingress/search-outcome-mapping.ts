@@ -22,6 +22,15 @@ const declaredCauses = new Map<number, StorefrontProblemCause>([
   [403, { code: 'STOREFRONT_NOT_PERMITTED' }],
 ]);
 
+/**
+ * For a business buyer, Search re-admits the company selection through Customer Context on every request: its 403 is
+ * that selection refused or revoked since the proof was issued, never a storefront that may not search.
+ */
+const buyerCauses = new Map<number, StorefrontProblemCause>([
+  ...declaredCauses,
+  [403, { code: 'PROFILE_ACCESS_DENIED' }],
+]);
+
 /** The declared outage of Search: the one refusal whose stated delay a storefront waits. */
 const DECLARED_OUTAGE_STATUS = 503;
 
@@ -148,7 +157,11 @@ const withStatedDelay = (cause: StorefrontProblemCause, stated: string | null | 
  * response error with the status of the actual response. A network failure has no response and an undecodable answer
  * another status, so neither is a limit.
  */
-export const mapSearchReadFailure = <Failure>(failure: Failure, answered: SearchAnswerHeaders): OwnerCause => {
+export const mapSearchReadFailure = <Failure>(
+  failure: Failure,
+  answered: SearchAnswerHeaders,
+  audience: 'storefront' | 'buyer' = 'storefront',
+): OwnerCause => {
   if (HttpClientError.isHttpClientError(failure) && failure.response?.status === 429) {
     return withStatedDelay(throttled, failure.response.headers['retry-after'], answered.nowMillis);
   }
@@ -158,7 +171,7 @@ export const mapSearchReadFailure = <Failure>(failure: Failure, answered: Search
   if (failure.status === DECLARED_OUTAGE_STATUS) {
     return withStatedDelay(searchUnavailable, answered.retryAfter, answered.nowMillis);
   }
-  return declaredCauses.get(failure.status) ?? searchUnavailable;
+  return (audience === 'buyer' ? buyerCauses : declaredCauses).get(failure.status) ?? searchUnavailable;
 };
 
 /** A Product search and a Full Search answer the same states. */

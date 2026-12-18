@@ -28,7 +28,7 @@ export { PLATFORM_TENANT } from './platform-tenant.ts';
 /**
  * Whether a tenant serves people and so holds access: every tenant but the platform's own. The platform tenant holds
  * only the module credential principals the platform provisions (no person, membership, Role, access scope or
- * relationship), so access release activation and release access verification both pass it by, through this one
+ * relationship), so the release steps and release access verification all pass it by, through this one
  * predicate. A customer tenant lacking its access scope is never passed by: that is damage, and it fails loudly.
  */
 export const tenantServesPeople = (tenantId: string): boolean => tenantId !== PLATFORM_TENANT.tenantId;

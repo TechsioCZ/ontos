@@ -782,6 +782,10 @@ const alphaToBetaEdge = 'verticals/alpha -> verticals/beta';
 const betaImportSource = "import { beta } from '@app/beta';\n";
 const alphaImportSource = "import { alpha } from '@app/alpha';\n";
 const alphaName = '@app/alpha';
+const shellDirectory = 'apps/shell';
+const shopDirectory = 'apps/shop';
+const addressesDirectory = 'packages/addresses';
+const contractsDirectory = 'packages/contracts';
 
 const freezeManifest = (name: string, fields: Readonly<Record<string, Readonly<Record<string, string>>>> = {}) =>
   JSON.stringify({ name, ...fields });
@@ -804,7 +808,7 @@ const freezeBaseline = (
 ) => ({ [moduleEdgeBaselineRelative]: JSON.stringify({ computedLoads, edges }) }) as const;
 
 const alphaToBeta = { class: 'runtime', from: alphaModule, to: betaModule } as const;
-const alphaToShell = { class: 'runtime', from: alphaModule, to: 'apps/shell' } as const;
+const alphaToShell = { class: 'runtime', from: alphaModule, to: shellDirectory } as const;
 const betaImport = { [alphaUsesBeta]: betaImportSource } as const;
 const shellImport = { 'verticals/alpha/src/uses-shell.ts': "import { shell } from '@app/shell';\n" } as const;
 const alphaDevDependsOnBeta = {
@@ -929,6 +933,82 @@ it.live('freezes the edges of a package to a module and of a module to an app, a
         'verticals/beta/tests/unit/shell.test.ts:1',
       ),
     ]);
+  }),
+);
+
+/** A storefront application and the package only it declares, beside the OntOS units. */
+const storefrontWorkspace = {
+  'apps/shop/package.json': freezeManifest('@app/shop', { dependencies: { '@app/addresses': workspaceRange } }),
+  'apps/shop/src/index.ts': 'export const shop = 1;\n',
+  'packages/addresses/package.json': freezeManifest('@app/addresses'),
+  'packages/addresses/src/index.ts': 'export const address = 1;\n',
+  'topology/reference-topology.json': JSON.stringify({ storefrontApplications: [{ path: 'apps/shop' }] }),
+} as const;
+const byName = (from: string, to: string) =>
+  `${from} loads ${to} by path across the storefront boundary: delivery planning reads package.json, so declare the dependency and import the package by its name`;
+
+it.live('admits a storefront boundary crossed by package name, and paths that cross none', () =>
+  Effect.gen(function* crossedByName() {
+    expect(
+      yield* freezeViolations({
+        ...storefrontWorkspace,
+        'apps/shell/src/uses-addresses.ts': "import { address } from '@app/addresses';\n",
+        // No storefront application is on either side of this path.
+        'apps/shell/src/uses-alpha.ts': "import { alpha } from '../../../verticals/alpha/src/index.ts';\n",
+        'apps/shop/src/uses-addresses.ts': "import { address } from '@app/addresses';\nimport './index.ts';\n",
+      }),
+    ).toEqual([]);
+  }),
+);
+
+it.live('refuses every path import into or out of a storefront application and the packages it declares', () =>
+  Effect.gen(function* crossedByPath() {
+    expect(
+      yield* freezeViolations({
+        ...storefrontWorkspace,
+        'apps/shell/src/reaches-shop.ts': "import { shop } from '../../shop/src/index.ts';\n",
+        'apps/shop/src/reaches-shell.ts': "import { shell } from '../../shell/src/index.ts';\n",
+        'apps/shop/tests/unit/reaches-contracts.test.ts':
+          "import { contract } from '../../../../packages/contracts/src/index.ts';\n",
+        'packages/addresses/src/reaches-contracts.ts':
+          "export const load = () => import('../../contracts/src/index.ts');\n",
+        'packages/contracts/src/reaches-addresses.ts': "export * from '../../addresses/src/index.ts';\n",
+      }),
+    ).toEqual([
+      `apps/shell/src/reaches-shop.ts:1: ${byName(shellDirectory, shopDirectory)}`,
+      `apps/shop/src/reaches-shell.ts:1: ${byName(shopDirectory, shellDirectory)}`,
+      `apps/shop/tests/unit/reaches-contracts.test.ts:1: ${byName(shopDirectory, contractsDirectory)}`,
+      `packages/addresses/src/reaches-contracts.ts:1: ${byName(addressesDirectory, contractsDirectory)}`,
+      `packages/contracts/src/reaches-addresses.ts:1: ${byName(contractsDirectory, addressesDirectory)}`,
+    ]);
+  }),
+);
+
+it.live('leaves a package the storefront shares with OntOS under the OntOS rules, and keeps one only it consumes', () =>
+  Effect.gen(function* sharedPackage() {
+    const shared = {
+      ...storefrontWorkspace,
+      'apps/shell/package.json': freezeManifest('@app/shell', { dependencies: { '@app/shared': workspaceRange } }),
+      'packages/addresses/package.json': freezeManifest('@app/addresses', {
+        dependencies: { '@app/shared': workspaceRange },
+      }),
+      'packages/shared/package.json': freezeManifest('@app/shared'),
+      'packages/shared/src/index.ts': 'export const shared = 1;\n',
+    };
+    // @app/shared is declared by the storefront's package and by the shell: it is not the storefront's.
+    expect(
+      yield* freezeViolations({
+        ...shared,
+        'apps/shell/src/reaches-shared.ts': "import { shared } from '../../../packages/shared/src/index.ts';\n",
+      }),
+    ).toEqual([]);
+    // @app/addresses is declared only by the storefront: a path into it is still refused.
+    expect(
+      yield* freezeViolations({
+        ...shared,
+        'apps/shell/src/reaches-addresses.ts': "import { address } from '../../../packages/addresses/src/index.ts';\n",
+      }),
+    ).toEqual([`apps/shell/src/reaches-addresses.ts:1: ${byName(shellDirectory, addressesDirectory)}`]);
   }),
 );
 

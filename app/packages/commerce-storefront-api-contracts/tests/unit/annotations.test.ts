@@ -10,12 +10,6 @@ import { StorefrontApi } from '../../src/storefront-api.ts';
 
 const appRoot = new URL('../../../../', import.meta.url);
 const acceptanceRow = /^(?:ACT|ID|RD|SEC)-\d{2}$/u;
-/**
- * Demo divergence (demo/sales-crm only): main's Shell hosts the composed Storefront tests over main's commerce external
- * identity. The demo Shell installs the external identity providers that modules declare instead (bd2d09d721) and does
- * not carry those Shell tests, so on demo only the named tests outside the Shell must exist.
- */
-const MAIN_SHELL_COMPOSED_TESTS = 'apps/shell-super-app/tests/integration/';
 const { endpoints, gaps } = readStorefrontEndpoints(StorefrontApi);
 
 const facts = {
@@ -135,7 +129,7 @@ describe('Storefront endpoint annotations', () => {
     expect(positive.length).toBeGreaterThan(0);
     expect(negative.length).toBeGreaterThan(0);
     for (const { file, rows } of [...positive, ...negative]) {
-      expect(file.startsWith(MAIN_SHELL_COMPOSED_TESTS) || existsSync(new URL(file, appRoot)), file).toBe(true);
+      expect(existsSync(new URL(file, appRoot)), file).toBe(true);
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.filter((row) => !acceptanceRow.test(row))).toStrictEqual([]);
     }

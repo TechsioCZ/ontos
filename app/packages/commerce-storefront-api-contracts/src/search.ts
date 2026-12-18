@@ -5,15 +5,19 @@ import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
   anonymousSearchCodes,
-  anonymousVisitor,
   CUSTOMER_CONTEXT,
+  CUSTOMER_PURCHASING_CONTEXT,
   customerReadCodes,
   edgeTest,
+  PRICING_ALTERNATIVES,
   publicRead,
   STOREFRONT_PRODUCT_SEARCH,
+  STOREFRONT_PURCHASING_CONTEXT,
   STOREFRONT_SEARCH,
   STOREFRONT_SEARCH_SUGGESTIONS,
+  STOREFRONT_WORKLOAD_PERMISSION,
 } from './endpoint-facts.ts';
+import { StorefrontPriceSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 /*
@@ -156,39 +160,83 @@ export type StorefrontSearchAttributeFilter = typeof StorefrontSearchAttributeFi
 const filterList = <Item extends Schema.Top>(item: Item) =>
   Schema.optionalKey(Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_FILTER_MAXIMUM)));
 
+/** A price is never below zero: an exact decimal in text form, without a sign. */
+const priceBound = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u));
+const priceRangeDescription =
+  'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest comparable one-unit pre-tax price of its relevant Variants and packages lies within the bounds, both inclusive. A Product without such a price never matches.';
+
+/**
+ * The Product price range, inclusive at both bounds: at least one bound, never a lower bound above the upper one. It
+ * compares the lowest comparable price of each Product's relevant Variants and packages in the customer's own
+ * one-unit price basis; a Product without such a price never matches.
+ */
+export const StorefrontSearchPriceRangeSchema = Schema.Union([
+  Schema.Struct({ max: Schema.optionalKey(priceBound), min: priceBound }).check(
+    Schema.makeFilter(({ max, min }) => max === undefined || compareDecimals(min, max) <= 0),
+  ),
+  // A dropped lower bound must never turn an inverted range into a valid upper one.
+  Schema.Struct({ max: priceBound, min: Schema.optionalKey(Schema.Never) }),
+]).annotate({ description: priceRangeDescription });
+export type StorefrontSearchPriceRange = typeof StorefrontSearchPriceRangeSchema.Type;
+
 export const StorefrontSearchFiltersSchema = Schema.Struct({
   attributes: filterList(StorefrontSearchAttributeFilterSchema),
   brandIds: filterList(brandId),
   categoryIds: filterList(categoryId),
+  /** Narrows a query or another filter; on its own it is no browse. */
+  price: Schema.optionalKey(StorefrontSearchPriceRangeSchema),
 });
 export type StorefrontSearchFilters = typeof StorefrontSearchFiltersSchema.Type;
 
-/** The orders a storefront may ask for. */
-export const StorefrontSearchSortSchema = Schema.Literals(['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC']);
+/**
+ * The orders a storefront may ask for. `PRICE_ASC` and `PRICE_DESC` order by the same lowest comparable price of each
+ * Product, with Products without one last; only signed-in B2C listings with `retail.pricing: "one_unit"` have it.
+ */
+export const StorefrontSearchSortSchema = Schema.Literals([
+  'RELEVANCE',
+  'TITLE_ASC',
+  'TITLE_DESC',
+  'PRICE_ASC',
+  'PRICE_DESC',
+]);
 export type StorefrontSearchSort = typeof StorefrontSearchSortSchema.Type;
 
 const hasFilter = (filters: StorefrontSearchFilters | undefined) =>
   (filters?.attributes?.length ?? 0) + (filters?.brandIds?.length ?? 0) + (filters?.categoryIds?.length ?? 0) > 0;
 
-/** Selectors only. Customer Context must prove this exact profile for the signed-in customer on every page. */
-export const StorefrontProductSearchRetailSchema = Schema.Struct({
-  marketId: Schema.toEncoded(
-    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed(), representable).pipe(
-      Schema.brand('MarketId'),
-    ),
+const selectedMarketId = Schema.toEncoded(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed(), representable).pipe(
+    Schema.brand('MarketId'),
   ),
+);
+
+/** Customer Context must prove this exact profile for the signed-in customer on every page. */
+export const StorefrontProductSearchRetailSchema = Schema.Struct({
+  marketId: selectedMarketId,
+  pricing: Schema.optionalKey(Schema.Literal('one_unit')),
   retailProfileId: Schema.toEncoded(selector.pipe(Schema.brand('RetailCustomerProfileId'))),
 }).annotate({
   description:
-    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Neither selector grants access to private products or prices.',
+    'Select a signed-in B2C public listing. Requires Ontos-Customer-Session. Omit for Guest discovery. Only explicit `pricing: "one_unit"` requests authorized display prices, and only it allows a price range or price order. Omit pricing when using a cursor.',
 });
 export type StorefrontProductSearchRetail = typeof StorefrontProductSearchRetailSchema.Type;
+
+/** Customer Context must prove, on every page, that the signed-in representative acts for exactly this company. */
+export const StorefrontSearchCompanySchema = Schema.Struct({
+  counterpartyId: Schema.toEncoded(selector.pipe(Schema.brand('CounterpartyId'))),
+  marketId: selectedMarketId,
+}).annotate({
+  description:
+    'Select signed-in B2B discovery for one company the signed-in representative acts for. Required on the B2B Channel, refused on B2C; requires Ontos-Customer-Session on every page. Answers only what that company may see, never prices.',
+});
+export type StorefrontSearchCompany = typeof StorefrontSearchCompanySchema.Type;
 
 /**
  * A Product search: a query, a browse of at least one filter, or both. `facets: true` asks for the facet groups of the
  * answer; left out, the answer has none. `limit` is at most 24.
  */
 export const StorefrontProductSearchRequestSchema = Schema.Struct({
+  b2b: Schema.optionalKey(StorefrontSearchCompanySchema),
   cursor: Schema.optionalKey(pageCursor),
   facets: Schema.optionalKey(Schema.Boolean),
   filters: Schema.optionalKey(StorefrontSearchFiltersSchema),
@@ -197,11 +245,22 @@ export const StorefrontProductSearchRequestSchema = Schema.Struct({
   query: Schema.optionalKey(query),
   retail: Schema.optionalKey(StorefrontProductSearchRetailSchema),
   sort: Schema.optionalKey(StorefrontSearchSortSchema),
-}).check(Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)));
+}).check(
+  Schema.makeFilter(({ filters, query: text }) => text !== undefined || hasFilter(filters)),
+  // One audience per listing: a business buyer is never also a Retail shopper.
+  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined),
+  Schema.makeFilter(({ cursor, retail }) => cursor === undefined || retail?.pricing === undefined),
+  // Only the signed-in customer's own released prices can order or narrow by price.
+  Schema.makeFilter(
+    ({ filters, retail, sort }) =>
+      (filters?.price === undefined && sort !== 'PRICE_ASC' && sort !== 'PRICE_DESC') || retail?.pricing === 'one_unit',
+  ),
+);
 export type StorefrontProductSearchRequest = typeof StorefrontProductSearchRequestSchema.Type;
 
 /** A Full Search of Products, Categories and Content for one query; `cursor` and `limit` page the Products. */
 export const StorefrontSearchRequestSchema = Schema.Struct({
+  b2b: Schema.optionalKey(StorefrontSearchCompanySchema),
   cursor: Schema.optionalKey(pageCursor),
   limit: Schema.optionalKey(pageLimit),
   locale,
@@ -211,6 +270,7 @@ export type StorefrontSearchRequest = typeof StorefrontSearchRequestSchema.Type;
 
 /** Suggestions for the text typed so far. */
 export const StorefrontSearchSuggestionsRequestSchema = Schema.Struct({
+  b2b: Schema.optionalKey(StorefrontSearchCompanySchema),
   locale,
   query: query.check(Schema.isMinLength(1)),
 });
@@ -252,8 +312,29 @@ export const StorefrontSearchExactTargetSchema = Schema.Union([
 });
 export type StorefrontSearchExactTarget = typeof StorefrontSearchExactTargetSchema.Type;
 
+/**
+ * Search passes on only addresses confirmed for this answer. An exact choice must be preserved by the address;
+ * neither a Product link nor an optional navigation hint establishes a Variant or package selection.
+ */
+export const StorefrontSearchLinkSchema = Schema.Union([
+  Schema.Struct({
+    navigationHint: Schema.optionalKey(Schema.Literals(['applied', 'not_applied'])),
+    state: Schema.Literal('available'),
+    url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  }),
+  Schema.Struct({
+    reason: Schema.Literals(['NO_ROUTE', 'TEMPORARILY_UNAVAILABLE']),
+    state: Schema.Literal('unavailable'),
+  }),
+]).annotate({
+  description:
+    'The public address confirmed by the owning storefront for this answer. An exactTarget requires an address selecting that exact choice; a navigationHint is never proof of selection. NO_ROUTE means the target has no public route. TEMPORARILY_UNAVAILABLE means no address was confirmed, including for Content hits.',
+});
+export type StorefrontSearchLink = typeof StorefrontSearchLinkSchema.Type;
+
 /** One Product, once however many of its Variants matched, with why it matched. */
 export const StorefrontSearchProductSchema = Schema.Struct({
+  link: StorefrontSearchLinkSchema,
   matches: Schema.Array(StorefrontSearchMatchSchema),
   name,
   productId,
@@ -262,23 +343,59 @@ export const StorefrontSearchProductSchema = Schema.Struct({
 });
 export type StorefrontSearchProduct = typeof StorefrontSearchProductSchema.Type;
 
-export const StorefrontSearchCategorySchema = Schema.Struct({ categoryId, name });
+export const StorefrontSearchCategorySchema = Schema.Struct({
+  categoryId,
+  link: StorefrontSearchLinkSchema,
+  name,
+});
 export type StorefrontSearchCategory = typeof StorefrontSearchCategorySchema.Type;
 
 /** One published Content unit: the use (`useKey`) and language it is published for. */
 export const StorefrontSearchContentSchema = Schema.Struct({
   contentId: Schema.toEncoded(name.pipe(Schema.brand('ContentId'))),
   language: name,
+  link: StorefrontSearchLinkSchema,
   name,
   useKey: Schema.toEncoded(name.pipe(Schema.brand('ContentUseKey'))),
 });
 export type StorefrontSearchContent = typeof StorefrontSearchContentSchema.Type;
 
-const products = Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM));
+export const StorefrontSearchDisplayPriceSchema = Schema.Struct({
+  ...StorefrontPriceSchema.members[0].fields,
+  packageId: Schema.optionalKey(packageId),
+  quantity: Schema.Literal('1'),
+});
+export type StorefrontSearchDisplayPrice = typeof StorefrontSearchDisplayPriceSchema.Type;
+
+const listingPriceMaximum = 30;
+const listingProduct = Schema.Struct({
+  ...StorefrontSearchProductSchema.fields,
+  prices: Schema.optionalKey(
+    Schema.Array(StorefrontSearchDisplayPriceSchema).check(Schema.isMaxLength(listingPriceMaximum)),
+  ),
+});
+
+const pricedSelectionMatches = ({ exactTarget, prices }: typeof listingProduct.Type) => {
+  if (prices === undefined) {
+    return false;
+  }
+  if (exactTarget === undefined) {
+    const selections = new Set(prices.map((price) => `${price.variantId}:${price.packageId ?? ''}`));
+    return selections.size === prices.length;
+  }
+  const [price] = prices;
+  return (
+    prices.length === 1 &&
+    price?.variantId === exactTarget.variantId &&
+    price.packageId === (exactTarget.kind === 'package' ? exactTarget.packageId : undefined)
+  );
+};
 
 /** One page of Products. `total` is present only when the count is exact; `nextCursor` only when more follow. */
+/** A page or group of public Products: at most one page. */
+const products = Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM));
+
 const productPageFields = {
-  items: products,
   nextCursor: Schema.optionalKey(pageCursor),
   total: Schema.optionalKey(count),
 };
@@ -325,11 +442,22 @@ export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Li
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal('disabled') });
 
 export const StorefrontProductSearchResultsSchema = Schema.Struct({
+  items: Schema.Array(listingProduct).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
   ...productPageFields,
   facets: Schema.optionalKey(StorefrontSearchFacetsSchema),
   sort: StorefrontSearchSortSchema,
   state: Schema.Literal('results'),
-});
+}).check(
+  Schema.makeFilter(
+    ({ items, nextCursor, total }) =>
+      items.every(({ prices }) => prices === undefined) ||
+      (nextCursor === undefined &&
+        total === items.length &&
+        new Set(items.map((item) => item.productId)).size === items.length &&
+        items.every(pricedSelectionMatches) &&
+        items.reduce((sum, { prices }) => sum + (prices?.length ?? 0), 0) <= listingPriceMaximum),
+  ),
+);
 export type StorefrontProductSearchResults = typeof StorefrontProductSearchResultsSchema.Type;
 
 /**
@@ -344,7 +472,10 @@ export type StorefrontProductSearchResponse = typeof StorefrontProductSearchResp
 
 const readyGroup = <Item extends Schema.Top>(item: Item) =>
   Schema.Union([
-    Schema.Struct({ items: Schema.Array(item), state: Schema.Literal('ready') }),
+    Schema.Struct({
+      items: Schema.Array(item).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      state: Schema.Literal('ready'),
+    }),
     StorefrontSearchDisabledSchema,
   ]);
 export const StorefrontSearchCategoryGroupSchema = readyGroup(StorefrontSearchCategorySchema);
@@ -352,10 +483,24 @@ export type StorefrontSearchCategoryGroup = typeof StorefrontSearchCategoryGroup
 export const StorefrontSearchContentGroupSchema = readyGroup(StorefrontSearchContentSchema);
 export type StorefrontSearchContentGroup = typeof StorefrontSearchContentGroupSchema.Type;
 
+const StorefrontSearchGroupSchema = Schema.Literals(['PRODUCTS', 'CATEGORIES', 'CONTENT']);
+/**
+ * The order to present the groups in, as the Tenant or storefront configured it (Products, Categories, Content by
+ * default): every group exactly once, a disabled or empty one included. It never depends on what a group holds.
+ */
+export const StorefrontSearchGroupOrderSchema = Schema.Array(StorefrontSearchGroupSchema).check(
+  Schema.isBetweenLength(StorefrontSearchGroupSchema.literals.length, StorefrontSearchGroupSchema.literals.length),
+  Schema.isUnique(),
+);
+
 export const StorefrontSearchResultsSchema = Schema.Struct({
   categories: StorefrontSearchCategoryGroupSchema,
   content: StorefrontSearchContentGroupSchema,
-  products: Schema.Struct(productPageFields),
+  groupOrder: StorefrontSearchGroupOrderSchema,
+  products: Schema.Struct({
+    items: Schema.Array(StorefrontSearchProductSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+    ...productPageFields,
+  }),
   state: Schema.Literal('results'),
 });
 export type StorefrontSearchResults = typeof StorefrontSearchResultsSchema.Type;
@@ -371,9 +516,15 @@ export type StorefrontSearchResponse = typeof StorefrontSearchResponseSchema.Typ
 export const StorefrontSearchSuggestionsSchema = Schema.Struct({
   groups: Schema.Array(
     Schema.Union([
-      Schema.Struct({ group: Schema.Literal('PRODUCTS'), items: Schema.Array(StorefrontSearchProductSchema) }),
-      Schema.Struct({ group: Schema.Literal('CATEGORIES'), items: Schema.Array(StorefrontSearchCategorySchema) }),
-      Schema.Struct({ group: Schema.Literal('CONTENT'), items: Schema.Array(StorefrontSearchContentSchema) }),
+      Schema.Struct({ group: Schema.Literal('PRODUCTS'), items: products }),
+      Schema.Struct({
+        group: Schema.Literal('CATEGORIES'),
+        items: Schema.Array(StorefrontSearchCategorySchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      }),
+      Schema.Struct({
+        group: Schema.Literal('CONTENT'),
+        items: Schema.Array(StorefrontSearchContentSchema).check(Schema.isMaxLength(STOREFRONT_SEARCH_PAGE_MAXIMUM)),
+      }),
     ]),
   ).check(Schema.makeFilter((groups) => new Set(groups.map(({ group }) => group)).size === groups.length)),
   state: Schema.Literal('suggestions'),
@@ -389,6 +540,14 @@ export type StorefrontSearchSuggestionsResponse = typeof StorefrontSearchSuggest
 
 /** A restarted continuation is the one refusal a paged question adds. */
 const pagedSearchCodes = [...anonymousSearchCodes, 'SEARCH_RESTART_REQUIRED'] as const;
+
+/** The anonymous visitor of a B2C storefront, or the signed-in representative of one company on a B2B storefront. */
+const guestOrBuyer = { actors: ['guest', 'b2b'], channels: ['B2C', 'B2B'] } as const;
+const companyProof = `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`;
+const companyPermission =
+  'With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront.';
+const companyPurpose =
+  'On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered.';
 
 /** The edge's own test drives each question through the boundary, with Storefront Registry and Search scripted. */
 const searchTests = [edgeTest('search-routes', 'RD-01')];
@@ -418,30 +577,36 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
     .annotateMerge(
       storefrontEndpoints(searchEndpoints, {
         full: publicRead({
-          audience: anonymousVisitor,
-          errorCodes: pagedSearchCodes,
-          ownerOperations: [STOREFRONT_SEARCH],
+          audience: guestOrBuyer,
+          errorCodes: [...pagedSearchCodes, ...customerReadCodes],
+          ownerOperations: [companyProof, STOREFRONT_SEARCH],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${companyPermission}`,
           positive: searchTests,
-          purpose:
-            'A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state.',
+          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content an anonymous visitor may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${companyPurpose} Categories and Content stay the public ones.`,
         }),
         list: publicRead({
-          audience: { actors: ['guest', 'retail'], channels: ['B2C'] },
+          audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
           errorCodes: [...pagedSearchCodes, ...customerReadCodes],
-          ownerOperations: [`${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`, STOREFRONT_PRODUCT_SEARCH],
-          permission:
-            'Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile.',
+          ownerOperations: [
+            `${CUSTOMER_CONTEXT}.api.issue-storefront-discovery-proof`,
+            STOREFRONT_PRODUCT_SEARCH,
+            STOREFRONT_PURCHASING_CONTEXT,
+            CUSTOMER_PURCHASING_CONTEXT,
+            PRICING_ALTERNATIVES,
+          ],
+          permission: `Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility or prices. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page.',
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
+            `${companyPurpose} \`b2b\` never combines with \`retail\`.`,
         }),
         suggestions: publicRead({
-          audience: anonymousVisitor,
-          errorCodes: anonymousSearchCodes,
-          ownerOperations: [STOREFRONT_SEARCH_SUGGESTIONS],
+          audience: guestOrBuyer,
+          errorCodes: [...anonymousSearchCodes, ...customerReadCodes],
+          ownerOperations: [companyProof, STOREFRONT_SEARCH_SUGGESTIONS],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${companyPermission}`,
           positive: searchTests,
-          purpose:
-            'A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing.',
+          purpose: `A question (ADR-0037, decision 8, proposed): suggestions of Products, Categories and Content for the text typed so far, sent as the JSON body of a POST that answers 200 and creates nothing. ${companyPurpose} Categories and Content stay the public ones.`,
         }),
       }),
     ),

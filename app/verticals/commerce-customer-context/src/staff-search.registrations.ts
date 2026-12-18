@@ -28,11 +28,14 @@ export const commerceCustomerContextStaffSearchRegistrations: readonly OntosStaf
       legalEntityScope: 'required',
       searchable: true,
     },
-    fields: { body: [], identifiers: [], secondary: ['postal-address'], title: 'label' },
+    fields: { body: [], identifiers: [], secondary: ['address.origin.postalAddress'], title: 'address.label' },
     listRead: {
       fieldGates: [
-        { field: 'label', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
-        { field: 'postal-address', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
+        { field: 'address.label', gates: ['commerce.customer-context.saved-address-detail.personal.read'] },
+        {
+          field: 'address.origin.postalAddress',
+          gates: ['commerce.customer-context.saved-address-detail.personal.read'],
+        },
       ],
       read: savedAddressDetailRead,
     },

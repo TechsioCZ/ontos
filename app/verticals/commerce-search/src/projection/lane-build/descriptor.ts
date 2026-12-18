@@ -1,5 +1,4 @@
 import { GuestCoverageSetIdSchema, GuestCoverageSliceSchema } from '@app/assortment-contracts/guest-discovery-coverage';
-import type { GuestCoverageSlice } from '@app/assortment-contracts/guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { CatalogSearchAttributeDefinitionRefSchema } from '@app/catalog-selection-contracts/catalog-search-member';
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
@@ -25,6 +24,9 @@ import { OptionsSectionSchema } from '../../configuration/policy/schema.ts';
 import type { SearchOptions } from '../../configuration/policy/schema.ts';
 import type { ClaimedDiscoveryRun } from '../run/rebuild.ts';
 import { DiscoveryLaneIdSchema, DiscoverySliceBasisKeySchema } from '../run/run-state.ts';
+import { coverageSliceOf } from '../slice/coverage.ts';
+import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
+import { DiscoverySliceCounterpartyIdSchema } from '../slice/identity.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
 const unavailable = (reason: string, cause?: unknown) =>
@@ -63,6 +65,9 @@ const LaneWorkLaneSchema = Schema.Struct({
 export type LaneWorkLane = typeof LaneWorkLaneSchema.Type;
 
 const LaneWorkSliceSchema = Schema.Struct({
+  channel: Schema.Literals(['B2C', 'B2B']),
+  /** The one company a B2B slice is sealed for; none for the Guest slice. */
+  counterpartyId: Schema.OptionFromNullOr(DiscoverySliceCounterpartyIdSchema),
   lanes: Schema.Array(LaneWorkLaneSchema),
   languageTag: Schema.String,
   marketId: MarketIdSchema,
@@ -96,7 +101,7 @@ export const decodeLaneWork = (work: Schema.Json) =>
 const emptyOptionsSection = { layers: [], schemaVersion: 1 } as const;
 
 /** The active options of the Tenant, the pinned defaults before the first activation; as the query reads them. */
-const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')(function* effectiveOptions(
+export const effectiveOptions = Effect.fn('CommerceSearch.laneEffectiveOptions')(function* effectiveOptions(
   work: LaneWork,
   scope: { readonly languageTag: string; readonly storefrontAppId: string; readonly tenantId: string },
 ) {
@@ -157,7 +162,8 @@ export interface LaneDescriptor {
   readonly configurationGeneration: number;
   readonly document: Omit<ClaimedDiscoveryRun['document'], 'binding'>;
   readonly profileFingerprint: string;
-  readonly slice: GuestCoverageSlice;
+  /** The Assortment coverage slice the lane is sealed for: the Guest slice or exactly one company's. */
+  readonly slice: DiscoveryCoverageSlice;
   /** The registration's structured declaration, bound to exactly this lane's projection unit. */
   readonly structuredFor: (laneId: string) => Structured;
 }
@@ -231,15 +237,13 @@ export const resolveLaneDescriptor = Effect.fn('CommerceSearch.resolveLaneDescri
   )(attributes.map(({ definitionRef }) => definitionRef)).pipe(
     Effect.mapError((cause) => unavailable('The attribute fields cannot be indexed', cause)),
   );
-  const guestSlice = yield* Schema.decodeUnknownEffect(
-    GuestCoverageSliceSchema,
-    strict,
-  )({
-    channel: 'B2C',
-    languageTag: slice.languageTag,
-    marketId: slice.marketId,
-    storefrontAppId: slice.storefrontAppId,
-  }).pipe(Effect.mapError((cause) => unavailable('The stored slice is not a guest coverage slice', cause)));
+  const coverageSlice = yield* coverageSliceOf({
+    ...slice,
+    counterpartyId: Option.getOrNull(slice.counterpartyId),
+  }).pipe(Effect.mapError((cause) => unavailable('The stored slice is not a coverage slice', cause)));
+  if (coverageSlice.channel !== slice.channel) {
+    return yield* unavailable('The stored slice names a company on another channel');
+  }
   const facetOptions = yield* facetOptionsOf(options);
   const facetDictionaryBinding = facetMappingBinding(facetOptions);
   return {
@@ -250,7 +254,7 @@ export const resolveLaneDescriptor = Effect.fn('CommerceSearch.resolveLaneDescri
     configurationGeneration: work.activeGeneration,
     document: { facetOptions, lexicalAttributeRefs },
     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
-    slice: guestSlice,
+    slice: coverageSlice,
     structuredFor: (laneId) => ({
       ...laneStructured({ laneId, tenantId }, profile, lexicalScope),
       facetDictionaryBinding,

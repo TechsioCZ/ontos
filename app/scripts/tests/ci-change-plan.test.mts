@@ -245,6 +245,29 @@ it('selects the Shell rows and the browser checks for a change inside the Shell'
   expect(allTasks(plan.integration).some((task) => task.startsWith('root:'))).toBe(false);
 });
 
+it('selects the browser checks for the reference Storefront Application and the storefront package it consumes', () => {
+  const STOREFRONT_FOUNDATION = '@app/storefront-foundation';
+  const STOREFRONT_REFERENCE = '@app/storefront-reference';
+  const graph = [
+    ...packages,
+    { dependencies: [], directory: 'packages/storefront-foundation', name: STOREFRONT_FOUNDATION },
+    { dependencies: [STOREFRONT_FOUNDATION], directory: 'apps/storefront-reference', name: STOREFRONT_REFERENCE },
+  ];
+  for (const changedPath of [
+    'app/apps/storefront-reference/src/routes/page.tsx',
+    'app/packages/storefront-foundation/src/render/category-page-renderer.ts',
+  ]) {
+    const plan = planCiChecks({ applyAffected: true, changedPaths: [changedPath], packages: graph, templates });
+    expect(plan.mode, changedPath).toBe('affected');
+    expect(plan.affectedPackages, changedPath).toContain(STOREFRONT_REFERENCE);
+    expect(plan.affectedPackages, changedPath).not.toContain(SHELL);
+    expect(
+      plan.integration.filter(({ suite }) => suite === 'browser'),
+      changedPath,
+    ).toHaveLength(1);
+  }
+});
+
 it('retains the native preproposal proof for each runtime owner even without ordinary package matches', () => {
   const native = templates.integration.find(preproposalRow);
   expect(native?.['proof-packages']).toHaveLength(8);

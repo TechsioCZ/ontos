@@ -24,6 +24,7 @@ import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import type { DatabaseConfigValue } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
+import { readAccessFieldPathStatements } from '../support/access-field-path-migrations.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
 import { projectionTokenTableStatements } from '../support/projection-token-table.ts';
@@ -237,6 +238,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
        $$`,
       ...migration.split('--> statement-breakpoint'),
       ...(yield* projectionTokenTableStatements),
+      ...(yield* readAccessFieldPathStatements),
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',
       'grant execute on all functions in schema core to ontos_runtime',
@@ -351,20 +353,19 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
         tenantId: TENANT_A,
       };
       const cells = yield* intent.authorityFor(scope).readCells(query);
-      expect(cells.length).toBe(1);
+      expect(cells).toHaveLength(1);
       expect(cells[0]?.grantIncarnationId).toBe(GRANT_VOID);
       expect(cells[0]?.roleRevisionId).toBe(REVISION);
       expect(cells[0]?.deadline).toEqual(assignmentEnd);
 
       // An incarnation the pinned revision does not declare proves nothing (O51).
-      expect((yield* intent.authorityFor(scope).readCells({ ...query, capabilityKey: EXPORT })).length).toBe(0);
+      expect(yield* intent.authorityFor(scope).readCells({ ...query, capabilityKey: EXPORT })).toHaveLength(0);
       // A future-dated and a revoked assignment are not live.
       expect(
-        (yield* intent.authorityFor(scope).readCells({ ...query, holder: { _tag: 'Principal', principalId: EVA } }))
-          .length,
-      ).toBe(0);
+        yield* intent.authorityFor(scope).readCells({ ...query, holder: { _tag: 'Principal', principalId: EVA } }),
+      ).toHaveLength(0);
       // A cell of another scope is not this scope's authority (guarantee 3).
-      expect((yield* intent.authorityFor(scope).readCells({ ...query, scopeId: SCOPE_COMPANY })).length).toBe(0);
+      expect(yield* intent.authorityFor(scope).readCells({ ...query, scopeId: SCOPE_COMPANY })).toHaveLength(0);
     }),
   );
 
@@ -379,7 +380,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
         scopeId: SCOPE_TENANT,
         tenantId: TENANT_A,
       });
-      expect(cells.length).toBe(1);
+      expect(cells).toHaveLength(1);
       expect(cells[0]?.deadline).toEqual(delegationEnd);
       // The decision sees the narrower of the cell's own 500 000 limit and the 120 000 the envelope
       // froze, so a delegated limit bounds the money the cell may move (D10b, R3a-M2).

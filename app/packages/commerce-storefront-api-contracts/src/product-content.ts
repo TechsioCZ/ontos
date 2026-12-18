@@ -1,9 +1,12 @@
 /**
- * Published Content (D23) as the storefront reads it: the Tenant's own published text of one use in one actual
- * language, and the discovery page and change feed a storefront keeps held Content current with.
+ * Published Content (D23) as the storefront reads it: the published text of one use in one actual language, and the
+ * discovery page and change feed a storefront keeps held Content current with. Each read is for one scope: the Tenant's
+ * (no `contentScope`, as in v1), or the Channel's or the Storefront's own (ADR-0037 amendment, #2231).
  *
  * Rules the edge keeps:
- * - Only the Tenant context is read: a storefront client is answered no Channel or Storefront context (D23-G16).
+ * - A read states one scope and reads that exact target only. The Channel is the request's `Ontos-Channel` and the
+ *   Storefront the token's application: the client names neither, and an unselected scope is never answered with the
+ *   text of another.
  * - Content is a statement about one change position. It grants no visibility, price, availability or file right; a
  *   Catalog reference in it is the stored identity, not a statement that the Product exists or is offered.
  * - A unit (block, table row or column, attribution, SEO entry) that names a Product the storefront's public
@@ -13,6 +16,7 @@
  * - No fallback: another language, variant or context never answers instead.
  */
 import { Schema } from 'effect';
+import { ProductDestinationSchema } from './product-model.ts';
 
 import { ChangePositionSchema, ContentKindSchema } from './published-content/domain/content.ts';
 import { ContentLanguageSchema } from './published-content/domain/language.ts';
@@ -47,7 +51,11 @@ const { attribution, blocks, legal, seo, title } = PublishedContentSchema.fields
 export const StorefrontContentSchema = Schema.Struct({
   attribution,
   blocks,
-  /** The Tenant's change position the text was read at; a later change feed entry can make it stale. */
+  destinations: Schema.optionalKey(Schema.Array(ProductDestinationSchema).check(Schema.isMaxLength(16))),
+  /**
+   * The change position the text was read at, in the scope it was read in; a later change feed entry can make it
+   * stale. A position of a Channel or Storefront scope is that scope's: keep one for each.
+   */
   changePosition: ChangePositionSchema,
   contentId,
   /** What the text depends on; a change feed entry naming any of it makes the held text stale. */
@@ -71,7 +79,7 @@ const entryKey = {
 };
 const determined = { ...entryKey, contentId, variantId: contentId };
 
-/** What one use the Tenant determined shows now; a use about a Product the storefront does not show is left out. */
+/** What one use determined for the scope shows now; a use about a Product the storefront does not show is left out. */
 export const StorefrontContentEntrySchema = Schema.Union([
   Schema.Struct({
     ...determined,
@@ -84,16 +92,17 @@ export const StorefrontContentEntrySchema = Schema.Union([
 ]);
 export type StorefrontContentEntry = typeof StorefrontContentEntrySchema.Type;
 
-/** Opaque: sealed by this edge for the exact storefront, company and filters it answered. */
+/** Opaque: sealed by this edge for the exact storefront, company, scope and filters it answered. */
 export const StorefrontContentCursorSchema = Schema.String.check(
   Schema.isMaxLength(2048),
   Schema.isPattern(/^[\w-]+$/u),
 );
 
 /**
- * One page of the uses the Tenant determined. Keep the first page's `changePosition`, follow `nextCursor` and then read
- * the change feed after the kept position. `complete` is true only on a last page of a traversal no change interrupted;
- * only then may a held use nobody names be dropped.
+ * One page of the uses determined for the scope. Keep the first page's `changePosition`, follow `nextCursor` and then
+ * read the change feed after the kept position. `complete` is true only on a last page of a traversal no change
+ * interrupted and that left no use out for want of a decision (a use about a Variant); only then may a held use nobody
+ * names be dropped.
  */
 export const StorefrontContentPageSchema = Schema.Struct({
   changePosition: ChangePositionSchema,

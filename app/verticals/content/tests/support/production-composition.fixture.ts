@@ -13,7 +13,10 @@ import {
 } from '@app/core-runtime';
 import type { ApplicationComposition } from '@app/core-runtime';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
-import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import {
+  makeApplicationCompositionSnapshotFixture,
+  makeModuleContractFixture,
+} from '@app/core-runtime/testing/module-contract';
 import { eq, sql } from 'drizzle-orm';
 import { Context, Duration, Effect, FileSystem, Schedule, Schema } from 'effect';
 
@@ -41,25 +44,47 @@ const ContractDocumentSchema = Schema.fromJsonString(OntosModuleDeploymentContra
 const digest = (value: string) => hash('sha256', value, 'hex');
 
 /**
- * The active composition holding the deployment contract this package's `test:integration` script generates, published
- * as the Core authority and served. The source-mode runtime always runs as the workspace build marker, while the
- * generator stamps a release marker on a clean tree, so the approved release is pinned to the runtime's own.
+ * A stand-in deployment of Storefront Registry that only states its Current read exists, so Content's declared call
+ * resolves. Nothing answers it unless a suite configures a gateway for one (`storefront-owners.fixture.ts`). Every suite
+ * composes it: sibling suites publish one authority, so all must publish the same composition.
  */
-const publishOnce = Effect.fnUntraced(function* publishOnce() {
-  const base = yield* makeApplicationCompositionSnapshotFixture([STOREFRONT_EDGE], STOREFRONT_EDGE_BUILD);
-  const filesystem = yield* FileSystem.FileSystem;
-  const generated = yield* Schema.decodeUnknownEffect(ContractDocumentSchema)(
-    yield* filesystem.readFileString(
-      new URL('../../dist/public/.well-known/ontos-module-manifest.json', import.meta.url).pathname,
-    ),
-  );
-  const contract = {
-    ...generated,
-    deployment: { ...generated.deployment, buildMarker: ultramodernDeliveryUnit.buildMarker },
+const storefrontRegistryStandIn = Effect.fnUntraced(function* storefrontRegistryStandIn() {
+  const fixture = makeModuleContractFixture({
+    appId: 'storefront-registry',
+    buildMarker: 'content-production-http-registry',
+    moduleId: 'commerce.storefront-registry',
+  });
+  const apiKey = 'commerce.storefront-registry.current-storefront-application';
+  const operationKey = 'currentStorefrontApplication.execute';
+  const entrypoint = {
+    access: 'read',
+    authorization: { kind: 'protected' },
+    entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+    moduleKey: 'commerce.storefront-registry',
+    role: 'api',
+    scope: 'tenant',
   };
+  return yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)({
+    ...fixture,
+    manifest: {
+      ...fixture.manifest,
+      publicSurface: {
+        ...fixture.manifest.publicSurface,
+        api: [{ key: apiKey, operationKeys: [operationKey] }],
+        operationContracts: [{ apiKey, entrypoint, operationKey, schemaVersion: '1' }],
+      },
+    },
+  });
+});
+
+/** One server-only module of the composition, over exactly this deployment contract. */
+const servedModule = Effect.fnUntraced(function* servedModule(
+  contract: typeof OntosModuleDeploymentContractSchema.Type,
+  requiredShellAbi: ApplicationComposition['shell']['contributionAbi'],
+) {
   const document = yield* Schema.encodeEffect(ContractDocumentSchema)(contract);
   const origin = `https://${contract.deployment.appId}.native-tests.example`;
-  const content = {
+  return {
     allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
       items.map(({ contributionKey }) => contributionKey),
     ),
@@ -72,12 +97,32 @@ const publishOnce = Effect.fnUntraced(function* publishOnce() {
     moduleId: contract.manifest.module.id,
     publicContract: { id: contract.manifest.module.id, sha256: digest(document), version: contract.schemaVersion },
     requiredCoreCapabilities: contract.manifest.requirements?.coreCapabilities ?? [],
-    requiredShellAbi: base.composition.shell.contributionAbi,
+    requiredShellAbi,
     sharedSingletons: [],
   } satisfies ApplicationComposition['modules'][number];
+});
+
+/**
+ * The active composition holding the deployment contract this package's `test:integration` script generates, published
+ * as the Core authority and served. The source-mode runtime always runs as the workspace build marker, while the
+ * generator stamps a release marker on a clean tree, so the approved release is pinned to the runtime's own.
+ */
+const publishOnce = Effect.fnUntraced(function* publishOnce() {
+  const base = yield* makeApplicationCompositionSnapshotFixture([STOREFRONT_EDGE], STOREFRONT_EDGE_BUILD);
+  const filesystem = yield* FileSystem.FileSystem;
+  const generated = yield* Schema.decodeUnknownEffect(ContractDocumentSchema)(
+    yield* filesystem.readFileString(
+      new URL('../../dist/public/.well-known/ontos-module-manifest.json', import.meta.url).pathname,
+    ),
+  );
+  const content = yield* servedModule(
+    { ...generated, deployment: { ...generated.deployment, buildMarker: ultramodernDeliveryUnit.buildMarker } },
+    base.composition.shell.contributionAbi,
+  );
+  const registry = yield* servedModule(yield* storefrontRegistryStandIn(), base.composition.shell.contributionAbi);
   // Content declares a dependency contract, which only a Shell that enforces them may compose, as the real Shell states.
   const shell = { ...base.composition.shell, coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY] };
-  const input = { ...base.composition, modules: [...base.composition.modules, content], shell };
+  const input = { ...base.composition, modules: [...base.composition.modules, content, registry], shell };
   const snapshot = yield* validateActiveApplicationCompositionSnapshot({
     composition: { ...input, revision: yield* applicationCompositionContentRevision(input) },
     observedAt: base.observedAt,

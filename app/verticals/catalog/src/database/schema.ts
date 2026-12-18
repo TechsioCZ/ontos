@@ -111,6 +111,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'set_composition_revisions',
   'set_compositions',
   'size_equivalence_assertions',
+  'standard_symbol_conversions',
   'variant_localized_fact_revisions',
   'variant_localized_facts',
   'variant_unit_divisibility',
@@ -449,6 +450,10 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
     effectiveTo: timestamp('effective_to', { withTimezone: true }),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
+    baseUnitId: uuid('base_unit_id'),
+    baseUnitRevision: integer('base_unit_revision'),
+    baseNumerator: text('base_numerator'),
+    baseDenominator: text('base_denominator'),
     actionInvocationId: uuid('action_invocation_id').notNull(),
     actingPrincipalId: uuid('acting_principal_id').notNull(),
     recordedAt: recordedAt(),
@@ -478,6 +483,19 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
       sql`${table.dimension} = btrim(${table.dimension}) and length(${table.dimension}) between 1 and 160`,
     ),
     check('catalog_configuration_unit_revisions_lifecycle_ck', sql`${table.lifecycleState} in ('ACTIVE', 'RETIRED')`),
+    foreignKey({
+      columns: [table.tenantId, table.baseUnitId, table.baseUnitRevision],
+      foreignColumns: [table.tenantId, table.unitId, table.revision],
+      name: 'catalog_configuration_unit_revisions_base_fk',
+    }).onDelete('restrict'),
+    check(
+      'catalog_configuration_unit_revisions_base_ck',
+      sql`(${table.baseUnitId} is null and ${table.baseUnitRevision} is null and ${table.baseNumerator} is null
+        and ${table.baseDenominator} is null) or (${table.baseUnitId} is not null and ${table.baseUnitId} <> ${table.unitId}
+        and ${table.baseUnitRevision} > 0
+        and ${table.baseNumerator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.baseNumerator} !~ '^0([.]0+)?$'
+        and ${table.baseDenominator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.baseDenominator} !~ '^0([.]0+)?$')`,
+    ),
     check(
       'catalog_configuration_unit_revisions_window_ck',
       sql`${table.effectiveTo} is null or ${table.effectiveTo} > ${table.effectiveFrom}`,
@@ -487,6 +505,40 @@ export const configurationUnitRevisions = catalogSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...tenantRlsPolicies('catalog_configuration_unit_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * Catalog's own recorded reference facts about standard symbols: `1 from_symbol = numerator /
+ * denominator to_symbol` of one measured quantity. Global and tenant-free, so it has no RLS; only a
+ * migration writes it and the runtime only reads it. A symbol without a row is never an authority.
+ */
+export const standardSymbolConversions = catalogSchema.table(
+  'standard_symbol_conversions',
+  {
+    measuredQuantity: text('measured_quantity').notNull(),
+    fromSymbol: text('from_symbol').notNull(),
+    toSymbol: text('to_symbol').notNull(),
+    numerator: text('numerator').notNull(),
+    denominator: text('denominator').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.measuredQuantity, table.fromSymbol, table.toSymbol],
+      name: 'catalog_standard_symbol_conversions_pk',
+    }),
+    check(
+      'catalog_standard_symbol_conversions_text_ck',
+      sql`${table.measuredQuantity} = btrim(${table.measuredQuantity}) and length(${table.measuredQuantity}) between 1 and 160
+        and ${table.fromSymbol} = btrim(${table.fromSymbol}) and length(${table.fromSymbol}) between 1 and 80
+        and ${table.toSymbol} = btrim(${table.toSymbol}) and length(${table.toSymbol}) between 1 and 80
+        and ${table.fromSymbol} <> ${table.toSymbol}`,
+    ),
+    check(
+      'catalog_standard_symbol_conversions_ratio_ck',
+      sql`${table.numerator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.numerator} !~ '^0([.]0+)?$'
+        and ${table.denominator} ~ '^(0|[1-9][0-9]{0,63})([.][0-9]{1,64})?$' and ${table.denominator} !~ '^0([.]0+)?$'`,
+    ),
   ],
 );
 
@@ -4381,6 +4433,11 @@ export const searchSourceImpacts = catalogSchema.table.withRLS(
       .where(sql`${table.epoch} is null`),
     // Catch-up reads settled rows of one tenant above an epoch in ledger order.
     index('catalog_search_source_impacts_epoch_idx').on(table.tenantId, table.epoch, table.impactSeq),
+    // Category catch-up (`public_category_changes`) reads only the CATEGORY-keyed rows above an epoch, however many
+    // Product rows one epoch holds.
+    index('catalog_search_source_impacts_category_epoch_idx')
+      .on(table.tenantId, table.epoch, table.impactSeq)
+      .where(sql`${table.sharedKind} = 'CATEGORY'`),
     check('catalog_search_source_impacts_epoch_ck', sql`${table.epoch} is null or ${table.epoch} > 0`),
     check('catalog_search_source_impacts_family_ck', sql`${table.family} ~ '^[A-Z][A-Z_]{0,63}$'`),
     check(
@@ -4501,6 +4558,7 @@ const catalogDatabaseSchema = {
   productUnits,
   configurationUnits,
   configurationUnitRevisions,
+  standardSymbolConversions,
   sizeEquivalenceAssertions,
   productUnitRuleRevisions,
   variantUnitDivisibility,
@@ -4596,6 +4654,7 @@ export const CATALOG_TABLES = [
   productUnits,
   configurationUnits,
   configurationUnitRevisions,
+  standardSymbolConversions,
   sizeEquivalenceAssertions,
   productUnitRuleRevisions,
   variantUnitDivisibility,

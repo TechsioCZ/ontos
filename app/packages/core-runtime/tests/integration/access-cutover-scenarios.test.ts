@@ -27,7 +27,7 @@ import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.t
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
 import type { AccessProjectionWriterService } from '../../src/access/intent/projection-writer.ts';
-import { TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
+import { TenantIntentLoader, TenantIntentLoaderLive } from '../../src/access/intent/tenant-intent-loader.ts';
 import { AccessWriteJournalStoreLive } from '../../src/access/lifecycle/persistence/journal-store.ts';
 import { DecisionCheck } from '../../src/access/decision/engine.ts';
 import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
@@ -333,6 +333,7 @@ interface ComposedRuntime {
   readonly boundGate: BoundAccessGate;
   readonly changes: AccessChangesStoreService;
   readonly gate: (typeof AccessDecisionGate)['Service'];
+  readonly intent: (typeof TenantIntentLoader)['Service'];
   readonly runAction: ActionRuntimeService['runAction'];
   readonly runRead: ReadRuntimeService['runRead'];
   readonly writer: AccessProjectionWriterService;
@@ -444,6 +445,7 @@ const buildRuntime = (input: {
       boundGate,
       changes: Context.get(context, AccessChangesStore),
       gate: Context.get(context, AccessDecisionGate),
+      intent: Context.get(context, TenantIntentLoader),
       runAction,
       runRead,
       writer: Context.get(context, AccessProjectionWriter),
@@ -525,7 +527,9 @@ const acquireScenarioDatabase = Effect.gen(function* acquireScenarioDatabaseEffe
   return { admin: adminClient, runtime: runtimeClient } as const;
 }).pipe(Effect.orDie);
 
-const withAccessScenario = <Value, Failure>(run: (scenario: AccessScenario) => Effect.Effect<Value, Failure>) =>
+const withAccessScenario = <Value, Failure>(
+  run: (scenario: AccessScenario, intent: ComposedRuntime['intent']) => Effect.Effect<Value, Failure>,
+) =>
   Effect.scoped(
     Effect.gen(function* accessScenario() {
       const configuration = yield* loadSpiceDbConfig().pipe(Effect.orDie);
@@ -565,6 +569,7 @@ const withAccessScenario = <Value, Failure>(run: (scenario: AccessScenario) => E
           unavailableGate: dead.boundGate,
           writer: live.writer,
         }),
+        live.intent,
       );
     }),
   );
@@ -1543,7 +1548,7 @@ it.layer(scenarioSuiteLayer, { excludeTestServices: true })('access cutover scen
   );
 
   suite.effect('a new release is unusable until it is adopted into a role (S1)', () =>
-    withAccessScenario((scenario) =>
+    withAccessScenario((scenario, intent) =>
       Effect.gen(function* releaseAdoption() {
         yield* scenario.seedTenant({
           legalEntityIds: [companyA],
@@ -1612,16 +1617,18 @@ it.layer(scenarioSuiteLayer, { excludeTestServices: true })('access cutover scen
 
         const state = yield* scenario.changes.loadTenantChanges(scope).pipe(Effect.orDie);
         const itemId = AccessChangeItemIdSchema.make(uid(70));
+        const projection = yield* intent.loadProjection(scope).pipe(Effect.orDie);
+        const assignments = projection.scopes.flatMap((current) => current.assignments);
         const newRevisionId = uid(71);
         const preview = previewAdoption({
-          assignments: [],
+          assignments,
           at: publishedAt,
           items: [{ itemId, roleIds: [bootstrapped.roleId] }],
         });
         const adoptionPlan = yield* Effect.fromResult(
           planAdoption({
             actor: { _tag: 'Principal', principalId: principalId(owner) },
-            assignments: [],
+            assignments,
             authority: { _tag: 'Owner' },
             batchId: uid(72),
             decidedAt: publishedAt,

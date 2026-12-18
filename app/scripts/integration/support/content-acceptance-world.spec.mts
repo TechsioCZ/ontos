@@ -84,7 +84,7 @@ const STOREFRONT_WORKLOAD = 'commerce.storefront-client';
 /** The workload with which the client reads its own binding at the Registry before it has a token. */
 const STOREFRONT_LOOKUP_WORKLOAD = 'commerce.storefront-registry.storefront-client';
 /** The Storefront the client is bound to; no case registers or reads it as a context. */
-const CLIENT_STOREFRONT_APP = 'd23-storefront-client';
+export const CLIENT_STOREFRONT_APP = 'd23-storefront-client';
 /** When the Storefront fixtures were written and from when they apply: long before any run. */
 const STOREFRONT_SINCE = '2026-01-01T00:00:00.000Z';
 /** What the one staff person may do: Content, an API key of their own, reserving a file and one Privacy Action. */

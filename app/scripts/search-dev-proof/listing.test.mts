@@ -16,13 +16,16 @@ const categoryId = uuid(10);
 const brandId = uuid(11);
 const category: FilterEvidence = { id: categoryId, kind: 'category', productIds: [uuid(3), uuid(1)] };
 const brand: FilterEvidence = { id: brandId, kind: 'brand', productIds: [uuid(5)] };
+// Every hit carries the address its storefront confirmed; none is confirmed here.
+const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 const products = (numbers: readonly number[], total: number, nextCursor?: string) => {
-  const items = numbers.map((n) => ({ matches: [], name: 'private-title', productId: uuid(n) }));
+  const items = numbers.map((n) => ({ link, matches: [], name: 'private-title', productId: uuid(n) }));
   return nextCursor === undefined ? { items, total } : { items, nextCursor, total };
 };
 const full = (page: ReturnType<typeof products>) => ({
   categories: { state: 'disabled' },
   content: { state: 'disabled' },
+  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
   products: page,
   state: 'results',
 });

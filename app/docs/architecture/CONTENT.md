@@ -27,7 +27,7 @@ Content is Tenant level: its records carry no company, and every Action and read
 
 ## Operations
 
-Actions are `POST /content-api/content/actions/<name>`, reads `POST /content-api/reads/<name>`, each under a Shell-issued gateway assertion for audience `content`. Content operations accept no company: the assertion must name none, except for `content-media-current`, where it may name one. A person obtains such an assertion with their own API key; a browser session's assertion names the selected company and is refused (see [Known gaps](#known-gaps)).
+Actions are `POST /content-api/content/actions/<name>`, reads `POST /content-api/reads/<name>`, each under a Shell-issued gateway assertion for audience `content`. Content operations accept no company: the assertion must name none, except for `content-media-current`, where it may name one, and for the [storefront client's read of its own channel or Storefront](#the-storefront-client). A person obtains such an assertion with their own API key; a browser session's assertion names the selected company and is refused (see [Known gaps](#known-gaps)).
 
 Every Action requires an `Idempotency-Key`. A repeat of a committed key and payload answers the recorded result to a caller who may still run the Action, and otherwise only `409 action_already_committed`, without the result.
 
@@ -65,7 +65,7 @@ A consumer calls the client functions that take an explicit authorization:
 
 Each takes the payload, the authorization header value (`Bearer <assertion>`), a request correlation id and the options `baseUrl` and `compositionRevision`; an Action's options also carry `idempotencyKey`. The caller obtains an assertion for audience `content` with its own API key, naming no company (the media read may name one), for example with `issueApiKeyGatewayContext` from `@app/shared-contracts/server/gateway-context-api-key`. The variants without `WithAuthorization` use the browser session's assertion by default, which Content refuses.
 
-No read is public. The storefront client is the `commerce.storefront-client` workload; it needs the workload binding and no grant, and is answered for the Tenant context only. Its own API key is accepted only by the Shell's token endpoint, never by a gateway: the client reaches Content through the Commerce Storefront API edge, which exchanges the client's token for a delegated assertion under its own module credential. The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`. No edge route to Content exists yet ([D23-G53](CONTENT_GAPS.md)). Action results and signals carry ids, versions and positions, never text.
+No read is public. The storefront client is the `commerce.storefront-client` workload; it needs the workload binding and no grant, and reads [the contexts its assertion allows](#the-storefront-client). Its own API key is accepted only by the Shell's token endpoint, never by a gateway: the client reaches Content through the Commerce Storefront API edge, which exchanges the client's token for a delegated assertion under its own module credential. The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`. The edge serves the Content routes since 2026-12-07 ([D23-G53](CONTENT_GAPS.md)); they read the Tenant context, or the Channel's or the Storefront's own when a request names it with `contentScope` ([Commerce Storefront API](COMMERCE_STOREFRONT_API.md), #2231). Action results and signals carry ids, versions and positions, never text.
 
 ## Lifecycle and resolution
 
@@ -80,7 +80,7 @@ A context is exactly what the caller states (nothing, a channel, or a channel an
 | `LANGUAGE_MISSING`       | with `expectedContentRef` and nothing determined in the language: that Content published for this context only in other languages |
 | `SELECTED_NOT_PUBLISHED` | the selected variant has no publication yet                                                                                       |
 | `SELECTED_WITHDRAWN`     | the selected variant was withdrawn                                                                                                |
-| `NOT_FOUND`              | the expected Content does not exist, or the Storefront is not current for the channel                                             |
+| `NOT_FOUND`              | the expected Content does not exist, or the owner does not confirm the Storefront asked about for the channel                     |
 | `CONFIGURATION_CONFLICT` | more than one determination exists                                                                                                |
 
 No other variant, language, target or older revision ever stands in. A placed named block answers its own Current revision, or an empty slot with `NOT_PUBLISHED` or `WITHDRAWN` while the page stays.
@@ -149,7 +149,30 @@ A refused requester is the owner's own answer, given before anything the request
 
 A read asks through the SDK `call` with no transaction open, and then reads Content at one position. `change-selection` asks inside Core's Action transaction but before it locks any determination; the version and the variant are judged after the answer. It waits at most 10 seconds.
 
-The storefront client is refused every channel and Storefront context with `403` before anyone is asked: its credential names a Tenant only. The binding is `verticals/content/src/integrations/storefront-context-verifier.ts`.
+The binding is `verticals/content/src/integrations/storefront-context-verifier.ts`.
+
+### Registration of a Storefront application id
+
+A Storefront application id can be registered again. Storefront Registry's `storefrontApplicationId` tells the registrations apart, and Content takes it only from that owner: from the Current answer above and, for the storefront client, from the assertion too.
+
+- A determination at a Storefront target, its change feed entry and its selection event store the confirmed registration. An ended Storefront's `UNSET`, which asks no owner, keeps the stored one.
+- A Storefront context reads only the determinations of the confirmed registration. A later registration of the id starts with nothing determined; determining the same choice for it is a change, not `UNCHANGED`, and its feed entry names no previous Variant of the earlier registration. The set cursor belongs to the registration too.
+
+### The storefront client
+
+The client's workload binding is Tenant-wide and its request names no one: which context a published read answers comes from the assertion it is relayed under. The edge obtains it from the Shell with the company scope `tenant` for the Tenant context, and `subject` for a channel or Storefront context, which carries the company and the Storefront the Shell verified the client for.
+
+| The relayed assertion names        | Tenant context | channel context                                          | Storefront context                                     |
+| ---------------------------------- | -------------- | -------------------------------------------------------- | ------------------------------------------------------ |
+| the Tenant only                    | answers        | `403`                                                    | `403`                                                  |
+| a company and a trusted Storefront | `403`          | once the owner confirms that Storefront for that channel | the same, for that Storefront only; any other is `403` |
+| a company, no trusted Storefront   | `403`          | `403`                                                    | `403`                                                  |
+
+Content takes the Storefront and its registration from the verified assertion, never from the request, and refuses a foreign Storefront before it looks anything up or asks anyone. The registration the owner confirms must be the one the assertion names, for a channel context too: otherwise `403`, and an assertion that names no registration reads the Tenant context only. A channel context names no application, so the owner is asked about the trusted Storefront: one channel's texts are shared by every Storefront the owner confirms for it. The call to the owner is relayed for the Tenant alone, so holding a client to its own Storefront is Content's check and not the owner's.
+
+`published-content`, `published-content-set` and `content-changes` decide this on every request, page and continuation. A Storefront the owner no longer confirms gets the answers of the table above, for a channel context too; an ended workload binding gets `403`. No other scope, language or revision ever stands in. A set cursor belongs to one target and one filter, a Storefront cursor to its application, and is `422` for any other. A change position is the Tenant's number and names no context: a consumer keeps one for each context it reads. `published-wording` and `content-media-current` are not open to the client.
+
+A person reads every context without a company, as before; a published read that states one is refused with `403`.
 
 ## Boundaries with other owners
 
@@ -166,13 +189,13 @@ The storefront client is refused every channel and Storefront context with `403`
 - `mise exec -- pnpm db:migrate` applies the schema; `db:verify` checks grants, RLS and append-only protection.
 - Capabilities reach a Tenant through the published authorization release, as for every module (see [Known gaps](#known-gaps)).
 - Content does not create the Core Media integrity principal. Where a Tenant's Core Media downloads are served, verify that one `system` principal bound to `core.media.integrity` is enrolled for it ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); without it a damaged download stops but is not recorded.
-- A storefront client needs a service Principal with an active `commerce.storefront-client` workload binding and its own API key, which only the Shell token endpoint accepts. Content is reached for it by the Commerce Storefront API edge, which must be in the installed composition and readable for the Tenant.
+- A storefront client needs a service Principal with an active `commerce.storefront-client` workload binding and its own API key, which only the Shell token endpoint accepts. Content is reached for it by the Commerce Storefront API edge, which must be in the installed composition and readable for the Tenant. A channel or Storefront context also needs the client bound to its company and Storefront in the Shell, as for the other storefront reads.
 - The server needs the standard database, SpiceDB, gateway verification and composition configuration, and for its two owner calls its module credential and the Shell gateway base URL ([Deployment](DEPLOYMENT.md#module-credentials-and-bindings)). It needs no object store and no worker. While the credential or the Shell's binding is missing, the media read of a page that places media, and everything about a Storefront context or target but `UNSET`, answers `503`.
 - A Storefront context or target also needs Storefront Registry in the installed composition and active for the Tenant, and the Storefront registered and active there.
 
 ## Acceptance run
 
-`scripts/integration/content-acceptance.test.mts` runs the composed cases: the built Content, Privacy and Storefront Registry servers; the Shell's production runtime, hosted by its test fixture, issuing every person's assertion from their API key and the storefront client's assertion by the edge relay (the client's key to the token endpoint, then a delegation under the edge's module credential, which the suite performs itself because no edge route to Content exists), delegating to Content's module credential and serving Core Media's upload, download and current-asset routes; PostgreSQL; SpiceDB; an S3-compatible object store emulator (MinIO, **not** a real provider); and Core's Outbox worker entry delivering to a reference consumer that the suite declares. Identities, module credentials, grants, module states, Storefront registrations (written through the Registry's own database routines, which serves no Action route) and the composition are fixtures, and no downstream consumer exists.
+`scripts/integration/content-acceptance.test.mts` runs the composed cases: the built Content, Privacy and Storefront Registry servers; the Shell's production runtime, hosted by its test fixture, issuing every person's assertion from their API key and the storefront client's assertion by the edge relay (the client's key to the token endpoint, then a delegation under the edge's module credential, which this suite performs itself; the edge routes are composed in `commerce-storefront-content.test.ts`), delegating to Content's module credential and serving Core Media's upload, download and current-asset routes; PostgreSQL; SpiceDB; an S3-compatible object store emulator (MinIO, **not** a real provider); and Core's Outbox worker entry delivering to a reference consumer that the suite declares. Identities, module credentials, grants, module states, Storefront registrations (written through the Registry's own database routines, which serves no Action route) and the composition are fixtures, and no downstream consumer exists.
 
 CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`) when Content, its contracts, Privacy, Storefront Registry or its contracts, the Shell or Core runtime is affected, and uploads `content-acceptance-evidence-<attempt>`: the commit, the source revision of each compiled server, every case with its result, the cases the suite cannot execute with their reason, and the request and response of each step without credentials. A failed, skipped or unreported case fails the job. Locally, build the deployments from a clean commit as CI does, start the integration services and the emulator (`scripts/ci/start-core-media-object-store.sh`) and run the script from `app/` with `CONTENT_ACCEPTANCE_EVIDENCE_DIR` and the `ONTOS_CI_MINIO_*` and relay port settings of the workflow.
 
@@ -190,9 +213,9 @@ CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`
 Each is classified, owned and decided in the [gap register](CONTENT_GAPS.md).
 
 - **A browser session cannot operate Content.** The Shell's session assertion carries the person's selected company, and Core refuses that for every Tenant-level operation, here `403 operation_context_invalid`. An administration UI needs a Shell or Core answer to this first.
-- **No consumer exists.** Storefront aggregation, rendering, search and publication feeds are separate owners' work; the suite's reference consumer is not one of them. Content has no URL, so withdrawal is not URL retirement or cache invalidation.
-- **No edge route to Content exists yet.** The relay is declared and proven in the composed acceptance, but the Commerce Storefront API serves no route to Content: until it does, only staff read Content over HTTP.
-- **The storefront client reads the Tenant context only.** Channel and Storefront texts reach people only: no machine credential is bound to a Storefront or channel, and Storefront Registry admits no storefront workload as the subject of its read.
+- **No consumer keeps a copy.** Storefront aggregation, rendering, search and publication feeds are separate owners' work; the suite's reference consumer is not one of them. Content has no URL, so withdrawal is not URL retirement or cache invalidation.
+- **The edge routes are not deployed.** The Commerce Storefront API serves anonymous `B2C` Content routes; no deployment or Tenant activation is recorded.
+- **The storefront workload binding is Tenant-wide** ([D23-G14](CONTENT_GAPS.md)). What holds a client to one Storefront is the Storefront the Shell verified in its assertion and Content's check of it.
 - **A Storefront confirmation can end at any time.** Without a stated end a set's `completeness` carries no boundary, and no Content change or signal tells that the owner no longer confirms the Storefront.
 - **No public media delivery.** A storefront client learns nothing about a placed file, and no public image address or delivery exists. The media read has run against a storage emulator only.
 - **Catalog references are not verified**, and a mistyped reference can be published. A marketing copy's subject cannot be changed.

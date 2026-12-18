@@ -38,6 +38,7 @@ import {
   ApplicationCompositionAuthorityAdminDatabaseLive,
   withApplicationCompositionPublicationLock,
 } from '../../../../scripts/application-composition-authority-publication.mts';
+import { accessCatalogOwnerPin } from '../../../../packages/core-runtime/src/access/catalog/approval.ts';
 import { createShellRuntimeContract } from '../../../../scripts/generate-ontos-shell-runtime-contract.mts';
 
 class BrowserCompositionFixtureError extends Schema.TaggedError<BrowserCompositionFixtureError>()(
@@ -120,7 +121,10 @@ const browserCompositionFixture = Effect.gen(function* serveBrowserComposition()
         workspaceRoot,
       }),
   });
-  const shellContract = `${yield* Schema.encodeEffect(shellContractJson)(createShellRuntimeContract(buildMarker))}\n`;
+  const { accessCatalogSha256 } = yield* accessCatalogOwnerPin(workspaceRoot, 'shell-super-app').pipe(
+    Effect.mapError((cause) => fail(cause.reason)),
+  );
+  const shellContract = `${yield* Schema.encodeEffect(shellContractJson)({ ...createShellRuntimeContract(buildMarker), accessCatalogSha256 })}\n`;
   const client = HttpClient.withScope(yield* HttpClient.HttpClient);
   const observe = (url: string) =>
     Effect.gen(function* observeNativeArtifact() {

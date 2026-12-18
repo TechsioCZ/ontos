@@ -7,7 +7,8 @@ import { SecureRandom } from 'effect/crypto';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { AccessEnforcementPortsLive } from '../../src/actions/runtime-wiring.ts';
 import { TenantAccessBootstrapLive } from '../../src/access/bootstrap/index.ts';
-import { AccessChangesStoreLive, AccessReleaseStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
+import { AccessChangesStoreLive } from '../../src/access/changes/persistence/drizzle-store.ts';
+import { AccessReleasePublicationStoreLive } from '../../src/access/changes/persistence/publication-store.ts';
 import type { AccessProjectionCompiler as AccessProjectionCompilerEngine } from '../../src/access/compiler/spice-db-compiler.ts';
 import { CoreAuthorizationProjectionCompilerLive } from '../../src/access/compiler/spice-db-compiler.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
@@ -35,8 +36,8 @@ import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from './database-identities.ts';
 
 /*
  * One Tenant on a private database (created from Core's migrations, dropped afterwards) and the shared SpiceDB with
- * the v2 schema, composed with the real projection writer, journal store, bootstrap and gate. A suite may wrap the
- * engine compiler, e.g. to hold a projection inside its engine write.
+ * the v2 schema, composed with the real projection writer, journal store, release publication store, bootstrap and
+ * gate. A suite may wrap the engine compiler, e.g. to hold a projection inside its engine write.
  */
 class ScenarioCoreDatabase extends Context.Service<
   ScenarioCoreDatabase,
@@ -159,7 +160,7 @@ export const withProjectionTenant = <Value, Failure, Requirements>(
       loader,
       AccessWriteJournalStoreLive.pipe(Layer.provide(platforms)),
       AccessChangesStoreLive.pipe(Layer.provide(platforms)),
-      AccessReleaseStoreLive.pipe(Layer.provide(platforms)),
+      AccessReleasePublicationStoreLive.pipe(Layer.provide(platforms)),
     );
     const base = Layer.mergeAll(
       stores,

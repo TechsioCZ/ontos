@@ -25,7 +25,6 @@ export const SearchEvidenceStatusSchema = Schema.Literals([
 export type SearchEvidenceStatus = typeof SearchEvidenceStatusSchema.Type;
 
 export const SearchEvidenceObligationSchema = Schema.Literals([mandatoryObligation, conditionalObligation]);
-export type SearchEvidenceObligation = typeof SearchEvidenceObligationSchema.Type;
 
 /** The four separately reported proof boundaries. */
 export const SearchEvidenceBoundarySchema = Schema.Literals([
@@ -49,6 +48,9 @@ const FixtureId = Identifier.pipe(Schema.brand('SearchEvidenceFixtureId'));
 const ScenarioId = Identifier.pipe(Schema.brand('SearchEvidenceScenarioId'));
 const BuildSha = Schema.String.check(Schema.isPattern(/^(?:[a-f\d]{40}|[a-f\d]{64})$/u));
 export const SearchEvidenceRunIdSchema = Identifier.pipe(Schema.brand('SearchEvidenceRunId'));
+export const SearchEvidenceOwnerContractVersionsSchema = Schema.Record(Identifier, Identifier).check(
+  Schema.isMinProperties(1),
+);
 
 export const SearchEvidenceScopedFixtureRefsSchema = Schema.Struct({
   legalEntity: Schema.optionalKey(Identifier),
@@ -58,8 +60,21 @@ export const SearchEvidenceScopedFixtureRefsSchema = Schema.Struct({
   tenant: Identifier,
 }).annotate(strict);
 
+const ElapsedNanos = Schema.Int.check(Schema.isGreaterThan(0));
+const Recovery = Schema.Struct({
+  firstReadNanos: ElapsedNanos,
+  recoveryNanos: ElapsedNanos,
+  repeatedReadNanos: ElapsedNanos,
+})
+  .annotate(strict)
+  .check(
+    Schema.makeFilter(({ firstReadNanos, recoveryNanos }) =>
+      recoveryNanos > firstReadNanos ? undefined : 'Recovery must include activation before the first verified read',
+    ),
+  );
+
 /**
- * The only observations a row may carry (R9, #1822): counts, closed codes and references to
+ * The only observations a row may carry (R9, #1822): counts, recovery timings, closed codes and references to
  * synthetic fixture records. There is no field for a query text, a payload or a provider trace.
  * The shape alone does not make a value safe: the roll-up admits a record reference only when the
  * approved fixture manifest lists it and an outcome code only when the inventory entry declares it.
@@ -69,8 +84,10 @@ export const SearchEvidenceObservedSafeFieldsSchema = Schema.Struct({
   fixtureRecordRefs: Schema.optionalKey(Schema.Array(Identifier)),
   httpStatus: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 }))),
   outcomeCode: Schema.optionalKey(Code),
+  ownerSet: Schema.optionalKey(Schema.Struct({ blue: Count, red: Count }).annotate(strict)),
   p95Millis: Schema.optionalKey(Count),
   pageCount: Schema.optionalKey(Count),
+  recovery: Schema.optionalKey(Recovery),
   sampleCount: Schema.optionalKey(Count),
   total: Schema.optionalKey(Count),
 }).annotate(strict);
@@ -148,17 +165,17 @@ const runFields = {
 /** What an executed assertion ran against. */
 const executionFields = {
   artifactRef: Text,
-  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema,
-  ownerContractVersions: Schema.Record(Identifier, Identifier),
+  ownerContractVersions: SearchEvidenceOwnerContractVersionsSchema,
   projectionRevision: Identifier,
 } as const;
 
-/** The named assertion executed with a nonzero case count and matched. */
+/** A passing assertion must have observed something. A failed attempt can time out before any answer. */
 const PassRowSchema = Schema.Struct({
   ...scenarioFields,
   ...runFields,
   ...executionFields,
   caseCount: AttemptedCaseCount,
+  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema.check(Schema.isMinProperties(1)),
   status: Schema.Literal(passStatus),
 }).annotate(strict);
 
@@ -168,6 +185,7 @@ const FailRowSchema = Schema.Struct({
   ...runFields,
   ...executionFields,
   caseCount: AttemptedCaseCount,
+  observedSafeFields: SearchEvidenceObservedSafeFieldsSchema,
   reasonCode: Code,
   status: Schema.Literal(failStatus),
 }).annotate(strict);
