@@ -487,55 +487,105 @@ const staffProductOrder = (sort: RecordsView['productSort']): SQL[] =>
     Match.orElse(() => [asc(products.ordinal)]),
   );
 
-/** Staff (and plain storefront) product page; customers never see price, content or photo history. */
-export const staffProducts = (
+/** Variants one staff detail page may carry in total (one product can hold ~400, ~400 kB): see `RecordsView`. */
+export const DETAIL_VARIANT_BUDGET = 200;
+
+/**
+ * How many leading rows of a page a detail read takes: up to `limit`, and while their variants stay within `budget`.
+ * The first row is always taken, so paging advances even past one product with more variants than the budget.
+ */
+export const rowsWithinVariantBudget = (
+  rows: readonly { readonly variantCount?: number }[],
+  limit: number,
+  budget = DETAIL_VARIANT_BUDGET,
+): number => {
+  let count = 0;
+  let variants = 0;
+  for (const row of rows) {
+    const rowVariants = row.variantCount ?? 0;
+    if (count === limit || (count > 0 && variants + rowVariants > budget)) {
+      break;
+    }
+    count += 1;
+    variants += rowVariants;
+  }
+  return count;
+};
+
+/**
+ * Staff (and plain storefront) product page; customers never see price, content or photo history. A summary page
+ * holds `limit` rows. A detail page holds `limit` products while their variants fit the budget: the rows are chosen by
+ * their variant counts first, and only the chosen products are read with their variants. `nextOffset` is the offset of
+ * the following page when products remain; `truncatedByBudget` says the budget, not `limit`, ended the page.
+ */
+export const staffProducts = Effect.fn('MerchandiseQueries.staffProducts')(function* staffProducts(
   db: MerchandiseDb,
   scope: StoreScope,
   view: RecordsView,
   storefront: boolean,
-  input: { readonly detailLimit?: number } = {},
-) =>
-  productPage(db, scope, {
-    filters: staffProductFilters(view, storefront, scope),
-    limit:
-      view.summary === true
-        ? (view.limit ?? DEFAULT_PRODUCT_LIMIT)
-        : Math.min(view.limit ?? PRODUCT_DETAIL_PAGE_LIMIT, input.detailLimit ?? PRODUCT_DETAIL_PAGE_LIMIT),
-    offset: view.offset ?? 0,
-    orderBy: staffProductOrder(view.productSort),
-    variantCount: view.summary === true,
-    variants: view.summary !== true,
-    variantSummary: view.summary === true,
-  }).pipe(
-    Effect.map((page) => ({
-      ...page,
-      products: page.products.map((record): ProductRecord => {
-        if (view.summary === true) {
-          const { contentHistory: _history, photoLibrary: _library, ...summary } = record;
-          const row = { ...summary, priceHistory: [] };
-          return storefront ? withStorefrontVat(row, page.rates, page.held) : withStaffVat(row, page.rates, page.held);
-        }
-        if (!storefront) {
-          return withStaffVat(record, page.rates, page.held);
-        }
-        const {
-          contentHistory: _content,
-          formerSlugs: _former,
-          photoLibrary: _library,
-          sourceLocales: _owned,
-          variants: _raw,
-          ...publicProduct
-        } = record;
-        const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
-        return record.variantRecords === undefined
-          ? projected
-          : {
-              ...projected,
-              variantRecords: record.variantRecords.map((variant) => ({ ...variant, priceHistory: [] })),
-            };
-      }),
-    })),
-  );
+) {
+  const requested = view.limit ?? DEFAULT_PRODUCT_LIMIT;
+  const summary = view.summary === true;
+  const offset = view.offset ?? 0;
+  const filters = staffProductFilters(view, storefront, scope);
+  const orderBy = staffProductOrder(view.productSort);
+  const listed = yield* productPage(db, scope, {
+    filters,
+    limit: requested,
+    offset,
+    orderBy,
+    variantCount: true,
+    variants: false,
+    variantSummary: summary,
+  });
+  const count = summary ? listed.products.length : rowsWithinVariantBudget(listed.products, requested);
+  const page =
+    summary || count === 0
+      ? listed
+      : yield* productPage(db, scope, {
+          filters,
+          limit: count,
+          offset,
+          orderBy,
+          variantCount: false,
+          variants: true,
+          variantSummary: false,
+        });
+  const rows = page.products.map((record): ProductRecord => {
+    if (summary) {
+      const { contentHistory: _history, photoLibrary: _library, ...row } = record;
+      const withoutHistory = { ...row, priceHistory: [] };
+      return storefront
+        ? withStorefrontVat(withoutHistory, page.rates, page.held)
+        : withStaffVat(withoutHistory, page.rates, page.held);
+    }
+    if (!storefront) {
+      return withStaffVat(record, page.rates, page.held);
+    }
+    const {
+      contentHistory: _content,
+      formerSlugs: _former,
+      photoLibrary: _library,
+      sourceLocales: _owned,
+      variants: _raw,
+      ...publicProduct
+    } = record;
+    const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
+    return record.variantRecords === undefined
+      ? projected
+      : {
+          ...projected,
+          variantRecords: record.variantRecords.map((variant) => ({ ...variant, priceHistory: [] })),
+        };
+  });
+  const shown = rows.length;
+  return {
+    ...page,
+    nextOffset: shown > 0 && offset + shown < page.total ? offset + shown : undefined,
+    products: rows,
+    truncatedByBudget: count < listed.products.length,
+  };
+});
 
 /** At most this many distinct product category labels; free-text categories of one company stay far below it. */
 const PRODUCT_CATEGORY_LIMIT = 500;

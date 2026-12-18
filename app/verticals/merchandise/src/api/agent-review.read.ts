@@ -23,12 +23,29 @@ const reviewProductIds = (input: AgentReviewRequest) => [
     ),
   ),
 ];
-/** The person's own records read for a review: catalog rights and only the targeted products. */
-const reviewRecordsRequest = (input: AgentReviewRequest) => {
+/** The person's own records read for a review: catalog rights and only the targeted products, from `offset`. */
+const reviewRecordsRequest = (input: AgentReviewRequest, offset: number) => {
   const productIds = reviewProductIds(input);
-  const view: RecordsView = { limit: productIds.length, ordersLimit: 0, productIds };
+  const view: RecordsView = { limit: productIds.length, offset, ordersLimit: 0, productIds };
   return { view };
 };
+/** The person's records from `offset`, then every following page: a page the variant budget cut short continues. */
+const readReviewPages = (
+  records: Services['records'],
+  input: AgentReviewRequest,
+  offset: number,
+  prepared: Parameters<Services['records']>[1],
+): ReturnType<Services['records']> =>
+  records(reviewRecordsRequest(input, offset), prepared).pipe(
+    Effect.flatMap((page) =>
+      page.productsNextOffset === undefined
+        ? Effect.succeed(page)
+        : readReviewPages(records, input, page.productsNextOffset, prepared).pipe(
+            Effect.map((rest) => ({ ...page, products: [...page.products, ...rest.products] })),
+          ),
+    ),
+  );
+
 const agentReviewEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
@@ -106,7 +123,7 @@ export const agentReviewRead = defineRead(
   {
     // The person's rights, resolved before the transaction; a failed check leaves every answer open.
     prepare: (input: AgentReviewRequest, context) =>
-      merchandiseRecordsGrants(context.scope, reviewRecordsRequest(input)).pipe(
+      merchandiseRecordsGrants(context.scope, reviewRecordsRequest(input, 0)).pipe(
         Effect.asSome,
         Effect.orElseSucceed(Option.none),
       ),
@@ -117,25 +134,16 @@ export const agentReviewRead = defineRead(
             (item) =>
               item.stage === 'proposed' || (item.stage === 'undo' && targetProductId(item.command) !== undefined),
           );
-          const productIds = reviewProductIds(input);
-          // The person's own records read (catalog rights and only the targeted products); a failed read leaves every
-          // answer open.
+          // The person's own records read (catalog rights and only the targeted products), followed page by page while
+          // the variant budget cuts pages short; a failed read leaves every answer open.
           const grants = context.prepared;
           const records: RecordsResponse | undefined =
             live && Option.isSome(grants)
-              ? yield* context.services
-                  .records(
-                    reviewRecordsRequest(input),
-                    { grants: grants.value },
-                    {
-                      detailLimit: productIds.length,
-                    },
-                  )
-                  .pipe(
-                    Effect.map(Option.some<RecordsResponse>),
-                    Effect.orElseSucceed(Option.none<RecordsResponse>),
-                    Effect.map(Option.getOrUndefined),
-                  )
+              ? yield* readReviewPages(context.services.records, input, 0, { grants: grants.value }).pipe(
+                  Effect.map(Option.some<RecordsResponse>),
+                  Effect.orElseSucceed(Option.none<RecordsResponse>),
+                  Effect.map(Option.getOrUndefined),
+                )
               : undefined;
           const items = yield* Effect.forEach(input.items, (request) => reviewItem(request, records), {
             concurrency: 1,
