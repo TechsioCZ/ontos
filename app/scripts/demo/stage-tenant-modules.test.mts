@@ -104,8 +104,8 @@ it('the AKROS playground activates exactly Symmy and the native owners its agree
   expect(AKROS_PLAYGROUND_TENANT_ID).toBe('bceaa540-13eb-5508-9ac0-9ed7e40a2ee9');
 });
 
-it('only the AKROS playground scope grows: Tax plus the Symmy modules, and every other Tenant keeps its reviewed list', () => {
-  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).toEqual([tax, ...symmyAkrosModuleKeys]);
+it('only the AKROS playground scope grows: Tax, the Symmy modules and Content, and every other Tenant keeps its reviewed list', () => {
+  expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).toEqual([tax, ...symmyAkrosModuleKeys, 'commerce.content']);
   expect(scopeOf(AKROS_PLAYGROUND_TENANT_ID)).not.toContain('commerce.assortment');
   expect(scopeOf(demoTenantId)).toEqual([marketCatalog, 'commerce.storefront-registry', tax, 'projects.core']);
   expect(scopeOf(N1_TENANT_ID)).toEqual([tax, 'work.tasks']);

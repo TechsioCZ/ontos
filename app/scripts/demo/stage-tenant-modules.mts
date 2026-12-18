@@ -23,8 +23,11 @@ import { demoTenantId } from './fixture-ids.mts';
 import { N1_TENANT_ID } from './n1-stage-grants.mts';
 
 export const taxModuleKey = 'commerce.tax';
+/** Content (Tenant level): the AKROS blog articles the storefront renders at `/blog/<slug>`. */
+export const contentModuleKey = 'commerce.content';
 const marketCatalogModuleKey = 'commerce.market-catalog';
 export const stageMarketModuleKeys = [
+  contentModuleKey,
   marketCatalogModuleKey,
   'commerce.storefront-registry',
   taxModuleKey,
@@ -70,8 +73,11 @@ export const stageActivationScopes: readonly {
   },
   // The N1 storefront files every contact and product inquiry as a Task, and sells through its catalogue.
   { moduleKeys: [taxModuleKey, 'work.tasks'], tenantId: N1_TENANT_ID },
-  // The AKROS playground storefront sells for its one company, which Symmy C14 feeds.
-  { moduleKeys: [taxModuleKey, ...symmyAkrosModuleKeys], tenantId: AKROS_PLAYGROUND_TENANT_ID },
+  // The AKROS playground storefront sells for its one company, which Symmy C14 feeds, and shows its blog from Content.
+  {
+    moduleKeys: [taxModuleKey, ...symmyAkrosModuleKeys, contentModuleKey],
+    tenantId: AKROS_PLAYGROUND_TENANT_ID,
+  },
 ];
 export const stageActivationTenantIds = [demoTenantId, N1_TENANT_ID, AKROS_PLAYGROUND_TENANT_ID] as const;
 

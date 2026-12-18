@@ -629,6 +629,23 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
 
+### AKROS blog articles (Content) on stage
+
+The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICLE` selected for the use
+`blog-<slug>` (Tenant target), one variant per market language (`cs`, `sk`, `en`). Content is Tenant level and
+`inactive` by default; the AKROS playground scope allows it, so activate it once with `activate-market-stage.mts
+--module commerce.content` as above. Staff have no editor screen yet (Content refuses a browser session, D23-G51), so
+`seed-akros-blog.mts` writes the demo articles through Content's Actions under the person's own short-lived API key:
+
+```bash
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <AKROS staff e-mail>     # publish the articles
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --withdraw srouby-pro-venkovni-pouziti
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --publish srouby-pro-venkovni-pouziti
+```
+
+The person needs Content's editor rights in the AKROS Tenant. A rerun leaves an article whose use is already selected
+as it is. The texts are in `akros-blog-articles.mts`.
+
 ### VAT baseline (`commerce.tax`) on stage
 
 `seed-tax-baseline.mts` gives every company of a selling stage Tenant its VAT baseline through tax's real Actions,
