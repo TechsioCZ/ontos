@@ -382,13 +382,13 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
         ...sealInterval,
       }),
     );
-  /** The promotion step of a lane build under the configuration generation the storefront serves. */
-  const promoteLane = (laneId: string) =>
+  /** The promotion step of a lane build of this profile under the configuration generation the storefront serves. */
+  const promoteLane = (laneId: string, expectedProfileFingerprint: string) =>
     state((run) =>
       run.promoteLane({
         attributeRoleBindings: {},
         expectedConfigurationGeneration: 0,
-        expectedProfileFingerprint: profileFingerprint,
+        expectedProfileFingerprint,
         laneId,
       }),
     );
@@ -417,7 +417,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     expect(rows).toEqual([{ runId }]);
     const generation = yield* publishGeneration(laneId, documents);
     expect(yield* sealLane(laneId, '0', generation, seal)).toEqual([{ applied: true }]);
-    expect(yield* promoteLane(laneId)).toEqual([{ applied: true }]);
+    expect(yield* promoteLane(laneId, profileFingerprint)).toEqual([{ applied: true }]);
     return generation;
   });
 
@@ -925,14 +925,17 @@ it.live(
       const { buyers, fixture, ids, sharedId, x, y, yId } = companies;
       const { claimRun, product, profileFingerprint, promoteLane, publishGeneration, sealLane, state } = fixture;
 
-      // A lane build of X started before the owner's DELETE: requested, claimed and with its generation staged.
+      // A lane build of X started before the owner's DELETE: requested, claimed and with its generation staged. A slice
+      // keeps one live lane per profile and rebuilds its serving lane in place, so a second lane of X exists only for
+      // a changed profile: the next configuration's, while X still serves from its T1 lane.
       const late = crypto.randomUUID();
+      const nextProfileFingerprint = crypto.randomUUID().replaceAll('-', '').repeat(2);
       expect(
         yield* state((run) =>
           run.requestLane({
             attributeRoleBindings: {},
             laneId: late,
-            profileFingerprint,
+            profileFingerprint: nextProfileFingerprint,
             sliceId: x.sliceId,
           }),
         ),
@@ -962,7 +965,7 @@ it.live(
       // The late build of X can neither seal, nor promote, nor claim again: X never serves from it.
       expect(yield* companies.laneOf(late)).toMatchObject([{ state: 'RETIRED' }]);
       expect(yield* sealLane(late, '0', lateGeneration, newSeal())).toEqual([]);
-      expect(yield* promoteLane(late)).toEqual([]);
+      expect(yield* promoteLane(late, nextProfileFingerprint)).toEqual([]);
       expect((yield* claimRun(late)).rows).toEqual([]);
       expect(
         yield* state((run) =>
