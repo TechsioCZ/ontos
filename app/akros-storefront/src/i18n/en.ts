@@ -387,6 +387,39 @@ export const en: Dictionary = {
     },
     demoCheckoutNotice: "Checkout is not part of this interactive demo.",
     empty: "Your cart is empty.",
+    file: {
+      added: (lines: number) => `Items added to the cart: ${formatCount(lines)}.`,
+      addValid: (lines: number) => `Add valid rows (${formatCount(lines)})`,
+      cancel: "Cancel",
+      checking: "Checking items…",
+      chooseFile: "CSV file",
+      columns: {
+        code: "Code",
+        item: "Item",
+        quantity: "To cart",
+        requested: "Requested",
+        row: "Row",
+        status: "Status",
+      },
+      emptyFile: "The file has no rows with a code and a quantity.",
+      exportCsv: "Download cart (CSV)",
+      failed: "The items could not be checked right now. Please try again.",
+      fileName: "cart",
+      header: { code: "code", name: "name", quantity: "quantity", unit: "unit" },
+      importAction: "Import from file",
+      importHint: (rows: number) =>
+        `A CSV file with code and quantity columns (semicolon or comma separated), at most ${formatCount(rows)} rows. You will see a preview before anything is added.`,
+      importTitle: "Import items into the cart",
+      status: {
+        adjusted: "Adjusted to an allowed quantity",
+        "availability-unknown": "Availability cannot be checked",
+        invalid: "Missing code or quantity",
+        ok: "OK",
+        unknown: "Unknown code",
+      },
+      truncated: (rows: number) =>
+        `Only the first ${formatCount(rows)} rows of the file were read.`,
+    },
     incrementQuantityOf: (label: string) => `Increase quantity: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Insufficient stock",
@@ -1231,6 +1264,10 @@ export const en: Dictionary = {
       shippingPriceChanged: (price: string) => `The shipping price changed to ${price}.`,
       stockShort: (label: string) => `${label}: the requested quantity is not in stock.`,
       variantRequired: (label: string) => `${label}: choose a specific variant.`,
+    },
+    cartImport: {
+      invalid: "Invalid item list.",
+      unavailable: "The items cannot be checked in OntOS right now. Please try again.",
     },
     consent: {
       changed: "The consent information has changed. Load the current wording again.",

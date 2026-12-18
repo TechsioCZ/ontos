@@ -34,8 +34,18 @@ const reorderSkipReason = (
   return undefined;
 };
 
-const resolveReorderLine = (
-  line: CustomerOrder["lines"][number],
+/** The identity and quantity of one line to put back into a cart (a saved order line or an imported row). */
+export type CartLineRequest = Pick<
+  CustomerOrder["lines"][number],
+  "cut" | "productId" | "quantity" | "sku" | "variantId"
+>;
+
+/**
+ * One requested line as a current cart snapshot of the product's fresh full record (prices, stock, unit and quantity
+ * rules from OntOS now), or why it cannot go into the cart.
+ */
+export const resolveCartLine = (
+  line: CartLineRequest,
   product: CatalogProduct | undefined,
 ): CartLine | ReorderResolution["skipped"][number] => {
   if (line.cut !== undefined) {
@@ -100,7 +110,7 @@ export const resolveReorder = (
   const items: CartLine[] = [];
   const skipped: ReorderResolution["skipped"] = [];
   for (const line of order.lines) {
-    const resolved = resolveReorderLine(line, model.getProductById(line.productId));
+    const resolved = resolveCartLine(line, model.getProductById(line.productId));
     if ("reason" in resolved) {
       skipped.push(resolved);
     } else {
