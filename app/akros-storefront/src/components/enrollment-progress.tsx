@@ -7,6 +7,7 @@ import { Result, Schema } from "effect";
 import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { refreshHeaderSession } from "@/features/account/header-session";
 import StoreLink from "@/components/store-link";
 
 type Operation = "read" | "resume" | "restart";
@@ -217,6 +218,7 @@ class EnrollmentCheck {
       );
       signal.throwIfAborted();
       if (result.state === "ADMITTED") {
+        refreshHeaderSession();
         check.router.replace(check.storeHref("/muj-ucet"));
       }
     } catch (error) {

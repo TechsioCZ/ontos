@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Drawer } from "@techsio/ui-kit/molecules/drawer";
 import { CatalogHelpNavigation, CatalogNavigation } from "@/components/catalog-sidebar";
+import { HeaderAccount } from "@/components/header-account";
 import { HeaderSearch } from "@/components/header-search";
 
 import { useBrand } from "@/brand/brand-context";
@@ -103,17 +104,7 @@ const MobileNavigation = ({ pathname }: { pathname: string }) => {
                 <section>
                   <h3 className="sf-mobile-menu__section-title">{cs.header.personalNavigation}</h3>
                   <nav aria-label={cs.header.personalNavigation} className="sf-mobile-menu__links">
-                    <LinkButton
-                      appearance="ghost"
-                      as={StoreLink}
-                      block
-                      className="justify-start"
-                      href="/prihlaseni"
-                      severity="secondary"
-                      size="sm"
-                    >
-                      {cs.header.login}
-                    </LinkButton>
+                    <HeaderAccount block />
                     <LinkButton
                       appearance="ghost"
                       as={StoreLink}
@@ -197,17 +188,7 @@ export const SiteHeader = () => {
             ))}
           </nav>
           <MarketSwitcher />
-          <LinkButton
-            as={StoreLink}
-            data-sf-header-login
-            href="/prihlaseni"
-            icon="icon-[mdi--lock]"
-            iconSize="sm"
-            severity="secondary"
-            size="sm"
-          >
-            {cs.header.login}
-          </LinkButton>
+          <HeaderAccount />
         </div>
       </div>
 
