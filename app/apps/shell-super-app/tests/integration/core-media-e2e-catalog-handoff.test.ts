@@ -44,6 +44,7 @@ import {
   reservationPayload,
   rowOf,
 } from '../support/core-media-e2e-steps.ts';
+import { observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 
 /*
  * EVIDENCE: the Catalog Current handoff, acceptance statement 7 of #1428, as far as ONE world can honestly run it.
@@ -432,6 +433,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 });
                 expect(selected.outcome).toBe('Ok');
                 expect(kindsOf(selected)).toEqual(['AVAILABLE', 'AVAILABLE', 'ABSENT', 'CURRENT_UNVERIFIED', 'ABSENT']);
+                observeOutcome(
+                  ctx,
+                  'Current of another company asset',
+                  'ABSENT',
+                  entryFor(selected, otherCompany)?.kind ?? 'MISSING',
+                );
                 expect(entryFor(selected, otherCompany)).toEqual({
                   kind: 'ABSENT',
                   resourceRef: refOf(world.tenantId, otherCompany),
@@ -449,7 +456,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
                 // The requester lacks the Current right: the whole call is refused, nothing is a grant.
                 const refused = yield* askAs(world, route, relayed, outsider, ids);
-                expect(refused.outcome).toBe('Forbidden');
+                observeOutcome(ctx, 'Current for a requester without the capability', 'Forbidden', refused.outcome);
                 expect(refused.entries).toBeUndefined();
               }),
             ).pipe(Effect.provide(NodeCrypto.layer)),
@@ -515,6 +522,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 relay.setRules([{ fault: { kind: 'reset-before' }, method: 'HEAD', times: 50 }]);
                 const down = yield* kinds([outage]);
                 relay.setRules([]);
+                observeOutcome(ctx, 'Current, injected store outage', 'UNAVAILABLE', down.kinds[0] ?? 'MISSING');
                 expect(down).toEqual({ kinds: ['UNAVAILABLE'], outcome: 'Ok' });
                 expect(yield* kinds([outage])).toEqual({ kinds: ['AVAILABLE'], outcome: 'Ok' });
               }),

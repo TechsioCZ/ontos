@@ -5,24 +5,39 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Array as EffectArray, Option, Order } from 'effect';
+import type { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { coreMediaEvidence } from '../ci/core-media-evidence.mts';
+import { coreMediaEvidence, observedCoreMediaEvidence } from '../ci/core-media-evidence.mts';
 import type { RunInput } from '../ci/core-media-evidence.mts';
+import { observeContent, observeOutcome } from '../integration/support/core-media-observations.mts';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
 const SHELL = 'apps/shell-super-app';
+const UNVERIFIED = 'NOT VERIFIED';
 const UNRECORDED = ['never', 'recorded', 'secret'].join('-');
 const DECLARED = `${SHELL}/tests/integration/core-media-e2e-current.test.ts`;
 
-const run = (results: readonly string[], overrides: Partial<RunInput> = {}): RunInput => ({
+const fingerprinted = { byteSize: 3, sha256: 'a'.repeat(64) };
+const content = { expected: fingerprinted, kind: 'content', label: 'download', observed: fingerprinted };
+const outcome = { expected: '403', kind: 'outcome', label: 'metadata-only download', observed: '403' };
+
+/** The first case keeps `evidence`, as the recorder leaves it on a case's report entry. */
+const run = (
+  results: readonly string[],
+  overrides: Partial<RunInput> = {},
+  evidence: typeof Schema.Json.Type = [content, outcome],
+): RunInput => ({
   declared: [DECLARED],
   name: 'shell-e2e',
   packageDirectory: SHELL,
   report: Option.some({
     files: [
       {
-        results: results.map((status, index) => ({ fullName: `case ${index}`, status })),
+        results: results.map((status, index) => {
+          const result = { fullName: `case ${index}`, status };
+          return index === 0 ? { ...result, meta: { coreMediaEvidence: evidence } } : result;
+        }),
         status: results.includes('fail') ? 'fail' : 'pass',
         testPath: 'tests/integration/core-media-e2e-current.test.ts',
       },
@@ -46,9 +61,9 @@ it('records a pass only when every declared file ran and every one of its cases 
     run(['pass'], { report: Option.none() }),
     run(['pass'], { declared: [DECLARED, `${SHELL}/tests/integration/core-media-e2e-http-routes.test.ts`] }),
   ]) {
-    expect(coreMediaEvidence([incomplete]).status).toBe('NOT VERIFIED');
+    expect(coreMediaEvidence([incomplete]).status).toBe(UNVERIFIED);
   }
-  expect(coreMediaEvidence([]).status).toBe('NOT VERIFIED');
+  expect(coreMediaEvidence([]).status).toBe(UNVERIFIED);
   expect(coreMediaEvidence([run(['pass', 'fail']), run(['skip'])]).status).toBe('FAIL');
   // A report can fail with no failed case, for example on an unhandled error.
   const unhandled = run(['pass']);
@@ -57,6 +72,75 @@ it('records a pass only when every declared file ran and every one of its cases 
       { ...unhandled, report: unhandled.report.pipe(Option.map((report) => ({ ...report, status: 'fail' }))) },
     ]).status,
   ).toBe('FAIL');
+});
+
+const evidenceOf = (evidence: typeof Schema.Json.Type) => coreMediaEvidence([run(['pass'], {}, evidence)]);
+
+it('copies what a case expected and observed, and nothing an observation was not declared to hold', () => {
+  const smuggled = 'http://127.0.0.1:9000/bucket/core-media/v1/key?X-Amz-Signature=abc';
+  const record = evidenceOf([{ ...content, bytes: smuggled, observed: { ...fingerprinted, url: smuggled } }, outcome]);
+  expect(record).toMatchObject({ status: 'PASS', totals: { contentObservations: 1, outcomeObservations: 1 } });
+  expect(record.runs[0]?.files[0]?.tests[0]?.evidence).toEqual([
+    { ...content, match: true },
+    { ...outcome, match: true },
+  ]);
+});
+
+it('fails on an answer that was not the expected one, even when the case itself passed', () => {
+  for (const mismatch of [
+    { ...content, observed: { ...fingerprinted, sha256: 'b'.repeat(64) } },
+    { ...content, observed: { ...fingerprinted, byteSize: 4 } },
+    { ...outcome, observed: '200' },
+  ]) {
+    const record = evidenceOf([content, outcome, mismatch]);
+    expect(record.status).toBe('FAIL');
+    expect(record.runs[0]?.files[0]?.tests[0]?.evidence[2]).toMatchObject({ match: false });
+  }
+});
+
+it('fails on an observation that could carry a URL, a key or bytes, and keeps none of it', () => {
+  for (const unusable of [
+    { ...outcome, label: 'http://127.0.0.1:9000/signed' },
+    { ...outcome, observed: 'core-media/v1/key' },
+    { ...content, observed: { ...fingerprinted, sha256: 'the bytes themselves' } },
+    { expected: 'x', kind: 'bytes', label: 'raw', observed: 'x' },
+  ]) {
+    const record = evidenceOf([content, outcome, unusable]);
+    expect(record.status).toBe('FAIL');
+    expect(record.runs[0]?.files[0]?.tests[0]).toMatchObject({ evidence: [], rejectedEvidence: true });
+  }
+});
+
+it('does not verify a Core Media run whose green cases kept no fingerprint or no outcome', () => {
+  for (const incomplete of [[], [content], [outcome]]) {
+    expect(observedCoreMediaEvidence([run(['pass'], {}, incomplete)]).status).toBe(UNVERIFIED);
+    // The shared verdicts stay about the cases themselves: the Content record keeps no observations.
+    expect(evidenceOf(incomplete).status).toBe('PASS');
+  }
+  expect(observedCoreMediaEvidence([run(['pass'])]).status).toBe('PASS');
+  // Another run's observations do not speak for an observing file that kept none.
+  const silent = `${SHELL}/tests/integration/core-media-e2e-acceptance-1-3.test.ts`;
+  const unrecorded = run(['pass'], {
+    declared: [silent],
+    report: Option.some({
+      files: [
+        {
+          results: [{ fullName: 'case', status: 'pass' }],
+          status: 'pass',
+          testPath: 'tests/integration/core-media-e2e-acceptance-1-3.test.ts',
+        },
+      ],
+      status: 'pass',
+    }),
+  });
+  expect(observedCoreMediaEvidence([run(['pass']), unrecorded]).status).toBe(UNVERIFIED);
+});
+
+it('attaches observed values to the real runner context for the JSON report', (ctx) => {
+  const bytes = new TextEncoder().encode('synthetic media proof');
+  observeContent(ctx, 'synthetic content', bytes, bytes);
+  observeOutcome(ctx, 'synthetic permission', 403, 403);
+  expect(ctx.task.meta['coreMediaEvidence']).toHaveLength(2);
 });
 
 const fingerprint = (settings: RunInput['settings']) =>
@@ -82,7 +166,13 @@ it('records a root integration file, whose reported path is already relative to 
     name: 'catalog-chain',
     packageDirectory: '',
     report: Option.some({
-      files: [{ results: [{ fullName: 'chain', status: 'pass' }], status: 'pass', testPath: file }],
+      files: [
+        {
+          results: [{ fullName: 'chain', meta: { coreMediaEvidence: [content, outcome] }, status: 'pass' }],
+          status: 'pass',
+          testPath: file,
+        },
+      ],
       status: 'pass',
     }),
   });

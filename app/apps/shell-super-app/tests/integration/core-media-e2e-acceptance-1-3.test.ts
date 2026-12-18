@@ -1,7 +1,7 @@
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
-import { Effect, Stream } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
@@ -25,6 +25,7 @@ import {
   rowsOf,
   textOf,
 } from '../support/core-media-e2e-steps.ts';
+import { observeContent, observeOutcome } from '../../../../scripts/integration/support/core-media-observations.mts';
 import { deriveMediaStorageKey } from '../../../../packages/core-runtime/src/media/storage-key.ts';
 
 /*
@@ -45,6 +46,8 @@ const platform = {
   makeReadRuntime,
   makeShellAuthenticationApiRuntime,
 };
+
+const ReportedIdentitySchema = Schema.Struct({ byteSize: Schema.Int, contentSha256: Schema.String });
 
 const uploaderCapabilities = [MEDIA_CAPABILITIES.upload, MEDIA_CAPABILITIES.confirm];
 const readerCapabilities = [MEDIA_CAPABILITIES.metadata, MEDIA_CAPABILITIES.download];
@@ -99,7 +102,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 contentVerified: false,
                 processingStatus: 'uploaded',
               });
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
+              observeOutcome(
+                ctx,
+                'download before the bytes are stored',
+                409,
+                (yield* downloadOf(edge, reader, id)).status,
+              );
 
               const put = yield* putBytes(edge, uploader, id, bytes);
               expect(put.status).toBe(200);
@@ -120,12 +128,16 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 displayFilename: 'Brochure.pdf',
                 processingStatus: 'ready',
               });
+              const reported = yield* Schema.decodeUnknownEffect(ReportedIdentitySchema)(metadata.json);
+              observeContent(ctx, 'identity reported by the metadata read', bytes, {
+                byteSize: reported.byteSize,
+                sha256: reported.contentSha256,
+              });
               // No storage internal is ever public: no provider, key, version reference, credential or URL.
               expect(textOf(metadata.bytes)).not.toMatch(/storage|provider|s3:|core-media\/v1|credential|http/iu);
               const download = yield* downloadOf(edge, reader, id);
-              expect(download.status).toBe(200);
-              expect(download.bytes.byteLength).toBe(bytes.byteLength);
-              expect(digestOf(download.bytes)).toBe(digestOf(bytes));
+              observeOutcome(ctx, 'authorized download', 200, download.status);
+              observeContent(ctx, 'authorized download', bytes, download.bytes);
               expect(download.bytes).toEqual(bytes);
               expect(download.headers.get('cache-control')).toContain('no-store');
               // The bytes come from the governed route itself: no redirect, no provider header, no reusable address.
@@ -133,8 +145,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 expect(download.headers.get(name), name).toBeNull();
               }
               // The object the provider holds is the same bytes (observed straight at the emulator).
-              expect(digestOf(yield* storedBytes(world, id))).toBe(digestOf(bytes));
+              observeContent(ctx, 'object held by the provider', bytes, yield* storedBytes(world, id));
               const row = yield* rowOf(world, id);
+              observeContent(ctx, 'identity recorded on the asset row', bytes, {
+                byteSize: Number(row?.byte_size),
+                sha256: row?.content_sha256 ?? '',
+              });
               expect(row).toMatchObject({
                 byte_size: String(bytes.byteLength),
                 content_sha256: digestOf(bytes),
@@ -182,8 +198,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect(new Set(rows.map((row) => row.storage_key)).size).toBe(2);
               // A is untouched by B: the same metadata and the same bytes.
               expect(identityOf(yield* metadataOf(edge, reader, a))).toEqual(identityOf(before));
-              expect((yield* downloadOf(edge, reader, a)).bytes).toEqual(bytes);
-              expect((yield* downloadOf(edge, reader, b)).bytes).toEqual(bytes);
+              observeContent(ctx, 'first of two same files', bytes, (yield* downloadOf(edge, reader, a)).bytes);
+              observeContent(ctx, 'second of two same files', bytes, (yield* downloadOf(edge, reader, b)).bytes);
             }),
           ),
         ),

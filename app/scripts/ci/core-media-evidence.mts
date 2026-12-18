@@ -21,10 +21,45 @@ import { Command, Flag } from 'effect/cli';
 
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
 
+/*
+ * What a case expected and what the system answered (#1446 BR-19), attached to the case's report entry by
+ * scripts/integration/support/core-media-observations.mts. These schemas are the whole of what reaches the record:
+ * unknown fields are dropped and only bounded fingerprint and outcome shapes are accepted. Callers record synthetic
+ * test values, never raw request data or credentials.
+ */
+const ContentFingerprintSchema = Schema.Struct({
+  byteSize: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  sha256: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+});
+const LabelSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z\d ,()-]{1,120}$/u));
+const OutcomeSchema = Schema.String.check(Schema.isPattern(/^\w{1,48}$/u));
+const ObservationSchema = Schema.Union([
+  Schema.Struct({
+    expected: ContentFingerprintSchema,
+    kind: Schema.Literal('content'),
+    label: LabelSchema,
+    observed: ContentFingerprintSchema,
+  }),
+  Schema.Struct({
+    expected: OutcomeSchema,
+    kind: Schema.Literal('outcome'),
+    label: LabelSchema,
+    observed: OutcomeSchema,
+  }),
+]);
+export type Observation = typeof ObservationSchema.Type;
+
 const ReportSchema = Schema.Struct({
   files: Schema.Array(
     Schema.Struct({
-      results: Schema.Array(Schema.Struct({ fullName: Schema.String, status: Schema.String })),
+      results: Schema.Array(
+        Schema.Struct({
+          fullName: Schema.String,
+          // Decoded per case below: one unusable observation fails that file, not the reading of the whole report.
+          meta: Schema.optionalKey(Schema.Struct({ coreMediaEvidence: Schema.optionalKey(Schema.Json) })),
+          status: Schema.String,
+        }),
+      ),
       status: Schema.String,
       testPath: Schema.String,
     }),
@@ -65,6 +100,24 @@ const fingerprintOf = (settings: typeof SettingsSchema.Type) =>
     )
     .digest('hex');
 
+const isSameContent = Schema.toEquivalence(ContentFingerprintSchema);
+
+/** The observations of one case, each with whether the answer was the expected one; none when it kept an unusable one. */
+const observationsOf = (raw: typeof Schema.Json.Type | undefined) =>
+  raw === undefined
+    ? Option.some([])
+    : Schema.decodeUnknownOption(Schema.Array(ObservationSchema))(raw).pipe(
+        Option.map((observations) =>
+          observations.map((observation) => ({
+            ...observation,
+            match:
+              observation.kind === 'content'
+                ? isSameContent(observation.expected, observation.observed)
+                : observation.expected === observation.observed,
+          })),
+        ),
+      );
+
 const fileRecord = (run: RunInput, file: string) => {
   const reported = run.report.pipe(
     Option.flatMap((report) =>
@@ -81,15 +134,25 @@ const fileRecord = (run: RunInput, file: string) => {
     // Anything Rstest neither passed nor failed did not run.
     skipped: tests.length - count('pass') - count('fail'),
   };
-  // A file can fail with every case green, for example in a suite hook.
-  const broken = totals.failed > 0 || Option.exists(reported, ({ status }) => status === 'fail');
+  const cases = tests.map(({ fullName, meta, status: result }) => {
+    const observations = observationsOf(meta?.coreMediaEvidence);
+    return Option.match(observations, {
+      onNone: () => ({ evidence: [], fullName, rejectedEvidence: true, result }),
+      onSome: (evidence) => ({ evidence, fullName, rejectedEvidence: false, result }),
+    });
+  });
+  // A file can fail with every case green, for example in a suite hook, or on what its cases observed.
+  const broken =
+    totals.failed > 0 ||
+    Option.exists(reported, ({ status }) => status === 'fail') ||
+    cases.some(({ evidence, rejectedEvidence }) => rejectedEvidence || evidence.some(({ match }) => !match));
   let status: Verdict = PASS;
   if (broken) {
     status = FAIL;
   } else if (totals.skipped > 0 || totals.passed === 0) {
     status = NOT_VERIFIED;
   }
-  return { file, status, ...totals, tests: tests.map(({ fullName, status: result }) => ({ fullName, result })) };
+  return { file, status, ...totals, tests: cases };
 };
 
 const runRecord = (run: RunInput) => {
@@ -110,11 +173,42 @@ export const coreMediaEvidence = (runs: readonly RunInput[]) => {
   const records = runs.map(runRecord);
   const files = records.flatMap((record) => record.files);
   const total = (key: 'failed' | 'passed' | 'skipped') => files.reduce((sum, file) => sum + file[key], 0);
+  const observations = files.flatMap((file) => file.tests.flatMap((test) => test.evidence));
+  const observed = (kind: Observation['kind']) => observations.filter((entry) => entry.kind === kind).length;
   return {
     runs: records,
     status: verdictOf(records.map(({ status }) => status)),
-    totals: { failed: total('failed'), files: files.length, passed: total('passed'), skipped: total('skipped') },
+    totals: {
+      contentObservations: observed('content'),
+      failed: total('failed'),
+      files: files.length,
+      outcomeObservations: observed('outcome'),
+      passed: total('passed'),
+      skipped: total('skipped'),
+    },
   };
+};
+
+/* The files whose cases keep what they expected and observed. A new suite that records observations is added here. */
+const OBSERVING_FILES: ReadonlySet<string> = new Set([
+  'apps/shell-super-app/tests/integration/core-media-e2e-acceptance-1-3.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-acceptance-4-5.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-catalog-handoff.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-document-download.test.ts',
+  'scripts/integration/core-media-catalog-handoff.test.mts',
+]);
+
+/**
+ * The Core Media record: green cases that kept no fingerprint or no outcome prove nothing its reader can check. The
+ * Content record reuses the verdicts of coreMediaEvidence, whose suites keep no observations.
+ */
+export const observedCoreMediaEvidence = (runs: readonly RunInput[]) => {
+  const evidence = coreMediaEvidence(runs);
+  const silent = evidence.runs
+    .flatMap((run) => run.files)
+    .some(({ file, tests }) => OBSERVING_FILES.has(file) && tests.every((test) => test.evidence.length === 0));
+  const unread = silent || evidence.totals.contentObservations === 0 || evidence.totals.outcomeObservations === 0;
+  return unread ? { ...evidence, status: verdictOf([evidence.status, NOT_VERIFIED]) } : evidence;
 };
 
 const optional = (name: string) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrNull));
@@ -182,7 +276,7 @@ const cli = Command.make(
   ({ output, runs }) =>
     Effect.gen(function* writeEvidence() {
       const fs = yield* FileSystem.FileSystem;
-      const evidence = coreMediaEvidence(yield* readRuns(runs));
+      const evidence = observedCoreMediaEvidence(yield* readRuns(runs));
       const record = {
         environment: {
           objectStore: 'S3-compatible emulator (MinIO) on the runner. NOT Cloudflare R2 or any hosted provider.',

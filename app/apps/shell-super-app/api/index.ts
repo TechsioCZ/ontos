@@ -1023,7 +1023,9 @@ const identityActionPolicyProblem = (
   return shellCapabilityUnavailableProblem();
 };
 
-const identityApiKeyRateLimitedProblem = (rateLimit: IdentityApiKeyRateLimited): IdentityProblem =>
+const identityApiKeyRateLimitedProblem = (
+  rateLimit: Pick<IdentityApiKeyRateLimited, 'retryAfterSeconds'>,
+): IdentityProblem =>
   extendedProblemDetails(
     'ShellRateLimitedProblem',
     'The credential provider rate limit was exceeded.',
@@ -2252,6 +2254,48 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
   return { principal, principalKind: identity.principalKind };
 });
 
+/** Only Core Media ingress opts into tenant API keys; a supplied key never falls back to a session. */
+const resolveCoreMediaIngressPrincipal = Effect.fn('CoreMedia.resolveIngressPrincipal')(function* resolveIngress(
+  request: RequestWithHeaders,
+) {
+  const rawKey = headerValue(request.headers, 'x-api-key');
+  if (rawKey !== undefined) {
+    yield* noStore;
+    const legalEntityId = headerValue(request.headers, 'x-legal-entity-id');
+    if (legalEntityId !== undefined && !Schema.is(Schema.String.check(Schema.isUUID()))(legalEntityId)) {
+      return yield* failIdentityProblem(shellPolicyUnprocessableProblem());
+    }
+    const identity = yield* resolveApiKeyGatewayPrincipal(rawKey, legalEntityId, request).pipe(
+      Effect.mapError((error): IdentityProblem =>
+        Match.value(error).pipe(
+          Match.tags({
+            GatewayAuthenticationRequiredProblem: shellAuthenticationRequiredProblem,
+            GatewayForbiddenProblem: shellTargetForbiddenProblem,
+            GatewayRateLimitedProblem: identityApiKeyRateLimitedProblem,
+            GatewayUnavailableProblem: shellCapabilityUnavailableProblem,
+          }),
+          Match.exhaustive,
+        ),
+      ),
+    );
+    // Native API-key resolution excludes Core system principals; never create their attestation at this edge.
+    if (identity.principalKind !== 'integration' && identity.principalKind !== 'service') {
+      return yield* failIdentityProblem(shellTargetForbiddenProblem());
+    }
+    const principal: TrustedPrincipalContext = identity.principal;
+    return { principal };
+  }
+  const authentication = yield* AuthenticationService;
+  const resolved = yield* authentication
+    .resolveTenantContext(requestHeaders(request.headers))
+    .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+  yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+  if (resolved.state !== 'authenticated') {
+    return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+  }
+  return { principal: resolved.principal };
+});
+
 /** Forward the caller’s safe correlation ID to the owner; defect logs prefer the edge request ID. */
 const symmyCorrelationId = Effect.fn('SymmyIngress.correlationId')(function* symmyCorrelation(
   request: HttpServerRequest.HttpServerRequest,
@@ -3036,14 +3080,8 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeConfirmAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeConfirmAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
@@ -3067,7 +3105,6 @@ const coreActionConfirmAssetGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
-
 // @ontos-core-action upload-asset
 const coreActionUploadAssetProblem = (
   error: ActionCoreError | typeof uploadAssetAction.descriptor.domainErrorSchema.Type,
@@ -3089,14 +3126,8 @@ const coreActionUploadAssetGroupLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle('executeUploadAsset', ({ headers, payload, request }) =>
       Effect.gen(function* executeUploadAssetCoreAction() {
-        const authentication = yield* AuthenticationService;
-        const resolved = yield* authentication
-          .resolveTenantContext(requestHeaders(request.headers))
-          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-        if (resolved.state !== 'authenticated') {
-          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-        }
+        const resolved = yield* resolveCoreMediaIngressPrincipal(request);
+
         const idempotencyKey = yield* requiredIdempotencyKey(headers);
         const correlationId = correlationFromRequest(request);
         const runtime = yield* ActionRuntime;
@@ -3359,6 +3390,7 @@ const coreActionRevokePublicUseGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
 // @ontos-codesmith-core-action-server-groups:end
 
 /**
@@ -3598,15 +3630,7 @@ const coreMediaUploadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'c
   handlers.handle('uploadAssetBytes', ({ params, request }) =>
     Effect.gen(function* uploadCoreMediaBytes() {
       yield* privateUploadResponse;
-      const authentication = yield* AuthenticationService;
-      const resolved = yield* authentication
-        .resolveTenantContext(requestHeaders(request.headers))
-        .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
-      yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
-      if (resolved.state !== 'authenticated') {
-        return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
-      }
-      const { principal } = resolved;
+      const { principal } = yield* resolveCoreMediaIngressPrincipal(request);
       // The tenant is the authenticated principal's, never the request's: another tenant's id is "not found".
       const mediaAssetRef = {
         moduleId: 'core.media',

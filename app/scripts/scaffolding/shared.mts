@@ -202,6 +202,8 @@ export interface CoreActionHttpScaffoldConfig {
    */
   readonly hostLayer?: string | undefined;
   readonly module: string;
+  /** Optional host-owned authentication resolver; default remains the Shell session. */
+  readonly principalResolver?: string | undefined;
   /**
    * `./file.ts#exportName` under `apps/shell-super-app/api`: an owner-written provider of the request-scoped
    * service the Action needs and no host layer can supply (for example verification evidence).
