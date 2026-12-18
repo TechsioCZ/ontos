@@ -30,7 +30,7 @@ import {
   ChangeProductImagesPayloadSchema,
   ManageCatalogPayloadSchema,
 } from '../../verticals/merchandise/shared/actions/apply-command.ts';
-import { MediaRequestSchema } from '../../verticals/merchandise/shared/apis/media.ts';
+import { ProductImageMediaRequestSchema } from '../../verticals/merchandise/shared/apis/media.ts';
 import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { photoLibraryAfter } from '@app/merchandise-storefront-contracts/product-images';
 import { checkCopyBootstrap, copyGallery } from '../demo/seed-akros-playground.mts';
@@ -418,7 +418,7 @@ it.effect('prepares an actor-free bootstrap without carrying Core Media links ac
 
 const ImageWrite = Schema.toEncoded(ChangeProductImagesPayloadSchema);
 const CatalogWrite = Schema.toEncoded(ManageCatalogPayloadSchema);
-const MediaRead = Schema.toEncoded(MediaRequestSchema);
+const MediaRead = Schema.toEncoded(ProductImageMediaRequestSchema);
 const RecordProduct = Schema.toEncoded(ProductRecordSchema);
 const mediaBytes = (contentBase64: string) => ({
   contentBase64,
