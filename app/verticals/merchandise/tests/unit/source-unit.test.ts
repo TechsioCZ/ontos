@@ -6,7 +6,8 @@ import { ProductVariantSchema } from '@app/merchandise-storefront-contracts/merc
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
-import { TEST_TAX } from '../support/tax-fixtures.ts';
+import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
+import { TEST_PRICING, TEST_TAX } from '../support/tax-fixtures.ts';
 
 // The ERP (Abra's main unit code of a card, mapped to the shop unit by Symmy) owns the unit once it sends one: a staff
 // edit cannot change it, and a storefront unit staff set (`sourceUnit`, read first by the storefront) stands aside.
@@ -145,5 +146,38 @@ it.effect(
       expect(keptFirst).toMatchObject({ sourceUnitOwned: true, unit: 'bal' });
       expect(keptFirst?.sourceUnit).toBeUndefined();
       expect(keptSecond).toMatchObject({ sourceUnit: 'ks', unit: 'ks' });
+      // The storefront reads the variant's unit: the ERP's bal, with no storefront unit left to hide it.
+      const [product] = edited.state.products;
+      const storefront =
+        product === undefined
+          ? undefined
+          : toProductRecord(
+              product,
+              stockLevelsOf(edited.state.movements, product.id),
+              TEST_PRICING.rates,
+              TEST_PRICING.held,
+            );
+      expect(storefront?.variantRecords?.map(({ sourceUnit, unit }) => [unit, sourceUnit])).toEqual([
+        ['bal', undefined],
+        ['ks', 'ks'],
+      ]);
     }),
+);
+
+const order = (quantity: number): typeof MerchandiseCommandSchema.Encoded => ({
+  _tag: 'PlaceStorefrontOrder',
+  clientRequestId: `unit-order-${String(quantity)}`,
+  contact: { email: 'orders@example.test', name: 'Example contact' },
+  deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Example 1' },
+  lines: [{ expectedUnitPriceMinor: 185, productId, quantity }],
+  shippingMethod: 'PPL',
+});
+
+it.effect('an ERP metre is ordered in decimals and the order line keeps the ERP unit', () =>
+  Effect.gen(function* decimalMetres() {
+    const imported = yield* apply(empty, source, 'import');
+    const placed = yield* apply(imported.state, order(2.5), 'order-metres');
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    expect(placed.state.orders[0]?.lines[0]).toMatchObject({ quantity: 2.5, unit: 'm' });
+  }),
 );
