@@ -53,6 +53,8 @@ const Scenario = {
   NotServed: 'activation not served',
   Pending: 'pending draft',
   RollbackRefused: 'rollback refused',
+  UnitsBuilding: 'units building',
+  UnitsNeverServe: 'units never serve',
   Unreproducible: 'unreproducible',
   ValidationBlocked: 'validation blocked',
   WellBehaved: 'well behaved',
@@ -61,6 +63,8 @@ const ScenarioSchema = Schema.Literals(Object.values(Scenario));
 type ScenarioName = typeof ScenarioSchema.Type;
 const READ_STEP = 'read and reproduce the active storefront configuration';
 const LEFT_STEP = 'configuration left exactly as found';
+const SAVE_STEP = 'save a draft that turns Category results disabled';
+const VALIDATE_STEP = 'validate the draft';
 const refuse = (step: string) => Effect.fail(ownerRefused('storefront', step, 'commerce-search', 'refused'));
 
 const findRevision = (revisions: ReadonlyMap<number, StoredRevision>, revisionId: string) =>
@@ -136,6 +140,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
         scope: { languageTag: 'cs', storefrontAppId, tenantId },
       });
     };
+    let draftValidations = 0;
     const owner: ConfigurationOwner = {
       activate: (candidate, step) =>
         Effect.gen(function* activate() {
@@ -192,10 +197,21 @@ const scriptedSearch = (scenario: ScenarioName) =>
           const validationId = nextId();
           validations.set(validationId, revisionId);
           const blocked = scenario === Scenario.ValidationBlocked && !step.startsWith('restore');
+          // The draft's Category unit serves from the second validation on, or never.
+          draftValidations += step === VALIDATE_STEP ? 1 : 0;
+          const building =
+            step === VALIDATE_STEP &&
+            (scenario === Scenario.UnitsNeverServe || (scenario === Scenario.UnitsBuilding && draftValidations === 1));
+          const problems: string[] = [];
+          if (blocked) {
+            problems.push('UNMATCHABLE_GROUP');
+          } else if (building) {
+            problems.push('GROUP_GENERATION_REQUIRED');
+          }
           return {
             observedGeneration: state.generation,
-            outcome: blocked ? ('BLOCKED' as const) : ('READY' as const),
-            problems: blocked ? ['UNMATCHABLE_GROUP'] : [],
+            outcome: problems.length > 0 ? ('BLOCKED' as const) : ('READY' as const),
+            problems,
             revisionId,
             validationId,
           };
@@ -256,8 +272,8 @@ it.live('changes Category results, sees the change live, rolls back and leaves t
     expect(result.steps).toEqual([
       [READ_STEP, 'PASS'],
       ['the live answer matches the active configuration', 'PASS'],
-      ['save a draft that turns Category results disabled', 'PASS'],
-      ['validate the draft', 'PASS'],
+      [SAVE_STEP, 'PASS'],
+      [VALIDATE_STEP, 'PASS'],
       ['authorize a Guest preview of the draft', 'PASS'],
       ['compare the draft with live in a Guest preview', 'BLOCKED'],
       ['save, validation and preview leave the live answer as it was', 'PASS'],
@@ -283,8 +299,39 @@ it.live('restores the draft head when validation blocks, without ever activating
   Effect.gen(function* blocked() {
     const result = yield* lifecycle(Scenario.ValidationBlocked);
     expect(result.steps.slice(2)).toEqual([
-      ['save a draft that turns Category results disabled', 'PASS'],
-      ['validate the draft', 'FAIL'],
+      [SAVE_STEP, 'PASS'],
+      [VALIDATE_STEP, 'FAIL'],
+      [LEFT_STEP, 'PASS'],
+    ]);
+    expect(result.calls.filter((call) => call.startsWith('ACTIVATE'))).toEqual([]);
+    expect(leftAsFound(result)).toBe(true);
+  }),
+);
+
+/*
+ * C12 review point 8: a candidate that answers Category results is READY only once its Category unit serves, which
+ * the runner builds after the validation requested it. The proof validates again while that is the only reason, and
+ * reports BLOCKED, never FAIL, when the unit does not serve within its timeout.
+ */
+it.live('validates again while only the Category unit builds, then activates', () =>
+  Effect.gen(function* unitsBuilding() {
+    const result = yield* lifecycle(Scenario.UnitsBuilding);
+    expect(result.steps.slice(2, 4)).toEqual([
+      [SAVE_STEP, 'PASS'],
+      [VALIDATE_STEP, 'PASS'],
+    ]);
+    expect(result.calls.filter((call) => call === `validate ${VALIDATE_STEP}`)).toHaveLength(2);
+    expect(result.steps.at(-1)).toEqual([LEFT_STEP, 'PASS']);
+    expect(leftAsFound(result)).toBe(true);
+  }),
+);
+
+it.live('reports a Category unit that does not serve in time as BLOCKED, and still restores', () =>
+  Effect.gen(function* unitsNeverServe() {
+    const result = yield* lifecycle(Scenario.UnitsNeverServe);
+    expect(result.steps.slice(2)).toEqual([
+      [SAVE_STEP, 'PASS'],
+      [VALIDATE_STEP, 'BLOCKED'],
       [LEFT_STEP, 'PASS'],
     ]);
     expect(result.calls.filter((call) => call.startsWith('ACTIVATE'))).toEqual([]);
