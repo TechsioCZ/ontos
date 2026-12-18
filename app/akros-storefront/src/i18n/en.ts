@@ -642,8 +642,10 @@ export const en: Dictionary = {
       },
       shipping: {
         CESKA_POSTA: "Czech Post – delivery to address",
+        DPD: "DPD – delivery to address",
         OSOBNI_ODBER: "Personal pickup",
         PPL: "PPL – delivery to address",
+        TOPTRANS: "Toptrans – delivery to address (pallet and oversized freight)",
         ZASILKOVNA: "Packeta – pickup point",
       },
     },

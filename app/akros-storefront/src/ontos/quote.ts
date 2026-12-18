@@ -169,7 +169,7 @@ export interface CartQuote {
   totals: QuoteTotals | null;
 }
 
-const shippingMethod = Schema.Literals(["PPL", "CESKA_POSTA"]);
+const shippingMethod = Schema.Literals(["PPL", "DPD", "TOPTRANS"]);
 const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
 /** The edge's answer to a dry run: the storefront order result. */
 const dryRunVerdict = Schema.Struct({

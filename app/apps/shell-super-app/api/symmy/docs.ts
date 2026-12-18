@@ -165,6 +165,8 @@ a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 | --- | --- |
 | \`ZASILKOVNA\` | |
 | \`PPL\` | |
+| \`DPD\` | |
+| \`TOPTRANS\` | |
 | \`CESKA_POSTA\` | |
 | \`OSOBNI_ODBER\` | |
 

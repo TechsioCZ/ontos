@@ -136,6 +136,18 @@ describe('order e-mails in the language of the order Market', () => {
     expect(en.text).toContain('is ready for pickup (Personal pickup – AKROS).');
   });
 
+  test('DPD and Toptrans are named in the shopper language', () => {
+    const dpd: AkrosOrderInput = { ...stored, shipping: { method: 'DPD', priceMinor: 0 } };
+    const toptrans: AkrosOrderInput = { ...stored, shipping: { method: 'TOPTRANS', priceMinor: 0 } };
+    expect(renderCreated(dpd, 'sk')).toContain('Doprava – DPD – doručenie na adresu:');
+    expect(renderCreated(toptrans, 'cs')).toContain(
+      'Doprava – Toptrans – doručení na adresu (paletová a nadrozměrná zásilka):',
+    );
+    expect(renderCreated(toptrans, 'en')).toContain(
+      'Shipping – Toptrans – delivery to address (pallet and oversized freight):',
+    );
+  });
+
   test('cash on delivery and card payment are named in Slovak and English', () => {
     const cod: AkrosOrderInput = { ...stored, payment: { method: 'CASH_ON_DELIVERY' } };
     const card: AkrosOrderInput = { ...stored, payment: { method: 'ONLINE_GATEWAY' } };
