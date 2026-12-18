@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { CART_FILE_MAX_ROWS, parseCsv, toCsv } from "@/features/cart/cart-file";
+import { cs } from "@/i18n/cs";
+
+describe("cart CSV export", () => {
+  it("writes a BOM, semicolons, CRLF, RFC 4180 quotes and a decimal comma", () => {
+    const csv = toCsv(
+      [
+        {
+          name: 'Šroub "A2"; nerez',
+          quantity: 1250.5,
+          sku: "10093300020008",
+          unit: "ks",
+          variantLabel: "M 2 x 8",
+        },
+        { name: "=HYPERLINK(1)", quantity: 3, sku: "-X", unit: "m" },
+      ],
+      cs.cart.file.header,
+      "cs-CZ",
+    );
+    expect(csv).toBe(
+      '\uFEFFkód;název;množství;jednotka\r\n10093300020008;"Šroub ""A2""; nerez – M 2 x 8";1250,5;ks\r\n\'-X;\'=HYPERLINK(1);3;m\r\n',
+    );
+  });
+
+  it("reads its own export back", () => {
+    const csv = toCsv(
+      [
+        { name: "Matice; M6", quantity: 0.25, sku: "ABC-1", unit: "kg" },
+        { name: "Podložka", quantity: 2, sku: "-X", unit: "ks" },
+      ],
+      cs.cart.file.header,
+      "cs-CZ",
+    );
+    expect(parseCsv(csv)).toStrictEqual({
+      invalid: [],
+      rows: [
+        { code: "ABC-1", quantity: 0.25, row: 2 },
+        { code: "-X", quantity: 2, row: 3 },
+      ],
+      truncated: false,
+    });
+  });
+});
+
+describe("cart CSV import", () => {
+  it("reads headerless comma files with LF and quoted cells", () => {
+    expect(parseCsv('A1,10\n"B,2","1 000"\n\nC3,x\n,5\n').rows).toStrictEqual([
+      { code: "A1", quantity: 10, row: 1 },
+      { code: "B,2", quantity: 1000, row: 2 },
+    ]);
+    expect(parseCsv("A1,10\nC3,x\n,5\n").invalid).toStrictEqual([
+      { code: "C3", row: 2 },
+      { code: "", row: 3 },
+    ]);
+  });
+
+  it("finds named columns in any order and counts lines inside quotes", () => {
+    const file = 'poznámka;Množství;KÓD\r\n"dva\r\nřádky";2,5;X1\r\n';
+    expect(parseCsv(file).rows).toStrictEqual([{ code: "X1", quantity: 2.5, row: 2 }]);
+    expect(parseCsv("sku\tqty\nY\t4\n").rows).toStrictEqual([{ code: "Y", quantity: 4, row: 2 }]);
+  });
+
+  it("reads at most the row cap", () => {
+    const file = Array.from({ length: CART_FILE_MAX_ROWS + 1 }, (_, index) => `C${index};1`).join(
+      "\n",
+    );
+    const parsed = parseCsv(file);
+    expect(parsed.rows).toHaveLength(CART_FILE_MAX_ROWS);
+    expect(parsed.truncated).toBe(true);
+  });
+});
