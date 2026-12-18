@@ -1,13 +1,15 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Context, Effect } from 'effect';
 
+import type { AccessFieldGroup } from '../../authorization/access-declaration.ts';
 import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
 import type { CoreDbExecutor } from '../../db/types.ts';
 import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { lineageParents } from '../changes/catalog-diff.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
-import { governByRelease, lacksAliasRecord, readUnavailable } from './released-field-paths.ts';
-import type { ReleasedFieldEntry, ReleasedFieldPathsService } from './released-field-paths.ts';
+import { governedFromReleases, governByRelease, lacksAliasRecord, readUnavailable } from './released-field-paths.ts';
+import type { ReleasedEntryRow, ReleasedFieldEntry, ReleasedFieldPathsService } from './released-field-paths.ts';
 
 /**
  * What releases say about the OTHER reads of a Search unit's resource (#2251 C1). No release records
@@ -116,11 +118,31 @@ export const otherReadGates = (
 
 /** The seam OntOS Search asks: it also has to know what another list read of the same unit gated. */
 export interface ReleasedSearchPathsService extends ReleasedFieldPathsService {
+  /**
+   * The gates of every requested unit from ONE read of the release history, in input order: the unit's
+   * own governed field groups and the gates of the other reads of its resource. A publication whose
+   * paths cannot be interpreted answers `unknown` for its own unit alone, as `governed` refuses it.
+   */
+  readonly gatesOf: (
+    units: readonly ReleasedSearchUnit[],
+    transaction?: CoreDbExecutor,
+  ) => Effect.Effect<readonly ReleasedSearchUnitGates[], AccessDecisionUnavailable>;
   readonly otherReadGates: (
     unit: SearchListRead,
     transaction?: CoreDbExecutor,
   ) => Effect.Effect<OtherReadGates, AccessDecisionUnavailable>;
 }
+
+/** One unit's release question: its list read and the field groups the deploy declares under it. */
+export interface ReleasedSearchUnit {
+  readonly groups: readonly AccessFieldGroup[];
+  readonly unit: SearchListRead;
+}
+
+/** What one read of the release history decides for one unit. */
+export type ReleasedSearchUnitGates =
+  | { readonly kind: 'unknown' }
+  | { readonly gates: readonly AccessFieldGroup[]; readonly kind: 'gates'; readonly otherReads: OtherReadGates };
 
 /** The contract of the Search seam; OntOS Search is handed the implementation as an option. */
 class ReleasedSearchPaths extends Context.Service<ReleasedSearchPaths, ReleasedSearchPathsService>()(
@@ -175,11 +197,189 @@ const readOtherReadGates = Effect.fn('ReleasedFieldPaths.otherReadGates')(functi
   return otherReadGates(unit, [...releases.values()]);
 });
 
+/** A bound PostgreSQL text (or integer) array of the given values, as the release reads take their seeds. */
+const textArray = (values: readonly string[]): SQL =>
+  sql`array[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::text[]`;
+const integerArray = (values: readonly number[]): SQL =>
+  sql`array[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::integer[]`;
+
+/**
+ * The release rows of every requested parent, in ONE statement: for each parent key the entries of
+ * every release that names the key or a former name of it, and the release itself even where it holds
+ * nothing of the key. It is `historicalParent` for the whole page instead of for one parent: the
+ * lineage walk stays the same set walk, tagged with the position of the parent that asked.
+ */
+const ownReleaseRows = (parentKeys: readonly string[]): SQL => sql`
+  with recursive releases as (
+    select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
+    from ${accessCatalogSnapshots}
+  ), parents(unit_index, parent_key, before_position) as (
+    select seed.position::integer, seed.parent_key, null::bigint
+    from unnest(${textArray(parentKeys)}) with ordinality as seed(parent_key, position)
+    union
+    select parents.unit_index, former.key, publication.position
+    from parents
+    join ${accessCatalogEntries} as declaration on declaration.capability_key = parents.parent_key
+    join releases as publication using (catalog_snapshot_id)
+    cross join lateral jsonb_array_elements_text(declaration.entry_json->'lineage'->'renamedFrom') as former(key)
+    where parents.before_position is null or publication.position < parents.before_position
+  ), pairs(unit_index, catalog_snapshot_id, parent_key) as (
+    select parents.unit_index, releases.catalog_snapshot_id, parents.parent_key
+    from releases join parents on parents.before_position is null or releases.position < parents.before_position
+  )
+  select seed.position::integer as unit_index,
+    ${accessCatalogSnapshots.catalogSnapshotId} as snapshot,
+    ${reviewedEntryJson} as entry
+  from unnest(${textArray(parentKeys)}) with ordinality as seed(parent_key, position)
+  cross join ${accessCatalogSnapshots}
+  left join ${accessCatalogEntries}
+    on ${accessCatalogEntries.catalogSnapshotId} = ${accessCatalogSnapshots.catalogSnapshotId}
+    and exists (
+      select 1 from pairs
+      where pairs.unit_index = seed.position::integer
+        and pairs.catalog_snapshot_id = ${accessCatalogEntries.catalogSnapshotId}
+        and pairs.parent_key = ${accessCatalogEntries.entryJson}->>'parentKey'
+    )
+  order by seed.position, ${accessCatalogSnapshots.publishedAt} desc, ${accessCatalogSnapshots.catalogSnapshotId} desc`;
+
+/** One unit's seed prefixes, tagged with the unit that asked them. */
+interface ReleaseSeed {
+  readonly prefix: string;
+  readonly unitIndex: number;
+}
+
+/**
+ * The release rows of the other reads of every requested unit's resource, in ONE statement: the
+ * prefix walk of `ofResource` over the whole page, tagged with the unit that asked it, so no unit's
+ * walk can reach another's.
+ */
+const otherReleaseRows = (seeds: readonly ReleaseSeed[], unitIndexes: readonly number[]): SQL => sql`
+  with recursive seeds(unit_index, prefix) as (
+    select seed.unit_index, seed.prefix
+    from unnest(${integerArray(seeds.map(({ unitIndex }) => unitIndex))}, ${textArray(seeds.map(({ prefix }) => prefix))})
+      as seed(unit_index, prefix)
+  ), prefixes(unit_index, prefix) as (
+    select seeds.unit_index, seeds.prefix from seeds
+    union
+    select prefixes.unit_index, regexp_replace(former.key, '[^.]*$', '')
+    from prefixes
+    join ${accessCatalogEntries} as declaration
+      on starts_with(declaration.capability_key, prefixes.prefix) and declaration.entry_json->>'kind' = 'read'
+    cross join lateral jsonb_array_elements_text(
+      coalesce(declaration.entry_json->'lineage'->'renamedFrom', '[]'::jsonb)
+        || coalesce(declaration.entry_json->'lineage'->'splitFrom', '[]'::jsonb)
+    ) as former(key)
+  ), units(unit_index) as (
+    select unnest(${integerArray(unitIndexes)}) as unit_index
+  )
+  select units.unit_index as unit_index,
+    ${accessCatalogSnapshots.catalogSnapshotId} as snapshot,
+    ${reviewedEntryJson} as entry
+  from units
+  cross join ${accessCatalogSnapshots}
+  left join ${accessCatalogEntries}
+    on ${accessCatalogEntries.catalogSnapshotId} = ${accessCatalogSnapshots.catalogSnapshotId}
+    and exists (
+      select 1 from prefixes
+      where prefixes.unit_index = units.unit_index
+        and (starts_with(${accessCatalogEntries.capabilityKey}, prefixes.prefix)
+          or starts_with(${accessCatalogEntries.entryJson}->>'parentKey', prefixes.prefix))
+    )
+  order by units.unit_index, ${accessCatalogSnapshots.publishedAt} desc, ${accessCatalogSnapshots.catalogSnapshotId} desc`;
+
+/** One release read row: the asking unit, the release and its reviewed entry (none where it holds nothing). */
+interface ReleaseRow {
+  readonly entry: ReleasedFieldEntry | null;
+  readonly snapshot: string;
+  readonly unit_index: number;
+}
+
+/** The rows of each unit, in the order the statement returned them: newest release first. */
+const rowsOfUnits = (rows: readonly ReleaseRow[], count: number): readonly (readonly ReleaseRow[])[] => {
+  const byUnit = new Map<number, ReleaseRow[]>();
+  for (const row of rows) {
+    const kept = byUnit.get(row.unit_index) ?? [];
+    byUnit.set(row.unit_index, [...kept, row]);
+  }
+  return Array.from({ length: count }, (_unit, index) => byUnit.get(index) ?? []);
+};
+
+/** The releases a unit's rows hold, newest first, each with the entries it holds of the resource. */
+const releasesOf = (rows: readonly ReleasedEntryRow[]): readonly (readonly ReleasedFieldEntry[])[] => {
+  const releases = new Map<string, ReleasedFieldEntry[]>();
+  for (const { entry, snapshot } of rows) {
+    const release = releases.get(snapshot) ?? [];
+    releases.set(snapshot, entry === null ? release : [...release, entry]);
+  }
+  return [...releases.values()];
+};
+
+/** The distinct seed prefixes of every unit, each tagged with its unit's position. */
+const seedsOf = (units: readonly ReleasedSearchUnit[]): readonly ReleaseSeed[] => {
+  const seeds = new Map<string, ReleaseSeed>();
+  for (const [unitIndex, { unit }] of units.entries()) {
+    for (const prefix of runningPrefixes(unit)) {
+      seeds.set(`${unitIndex}\u0000${prefix}`, { prefix, unitIndex });
+    }
+  }
+  return [...seeds.values()];
+};
+
+/**
+ * `governed` and `otherReadGates` for a page of units over two statements instead of two per unit;
+ * each unit's answer is decided by the same pure functions, over its own rows only.
+ */
+const readReleasedGates = Effect.fn('ReleasedSearchPaths.gatesOf')(function* readReleasedGatesEffect(
+  executor: Pick<CoreDbExecutor, 'select'>,
+  units: readonly ReleasedSearchUnit[],
+) {
+  if (units.length === 0) {
+    return [];
+  }
+  // One statement each, read through the piece of the driver a governed read is handed.
+  const releaseRows = (statement: SQL) =>
+    executor
+      .select({
+        entry: sql<ReleasedFieldEntry | null>`entry`,
+        snapshot: sql<string>`snapshot`,
+        unit_index: sql<number>`unit_index`,
+      })
+      .from(sql`(${statement}) as release_rows`)
+      .pipe(
+        Effect.mapError((cause) => readUnavailable(cause)),
+        Effect.map((rows): readonly ReleaseRow[] => rows),
+      );
+  // Both statements share the admission's one connection: they run in order, never concurrently.
+  const own = yield* releaseRows(ownReleaseRows(units.map(({ unit }) => unit.parentKey)));
+  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- one transaction, one connection.
+  const other = yield* releaseRows(
+    otherReleaseRows(
+      seedsOf(units),
+      units.map((_unit, index) => index),
+    ),
+  );
+  const ownRows = rowsOfUnits(own, units.length);
+  const otherRows = rowsOfUnits(other, units.length);
+  return units.map(({ groups, unit }, index): ReleasedSearchUnitGates => {
+    const governed = governedFromReleases(unit.parentKey, groups, ownRows[index] ?? []);
+    return governed.kind === 'unknown'
+      ? { kind: 'unknown' }
+      : { gates: governed.groups, kind: 'gates', otherReads: otherReadGates(unit, releasesOf(otherRows[index] ?? [])) };
+  });
+});
+
 /** The field path reads and the other-read gates over one Core database, as the seam a test may replace. */
 export const makeReleasedSearchPaths = (database: {
   readonly executor: Pick<CoreDbExecutor, 'select'>;
 }): ReleasedSearchPathsService =>
   ReleasedSearchPaths.of({
+    gatesOf: (units, transaction) => readReleasedGates(transaction ?? database.executor, units),
     governed: (parentKey, groups, transaction) => governByRelease(transaction ?? database.executor, parentKey, groups),
     otherReadGates: (unit, transaction) => readOtherReadGates(transaction ?? database.executor, unit),
   });
