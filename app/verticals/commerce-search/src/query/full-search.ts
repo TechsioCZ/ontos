@@ -73,9 +73,10 @@ const copyAdapterValue = <A>(value: A): A => {
 
 /**
  * The binding one adapter receives: its own copy of the admitted lane and the question, so a mutating adapter cannot
- * reach another adapter's objects, and the operation's own configuration. A configuration is a pure function of the
- * served lane, copied and frozen once for the request (`copyConfiguration`), so it is handed out as it is; copying it
- * again per adapter repeats that work for a value that cannot differ.
+ * reach another adapter's objects, and the operation's own configuration. A served binding's configuration is copied
+ * once when it is bound (per request, or per lane on the fast path) and is read-only all the way down, its provenance
+ * included (`copyConfiguration`), so it is handed out as it is: no adapter can change what another adapter or a later
+ * request reads, and copying it again per adapter would repeat that work for a value that cannot differ.
  */
 export const copyAdapterBinding = ({ configuration, ...binding }: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
   ...copyAdapterValue(binding),

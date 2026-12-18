@@ -2874,6 +2874,38 @@ const captureTiming = () => {
   return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
 };
 
+interface Tampering {
+  readonly binding: DiscoveryQueryBinding;
+  readonly provenance: readonly (readonly [string, unknown])[];
+  readonly refused: readonly boolean[];
+}
+/** Every write a group reader could try on the configuration it is handed, its provenance included. */
+const configurationWrites = ({ lexicon, options, provenance }: DiscoveryQueryBinding['configuration']) => {
+  const [[key, origin] = ['autocompleteEnabled', null]] = provenance;
+  return [
+    () => Map.prototype.set.call(provenance, 'tampered', origin),
+    () => Map.prototype.delete.call(provenance, key),
+    () => Map.prototype.clear.call(provenance),
+    () => Object.defineProperty(provenance, 'get', { value: () => origin }),
+    () => Object.assign(provenance, { size: 0 }),
+    () => Object.assign(options, { wordPrefixEnabled: !options.wordPrefixEnabled }),
+    () => Object.assign(lexicon, { length: 0 }),
+  ];
+};
+type GroupIntent = Parameters<NonNullable<OptionalGroupReaders<never, never>['categories']>>[0];
+/** A reader that records what it was handed, then tries every write. */
+const tamperingReader = (seen: Tampering[]) => (_intent: GroupIntent, binding: DiscoveryQueryBinding) => {
+  const provenance = [...binding.configuration.provenance];
+  return Effect.forEach(configurationWrites(binding.configuration), (write) =>
+    Effect.exit(Effect.try(write)).pipe(Effect.map(Exit.isFailure)),
+  ).pipe(
+    Effect.map((refused) => {
+      seen.push({ binding, provenance, refused });
+      return [];
+    }),
+  );
+};
+
 describe('storefront fast path', () => {
   const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
   const groupStates = {
@@ -3581,36 +3613,46 @@ describe('storefront fast path', () => {
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
   );
-  it.effect('hands every group reader the one configuration of the request, and a lane copy of its own', () =>
-    Effect.gen(function* sharedAdapterConfiguration() {
-      const bindings: DiscoveryQueryBinding[] = [];
-      const readers: OptionalGroupReaders<never, never> = {
-        categories: (_intent, binding) =>
-          Effect.sync(() => {
-            bindings.push(binding);
-            return [];
-          }),
-        content: (_intent, binding) =>
-          Effect.sync(() => {
-            bindings.push(binding);
-            return [];
-          }),
-      };
-      const selected = yield* fixture({ states: groupStates });
-      const read = yield* answer(
-        selected,
-        () => runSuggestions(query, selected.options, selected.context, readers),
-        yield* makeMemo,
-      );
-      expect(Exit.isSuccess(read)).toBe(true);
-      expect(bindings).toHaveLength(2);
-      // A configuration is a pure function of the served lane: the request's one copy, frozen, is handed to both readers.
-      expect(bindings[0]?.configuration).toBe(bindings[1]?.configuration);
-      expect(Object.isFrozen(bindings[0]?.configuration)).toBe(true);
-      // Everything a reader may write stays its own: neither adapter can reach another adapter's objects.
-      expect(bindings[0]?.discovery).not.toBe(bindings[1]?.discovery);
-      expect(Object.isFrozen(bindings[0]?.discovery)).toBe(false);
-    }).pipe(Effect.provide(keyring)),
+  it.effect('hands group readers one read-only configuration no reader can change for another or a later request', () =>
+    Effect.forEach(
+      ['fast', 'cold'] as const,
+      (path) =>
+        Effect.gen(function* tamperWithConfiguration() {
+          const seen: Tampering[] = [];
+          const reader = tamperingReader(seen);
+          const readers: OptionalGroupReaders<never, never> = { categories: reader, content: reader };
+          const selected = yield* fixture({ states: groupStates });
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const suggest = () => runSuggestions(query, selected.options, selected.context, readers);
+          const first = yield* answer(selected, suggest, memo);
+          // On the fast path the second request is served by the memoized lane and its one configuration.
+          const second = yield* answer(selected, suggest, memo);
+          expect(Exit.isSuccess(first), path).toBe(true);
+          expect(second, path).toEqual(first);
+          expect(seen, path).toHaveLength(4);
+          const [categories, content, laterCategories, laterContent] = seen;
+          // Every write throws.
+          expect(
+            seen.map(({ refused }) => refused),
+            path,
+          ).toEqual(seen.map(() => [true, true, true, true, true, true, true]));
+          // Nothing a reader tried reached the other reader, the next request or the request's own configuration.
+          for (const { binding, provenance } of seen) {
+            expect(provenance, path).toEqual(categories?.provenance);
+            expect([...binding.configuration.provenance], path).toEqual(categories?.provenance);
+            expect(binding.configuration.provenance.has('tampered'), path).toBe(false);
+            expect(binding.configuration.options, path).toEqual(categories?.binding.configuration.options);
+            expect(binding.configuration.lexicon, path).toEqual(categories?.binding.configuration.lexicon);
+          }
+          // Both paths copy the configuration once and hand that one value to every reader of the request...
+          expect(content?.binding.configuration, path).toBe(categories?.binding.configuration);
+          expect(laterContent?.binding.configuration, path).toBe(laterCategories?.binding.configuration);
+          // ...while everything a reader may write stays its own.
+          expect(content?.binding.discovery, path).not.toBe(categories?.binding.discovery);
+          expect(Object.isFrozen(categories?.binding.discovery), path).toBe(false);
+        }).pipe(Effect.provide(keyring)),
+      { discard: true },
+    ),
   );
   it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
     Effect.gen(function* withdrawDuringConfirmation() {

@@ -375,8 +375,32 @@ export const copyObservation = <A>(value: A): A => {
 };
 
 /**
- * The configuration copied once: a copy is marked as shared and handed out as it is, so the memoized lane's
- * configuration (copied when the fast path keeps it) is not copied again on every request.
+ * A provenance nobody can change: a read-only view whose entries no holder can reach, so a shared configuration's
+ * provenance stays what it was built with (a frozen `Map` still accepts `set`).
+ */
+const readonlyProvenance = <Key, Value>(source: Iterable<readonly [Key, Value]>): ReadonlyMap<Key, Value> => {
+  const entries = new Map(source);
+  const view: ReadonlyMap<Key, Value> = {
+    entries: () => entries.entries(),
+    forEach: (visit) => {
+      for (const [key, value] of entries) {
+        visit(value, key, view);
+      }
+    },
+    get: (key) => entries.get(key),
+    has: (key) => entries.has(key),
+    keys: () => entries.keys(),
+    size: entries.size,
+    [Symbol.iterator]: () => entries[Symbol.iterator](),
+    values: () => entries.values(),
+  };
+  return Object.freeze(view);
+};
+
+/**
+ * The configuration copied once, read-only all the way down (its provenance too): a copy is marked as shared and
+ * handed out as it is, so the binding's configuration (copied once per request when it is bound, or once per lane when
+ * the fast path keeps it) is never copied again and no holder can change what another holder or a later request reads.
  */
 export const copyConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration => {
   if (Object.hasOwn(configuration, sharedCopy)) {
@@ -385,7 +409,7 @@ export const copyConfiguration = (configuration: EffectiveSearchConfiguration): 
   const { provenance, ...rest } = configuration;
   const copy: EffectiveSearchConfiguration = {
     ...copyObservation(rest),
-    provenance: new Map(copyObservation([...provenance])),
+    provenance: readonlyProvenance(copyObservation([...provenance])),
   };
   Object.defineProperty(copy, sharedCopy, { value: true });
   return Object.freeze(copy);
@@ -559,7 +583,10 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
               if (context.servedMarket !== undefined) {
                 yield* Ref.set(context.servedMarket, Option.some(initial.guest.marketId));
               }
-              const configuration = yield* readEffectiveConfiguration(initial, services.configuration, context.scope);
+              // Copied once for the request, as the fast path copies its memoized one: every holder shares it read-only.
+              const configuration = copyConfiguration(
+                yield* readEffectiveConfiguration(initial, services.configuration, context.scope),
+              );
               // Coverage does not return the current Catalog epoch. Bracket it and the subsequent
               // title read in the two transactions already needed to bind and recheck the lane.
               const discovery =
