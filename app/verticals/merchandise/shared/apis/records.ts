@@ -107,8 +107,10 @@ export type LedgerMovement = typeof LedgerMovementSchema.Type;
  * Optional filters. Every collection is bounded: no read returns the whole catalog.
  * - products: filters combine with AND, paged by `offset`/`limit`, ordered by `productSort` (default: catalog
  *   order). `totalProducts` counts all matches. `summary: true` = list rows without variants, price and content
- *   history (default limit 50, max 250; 0 = none). Without `summary` each product carries its variants (detail) and a
- *   page holds at most {@link PRODUCT_DETAIL_PAGE_LIMIT} products.
+ *   history (default limit 50, max 250; 0 = none). Without `summary` each product carries its variants (detail): a page
+ *   holds up to `limit` products while their variants total at most the detail variant budget (the first product
+ *   always fits). A page the budget cut short says so with `productsTruncatedByBudget`; `productsNextOffset` is the
+ *   offset of the next page whenever products remain, so a caller continues from it and never guesses.
  * - movements: only with `productId`: that product's ledger (every variant), oldest first, each row with its
  *   `balanceAfter`. The newest `movementsLimit` movements (default and max {@link MOVEMENT_PAGE_LIMIT}), or with
  *   `movementsBefore` the newest ones recorded before that movement (the next older page); `hasOlderMovements` says
@@ -317,6 +319,10 @@ export const RecordsResponseSchema = Schema.Struct({
   hasOlderMovements: Schema.optionalKey(Schema.Boolean),
   orders: Schema.Array(OrderSchema),
   products: Schema.Array(ProductRecordSchema),
+  /** Staff reads: the offset of the next page of products, when products remain after this page. */
+  productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Staff reads: the detail variant budget, not `limit`, ended this page (see `RecordsViewSchema`). */
+  productsTruncatedByBudget: Schema.optionalKey(Schema.Boolean),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Storefront reads with `storefrontCatalog.marketId`: the market every returned price is in. */
   market: Schema.optionalKey(StorefrontMarketSchema),
