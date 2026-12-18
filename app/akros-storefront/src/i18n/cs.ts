@@ -1033,10 +1033,10 @@ export const cs = {
     stockLocations: "Sklady",
     stockLocationsSummary: (count: number) => {
       if (count === 1) {
-        return "Skladem v 1 skladu";
+        return "v 1 skladu";
       }
       const preposition = count >= 2 && count <= 4 ? "ve" : "v";
-      return `Skladem ${preposition} ${formatCount(count)} skladech`;
+      return `${preposition} ${formatCount(count)} skladech`;
     },
     stockLocationUnknown: "Neznámé",
     stockStatus: {

@@ -889,7 +889,7 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "13%",
+                    width: "10%",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">

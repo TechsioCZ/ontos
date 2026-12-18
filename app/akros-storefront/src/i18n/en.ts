@@ -1035,7 +1035,7 @@ export const en: Dictionary = {
     sku: "Product code",
     stockLocations: "Warehouses",
     stockLocationsSummary: (count: number) =>
-      count === 1 ? "In stock at 1 warehouse" : `In stock at ${formatCount(count)} warehouses`,
+      count === 1 ? "at 1 warehouse" : `at ${formatCount(count)} warehouses`,
     stockLocationUnknown: "Unknown",
     stockStatus: {
       "below-package": "Less than one package in stock",

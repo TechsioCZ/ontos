@@ -20,7 +20,7 @@ describe("StockLocations", () => {
         unit="ks"
       />,
     );
-    expect(screen.getByText("Skladem v 1 skladu")).toBeTruthy();
+    expect(screen.getByText("v 1 skladu")).toBeTruthy();
     expect(screen.queryByText("Sklad Praha 3 ks")).toBeNull();
   });
 

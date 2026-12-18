@@ -1033,7 +1033,7 @@ export const sk: Dictionary = {
     sku: "Kód produktu",
     stockLocations: "Sklady",
     stockLocationsSummary: (count: number) =>
-      count === 1 ? "Skladom v 1 sklade" : `Skladom v ${formatCount(count)} skladoch`,
+      count === 1 ? "v 1 sklade" : `v ${formatCount(count)} skladoch`,
     stockLocationUnknown: "Neznáme",
     stockStatus: {
       "below-package": "Skladom menej ako balenie",
