@@ -1351,10 +1351,6 @@ const functionSql = (name: string) =>
 const tenantOnlyGuard =
   "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
 
-/*
- * D26 design section 4: a validated candidate requests and holds the group units it needs, and its activation points
- * every assessed slice at exactly the serving units its readiness named, also when only a group profile changed.
- */
 const pointers = (store: Store) =>
   store.slices.map(({ categoryUnitId = null, contentUnitId = null, sliceId }) => ({
     categoryUnitId,
@@ -1370,6 +1366,10 @@ const servingUnit = (store: Store, storefrontAppId: string, group: string, profi
       (profileFingerprint === undefined || unit.profileFingerprint === profileFingerprint),
   )?.unitId ?? null;
 
+/*
+ * D26 design section 4: a validated candidate requests and holds the group units it needs, and its activation points
+ * every assessed slice at exactly the serving units its readiness named, also when only a group profile changed.
+ */
 describe('configuration group units', () => {
   it.effect('waits for a new group profile to serve, then switches the pointers with the activation', () =>
     Effect.gen(function* switchesGroupPointers() {
