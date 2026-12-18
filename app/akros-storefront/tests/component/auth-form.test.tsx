@@ -14,6 +14,7 @@ import { getCurrentAppRouterState } from "next/dist/client/components/app-router
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter, flightResponse } from "../support/router";
 import { LoginForm, RegistrationForm } from "@/components/auth-form";
+import { publishHeaderSession } from "@/features/account/header-session";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { renderToString } from "react-dom/server";
 
@@ -159,6 +160,27 @@ describe("real customer forms", () => {
     }
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
+  });
+  it("keeps a guest's cart and checkout when the guest signs in", async () => {
+    responses.push(Response.json({ outcome: "SESSION_CREATED" }));
+    // The header read this browser as a guest's: "Košík i rozpracované údaje zůstanou zachované".
+    publishHeaderSession("anonymous");
+    localStorage.setItem("akros-demo-carts-v1:AKROS-CZ", '{"lines":2}');
+    sessionStorage.setItem("sf-checkout-v2:AKROS-CZ:default", "{}");
+    try {
+      render(<LoginForm />);
+      login();
+      await refreshArrived.promise;
+      await settleBrowser();
+      await waitFor(() =>
+        expect(getCurrentAppRouterState()?.canonicalUrl).toBe("/dokonceni-registrace"),
+      );
+      expect(localStorage.getItem("akros-demo-carts-v1:AKROS-CZ")).toBe('{"lines":2}');
+      expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBe("{}");
+    } finally {
+      publishHeaderSession(null);
+      sessionStorage.clear();
+    }
   });
   it("rejects mismatched passwords without submitting credentials", async () => {
     render(<RegistrationForm />);

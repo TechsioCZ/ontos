@@ -12,21 +12,22 @@ const decodeSession = Schema.decodeUnknownResult(
   ),
 );
 
-const readSession = async (signal: AbortSignal): Promise<Session> => {
+/** `null` when it could not be read: unknown is never taken for "nobody signed in". */
+const readSession = async (signal: AbortSignal): Promise<Session | null> => {
   const response = await fetch("/api/ontos/account", { cache: "no-store", signal });
   if (!response.ok) {
-    return "anonymous";
+    return null;
   }
   const decoded = decodeSession(await response.text());
-  return Result.isSuccess(decoded) ? decoded.success.state : "anonymous";
+  return Result.isSuccess(decoded) ? decoded.success.state : null;
 };
 
-const loadSession = async (signal: AbortSignal, receive: (session: Session) => void) => {
-  let session: Session = "anonymous";
+const loadSession = async (signal: AbortSignal, receive: (session: Session | null) => void) => {
+  let session: Session | null = null;
   try {
     session = await readSession(signal);
   } catch {
-    // Unknown is shown as signed out: the sign-in page itself tells a signed-in person where they stand.
+    // Unknown: the header offers sign-in, and a sign-in from an unknown state keeps nothing of this browser.
   }
   if (!signal.aborted) {
     receive(session);
@@ -70,6 +71,12 @@ const subscribe = (listener: () => void) => {
     }
   };
 };
+
+/**
+ * Whether this browser is known to have been a guest's: a sign-in then keeps the guest's carts and checkout. Anything
+ * else (a signed-in person, or a state that could not be read) is somebody else's data for the person signing in.
+ */
+export const browserIsGuest = (): boolean => current === "anonymous";
 
 /** `null` until the first read answers, and on the server. */
 export const useHeaderSession = (): Session | null =>
