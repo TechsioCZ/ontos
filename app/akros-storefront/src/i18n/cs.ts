@@ -280,7 +280,7 @@ export const cs = {
       failed:
         "Původní registrace byla zamítnuta. Můžete zahájit nové přijetí se stejným ověřeným účtem; již potvrzené údaje se zachovají a původní zamítnutý krok se neopakuje.",
       intro:
-        "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Nakupovat můžete hned. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
+        "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Než se dokončí, účet ještě nemůže nakupovat. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
       logIn: "Přihlásit se ověřeným účtem",
       restart: "Zahájit nové přijetí účtu",
       resume: "Obnovit registraci",

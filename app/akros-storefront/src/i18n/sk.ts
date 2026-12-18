@@ -282,7 +282,7 @@ export const sk: Dictionary = {
       failed:
         "Pôvodná registrácia bola zamietnutá. Môžete začať nové prijatie s rovnakým overeným účtom; už potvrdené údaje sa zachovajú a pôvodný zamietnutý krok sa neopakuje.",
       intro:
-        "Registrácia sa po prihlásení dokončí sama, zvyčajne v priebehu niekoľkých sekúnd. Nakupovať môžete hneď. Tu vidíte jej stav a môžete ju obnoviť, keby sa zastavila.",
+        "Registrácia sa po prihlásení dokončí sama, zvyčajne v priebehu niekoľkých sekúnd. Kým sa nedokončí, účet ešte nemôže nakupovať. Tu vidíte jej stav a môžete ju obnoviť, keby sa zastavila.",
       logIn: "Prihlásiť sa overeným účtom",
       restart: "Začať nové prijatie účtu",
       resume: "Obnoviť registráciu",
