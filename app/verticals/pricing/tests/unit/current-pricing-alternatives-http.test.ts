@@ -695,6 +695,7 @@ it.live(
         };
         expect(yield* Effect.promise(() => success.json())).toStrictEqual({
           kind: 'verified',
+          noApplicablePrice: [],
           prices: [
             { ...common, amount: '19.99', observedAt: validations[0], occurrenceId: 'A' },
             { ...common, amount: '24.99', observedAt: validations[1], occurrenceId: 'B' },

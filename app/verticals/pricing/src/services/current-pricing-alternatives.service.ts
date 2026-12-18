@@ -168,7 +168,9 @@ const confirmAtCut = Effect.fn('Pricing.confirmAlternativeAtCut')(function* conf
 /**
  * A list is not a purchase. Keep the entire ordinary evaluation (including retries, discounts and
  * promotions) inside each alternative. The transaction and its scoped owner fence are shared,
- * never the material of two candidates. No partial amount escapes if a proof cannot be replayed.
+ * never the material of two candidates. No partial amount escapes if a proof cannot be replayed. A purchase the
+ * ordinary evaluation proves has no applicable price is answered as such, beside the others' prices; it is a fact
+ * about that purchase, not a gap in the set, and is never a zero.
  */
 export const makeCurrentPricingAlternativesEvaluator = (
   wholeEvaluationForScope: typeof currentPricingDecisionWholeEvaluationForScope,
@@ -279,37 +281,48 @@ export const makeCurrentPricingAlternativesEvaluator = (
         return result;
       });
       const results = yield* Effect.forEach(purchases, (purchase) => evaluatePurchase(purchase), { concurrency: 1 });
-      if (
-        results.some((result) => result.kind === 'NON_RESOLVED' && result.outcome.outcome !== 'NO_APPLICABLE_PRICE')
-      ) {
-        return unavailable;
-      }
-      const resolved = results.filter((result) => result.kind === 'PRICE_RESOLVED');
-      if (resolved.length !== purchases.length) {
-        return incomplete;
+      // A proven absence answers its own purchase and no other; every other non-resolved outcome withholds the set.
+      const resolved: [CurrentPricingDecisionResolvedEvaluation, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
+      const noApplicablePrice: string[] = [];
+      for (const [index, result] of results.entries()) {
+        const purchase = purchases[index];
+        const choice = purchase?.input.request.decision.lines[0];
+        if (purchase === undefined || choice === undefined) {
+          return unavailable;
+        }
+        if (result.kind === 'PRICE_RESOLVED') {
+          resolved.push([result, purchase]);
+        } else if (
+          result.outcome.outcome === 'NO_APPLICABLE_PRICE' &&
+          sameDecision(purchase.input.request.decision, result.outcome.decision)
+        ) {
+          noApplicablePrice.push(choice.occurrenceId);
+        } else {
+          return unavailable;
+        }
       }
 
       // A successful first read may already have changed while the last was evaluated. Every original
       // generation must survive at least through the last validation, not just its own earlier fence.
       const cut = resolved
-        .map(({ materialEvidence }) => materialEvidence.validatedAt)
+        .map(([{ materialEvidence }]) => materialEvidence.validatedAt)
         .toSorted()
         .at(-1);
-      if (cut === undefined) {
-        return incomplete;
-      }
-      const prices = yield* Effect.forEach(
-        resolved,
-        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut, readClock),
-        { concurrency: 1 },
-      );
+      const prices =
+        cut === undefined
+          ? []
+          : yield* Effect.forEach(
+              resolved,
+              ([result, purchase]) => confirmAtCut(result, purchase, confirmThrough, cut, readClock),
+              { concurrency: 1 },
+            );
       if (!prices.every((price) => price !== null)) {
         return unavailable;
       }
       const now = yield* readClock();
       return prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary)
         ? unavailable
-        : { kind: 'verified' as const, prices };
+        : { kind: 'verified' as const, noApplicablePrice, prices };
     },
     Effect.orElseSucceed(() => unavailable),
   );

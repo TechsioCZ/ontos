@@ -836,7 +836,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     });
     const original = yield* observe();
     if (original.empty) {
-      return { kind: 'empty' as const, listing: original.listing, pairs: [], window };
+      return { kind: 'empty' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
     }
     const priced = yield* readRetailPricingAlternatives(
       channel,
@@ -856,7 +856,7 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       ) {
         return yield* unavailable();
       }
-      return { kind: 'unpriced' as const, listing: original.listing, pairs: [], window };
+      return { kind: 'unpriced' as const, listing: original.listing, pairs: [], window, withoutPrice: [] };
     }
     const renewed = yield* observe({ proof: original.proof, validUntil: priced.validUntil });
     if (!sameRetailListing(original.listing, renewed.listing) || !window.accepts(yield* Clock.currentTimeMillis)) {
@@ -867,21 +867,25 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
 );
 
 /**
- * The verified page with each Product's released prices, in their order and range; or, when Pricing alone could not
- * release them, the same page without any price, stating that prices are unavailable.
+ * The verified page with each Product's released prices, in their order and range, and `prices: []` where Pricing
+ * proved there is none for this customer; or, when Pricing alone could not answer, the same page without any price,
+ * stating that prices are unavailable.
  */
 const retailAnswer = (
   projected: StorefrontProductSearchResults,
-  kind: Effect.Success<ReturnType<typeof readVerifiedRetailListing>>['kind'],
+  {
+    kind,
+    pairs,
+    withoutPrice,
+  }: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'kind' | 'pairs' | 'withoutPrice'>,
   pricing: Parameters<typeof orderRetailPrices>[1],
-  pairs: Parameters<typeof attachRetailPrices>[1],
   payload: StorefrontProductSearchRequest,
 ): StorefrontProductSearchResults | undefined => {
   if (kind === 'unpriced') {
     return { ...projected, pricing: { state: 'unavailable' } };
   }
-  const attached = attachRetailPrices(projected, pairs);
-  return attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, payload);
+  const attached = attachRetailPrices(projected, pairs, withoutPrice);
+  return attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, withoutPrice, payload);
 };
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
@@ -901,14 +905,15 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(listingRoute)) {
       return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
     }
-    const { kind, listing, pairs, window } = yield* readVerifiedRetailListing(
+    const verified = yield* readVerifiedRetailListing(
       payload,
       { ...channel, customer: channel.customer },
       channel.startedAtMillis + admitted.value.deadlineMillis,
     );
+    const { listing, window } = verified;
     const projected = yield* projectProductSearchAnswer(listing, channel);
     const pricing = (listing.state === 'results' ? listing.retailPricing : undefined) ?? {};
-    const released = projected.state === 'results' ? retailAnswer(projected, kind, pricing, pairs, payload) : undefined;
+    const released = projected.state === 'results' ? retailAnswer(projected, verified, pricing, payload) : undefined;
     if (released === undefined) {
       return yield* unavailable();
     }

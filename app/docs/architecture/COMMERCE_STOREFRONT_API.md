@@ -1412,7 +1412,10 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
   `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
   `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no
-  availability. When the Pricing step alone releases no price (its grant or call is refused or fails, it answers
+  availability. Pricing answers each purchase: with its price, or in `noApplicablePrice` when it proved there is none
+  for this customer. Such a Product, or an `exactTarget` whose choice has none, answers `prices: []` beside the priced
+  ones in a complete answer, without `pricing`: a proven absence is an answer, not a Pricing failure. When the Pricing
+  step alone releases no price (its grant or call is refused or fails, it answers
   `incomplete` or `unavailable`, or its prices do not pair with what was asked), the edge answers the first verified
   observation's Products without `prices[]` and with `pricing: { state: "unavailable" }`, without the renewed
   observation, recorded as `PARTIAL` (`ontos_storefront_partial_total`). Every gate that decides which Products the
@@ -1427,10 +1430,14 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   (`MATCHING_SELECTIONS`: the Variants Core matched after every other condition; `STRICT_COMPATIBILITY` with an
   exact code match: that target; `PRODUCT_LEVEL`: all). After Pricing, the edge applies
   `orderRetailListingByPrice` of `@app/commerce-search-contracts`: a Product's metric is the lowest released price
-  of those selections, known only when every one is priced in one Unit and currency; the range and both orders use
+  of those selections, known only when every one is priced in one Unit and currency. A selection Pricing proved has
+  no price for the customer cannot be the lower one and is left out first, so a Product all of whose relevant
+  selections lack a price has no minimum, and is never priced at zero; the range and both orders use
   that same minimum over the complete answer; unknown is last in both orders and never matches a range; ties go by
-  Product id. Minima in more than one Unit or currency, or a nonempty answer in which no Product has a minimum, are
-  refused (`CUSTOMER_DATA_UNAVAILABLE`), never labelled as a price order. A range answers `facets: unavailable` and
+  Product id. Minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`). A nonempty answer
+  in which no Product has a minimum is refused the same way, never labelled as a price order, unless Pricing answered
+  every relevant selection of every Product (priced or proven without a price): then every Product is last, so the
+  order is by Product id and a range matches nothing. A range answers `facets: unavailable` and
   `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
   the member keys Core matched. The Price facet setting admits the range and never turns the storefront's other
   facet counts off. Search says per priced answer whether the Price facet is offered (`retailPricing.priceFacet`:

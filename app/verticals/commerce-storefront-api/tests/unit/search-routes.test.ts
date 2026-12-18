@@ -1393,6 +1393,7 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
   }));
   const prices = {
     kind: 'verified',
+    noApplicablePrice: [],
     prices: handoffs
       .map((catalog, index) => ({
         amount: index === 0 ? '12.50' : '25.75',

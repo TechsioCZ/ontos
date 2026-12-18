@@ -23,22 +23,30 @@ const price = Schema.Struct({
   occurrenceId: CurrentPricingDecisionPublishedLineSchema.fields.occurrenceId,
 });
 
+/**
+ * `verified` answers every purchase once: with its price, or as a proven `NO_APPLICABLE_PRICE` for this customer (never
+ * zero). `incomplete` and `unavailable` answer no purchase: Pricing could not decide the set.
+ */
 export const CurrentPricingAlternativesResponseSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('incomplete') }),
   Schema.Struct({ kind: Schema.Literal('unavailable') }),
   Schema.Struct({
     kind: Schema.Literal('verified'),
-    prices: Schema.Array(price).check(
-      Schema.isMinLength(1),
+    noApplicablePrice: Schema.Array(CurrentPricingDecisionPublishedLineSchema.fields.occurrenceId).check(
       Schema.isMaxLength(500),
-      Schema.makeFilter((prices) =>
-        new Set(prices.map(({ occurrenceId }) => occurrenceId)).size === prices.length &&
-        prices.every(({ currencyCode }) => currencyCode === prices[0]?.currencyCode)
-          ? undefined
-          : 'Alternative prices require distinct occurrences and one currency',
-      ),
     ),
-  }),
+    prices: Schema.Array(price).check(Schema.isMaxLength(500)),
+  }).check(
+    Schema.makeFilter(({ noApplicablePrice, prices }) => {
+      const occurrences = [...prices.map(({ occurrenceId }) => occurrenceId), ...noApplicablePrice];
+      return occurrences.length > 0 &&
+        occurrences.length <= 500 &&
+        new Set(occurrences).size === occurrences.length &&
+        prices.every(({ currencyCode }) => currencyCode === prices[0]?.currencyCode)
+        ? undefined
+        : 'Alternatives answer each purchase once, priced or without an applicable price, in one currency';
+    }),
+  ),
 ]);
 export type CurrentPricingAlternativesResponse = typeof CurrentPricingAlternativesResponseSchema.Type;
 

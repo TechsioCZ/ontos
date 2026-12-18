@@ -255,7 +255,7 @@ describe('Product listing display prices', () => {
     expect(Option.isNone(decode(page(31)))).toBe(true);
   });
 
-  it('requires exactly one matching price for a priced exact variant or package', () => {
+  it('requires exactly the matching price, or none Pricing proved, for a priced exact variant or package', () => {
     const variant = { kind: 'variant', variantId: price.variantId };
     const packaged = { ...price, packageId: '80000000-0000-4000-8000-000000000006' };
     const target = { ...variant, kind: 'package', packageId: packaged.packageId };
@@ -264,11 +264,13 @@ describe('Product listing display prices', () => {
       { ...product, exactTarget: variant },
       { ...product, exactTarget: variant, prices: [price] },
       { ...product, exactTarget: target, prices: [packaged] },
+      // Pricing proved the exact choice has no applicable price for this customer: no price, never zero.
+      { ...product, exactTarget: variant, prices: [] },
+      { ...product, exactTarget: target, prices: [] },
     ]) {
       expect(Option.getOrThrow(decode(listing(item)))).toStrictEqual(listing(item));
     }
     for (const selection of [
-      { exactTarget: variant, prices: [] },
       { exactTarget: variant, prices: [packaged] },
       { exactTarget: variant, prices: [{ ...price, variantId: otherId }] },
       { exactTarget: target, prices: [price] },

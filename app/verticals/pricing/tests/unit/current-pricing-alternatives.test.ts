@@ -69,6 +69,7 @@ import { calculatePricingCommercialTotals } from '../../src/services/commercial-
 import { publishPricingLineValues } from '../../src/services/line-value-publication.service.ts';
 import { candidateRef, makeIssue779PreRoundScenario } from './support/issue-779-line-value.fixture.ts';
 import { makeIssue788MaterialEvidence } from './support/issue-788-confirmation.fixture.ts';
+import { makeProvenAbsentOutcome } from './support/proven-absence.fixture.ts';
 import { testCompositionRevision, verifiedTestScope } from '../support/owner-gateway-connection.fixture.ts';
 import {
   unitPriceCalculationAttempt,
@@ -535,9 +536,24 @@ it('publishes only distinct pre-tax alternatives through a sensitive legal-entit
     occurrenceId: 'A',
   };
   const decode = Schema.decodeUnknownSync(CurrentPricingAlternativesResponseSchema, { onExcessProperty: 'error' });
-  expect(decode({ kind: 'verified', prices: [price] })).toEqual({ kind: 'verified', prices: [price] });
-  expect(() => decode({ kind: 'verified', prices: [price, price] })).toThrow();
-  expect(() => decode({ kind: 'unavailable', prices: [price] })).toThrow();
+  const verified = { kind: 'verified', noApplicablePrice: ['B'], prices: [price] };
+  expect(decode(verified)).toEqual(verified);
+  expect(decode({ kind: 'verified', noApplicablePrice: ['A'], prices: [] })).toEqual({
+    kind: 'verified',
+    noApplicablePrice: ['A'],
+    prices: [],
+  });
+  for (const invalid of [
+    { kind: 'verified', noApplicablePrice: [], prices: [price, price] },
+    { kind: 'verified', noApplicablePrice: ['A'], prices: [price] },
+    { kind: 'verified', noApplicablePrice: ['B', 'B'], prices: [price] },
+    { kind: 'verified', noApplicablePrice: [], prices: [] },
+    { kind: 'verified', prices: [price] },
+    { kind: 'verified', noApplicablePrice: [], prices: [price, { ...price, currencyCode: 'EUR', occurrenceId: 'B' }] },
+    { kind: 'unavailable', prices: [price] },
+  ]) {
+    expect(() => decode(invalid)).toThrow();
+  }
 });
 
 const start = DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt));
@@ -590,12 +606,31 @@ const publicationPurchase = Effect.fn('Pricing.publicationPurchase')(function* p
   return { commercialTotal, projection, purchase, verificationMaterial };
 });
 type PublicationPurchase = Effect.Success<ReturnType<typeof publicationPurchase>>;
+/** The same purchase under a Catalog predicate short enough for a proof of absence to bind it. */
+const boundableByAbsence = (publication: PublicationPurchase): PublicationPurchase => {
+  const [line] = publication.purchase.decision.lines;
+  assert(line !== undefined);
+  const { completeness } = line.catalog;
+  const predicateRef = `commerce.catalog.quantity-basis-predicate:${line.occurrenceId}`;
+  const purchase = purchaseFor([
+    {
+      ...line,
+      catalog: { ...line.catalog, completeness: { ...completeness, scope: { ...completeness.scope, predicateRef } } },
+    },
+  ]);
+  return {
+    ...publication,
+    commercialTotal: { ...publication.commercialTotal, decision: purchase.decision },
+    purchase,
+  };
+};
 const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* runPublicationBatch(
   purchases: readonly [PublicationPurchase, PublicationPurchase],
   tx: ScopedTransactionExecutor,
   {
     firstDispatch = 50,
     firstReturn = 60,
+    outcomes = {},
     release = 99,
     secondExpiry = null,
     secondProof,
@@ -604,6 +639,8 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
   }: {
     firstDispatch?: number;
     firstReturn?: number;
+    /** What the ordinary evaluation proves instead of a price, per occurrence. */
+    outcomes?: Partial<Record<'A' | 'B', 'absent' | 'absent-elsewhere' | 'configuration'>>;
     release?: number;
     secondExpiry?: string | null;
     secondProof?: number;
@@ -646,6 +683,23 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
               yield* TestClock.setTime(start + (first ? firstReturn : secondReturn));
               const { commercialTotal, projection, verificationMaterial } = purchases[first ? 0 : 1];
               expect(decision).toEqual(commercialTotal.decision);
+              const proven = outcomes[first ? 'A' : 'B'];
+              if (proven === 'configuration') {
+                return {
+                  kind: 'NON_RESOLVED' as const,
+                  outcome: {
+                    candidate: { candidateRef: commercialTotal.candidateRef, occurrenceIds: [occurrenceId] },
+                    outcome: 'PRICING_CONFIGURATION_ERROR' as const,
+                    reasonCode: 'UNSUPPORTED_CURRENCY' as const,
+                    retryable: false as const,
+                  },
+                };
+              }
+              if (proven !== undefined) {
+                // An absence proven for the other purchase's decision is not an answer for this one.
+                const absentFor = proven === 'absent' ? decision : purchases[first ? 1 : 0].commercialTotal.decision;
+                return { kind: 'NON_RESOLVED' as const, outcome: makeProvenAbsentOutcome(absentFor) };
+              }
               const material = makeIssue788MaterialEvidence(commercialTotal, validatedAt);
               const [selection] = material.externalOwnerEvidence.catalogSelections;
               assert(
@@ -764,6 +818,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             confirmations: 2,
             result: {
               kind: 'verified',
+              noApplicablePrice: [],
               prices: [
                 { nextApplicabilityBoundary: instant(100), occurrenceId: 'A' },
                 { nextApplicabilityBoundary: second.catalog.evidence.validUntil, occurrenceId: 'B' },
@@ -802,6 +857,54 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
               result: { kind: 'unavailable' },
             });
           }
+        }),
+      ),
+    ),
+  );
+
+  suite.effect('answers a proven absence per purchase beside the prices, and any other outcome for none', () =>
+    withModuleOperationExecution(
+      execution,
+      withTransaction((tx) =>
+        Effect.gen(function* perPurchase() {
+          const purchases = [
+            boundableByAbsence(yield* publicationPurchase('A')),
+            boundableByAbsence(yield* publicationPurchase('B')),
+          ] as const;
+          const priced = yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' } });
+          expect(priced).toMatchObject({
+            confirmations: 1,
+            evaluations: 2,
+            result: { kind: 'verified', noApplicablePrice: ['B'], prices: [{ occurrenceId: 'A' }] },
+          });
+          assert(priced.result.kind === 'verified');
+          expect(priced.result.prices).toHaveLength(1);
+          expect(yield* runPublicationBatch(purchases, tx, { outcomes: { A: 'absent' } })).toMatchObject({
+            confirmations: 1,
+            result: { kind: 'verified', noApplicablePrice: ['A'], prices: [{ occurrenceId: 'B' }] },
+          });
+          // Nothing to confirm when no purchase has a price: the answer is still a verified fact for each.
+          expect(yield* runPublicationBatch(purchases, tx, { outcomes: { A: 'absent', B: 'absent' } })).toStrictEqual({
+            confirmations: 0,
+            evaluations: 2,
+            result: { kind: 'verified', noApplicablePrice: ['A', 'B'], prices: [] },
+          });
+          // A failed evaluation is never mistaken for an absence, beside a priced or an absent purchase.
+          for (const outcomes of [
+            { B: 'configuration' },
+            { A: 'absent', B: 'configuration' },
+            { B: 'absent-elsewhere' },
+          ] as const) {
+            expect(yield* runPublicationBatch(purchases, tx, { outcomes })).toStrictEqual({
+              confirmations: 0,
+              evaluations: 2,
+              result: { kind: 'unavailable' },
+            });
+          }
+          // The price beside an absence is still withheld once its own boundary has passed at release.
+          expect(
+            yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' }, secondReturn: 100 }),
+          ).toStrictEqual({ confirmations: 1, evaluations: 2, result: { kind: 'unavailable' } });
         }),
       ),
     ),

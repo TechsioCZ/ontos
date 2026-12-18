@@ -165,29 +165,45 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
   }).pipe(Effect.catchTag('SchemaError', () => channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' })));
 });
 
-/** The wire schema guarantees distinct occurrence IDs; their order is not authoritative. */
+/**
+ * Each purchase with its released price, or among those Pricing proved have no applicable price for this customer.
+ * Every purchase is answered exactly once; the wire schema guarantees distinct occurrence IDs, and their order is not
+ * authoritative.
+ */
 const pairReleasedPrices = (
   request: CurrentPricingAlternativesRequest,
   answer: Extract<CurrentPricingAlternativesResponse, { kind: 'verified' }>,
   { customerExpiry, view }: RetailContext,
   window: RetailReadWindow,
 ) => {
-  if (answer.prices.length !== request.purchases.length) {
+  if (answer.prices.length + answer.noApplicablePrice.length !== request.purchases.length) {
     return null;
   }
   const prices = HashMap.fromIterable(answer.prices.map((price) => [price.occurrenceId, price] as const));
+  const absent = new Set(answer.noApplicablePrice);
   const pairs = [];
+  const withoutPrice = [];
   let expires = DateTime.makeUnsafe(window.until);
   for (const purchase of request.purchases) {
     const [line] = purchase.decision.lines;
     if (line === undefined || purchase.decision.lines.length !== 1 || line.catalog.evidence.validUntil === undefined) {
       return null;
     }
+    const lease = DateTime.make(line.catalog.evidence.validUntil);
+    if (absent.has(line.occurrenceId)) {
+      // The absence holds for the selection Catalog handed over, so it is answered no longer than that handoff; the
+      // customer's own expiry already bounds the window.
+      if (Option.isNone(lease) || DateTime.toEpochMillis(lease.value) <= window.checkedAt) {
+        return null;
+      }
+      expires = DateTime.min(expires, lease.value);
+      withoutPrice.push(purchase);
+      continue;
+    }
     const match = HashMap.get(prices, line.occurrenceId);
     if (Option.isNone(match) || match.value.nextApplicabilityBoundary === undefined) {
       return null;
     }
-    const lease = DateTime.make(line.catalog.evidence.validUntil);
     const boundary = DateTime.make(match.value.nextApplicabilityBoundary);
     if (
       match.value.currencyCode !== view.currencyCode ||
@@ -202,7 +218,7 @@ const pairReleasedPrices = (
     expires = DateTime.min(expires, boundary.value);
     pairs.push({ price: match.value, purchase });
   }
-  return { expires, pairs };
+  return { expires, pairs, withoutPrice };
 };
 
 const matchesDiscovery = (
@@ -221,8 +237,9 @@ const matchesDiscovery = (
 
 /**
  * Pricing alone released no price of this listing: its grant or call was refused or failed, it answered `incomplete` or
- * `unavailable`, or its prices do not pair with what was asked within their windows. A refusal and an outage are the
- * same here. Every gate that decides which Products the customer sees already held before Pricing was asked.
+ * `unavailable`, or its answer does not pair with what was asked within their windows. A refusal and an outage are the
+ * same here. Every gate that decides which Products the customer sees already held before Pricing was asked. A purchase
+ * Pricing proved has no applicable price is an answer, not this failure.
  */
 export class RetailPricesUnavailable extends Schema.TaggedError<RetailPricesUnavailable>()('RetailPricesUnavailable', {
   cause: Schema.optionalKey(Schema.Defect()),
@@ -275,13 +292,13 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   if (released === null) {
     return yield* new RetailPricesUnavailable();
   }
-  const { expires, pairs } = released;
+  const { expires, pairs, withoutPrice } = released;
   const checkedAt = yield* DateTime.now;
   if (!window.shorten(expires) || !window.accepts(DateTime.toEpochMillis(checkedAt))) {
     return yield* unavailable();
   }
   const dispatchedAt = DateTime.makeUnsafe(window.dispatchedAt);
-  return { answer, checkedAt, dispatchedAt, pairs, request, retailPricing, validUntil: expires };
+  return { answer, checkedAt, dispatchedAt, pairs, request, retailPricing, validUntil: expires, withoutPrice };
 });
 
 /** Three single-use grants from the listing budget: storefront Market, customer context, customer Pricing. */

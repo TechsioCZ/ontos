@@ -231,6 +231,7 @@ const run = (
   advanceAt?: string,
   pageInput: typeof StorefrontProductSearchResponseSchema.Type = withPricing(response),
   marketTime = operationTime,
+  noApplicablePrice: readonly string[] = [],
 ) =>
   Effect.gen(function* runRead() {
     const rollback = advanceAt === 'rollback';
@@ -278,7 +279,10 @@ const run = (
         Response.json({ ...scope, marketContextRef: 'market', operationTime: marketTime, validUntil: marketExpiry }),
       ],
       ['/commerce-customer-context-api/reads/customer-purchasing-context', Response.json(view)],
-      ['/pricing-api/reads/current-pricing-alternatives', Response.json({ kind: 'verified', prices: responsePrices })],
+      [
+        '/pricing-api/reads/current-pricing-alternatives',
+        Response.json({ kind: 'verified', noApplicablePrice, prices: responsePrices }),
+      ],
     ]);
     const returning = yield* Queue.unbounded<() => void>();
     const delayedPath = new Map([
@@ -342,7 +346,7 @@ it.effect('uses one customer context and one customer Pricing grant for the enti
   Effect.gen(function* verifyRoster() {
     const { body, calls, grants, result } = yield* run({ ...scope, purchasingContext });
     const verifiedAnswer = Result.getOrThrow(result);
-    expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices });
+    expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', noApplicablePrice: [], prices });
     expect(verifiedAnswer.retailPricing).toStrictEqual(listing.retailPricing);
     expect(DateTime.formatIso(verifiedAnswer.validUntil)).toBe(validUntil);
     expect(grants).toStrictEqual([
@@ -792,10 +796,10 @@ const listingDelegate =
 
 const exactVariant = { kind: 'variant', variantRef } as const;
 const exactPackage = { kind: 'package_option', packageDefinitionRef: optionRef, variantRef } as const;
-type ListingTarget = typeof exactVariant | typeof exactPackage | 'empty_first' | 'price_desc';
-/** Search ranks the unpriced Saw first and names each roster Product's relevant selections for a price order. */
-const priceOrdered = (source: typeof initialPage) => {
-  const ranked = emptyProductFirst(source);
+type ListingTarget = typeof exactVariant | typeof exactPackage | 'empty_first' | 'price_desc' | 'price_desc_drill';
+/** Search names each roster Product's relevant selections for a price order, by default with the unpriced Saw first. */
+const priceOrdered = (source: typeof initialPage, withSaw = true) => {
+  const ranked = withSaw ? emptyProductFirst(source) : source;
   const { retailPricing } = ranked;
   const priceCohorts = retailPricing.catalog.selections.products.map((product) => ({
     productRef: product.productRef,
@@ -810,8 +814,8 @@ const targetedPage = (source: typeof initialPage, exactTarget?: ListingTarget) =
   if (exactTarget === 'empty_first') {
     return emptyProductFirst(source);
   }
-  if (exactTarget === 'price_desc') {
-    return priceOrdered(source);
+  if (exactTarget === 'price_desc' || exactTarget === 'price_desc_drill') {
+    return priceOrdered(source, exactTarget === 'price_desc');
   }
   const hits = source.products.hits.map((hit) => ({
     ...hit,
@@ -819,6 +823,31 @@ const targetedPage = (source: typeof initialPage, exactTarget?: ListingTarget) =
     matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: exactTarget }],
   }));
   return { ...source, products: { ...source.products, hits } };
+};
+
+/** Pricing's answer for the discovered roster: each price, except those proven absent, rejected or expiring early. */
+const pricingAnswer = (
+  discovery: typeof initialPage,
+  {
+    absent,
+    expire,
+    rejectedPrices,
+  }: {
+    readonly absent: readonly string[];
+    readonly expire: boolean;
+    readonly rejectedPrices: typeof listingPrices | undefined;
+  },
+) => {
+  const released = pricesForPage(discovery).filter(({ occurrenceId }) => !absent.includes(occurrenceId));
+  const expiring = released.map((price) => ({
+    ...price,
+    nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
+  }));
+  return {
+    kind: 'verified',
+    noApplicablePrice: absent,
+    prices: expire ? expiring : (rejectedPrices ?? released.toReversed()),
+  } as const;
 };
 
 type ListingOverrides = { readonly sort: 'TITLE_ASC' } | { readonly facets: true } | { readonly limit: 1 };
@@ -829,6 +858,7 @@ const listingFixture = <A, E, R>(
   Effect.fnUntraced(function* verifyListingRead(
     recheck: typeof renewedPage | 'denied' | 'replay' = renewedPage,
     {
+      absent = [],
       discovery = initialPage,
       expire = false,
       mismatch,
@@ -836,6 +866,8 @@ const listingFixture = <A, E, R>(
       receiptAt = expire ? 2000 : proofAt,
       rejectedPrices,
     }: {
+      /** Occurrences Pricing proves have no applicable price for this customer. */
+      readonly absent?: readonly string[];
       readonly discovery?: typeof initialPage;
       readonly expire?: boolean;
       readonly mismatch?: { readonly page: object; readonly request: ListingOverrides };
@@ -883,18 +915,7 @@ const listingFixture = <A, E, R>(
         '/commerce-customer-context-api/reads/customer-purchasing-context',
         Schema.decodeUnknownSync(CustomerPurchasingContextViewSchema)(issued),
       ],
-      [
-        '/pricing-api/reads/current-pricing-alternatives',
-        {
-          kind: 'verified',
-          prices: expire
-            ? pricesForPage(discovery).map((price) => ({
-                ...price,
-                nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
-              }))
-            : (rejectedPrices ?? pricesForPage(discovery).toReversed()),
-        },
-      ],
+      ['/pricing-api/reads/current-pricing-alternatives', pricingAnswer(discovery, { absent, expire, rejectedPrices })],
       [proofPath, renewedProof()],
       [searchPath, second],
     ] as const;
@@ -1088,7 +1109,11 @@ it.effect('reissues discovery and repeats one-unit Search after pricing the orig
     if (verifiedAnswer.kind !== 'priced') {
       throw new Error('Expected a priced listing');
     }
-    expect(verifiedAnswer.answer).toStrictEqual({ kind: 'verified', prices: listingPrices.toReversed() });
+    expect(verifiedAnswer.answer).toStrictEqual({
+      kind: 'verified',
+      noApplicablePrice: [],
+      prices: listingPrices.toReversed(),
+    });
     expect(verifiedAnswer.pairs).toStrictEqual([
       { price: listingPrices[0], purchase: purchases[0] },
       { price: listingPrices[1], purchase: purchases[1] },
@@ -1147,6 +1172,119 @@ it.effect('returns only the exact bare Variant or package price after renewal', 
       const answer = Result.getOrThrow(result);
       expect(answer.state === 'results' ? answer.items[0]?.prices : undefined).toStrictEqual([expected]);
     }
+  }),
+);
+
+const occurrenceAt = (index: number) => {
+  const price = listingPrices[index];
+  if (price === undefined) {
+    throw new Error('Expected a priced listing occurrence');
+  }
+  return price.occurrenceId;
+};
+const bareOccurrence = occurrenceAt(0);
+const packOccurrence = occurrenceAt(1);
+const drillItem = {
+  link: { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' },
+  matches: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'DIRECT' }],
+  name: 'Drill',
+  productId: productRef.resourceId,
+} as const;
+const sawItem = { ...drillItem, name: 'Saw', productId: emptyRef.resourceId } as const;
+
+it.effect('answers a choice Pricing proved has no price without it, beside the priced one, never as zero', () =>
+  Effect.gen(function* oneWithoutPrice() {
+    const { result, trail } = yield* customerListing('empty_first')(renewedPage, { absent: [packOccurrence] });
+    // A proven absence is an answer: the renewed observation runs, and the page states no Pricing gap.
+    expect(trail.called.filter((audience) => audience === 'commerce-search')).toHaveLength(2);
+    expect(Result.getOrThrow(result)).toStrictEqual({
+      items: [
+        { ...sawItem, prices: [] },
+        { ...drillItem, prices: [{ ...displayed, amount: '12.50' }] },
+      ],
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 2,
+    });
+  }),
+);
+
+it.effect('answers every Product without a price when Pricing proved none, and never states prices unavailable', () =>
+  Effect.gen(function* allWithoutPrice() {
+    const absent = [bareOccurrence, packOccurrence];
+    const { result } = yield* customerListing('empty_first')(renewedPage, { absent });
+    expect(Result.getOrThrow(result)).toStrictEqual({
+      items: [
+        { ...sawItem, prices: [] },
+        { ...drillItem, prices: [] },
+      ],
+      sort: 'RELEVANCE',
+      state: 'results',
+      total: 2,
+    });
+    // Every relevant selection was answered, so a price order is backed: the Product has no price and comes last.
+    const ordered = yield* listingFixture(askForPriceOrder, 'price_desc_drill')(renewedPage, { absent });
+    expect(Result.getOrThrow(ordered.result)).toStrictEqual({
+      items: [{ ...drillItem, prices: [] }],
+      sort: 'PRICE_DESC',
+      state: 'results',
+      total: 1,
+    });
+    // The Saw's relevant selections were never named, so no order over it is backed by Pricing.
+    const unnamed = yield* listingFixture(askForPriceOrder, 'price_desc')(renewedPage, { absent });
+    expect(Option.getOrThrow(Result.getFailure(unnamed.result))).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }),
+);
+
+it.effect('keeps a Product whose relevant choice has no price in a price order with its other released price', () =>
+  Effect.gen(function* unpricedLast() {
+    const { result } = yield* listingFixture(askForPriceOrder, 'price_desc_drill')(renewedPage, {
+      absent: [packOccurrence],
+    });
+    // Its package has no price for this customer, so it is ranked by its bare Variant's price, never as zero.
+    expect(Result.getOrThrow(result)).toStrictEqual({
+      items: [{ ...drillItem, prices: [{ ...displayed, amount: '12.50' }] }],
+      sort: 'PRICE_DESC',
+      state: 'results',
+      total: 1,
+    });
+  }),
+);
+
+it.effect('answers an exact choice Pricing proved has no price with none, and its priced sibling with its own', () =>
+  Effect.gen(function* exactWithoutPrice() {
+    for (const [target, expected] of [
+      [exactPackage, []],
+      [exactVariant, [{ ...displayed, amount: '12.50' }]],
+    ] as const) {
+      const { result } = yield* customerListing(target)(renewedPage, { absent: [packOccurrence] });
+      const answer = Result.getOrThrow(result);
+      expect(answer).not.toHaveProperty('pricing');
+      expect(answer.state === 'results' ? answer.items[0]?.prices : undefined).toStrictEqual(expected);
+    }
+  }),
+);
+
+it.effect('keeps a real Pricing failure beside a proven absence as prices unavailable, never as a partial answer', () =>
+  Effect.gen(function* failureBesideAbsence() {
+    // The absence is stated for an occurrence that was never asked, so the answer does not pair with the purchases.
+    const unpaired = yield* verifyCustomerListing(renewedPage, {
+      absent: [id(999)],
+      rejectedPrices: listingPrices.slice(1),
+    });
+    expect(Result.getOrThrow(unpaired.result)).toStrictEqual(pricesUnavailable);
+    // One purchase answered both with a price and as absent is no answer at all.
+    const twice = yield* verifyCustomerListing(renewedPage, {
+      absent: [bareOccurrence],
+      rejectedPrices: listingPrices,
+    });
+    expect(Result.getOrThrow(twice.result)).toStrictEqual(pricesUnavailable);
+    // A price order needs the prices: a real failure beside an absence still refuses it.
+    const ordered = yield* listingFixture(askForPriceOrder, 'price_desc_drill')(renewedPage, {
+      absent: [packOccurrence],
+      rejectedPrices: [],
+    });
+    expect(Option.getOrThrow(Result.getFailure(ordered.result))).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }),
 );
 
