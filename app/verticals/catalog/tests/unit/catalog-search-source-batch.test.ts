@@ -132,6 +132,16 @@ const scopedRows = (sql: string) => {
   return sql.includes('current_user') ? [{ role }] : [];
 };
 const failure = () => new SqlError({ reason: new UnknownError({ cause: injectedFault }) });
+/** The families of the one page statement that reads every value fact of a page. */
+const valueFamilies = [
+  'rules',
+  'sets',
+  'units',
+  'variants',
+  'conversions',
+  'unitSymbols',
+  'standardConversions',
+] as const;
 const familyTag = /\/\* catalog-search-source (?<family>[\w.]+) \*\//u;
 const familyOf = (sql: string) => familyTag.exec(sql)?.groups?.['family'];
 const textParams = (params: readonly unknown[]) => params.filter((param) => Schema.is(Schema.String)(param));
@@ -311,6 +321,10 @@ const sourceFixture = (script: Script = {}) => {
     if (classification !== undefined) {
       return classification;
     }
+    if (family === 'values') {
+      // The one page statement of the value facts answers every family under its own name.
+      return [Object.fromEntries(valueFamilies.map((name) => [name, familyRows(`values.${name}`, params, text)]))];
+    }
     const rows = script.families?.[family] ?? [];
     if (family.startsWith('profile.')) {
       const grants = family === 'profile.grants';
@@ -417,13 +431,17 @@ const sourceFixture = (script: Script = {}) => {
     }
     return text.includes('search_source_basis') ? basisRow() : [positional([script.now ?? instant])];
   };
+  /** A statement that carries many families fails on a fault of any one of them. */
+  const faulted = (family: string | undefined) =>
+    script.failOn !== undefined &&
+    (family === script.failOn || (family !== undefined && script.failOn.startsWith(`${family}.`)));
   const execute = (sql: string, params: readonly unknown[]) => {
     const text = normalized(sql);
     if (!text.includes('"catalog"') && !text.includes('clock_timestamp') && !text.includes('unnest')) {
       return Effect.succeed(scopedRows(text));
     }
     owned.push({ params, sql: text });
-    const failing = script.failOn !== undefined && (familyOf(text) === script.failOn || text.includes(script.failOn));
+    const failing = faulted(familyOf(text)) || (script.failOn !== undefined && text.includes(script.failOn));
     return failing ? Effect.fail(failure()) : Effect.succeed(answer(text, params));
   };
   return {
@@ -474,13 +492,7 @@ const factFamilies = [
   'members.values',
   'members.variants',
   'codes.skus',
-  'values.conversions',
-  'values.rules',
-  'values.sets',
-  'values.standardConversions',
-  'values.units',
-  'values.unitSymbols',
-  'values.variants',
+  'values',
 ];
 const wireBytes = (response: CatalogSearchSourceResponse) =>
   new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceResponseSchema))(response))
@@ -971,16 +983,7 @@ describe('catalog search source batch reader', () => {
         [tenantId, instant, tenantId],
         [tenantId, instant, tenantId],
       ]);
-      const asOf = [
-        'members.axes',
-        'members.packages',
-        'members.values',
-        'values.conversions',
-        'values.rules',
-        'values.sets',
-        'values.unitSymbols',
-        'values.units',
-      ];
+      const asOf = ['members.axes', 'members.packages', 'members.values', 'values'];
       const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));
       expect(timed.map(kindOf).toSorted()).toEqual(asOf.toSorted());
       expect(timed.every((statement) => textParams(statement.params).includes(instant))).toBe(true);
@@ -1001,6 +1004,10 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
+      // 19 statements per page however many Products it carries: the seven value families of a page are
+      // read by one statement that carries them all, so a fill of 3,334 pages issues 63,346 statements.
+      expect(one.owned).toHaveLength(19);
+      expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
     }),
   );
 
@@ -1333,7 +1340,7 @@ describe('catalog search source batch reader', () => {
         const response = yield* read(operation ?? after(product(0), pin), script);
 
         expect(kinds(script).filter((kind) => kind === 'basis')).toHaveLength(2);
-        expect(script.owned.find((entry) => kindOf(entry) === 'values.units')?.sql).toMatch(
+        expect(script.owned.find((entry) => kindOf(entry) === 'values')?.sql).toMatch(
           /u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u,
         );
         const rows = Match.value(response).pipe(

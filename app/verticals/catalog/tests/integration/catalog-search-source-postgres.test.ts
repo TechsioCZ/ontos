@@ -2643,15 +2643,9 @@ const factFamilies = [
   'members.values',
   'members.variants',
   'codes.skus',
-  // The Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol facts: one fixed
-  // statement each per page, not per Product.
-  'values.conversions',
-  'values.rules',
-  'values.sets',
-  'values.standardConversions',
-  'values.units',
-  'values.unitSymbols',
-  'values.variants',
+  // The Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol facts: one page
+  // statement that carries every value family, not one statement per family and never per Product.
+  'values',
 ];
 const explainedFamilies = [
   'codes.gtins',
@@ -2659,6 +2653,8 @@ const explainedFamilies = [
   'classifications.fence',
   'classifications.direct',
   'classifications.nodes',
+  // The merged value page statement: its plan must still reach every family through an index.
+  'values',
 ];
 
 const addPageProduct = Effect.fn('CatalogSearchSourcePostgres.addPageProduct')(function* addPageProduct(

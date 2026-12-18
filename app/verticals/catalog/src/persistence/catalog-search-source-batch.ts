@@ -96,7 +96,7 @@ import {
 } from './catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
 import { readCatalogSearchImpacts } from './catalog-search-source-impact.ts';
-import { assembleCatalogSearchValues, catalogSearchValueStatements } from './catalog-search-value-facts.ts';
+import { assembleCatalogSearchValues, catalogSearchValuePageStatement } from './catalog-search-value-facts.ts';
 import type { CatalogSearchValueRows } from './catalog-search-value-facts.ts';
 import {
   DiscoveryFieldGrantedSchema,
@@ -206,6 +206,22 @@ const sourceRows = <Row>(executor: CatalogSearchBasisExecutor, family: string, s
     .from(sql`(${sql.raw(marker)} ${statement}) as source_family`)
     .pipe(
       Effect.map((rows) => rows.map(({ row }) => row)),
+      Effect.mapError(storage),
+    );
+};
+
+/**
+ * Runs one page statement that carries several families at once and returns each family's rows under
+ * its own name. A family the statement did not answer reads as no rows, exactly as its own statement
+ * would have answered none.
+ */
+const sourceFamilies = <Rows>(executor: CatalogSearchBasisExecutor, family: string, statement: SQL) => {
+  const marker = `/* catalog-search-source ${family} */`;
+  return executor
+    .select({ families: sql<Rows>`source_family.families` })
+    .from(sql`(${sql.raw(marker)} ${statement}) as source_family`)
+    .pipe(
+      Effect.map((rows) => rows[0]?.families),
       Effect.mapError(storage),
     );
 };
@@ -955,7 +971,6 @@ interface FactRows {
 }
 
 type MemberRow<Family extends keyof CatalogSearchMemberRows> = CatalogSearchMemberRows[Family][number];
-type ValueRow<Family extends keyof CatalogSearchValueRows> = CatalogSearchValueRows[Family][number];
 
 /** Classification statements on the page executor, each marked with its family. */
 const classificationRunner =
@@ -966,7 +981,8 @@ const classificationRunner =
 /**
  * The fixed set statements of one page, in one order, all on the one captured read instant `at`:
  * the classification fence (share-locked before its closure, as its reader requires) and closure,
- * the profile heads, then the member, code and value families.
+ * the profile heads, then the member, code and value families. The value families are read by the
+ * one page statement that carries all of them, so a page stays one fixed number of round trips.
  */
 const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* readFactRows(
   executor: CatalogSearchBasisExecutor,
@@ -984,7 +1000,6 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   );
   const page = { asOf: at, locale, productIds, tenantId };
   const member = catalogSearchMemberStatements(page);
-  const value = catalogSearchValueStatements(page);
   const code = catalogSearchCodeStatements({ productIds, tenantId });
   const classificationPage = { productIds, tenantId };
   // The fence lock comes first; the bounded closure statements run after it on the same executor.
@@ -1019,21 +1034,10 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
         sequential,
       ),
       skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
-      values: Effect.all(
-        {
-          conversions: sourceRows<ValueRow<'conversions'>>(executor, 'values.conversions', value.conversions),
-          rules: sourceRows<ValueRow<'rules'>>(executor, 'values.rules', value.rules),
-          sets: sourceRows<ValueRow<'sets'>>(executor, 'values.sets', value.sets),
-          standardConversions: sourceRows<ValueRow<'standardConversions'>>(
-            executor,
-            'values.standardConversions',
-            value.standardConversions,
-          ),
-          units: sourceRows<ValueRow<'units'>>(executor, 'values.units', value.units),
-          unitSymbols: sourceRows<ValueRow<'unitSymbols'>>(executor, 'values.unitSymbols', value.unitSymbols),
-          variants: sourceRows<ValueRow<'variants'>>(executor, 'values.variants', value.variants),
-        },
-        sequential,
+      values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)).pipe(
+        Effect.flatMap((valueFamilies) =>
+          valueFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(valueFamilies),
+        ),
       ),
     },
     sequential,
