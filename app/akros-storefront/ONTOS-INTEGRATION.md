@@ -226,6 +226,33 @@ operator has bound its principal to the workload `work.storefront-client`; the l
 `akros-storefront` (`scripts/demo/permissions.mts`), on stage the form stays unavailable until the
 operator binds it.
 
+## Product feeds and sitemap
+
+Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`, `sk`, `en`); an unknown one answers
+404, a suspended one 409.
+
+| URL                               | Format                                                                                                                                                                                  |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/api/feeds/<locale>/heureka.xml` | Heureka (`SHOP/SHOPITEM`): ITEM_ID, PRODUCTNAME, PRODUCT, DESCRIPTION, URL, IMGURL, PRICE_VAT, MANUFACTURER, CATEGORYTEXT, DELIVERY_DATE, ITEMGROUP_ID                                  |
+| `/api/feeds/<locale>/zbozi.xml`   | Zboží.cz (`http://www.zbozi.cz/ns/offer/1.0`), same fields; DELIVERY_DATE -1 when out of stock                                                                                          |
+| `/api/feeds/<locale>/google.xml`  | Google Merchant Center RSS 2.0 (`g:`): id, title, description, link, image_link, availability, price with currency, condition, brand, identifier_exists no, item_group_id, product_type |
+| `/sitemap.xml`                    | homepage, categories and products of every live market with hreflang alternates                                                                                                         |
+
+- One item per sellable variant (a product without variants is its own item), grouped by the product id. An offer
+  whose price is unavailable or whose availability is unknown stays out; unpublished products are never read.
+  There is no per-product feed opt-out yet: publishing is the switch.
+- Prices are the public gross prices of the market in its currency (no customer group prices). Links are the
+  market's own page words; a variant links to `/produkt/<slug>?variantDetail=<id>`.
+- OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
+  (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
+- Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
+  (about 1–2 MB each). Listing pages of 250 cover products without variants; products with variants are read two at
+  a time (merchandise's limit for full records). The walk uses at most two of the gateway's four owner slots.
+  The first request streams the build as it goes (`cache-control: no-store`, minutes for the full catalogue);
+  later requests get the stored copy at once with ETag/Last-Modified and `s-maxage=3600`; after an hour the next
+  request refreshes it in the background. The sitemap reads only the tree and listing cards, shared for an hour.
+- robots.txt still disallows everything and every page says noindex: stage stays out of search engines.
+
 ## Honest demo boundaries
 
 **DEMO – objednávky se jen ukládají pro ukázku; nic neplatíte a nic vám nedoručíme.** Orders are

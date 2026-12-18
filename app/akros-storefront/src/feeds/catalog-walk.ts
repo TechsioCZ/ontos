@@ -199,6 +199,49 @@ const pairs = (ids: readonly string[]) =>
     ids.slice(index * FULL_PAGE_SIZE, (index + 1) * FULL_PAGE_SIZE),
   );
 
+/** The market's category tree (published categories, names and slugs in the market language). */
+export const readCategories = async ({
+  locale,
+  marketId,
+}: FeedMarket): Promise<CatalogCategory[]> =>
+  projectCategories(
+    await ownerRead(
+      async (operation) =>
+        await readCatalog(marketId, { includeCategories: true, mode: "categories" }, operation),
+    ),
+    locale,
+  );
+
+/** Every listing card of the market (250 per owner read), handed to `visit` page by page. */
+export const eachCardPage = async (
+  { locale, marketId }: FeedMarket,
+  visit: (products: CatalogProduct[]) => void,
+): Promise<void> => {
+  const cards = async (page: number) => {
+    const read = projectProducts(
+      await ownerRead(
+        async (operation) =>
+          await readCatalog(
+            marketId,
+            { fields: "card", includeCategories: false, page, pageSize: CARD_PAGE_SIZE },
+            operation,
+          ),
+      ),
+      locale,
+    );
+    visit(read.products);
+    return read.total;
+  };
+  const total = await cards(1);
+  const pages = Array.from(
+    { length: Math.max(0, Math.ceil(total / CARD_PAGE_SIZE) - 1) },
+    (_, index) => index + 2,
+  );
+  await each(pages, async (page) => {
+    await cards(page);
+  });
+};
+
 /**
  * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). Listing pages
  * (250 cards) cover the products without variants; only products with variants are read with their variant records,
@@ -220,43 +263,15 @@ export const walkCatalog = async (
       emit(fresh);
     }
   };
-  const trailOf = trailsOf(
-    projectCategories(
-      await ownerRead(
-        async (operation) =>
-          await readCatalog(marketId, { includeCategories: true, mode: "categories" }, operation),
-      ),
-      locale,
-    ),
-  );
+  const trailOf = trailsOf(await readCategories(market));
   const grouped = new Set<string>();
-  const cards = async (page: number) => {
-    const read = projectProducts(
-      await ownerRead(
-        async (operation) =>
-          await readCatalog(
-            marketId,
-            { fields: "card", includeCategories: false, page, pageSize: CARD_PAGE_SIZE },
-            operation,
-          ),
-      ),
-      locale,
-    );
-    for (const product of read.products) {
+  await eachCardPage(market, (products) => {
+    for (const product of products) {
       if (product.variantSummary.count > 0) {
         grouped.add(product.id);
       }
     }
-    send(read.products.flatMap((product) => feedItemsOf(product, trailOf)));
-    return read.total;
-  };
-  const total = await cards(1);
-  const pages = Array.from(
-    { length: Math.max(0, Math.ceil(total / CARD_PAGE_SIZE) - 1) },
-    (_, index) => index + 2,
-  );
-  await each(pages, async (page) => {
-    await cards(page);
+    send(products.flatMap((product) => feedItemsOf(product, trailOf)));
   });
   await each(pairs([...grouped]), async (productIds) => {
     const read = projectProducts(
