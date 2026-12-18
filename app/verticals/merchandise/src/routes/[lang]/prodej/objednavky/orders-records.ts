@@ -12,6 +12,7 @@ import {
 } from '@app/admin-ui';
 import type { RowIntentProps } from '@app/admin-ui';
 import { Data, Effect, Match, MutableRef, Option, Predicate, Random, Result, Schema } from 'effect';
+import { HttpClientError } from 'effect/http';
 import {
   changeConcerns,
   definePageData,
@@ -450,7 +451,9 @@ const listedRows = (source: OrdersPageInput): Effect.Effect<Option.Option<Record
   return Effect.succeed(snapshot.state === 'ready' ? Option.some(snapshot.value) : Option.none());
 };
 
-const loadDetailInput = Effect.fn('OrdersRecords.loadDetailInput')(function* loadDetailInput(input: OrderDetailInput) {
+const loadDetailRecords = Effect.fn('OrdersRecords.loadDetailInput')(function* loadDetailRecords(
+  input: OrderDetailInput,
+) {
   const source = input.source === undefined ? undefined : Option.getOrUndefined(yield* listedRows(input.source));
   const listed = source?.orders.find((order) => order.id === input.orderId);
   const record =
@@ -461,6 +464,29 @@ const loadDetailInput = Effect.fn('OrdersRecords.loadDetailInput')(function* loa
   const detail = yield* loadOrderDetail(record.order);
   return { ...detail, order: record.order, revision: Math.max(record.revision, detail.revision) };
 });
+
+/** A detail read still running after this long fails, so the page shows its error and retry instead of loading. */
+const ORDER_DETAIL_TIMEOUT = '20 seconds';
+
+const OrderDetailTimedOut = Data.TaggedError('OrderDetailTimedOut')<{ readonly limit: string }>;
+
+/** The connection dropped before the server answered. */
+const isNetworkFailure = (error: Effect.Error<ReturnType<typeof loadDetailRecords>>): boolean =>
+  HttpClientError.isHttpClientError(error) &&
+  Match.value(error.reason).pipe(
+    Match.tag('TransportError', () => true),
+    Match.orElse(() => false),
+  );
+
+/** One order's detail: a dropped connection is retried once, and a read still running after the limit times out. */
+const loadDetailInput = (input: OrderDetailInput) =>
+  loadDetailRecords(input).pipe(
+    Effect.retry({ times: 1, while: isNetworkFailure }),
+    Effect.timeoutOrElse({
+      duration: ORDER_DETAIL_TIMEOUT,
+      orElse: () => Effect.fail(new OrderDetailTimedOut({ limit: ORDER_DETAIL_TIMEOUT })),
+    }),
+  );
 
 const ORDER_DETAIL_CHANGES_FROM = ['merchandise'];
 
@@ -918,15 +944,15 @@ export type OrderDetailState =
   | { readonly status: 'idle' }
   | { readonly status: 'not-found' }
   | { readonly status: 'loading'; readonly summary?: OrderDetailSummary | undefined }
-  | { readonly cause: Effect.Error<ReturnType<typeof loadOrderDetail>>; readonly status: 'error' }
+  | { readonly cause: OrderDetailFailure; readonly status: 'error' }
   | ({
       readonly order: Order;
       /** The order shown is the last one read: reading it again failed with this cause. */
-      readonly reloadFailure?: Effect.Error<ReturnType<typeof loadOrderDetail>>;
+      readonly reloadFailure?: OrderDetailFailure;
       readonly status: 'ready';
     } & OrderDetailRecords);
 
-type OrderDetailFailure = Effect.Error<ReturnType<typeof loadOrderDetail>>;
+type OrderDetailFailure = Effect.Error<ReturnType<typeof loadDetailInput>>;
 type ReadyOrderDetail = Extract<OrderDetailState, { readonly status: 'ready' }>;
 
 /** Failures of a denied read (signed out, no access): they never keep the shown order, its fields or actions. */

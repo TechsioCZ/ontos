@@ -212,7 +212,8 @@ it.live('a failed reload keeps the order and its edit draft on screen and report
     yield* reload(settleOnFakeTimers);
     yield* networkIdle;
     yield* passFakeTime('30 seconds', { between: networkIdle });
-    expect(readsById - initialReads).toBe(7);
+    // The gateway keeps retrying the 503; the detail gives up at its 20 s limit, which ends the reads in this window.
+    expect(readsById - initialReads).toBe(6);
     rstest.useRealTimers();
     yield* waitUntil(() => shown.at(-1) === 'ready:před změnou:failed');
     yield* networkIdle;
