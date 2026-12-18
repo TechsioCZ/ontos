@@ -17,7 +17,7 @@ import {
 
 /**
  * Configuration actions run in a Tenant-wide session (no seller), while the runner routines are
- * seller-scoped. These three routines are callable only from a Tenant-wide session and cover the
+ * seller-scoped. These routines are callable only from a Tenant-wide session and cover the
  * slices of every seller of the Tenant.
  */
 const SCHEMA = 'commerce_search';
@@ -84,6 +84,18 @@ const pointable = (parameter: string, group: string) => `u.tenant_id = s.tenant_
           AND u.selling_legal_entity_id = s.selling_legal_entity_id AND u.storefront_app_id = s.storefront_app_id
           AND u.language_tag = s.language_tag AND u.group_kind = '${group}' AND u.state = 'SERVING'`;
 
+const inventoryResult =
+  'slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb';
+const inventoryQuery = `
+    SELECT s.slice_id, s.storefront_app_id, s.language_tag, s.state, s.serving_lane_id,
+           l.lane_id, l.profile_fingerprint, l.state, l.attribute_role_bindings, s.planned_from -> 'metricLayout'
+    FROM ${SCHEMA}.discovery_slices s CROSS JOIN ${sealCut}
+    LEFT JOIN ${SCHEMA}.slice_lanes l
+      ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+      AND (l.state = 'REQUESTED' OR (${currentSeal}))
+    WHERE ${liveSlice}
+    ORDER BY s.slice_id, l.lane_id`;
+
 export const configurationLaneRoutines = {
   // Every live slice with the live group units of its seller, storefront and language (none: one row of nulls).
   // Called after the lane inventory, which already share-locked the slices.
@@ -104,6 +116,16 @@ export const configurationLaneRoutines = {
   // Point a live slice at exactly the named serving units ($3 Categories, $4 Content; null: no unit) in the
   // activation's transaction, and hold them: the hold is written on each unit row, so a runner retiring one of them
   // either commits first (and this points at nothing) or rechecks the held row and keeps it.
+  inventory: routine(
+    'configuration_lane_inventory',
+    [],
+    inventoryResult,
+    inventoryQuery,
+    // Take the clock sample and read the child rows only after waiting for all slice writers.
+    `
+    PERFORM 1 FROM ${SCHEMA}.discovery_slices s
+    WHERE ${liveSlice} ORDER BY s.slice_id FOR SHARE OF s;`,
+  ),
   pointGroupUnits: routine(
     'point_configuration_group_units',
     [uuid, uuidOrNull, uuidOrNull],
@@ -124,26 +146,6 @@ export const configurationLaneRoutines = {
       AND ($4 IS NULL OR EXISTS (SELECT 1 FROM held h WHERE h.unit_id = $4))
     RETURNING true`,
     lockLiveSlice(sliceById),
-  ),
-  // The unit a candidate configuration needs for the seller, storefront and language of slice $2: the live one of
-  // group $4 and profile $5 is held, or a new one ($3) is requested and held for the seller's runner to build.
-  inventory: routine(
-    'configuration_lane_inventory',
-    [],
-    'slice_id uuid, storefront_app_id text, language_tag text, slice_state text, serving_lane_id uuid, lane_id uuid, profile_fingerprint text, lane_state text, attribute_role_bindings jsonb, metric_layout jsonb',
-    `
-    SELECT s.slice_id, s.storefront_app_id, s.language_tag, s.state, s.serving_lane_id,
-           l.lane_id, l.profile_fingerprint, l.state, l.attribute_role_bindings, s.planned_from -> 'metricLayout'
-    FROM ${SCHEMA}.discovery_slices s CROSS JOIN ${sealCut}
-    LEFT JOIN ${SCHEMA}.slice_lanes l
-      ON l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
-      AND (l.state = 'REQUESTED' OR (${currentSeal}))
-    WHERE ${liveSlice}
-    ORDER BY s.slice_id, l.lane_id`,
-    // Take the clock sample and read the child rows only after waiting for all slice writers.
-    `
-    PERFORM 1 FROM ${SCHEMA}.discovery_slices s
-    WHERE ${liveSlice} ORDER BY s.slice_id FOR SHARE OF s;`,
   ),
   promote: routine(
     'promote_configuration_lane',
@@ -196,6 +198,8 @@ export const configurationLaneRoutines = {
       AND l.attribute_role_bindings = $5 AND l.state = 'VERIFIED'
       AND (${currentSeal}) IS NOT TRUE;`,
   ),
+  // The unit a candidate configuration needs for the seller, storefront and language of slice $2: the live one of
+  // group $4 and profile $5 is held, or a new one ($3) is requested and held for the seller's runner to build.
   requestGroupUnit: routine(
     'request_configuration_group_unit',
     [uuid, uuid, text, text, json, text],
@@ -223,6 +227,11 @@ export const configurationLaneRoutines = {
       ON CONFLICT DO NOTHING;
     END IF;`,
   ),
+  /**
+   * The same rows from one statement snapshot, locking nothing: a staff read never makes activation's lane switch
+   * or a runner's slice write wait. Only advisory answers use it; validation and activation keep the locked one.
+   */
+  snapshot: routine('configuration_lane_snapshot', [], inventoryResult, inventoryQuery, ''),
 } as const;
 
 type ConfigurationRoutine = (typeof configurationLaneRoutines)[keyof typeof configurationLaneRoutines];
@@ -256,7 +265,9 @@ const {
   promote,
   request,
   requestGroupUnit,
+  snapshot,
 } = configurationLaneRoutines;
+/** Every configuration routine as it is installed now. */
 export const CONFIGURATION_LANE_ROUTINE_SQL = renderRoutines('create');
 /** The lane routines as the configuration lane freshness migration replaced them. */
 export const CONFIGURATION_LANE_REPLACEMENT_SQL = renderRoutines('replace', [inventory, promote, request]);
@@ -266,6 +277,8 @@ export const CONFIGURATION_GROUP_UNIT_ROUTINE_SQL = renderRoutines('create', [
   pointGroupUnits,
   requestGroupUnit,
 ]);
+/** The unlocked inventory, created once after the group pointer generation migration. */
+export const CONFIGURATION_LANE_SNAPSHOT_SQL = renderRoutines('create', [snapshot]);
 
 const define = <
   Row extends Schema.ConstraintDecoder<object>,
@@ -343,6 +356,7 @@ const definitions = {
     configurationLaneRoutines.requestGroupUnit,
     Schema.Struct({ unitId: Schema.toEncoded(ReadinessGroupUnitIdSchema) }),
   ),
+  snapshot: define(configurationLaneRoutines.snapshot, InventoryWireRowSchema),
 };
 
 /** One live group unit as the configuration assessment sees it. */
@@ -410,6 +424,13 @@ export const pointConfigurationGroupUnits = (
 /** Every share-locked live slice with its pending requests and currently sealed lanes. */
 export const readConfigurationLaneInventory = (invoker: ScopedRoutineInvoker) =>
   invoker.invoke(definitions.inventory, []).pipe(Effect.flatMap(decodeInventory));
+
+/** The same rows as the inventory from one statement snapshot, without taking any row lock. */
+export const readConfigurationLaneSnapshot = (invoker: ScopedRoutineInvoker) =>
+  invoker.invoke(definitions.snapshot, []).pipe(Effect.flatMap(decodeInventory));
+
+/** How an assessment reads the lane inventory: share-locked to decide, or unlocked to advise. */
+export type ConfigurationLaneInventoryReader = typeof readConfigurationLaneInventory;
 
 /** Zero rows: the slice is retired or this key is already pending, current or serving. */
 export const requestConfigurationLane = (

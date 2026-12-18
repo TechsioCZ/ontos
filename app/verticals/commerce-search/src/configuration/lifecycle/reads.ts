@@ -665,9 +665,12 @@ const basisFingerprint = (envelope: typeof Schema.Unknown.Type) =>
   );
 
 /**
- * Whether one revision can be activated for one target now. The candidate is assessed over the share-locked
- * lane inventory exactly as a validation assesses it, recording nothing and requesting no lane; it is READY
- * only when the revision's latest validation is the one an activation at the active generation would accept.
+ * Whether ACTIVATE can take one revision for one target now. The candidate is assessed exactly as a validation
+ * assesses it, recording nothing, requesting no lane and locking no row: every statement reads its own committed
+ * snapshot, so activation and the projection runner never wait on this read. The answer is advice; activation
+ * re-checks everything under its own locks. The head is read last, after the latest validation: READY therefore
+ * names a validation recorded at the generation it reports, and an activation committing during the read turns
+ * the answer to VALIDATION_REQUIRED at the new generation instead of READY at a replaced one.
  */
 const readReadiness = Effect.fn('CommerceSearch.readRevisionReadiness')(function* readReadiness(
   context: ConfigurationCommandContext,
@@ -686,10 +689,7 @@ const readReadiness = Effect.fn('CommerceSearch.readRevisionReadiness')(function
   if (Option.isNone(revision)) {
     return yield* decodeReadiness({ state: 'UNKNOWN' });
   }
-  const [{ activeGeneration }, sections] = yield* Effect.all(
-    [records.loadHead(), missingAsUnavailable(records.loadSections(revisionId))],
-    { concurrency: 1 },
-  );
+  const sections = yield* missingAsUnavailable(records.loadSections(revisionId));
   const registry = yield* CommerceSearchCapabilities;
   const current = yield* assessActivationReadiness(
     context,
@@ -702,12 +702,15 @@ const readReadiness = Effect.fn('CommerceSearch.readRevisionReadiness')(function
       INVALID_CONFIGURATION_WRITE: () => Effect.succeedNone,
     }),
   );
+  const ready = Option.exists(current, ({ verdict }) => verdict.outcome === READY);
+  const validation = ready ? yield* records.loadLatestValidation(revisionId) : undefined;
+  const { activeGeneration } = yield* records.loadHead();
   const assessed = { activeGeneration, revisionId, target };
   if (Option.isNone(current)) {
     return yield* decodeReadiness({ ...assessed, state: 'INELIGIBLE' });
   }
   const { basis, verdict } = current.value;
-  if (verdict.outcome !== READY) {
+  if (!ready) {
     return yield* decodeReadiness({
       ...assessed,
       problems: verdict.problems,
@@ -715,7 +718,6 @@ const readReadiness = Effect.fn('CommerceSearch.readRevisionReadiness')(function
       warnings: verdict.warnings,
     });
   }
-  const validation = yield* records.loadLatestValidation(revisionId);
   const holds =
     validation !== undefined &&
     validation.outcome === READY &&

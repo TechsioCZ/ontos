@@ -26,11 +26,15 @@ const assessed = {
 const warnings = Schema.Array(ValidationWarningCodeSchema);
 
 /**
- * Whether one revision can be activated for one target now, assessed as a validation would assess it and
- * nothing recorded. READY names the latest validation an activation passes with `expectedGeneration` set to
- * `activeGeneration`; VALIDATION_REQUIRED means the revision is ready but no recorded validation still holds;
- * BLOCKED names the problems; INELIGIBLE means the revision also changes configuration outside the target or
- * pins other business defaults; UNKNOWN means the Tenant has no such revision.
+ * Whether an ACTIVATE of one revision for one target can succeed now, assessed as a validation would assess it,
+ * with nothing recorded and no row locked. READY names the latest validation an ACTIVATE passes with
+ * `expectedGeneration` set to `activeGeneration`; VALIDATION_REQUIRED means the revision is ready but no recorded
+ * validation still holds; BLOCKED names the problems; INELIGIBLE means the revision also changes configuration
+ * outside the target or pins other business defaults than the active configuration (which only a defaults
+ * adoption may change); UNKNOWN means the Tenant has no such revision.
+ *
+ * The answer is advice, not a reservation: lanes, capabilities and the active configuration may change after it,
+ * and the activation re-checks the validation, the generation and the readiness under its own locks.
  */
 export const SearchConfigurationReadinessResponseSchema = Schema.Union([
   Schema.Struct({ state: Schema.Literal('UNKNOWN') }),

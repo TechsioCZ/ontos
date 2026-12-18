@@ -32,6 +32,7 @@ import {
   CONFIGURATION_GROUP_UNIT_ROUTINE_SQL,
   CONFIGURATION_LANE_REPLACEMENT_SQL,
   CONFIGURATION_LANE_ROUTINE_SQL,
+  CONFIGURATION_LANE_SNAPSHOT_SQL,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
@@ -378,6 +379,7 @@ describe('Commerce Search database contract', () => {
       'claim_slice_run(uuid, uuid, uuid, uuid, uuid, bigint, text, integer)',
       'configuration_group_units(uuid)',
       'configuration_lane_inventory(uuid)',
+      'configuration_lane_snapshot(uuid)',
       'enqueue_request(uuid, uuid, uuid, jsonb)',
       'finish_run(uuid, uuid, uuid, text, text)',
       'next_slice_version(uuid, uuid, uuid)',
@@ -965,7 +967,6 @@ describe('Commerce Search database contract', () => {
 
   it('recreates the runner attach with its configuration generation after the reclamation fences, without schema changes', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(20);
     const [fences, folder] = folders.slice(18, 20);
     expect(fences).toMatch(/_lane_reclamation_fences$/u);
     expect(folder).toMatch(/_group_pointer_generation$/u);
@@ -973,6 +974,23 @@ describe('Commerce Search database contract', () => {
       `${GROUP_POINTER_GENERATION_SQL}\n`,
     );
     const predecessor = decodeSnapshot(snapshot(fences));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('creates the unlocked configuration lane snapshot once, after the group pointer generation, without schema changes', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(21);
+    const index = folders.indexOf('20261218010000_configuration_lane_snapshot');
+    expect(index).toBeGreaterThan(0);
+    const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
+    expect(predecessorFolder).toMatch(/_group_pointer_generation$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${CONFIGURATION_LANE_SNAPSHOT_SQL}\n`,
+    );
+    expect(CONFIGURATION_LANE_SNAPSHOT_SQL).not.toMatch(/\bFOR (?:SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b/u);
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);

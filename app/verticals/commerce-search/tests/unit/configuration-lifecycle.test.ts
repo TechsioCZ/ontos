@@ -84,6 +84,7 @@ const scope = trustVerifiedGatewayPrincipalContext(
 );
 const relations = defineRelations({});
 const INVENTORY = 'commerce_search_configuration_lane_inventory';
+const SNAPSHOT = 'commerce_search_configuration_lane_snapshot';
 const REQUEST = 'commerce_search_request_configuration_lane';
 const GROUP_UNITS = 'commerce_search_configuration_group_units';
 const REQUEST_GROUP_UNIT = 'commerce_search_request_configuration_group_unit';
@@ -115,6 +116,9 @@ const decodePromotion = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Sc
 interface Statement {
   readonly params: readonly Parameter[];
   readonly sql: string;
+}
+interface Interleave {
+  before: ((statement: Statement) => void) | null;
 }
 type Row = Record<string, Schema.Json>;
 type RecordId = typeof ConfigurationRecordIdSchema.Type;
@@ -508,7 +512,7 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     return [];
   };
   const routine = (name: string, params: readonly Parameter[]): readonly object[] => {
-    if (name === INVENTORY) {
+    if (name === INVENTORY || name === SNAPSHOT) {
       return inventoryRows({
         ...store,
         lanes: store.lanes.filter((lane) => lane.state === 'REQUESTED' || currentSeal(lane, store)),
@@ -556,10 +560,15 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     }
     return sql.startsWith('update') ? update(table, statement) : select(table, statement);
   };
+  /** Runs before each statement: a test commits another transaction's effect between two statements here. */
+  const interleave: Interleave = { before: null };
   const connection = testSqlConnection((sql, raw) => {
     const statement = { params: decodeParameters(raw), sql };
     statements.push(statement);
-    return Effect.sync(() => execute(statement));
+    return Effect.sync(() => {
+      interleave.before?.(statement);
+      return execute(statement);
+    });
   });
   const context = yield* Layer.build(
     scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
@@ -623,12 +632,12 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     revision: 'test-capabilities',
     scopeEvidence: inputs.scopeFacts,
   };
-  const readiness = (revisionId: string, target: ConfigurationTarget) =>
+  const readiness = (revisionId: string, target: ConfigurationTarget, capabilities = registry) =>
     db.transaction((transaction) =>
       installOperationalScope(transaction, scope).pipe(
         Effect.flatMap((executor) => makeConfigurationReads(executor, scope, 'composition-revision')),
         Effect.flatMap((reads) => reads.readRevisionReadiness({ revisionId, target })),
-        Effect.provideService(CommerceSearchCapabilities, registry),
+        Effect.provideService(CommerceSearchCapabilities, capabilities),
       ),
     );
   const draftVersion = () => Number(store.rows.heads[0]?.['draftVersion'] ?? 0);
@@ -685,9 +694,14 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
     establish,
     generation,
     inputs,
+    interleave,
     readiness,
     readyValidation,
     refusedPromotions,
+    registry,
+    replaceStore: (next: Store) => {
+      store = next;
+    },
     run,
     save,
     since,
@@ -934,6 +948,11 @@ describe('configuration lifecycle commands', () => {
         expect(routineCalls(statements, REQUEST)).toEqual([]);
         expect(promotions(statements)).toEqual([]);
         expect(h.store().lanes).toEqual(lanes);
+        // No row lock: the share-locking inventory would hold up activation's lane switch and the runner.
+        expect(routineCalls(statements, INVENTORY)).toEqual([]);
+        expect(routineCalls(statements, SNAPSHOT)).toHaveLength(
+          readiness.state === 'UNKNOWN' || readiness.state === 'INELIGIBLE' ? 0 : 1,
+        );
         return readiness;
       });
       expect(yield* read(laneUuid(99), tenant)).toEqual({ state: 'UNKNOWN' });
@@ -982,6 +1001,148 @@ describe('configuration lifecycle commands', () => {
         state: 'VALIDATION_REQUIRED',
         warnings: [],
       });
+    }),
+  );
+
+  it.effect('never answers READY at a generation an activation committed during the read has replaced', () =>
+    Effect.gen(function* readinessAcrossActivation() {
+      const h = yield* harness();
+      const draft = yield* h.save(tenantOptions(queryChange), tenant);
+      const ready = yield* h.readyValidation(draft.revisionId, tenant);
+      const before = structuredClone(h.store());
+      const operation = { kind: 'ACTIVATE', revisionId: draft.revisionId, validationId: ready.validationId } as const;
+      yield* h.activate(operation, tenant, { expectedGeneration: 0 });
+      const after = h.store();
+      // The read starts before the activation commits; the commit lands just before it reads the validation.
+      h.replaceStore(before);
+      h.interleave.before = ({ sql }) => {
+        if (sql.startsWith('select') && sql.includes('"configuration_validations"')) {
+          h.replaceStore(after);
+          h.interleave.before = null;
+        }
+      };
+      expect(yield* h.readiness(draft.revisionId, tenant)).toEqual({
+        activeGeneration: 1,
+        revisionId: draft.revisionId,
+        state: 'VALIDATION_REQUIRED',
+        target: tenant,
+        warnings: [],
+      });
+      expect(yield* Effect.flip(h.activate(operation, tenant, { expectedGeneration: 0 }))).toBeInstanceOf(
+        StaleGeneration,
+      );
+    }),
+  );
+
+  it.effect('answers READY only for a revision ACTIVATE accepts, so not for other business defaults', () =>
+    Effect.gen(function* readinessDefaultsPin() {
+      const h = yield* harness();
+      const first = yield* h.save(tenantOptions(queryChange), tenant);
+      yield* h.establish(first.revisionId, tenant);
+      const next = yield* h.save(tenantOptions(titleProfileChange), tenant);
+      // The active revision was activated under an earlier defaults release than the one the draft pins.
+      for (const row of h.store().rows.revisions.filter(({ revisionId }) => revisionId === first.revisionId)) {
+        row['businessDefaultsVersion'] = 'ontos-commerce-search-defaults-v0';
+      }
+      const ready = yield* h.readyValidation(next.revisionId, tenant);
+      expect(ready.outcome).toBe('READY');
+      expect(yield* h.readiness(next.revisionId, tenant)).toEqual({
+        activeGeneration: 1,
+        revisionId: next.revisionId,
+        state: 'INELIGIBLE',
+        target: tenant,
+      });
+      const operation = { kind: 'ACTIVATE', revisionId: next.revisionId, validationId: ready.validationId } as const;
+      expect(yield* Effect.flip(h.activate(operation, tenant))).toBeInstanceOf(InvalidConfigurationWrite);
+    }),
+  );
+
+  it.effect('answers per target, per current capability facts and per named problem', () =>
+    Effect.gen(function* readinessCases() {
+      const h = yield* harness();
+      yield* h.save({ changes: lexicon('summer-only'), section: 'LEXICON' }, summerTarget);
+      // Removing the only layer again leaves a revision that changes nothing, eligible for every target.
+      const neutral = yield* h.save({ changes: [], section: 'LEXICON' }, summerTarget);
+      yield* h.readyValidation(neutral.revisionId, tenant);
+      const summerReady = yield* h.validate(neutral.revisionId, summerTarget);
+      expect(summerReady.outcome).toBe('READY');
+      const assessed = { activeGeneration: 0, revisionId: neutral.revisionId };
+      // The latest validation is for the Storefront: the Tenant target needs its own.
+      expect(yield* h.readiness(neutral.revisionId, tenant)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        target: tenant,
+        warnings: [],
+      });
+      expect(yield* h.readiness(neutral.revisionId, summerTarget)).toEqual({
+        ...assessed,
+        state: 'READY',
+        target: summerTarget,
+        validationId: summerReady.validationId,
+        warnings: [],
+      });
+
+      // A new adapter revision changes the basis at the same generation: the recorded validation no longer holds.
+      const upgraded = {
+        ...h.registry,
+        read: Effect.succeed({
+          ...h.inputs.capabilities,
+          'content.publication': { adapterRevision: 'v2', kind: 'installed' } as const,
+        }),
+      };
+      expect(yield* h.readiness(neutral.revisionId, summerTarget, upgraded)).toEqual({
+        ...assessed,
+        state: 'VALIDATION_REQUIRED',
+        target: summerTarget,
+        warnings: [],
+      });
+
+      // Revoked Catalog uses block with their own code, as the validation would record it.
+      const revoked = {
+        ...h.registry,
+        scopeEvidence: (requestedScope: Parameters<typeof h.inputs.scopeFacts>[0]) =>
+          Option.map(h.inputs.scopeFacts(requestedScope), (facts) => ({
+            ...facts,
+            catalog: { grants: [], protectedIdentityTerms: [], revision: 'revoked' },
+          })),
+      };
+      expect(yield* h.readiness(neutral.revisionId, summerTarget, revoked)).toEqual({
+        ...assessed,
+        problems: ['CATALOG_USE_NOT_GRANTED'],
+        state: 'BLOCKED',
+        target: summerTarget,
+        warnings: [],
+      });
+      expect(h.generation()).toBe(0);
+    }),
+  );
+
+  it.effect('answers a revision of another Tenant exactly as a missing one, statement for statement', () =>
+    Effect.gen(function* readinessForeignRevision() {
+      const h = yield* harness();
+      const own = yield* h.save(tenantOptions(queryChange), tenant);
+      const foreign = laneUuid(98);
+      const missing = laneUuid(99);
+      for (const row of h.store().rows.revisions.filter(({ revisionId }) => revisionId === own.revisionId)) {
+        h.store().rows.revisions.push({
+          ...row,
+          revisionId: foreign,
+          tenantId: '5e0f4bd5-3c4a-4c4e-9a43-1d3e0f8e2b6a',
+        });
+      }
+      const answer = Effect.fn('test.foreignAnswer')(function* answer(revisionId: string) {
+        const mark = h.statements.length;
+        const readiness = yield* h.readiness(revisionId, tenant);
+        return {
+          readiness,
+          statements: h
+            .since(mark)
+            .map(({ params, sql }) => ({ params: params.map((value) => (value === revisionId ? 'ID' : value)), sql })),
+        };
+      });
+      const foreignAnswer = yield* answer(foreign);
+      expect(foreignAnswer.readiness).toEqual({ state: 'UNKNOWN' });
+      expect(foreignAnswer).toEqual(yield* answer(missing));
     }),
   );
 
@@ -1430,6 +1591,7 @@ describe('configuration lifecycle commands', () => {
 
 const functionSql = (name: string) =>
   CONFIGURATION_LANE_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${name}(`)[1]?.split('REVOKE ALL')[0] ?? '';
+const returnedQuery = (body: string) => body.slice(body.indexOf('RETURN QUERY'), body.indexOf('END;'));
 const tenantOnlyGuard =
   "IF ($1 = nullif(current_setting('ontos.tenant_id', true), '')::uuid AND nullif(current_setting('ontos.legal_entity_id', true), '') IS NULL) IS NOT TRUE THEN RAISE EXCEPTION 'Commerce Search configuration routine scope mismatch' USING ERRCODE = '42501'; END IF;";
 
@@ -1552,6 +1714,7 @@ describe('configuration lane routines', () => {
     [configurationLaneRoutines.inventory.name]: 'uuid',
     [configurationLaneRoutines.promote.name]: 'uuid, uuid, jsonb',
     [configurationLaneRoutines.request.name]: 'uuid, uuid, uuid, text, jsonb',
+    [configurationLaneRoutines.snapshot.name]: 'uuid',
   };
 
   it('renders tenant-only SECURITY DEFINER routines without a seller predicate', () => {
@@ -1565,7 +1728,7 @@ describe('configuration lane routines', () => {
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`);
       expect(CONFIGURATION_LANE_ROUTINE_SQL).toContain(`GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`);
     }
-    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(18);
+    expect(CONFIGURATION_LANE_ROUTINE_SQL.split('--> statement-breakpoint')).toHaveLength(21);
     // The group unit routines take the seller, storefront and language only from the live slice they name.
     const groupSignatures = {
       [configurationLaneRoutines.groupUnits.name]: 'uuid',
@@ -1599,6 +1762,11 @@ describe('configuration lane routines', () => {
     );
     expect(inventory).toContain("WHERE s.tenant_id = $1 AND s.state <> 'RETIRED'");
     expect(inventory).toContain('FOR SHARE OF s');
+    // The snapshot returns the inventory's rows from the same query and takes no row lock at all.
+    const snapshot = functionSql(configurationLaneRoutines.snapshot.name);
+    expect(returnedQuery(snapshot)).toBe(returnedQuery(inventory));
+    expect(snapshot.slice(0, snapshot.indexOf('$routine$'))).toBe(inventory.slice(0, inventory.indexOf('$routine$')));
+    expect(snapshot).not.toMatch(/\bFOR (?:SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b|PERFORM/u);
     const promote = functionSql(configurationLaneRoutines.promote.name);
     expect(promote).toContain("l.lane_id = $2 AND l.state = 'VERIFIED' AND l.attribute_role_bindings = $3");
     expect(promote).toContain('FOR UPDATE OF s;');

@@ -1176,8 +1176,14 @@ describe('projection status', () => {
           Effect.flip(reads.readConfigurationView({ languageTag, target: summerTarget })),
           Effect.flip(reads.readConfigurationRevisions({ limit: 10 })),
           Effect.flip(reads.readActivationStatus({ actionInvocationId: invocation(1) })),
+          Effect.flip(
+            reads
+              .readRevisionReadiness({ revisionId: activeRevision, target: summerTarget })
+              .pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+          ),
         ]),
       );
+      expect(refused).toHaveLength(4);
       expect(refused.every(Schema.is(ConfigurationPersistenceUnavailable))).toBe(true);
       expect(touchesOwner(seller.statements)).toBe(false);
     }),
