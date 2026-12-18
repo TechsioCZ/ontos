@@ -231,6 +231,17 @@ jobs:
           [[ "$BOOTSTRAP_MODE" != full ]] || args+=(--full)
           [[ "$APPLY_AFFECTED" != true ]] || args+=(--apply-affected)
           bash scripts/plan-ci-without-install.sh "${args[@]}"
+      # A full candidate plan against the demo trunk is the proof a STABLE release accepts (scripts/ci/commit-proof.sh
+      # require-full), so exactly such a run builds the STABLE units that release takes (the stage-units job).
+      - name: Select the STABLE unit builds of a releasable proof
+        id: stage-units
+        env:
+          RELEASABLE: >-
+            ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
+            inputs.base-ref == 'demo/sales-crm' && (steps.selection.outputs.mode || steps.changes.outputs.mode) == 'full' }}
+        run: |
+          if [[ "$RELEASABLE" == true ]]; then shards='[0,1,2]'; else shards='[]'; fi
+          echo "shards=$shards" >>"$GITHUB_OUTPUT"
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
       # outputs, so the record is an artifact of this run, which only this run's jobs can write.
@@ -242,17 +253,6 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           PLAN_MODE: ${{ steps.selection.outputs.mode || steps.changes.outputs.mode }}
         run: bash app/scripts/ci/commit-proof.sh record "$RUNNER_TEMP/ci-comparison/comparison.json"
-      # A full candidate plan against the demo trunk is the proof a STABLE release accepts (scripts/ci/commit-proof.sh
-      # require-full), so exactly such a run builds the STABLE units that release takes (the stage-units job).
-      - name: Select the STABLE unit builds of a releasable proof
-        id: stage-units
-        env:
-          RELEASABLE: >-
-            ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
-            inputs.base-ref == 'demo/sales-crm' && (steps.selection.outputs.mode || steps.changes.outputs.mode) == 'full' }}
-        run: |
-          if [[ "$RELEASABLE" == true ]]; then shards='[0,1,2,3,4]'; else shards='[]'; fi
-          echo "shards=$shards" >>"$GITHUB_OUTPUT"
       - name: Publish what this candidate plan compared with
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -987,10 +987,11 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             rm -rf "$RUNNER_TEMP/native-composition-units"
-            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'node-units-*' \
-              --dir "$RUNNER_TEMP/native-composition-units" && break
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            echo "::warning::the Node artifact download attempt $attempt failed or stalled; retrying"
+            status=0
+            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'node-units-*' --dir "$RUNNER_TEMP/native-composition-units" || status=$?
+            if [ "$status" = 0 ]; then break; fi
+            if [ "$attempt" = 3 ]; then exit "$status"; fi
+            echo "::warning::the Node artifact download attempt $attempt ended with status $status; retrying"
           done
           bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output
 
@@ -1088,10 +1089,11 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             rm -rf "$INTEGRATION_DATABASE_ARCHIVE"
-            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database \
-              --dir "$INTEGRATION_DATABASE_ARCHIVE" && break
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            echo "::warning::the integration database download attempt $attempt failed or stalled; retrying"
+            status=0
+            timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name integration-database --dir "$INTEGRATION_DATABASE_ARCHIVE" || status=$?
+            if [ "$status" = 0 ]; then break; fi
+            if [ "$attempt" = 3 ]; then exit "$status"; fi
+            echo "::warning::the integration database download attempt $attempt ended with status $status; retrying"
           done
           bash scripts/ci/restore-integration-workers.sh
 
@@ -1457,9 +1459,10 @@ jobs:
   # proof (ci-plan's stageUnits) builds them here and Workspace gates requires them, so every run that can prove a
   # release carries them; the release takes them from that run by identity (scripts/zerops/reuse-shard-units.sh
   # take-units) instead of rebuilding them, and only that run's jobs can upload into it. The Shell builds alone in
-  # shard 0; the modules are dealt over the two build lanes of shards 1-4 by their measured build seconds
-  # (scripts/zerops/build-shard-units.mts). They start once lint has freed its runners, while the owner rows still
-  # wait for the build shards, and end well before the slowest owner row.
+  # shard 0; the modules are dealt over the two build lanes of shards 1-2 by their measured build seconds
+  # (scripts/zerops/build-shard-units.mts: about 620 s a lane). Three shards take exactly the three runners lint frees
+  # (about +400 s), so the run holds no more runners at once than before, and they end (about +1100 s) before the
+  # slowest owner row.
   stage-units:
     name: Build STABLE units (shard ${{ matrix.shard }})
     needs: [ci-plan, format-and-lint]
@@ -1472,7 +1475,7 @@ jobs:
         shard: ${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}
     env:
       # Must equal the number of shards ci-plan's stageUnits lists.
-      SHARDS: 5
+      SHARDS: 3
       BUILD_JOBS: '2'
       # The build environment app/zerops.yaml declares for STABLE (scripts/zerops/build-environment.sh); every unit's
       # identity hashes it, so the release's identity step declares the same.
