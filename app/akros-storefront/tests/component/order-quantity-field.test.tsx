@@ -62,16 +62,18 @@ describe("OrderQuantityField", () => {
   });
 
   it("shows no hint for an ordinary product", () => {
-    render(<Harness source={{ minimumQuantity: 1, quantityStep: 1, stockCount: 50, unit: "ks" }} />);
+    render(
+      <Harness source={{ minimumQuantity: 1, quantityStep: 1, stockCount: 50, unit: "ks" }} />,
+    );
     expect(status()?.textContent).toBe("");
   });
 
   it("steps by the multiple and never below the minimum", async () => {
     const user = userEvent.setup();
     render(<Harness />);
-    const minus = screen.getByRole("button", { name: "Snížit množství" });
+    const minus = screen.getByRole("button", { name: "Snížit množství: M 3" });
     expect(minus.hasAttribute("disabled")).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
+    await user.click(screen.getByRole("button", { name: "Zvýšit množství: M 3" }));
     expect(chosen()).toBe("20");
     expect(field().value).toBe("20");
     await user.click(minus);
@@ -82,18 +84,25 @@ describe("OrderQuantityField", () => {
     { expected: "20", note: "Upraveno na 20 ks. Prodává se po 10 ks.", typed: "15" },
     { expected: "10", note: "Upraveno na 10 ks. Minimální odběr je 10 ks.", typed: "2" },
     { expected: "10", note: "Upraveno na 10 ks. Minimální odběr je 10 ks.", typed: "0" },
-    { expected: "2700", note: "Upraveno na 2 700 ks. Skladem je 2 707 ks. Prodává se po 10 ks.", typed: "5000" },
-  ])("corrects a typed $typed on leaving the field and says why", async ({ expected, note, typed }) => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    await user.clear(field());
-    await user.type(field(), typed);
-    await user.tab();
-    expect(chosen()).toBe(expected);
-    expect(field().value.replace(/\s/gu, "")).toBe(expected);
-    expect(status()?.textContent?.replace(/ /gu, " ")).toBe(note);
-    expect(field().getAttribute("aria-invalid")).toBeNull();
-  });
+    {
+      expected: "2700",
+      note: "Upraveno na 2 700 ks. Skladem je 2 707 ks. Prodává se po 10 ks.",
+      typed: "5000",
+    },
+  ])(
+    "corrects a typed $typed on leaving the field and says why",
+    async ({ expected, note, typed }) => {
+      const user = userEvent.setup();
+      render(<Harness />);
+      await user.clear(field());
+      await user.type(field(), typed);
+      await user.tab();
+      expect(chosen()).toBe(expected);
+      expect(field().value.replaceAll(/\s/gu, "")).toBe(expected);
+      expect(status()?.textContent?.replaceAll("\u00A0", " ")).toBe(note);
+      expect(field().getAttribute("aria-invalid")).toBeNull();
+    },
+  );
 
   it("returns an emptied field to the minimum on Enter", async () => {
     const user = userEvent.setup();
@@ -131,8 +140,8 @@ describe("OrderQuantityField", () => {
     await user.click(pack);
     expect(chosen()).toBe("500");
     expect(screen.getByText("1 balení = 500 ks")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
+    await user.click(screen.getByRole("button", { name: "Zvýšit množství: M 3" }));
+    await user.click(screen.getByRole("button", { name: "Zvýšit množství: M 3" }));
     expect(screen.getByText("1 balení + 20 ks = 520 ks")).toBeTruthy();
     await user.click(pack);
     expect(chosen()).toBe("1020");
@@ -156,20 +165,24 @@ describe("OrderQuantityField", () => {
   it("steps an off-rule quantity onto the first valid one", async () => {
     const user = userEvent.setup();
     render(<Harness initial={2} startsAtMinimum={false} />);
-    await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
+    await user.click(screen.getByRole("button", { name: "Zvýšit množství: M 3" }));
     expect(chosen()).toBe("10");
   });
 
   it("fixes a quantity above the stock down to the highest valid one", () => {
     render(<Harness initial={150} source={{ ...by10, stockCount: 138 }} startsAtMinimum={false} />);
-    expect(screen.getByText(/150 ks nelze objednat\. Skladem je 138 ks\. Prodává se po 10 ks\./u)).toBeTruthy();
+    expect(
+      screen.getByText(/150 ks nelze objednat\. Skladem je 138 ks\. Prodává se po 10 ks\./u),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Upravit na 130 ks" }));
     expect(chosen()).toBe("130");
   });
 
   it("keeps decimals for a unit sold by length", async () => {
     const user = userEvent.setup();
-    render(<Harness source={{ minimumQuantity: 0.5, quantityStep: 0.5, stockCount: 3.68, unit: "m" }} />);
+    render(
+      <Harness source={{ minimumQuantity: 0.5, quantityStep: 0.5, stockCount: 3.68, unit: "m" }} />,
+    );
     expect(field("m").getAttribute("inputmode")).toBe("decimal");
     await user.clear(field("m"));
     await user.type(field("m"), "0,7");

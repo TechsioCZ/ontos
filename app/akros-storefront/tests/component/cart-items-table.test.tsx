@@ -151,7 +151,7 @@ describe("checkout cart quantity", () => {
     await user.tab();
     await waitFor(() => expect(storedQuantity()).toBe(20));
     expect(screen.getByDisplayValue("20")).not.toBeNull();
-    expect(screen.getByText("Upraveno na 20 ks")).toBeTruthy();
+    expect(screen.getByText("Upraveno na 20 ks. Prodává se po 10 ks.")).toBeTruthy();
     await user.clear(input);
     await user.tab();
     expect(storedQuantity()).toBeGreaterThanOrEqual(10);
@@ -178,7 +178,7 @@ describe("checkout cart quantity", () => {
     { canIncrease: false, maximum: 200, stock: 280 },
     { canIncrease: true, maximum: 400, stock: 400 },
   ])(
-    "explains the orderable limit for stock of $stock pieces",
+    "stops plus at the highest orderable quantity for stock of $stock pieces",
     async ({ canIncrease, maximum, stock }) => {
       writeCart([
         {
@@ -205,29 +205,55 @@ describe("checkout cart quantity", () => {
         await user.click(plus);
       }
       await waitFor(() => expect(storedQuantity()).toBe(maximum));
-      expect(screen.getByText(`Skladem je jen ${maximum} ks.`)).toBeTruthy();
       expect(plus.disabled).toBe(true);
     },
   );
 
-  it("announces the stock when the shopper types more than it, and keeps saying so after the clamp", async () => {
-    writeCart([{ ...line, minimumQuantity: 1, quantity: 1, stockCount: 2 }]);
+  it("corrects a typed quantity above the stock on leaving the field and says why", async () => {
+    writeCart([{ ...line, minimumQuantity: 1, quantity: 1, quantityStep: 1, stockCount: 2 }]);
     const user = userEvent.setup({ delay: 40 });
     render(
       <CartProvider>
         <CartItemsTable />
       </CartProvider>,
     );
-    const input = await screen.findByRole("spinbutton", { name: "Množství: Vrut" });
+    const input = await screen.findByRole("spinbutton", { name: "Množství Vrut (ks)" });
     await user.clear(input);
     await user.type(input, "3");
-    const notice = screen.getByText("Skladem je jen 2 ks.");
-    expect(notice.closest('[role="status"]')).not.toBeNull();
-    expect(input.getAttribute("aria-describedby")).toContain(notice.closest("[id]")?.id);
     expect(storedQuantity()).toBe(1);
     await user.tab();
     await waitFor(() => expect(storedQuantity()).toBe(2));
-    expect(screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]')).not.toBeNull();
+    const note = screen.getByText("Upraveno na 2 ks. Skladem je 2 ks.");
+    expect(note.getAttribute("aria-live")).toBe("polite");
+    expect(input.getAttribute("aria-describedby")).toContain(note.id);
+  });
+
+  it("offers a one-tap fix with its reason for a line stored before its rule", async () => {
+    writeCart([{ ...line, quantity: 2, quantityStep: 10 }]);
+    const user = userEvent.setup();
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    expect(
+      await screen.findByText(/2 ks nelze objednat\. Minimální odběr je 10 ks\./u),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Upravit na 10 ks" }));
+    await waitFor(() => expect(storedQuantity()).toBe(10));
+    expect(screen.queryByRole("button", { name: /Upravit na/u })).toBeNull();
+  });
+
+  it("steps a line stored before its rule onto the first valid quantity", async () => {
+    writeCart([{ ...line, quantity: 2, quantityStep: 10 }]);
+    const user = userEvent.setup();
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Zvýšit množství: Vrut" }));
+    await waitFor(() => expect(storedQuantity()).toBe(10));
   });
 });
 
@@ -243,7 +269,7 @@ describe("checkout cart removal", () => {
         <CartItemsTable />
       </CartProvider>,
     );
-    expect(await screen.findByRole("spinbutton", { name: "Množství: M 5 × 40" })).toBeTruthy();
+    expect(await screen.findByRole("spinbutton", { name: "Množství M 5 × 40 (ks)" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Odebrat M 6 × 16" }));
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Odebrat M 6 × 16" })).toBeNull(),

@@ -89,6 +89,8 @@ const CartLines = () => {
   );
 };
 
+const cartLines = () => JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]");
+
 // Every purchase awaits a verdict served over real loopback HTTP.
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let answer: Parameters<typeof serveHttp>[0];
@@ -251,74 +253,6 @@ describe("ProductPurchaseForm", () => {
     }
   });
 
-  it.each([45, 9])(
-    "states the exact rounded purchase quantity for an incompatible package (stock %s)",
-    async (stockCount) => {
-      const user = userEvent.setup();
-      const live = {
-        ...variants[0],
-        minimumQuantity: 4.5,
-        packageQuantity: 30,
-        quantityStep: 4.5,
-        stockCount,
-        unit: "m",
-      };
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm product={product} variants={[live]} />
-          <CartLines />
-        </CartProvider>,
-      );
-      const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
-      const control = input.closest<HTMLElement>(".sf-variant-table__order--package");
-      if (control === null) {
-        throw new Error("Missing package purchase control");
-      }
-      const buy = within(control).getAllByRole<HTMLButtonElement>("button").at(-1);
-      if (buy === undefined) {
-        throw new Error("Missing package purchase button");
-      }
-      expect(input.value.replace(",", ".")).toBe("31.5");
-      expect(buy.textContent).toMatch(/31,5\s*m/u);
-      expect(buy.textContent).not.toMatch(/balení/u);
-      expect(buy.disabled).toBe(stockCount < 31.5);
-      const purchasedLine = expect.objectContaining({ quantity: 31.5 });
-      const expectedLines = stockCount >= 31.5 ? [purchasedLine] : [];
-      await user.click(buy);
-      await waitFor(() =>
-        expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual(
-          expectedLines,
-        ),
-      );
-      expect(live.packageQuantity).toBe(30);
-    },
-  );
-  it("enables compatible boxes when their fractional unit quantity has binary rounding noise", () => {
-    render(
-      <CartProvider storage={null}>
-        <ProductPurchaseForm
-          product={product}
-          variants={[
-            {
-              ...variants[0],
-              minimumQuantity: 0.3,
-              packageQuantity: 0.2,
-              quantityStep: 0.3,
-              stockCount: 2,
-            },
-          ]}
-        />
-      </CartProvider>,
-    );
-    const [, input] = screen.getAllByRole<HTMLInputElement>("spinbutton");
-    expect(input.value).toBe("3");
-    const order = input.closest<HTMLElement>(".sf-variant-table__order--package");
-    expect(order).not.toBeNull();
-    if (order === null) {
-      throw new Error("Missing package purchase control");
-    }
-    expect(within(order).getAllByRole<HTMLButtonElement>("button").at(-1)?.disabled).toBe(false);
-  });
   it.each([
     { dimensions: [4, 4.5, 5, 6] },
     { dimensions: [0.2, 0.4, 0.6] },
@@ -371,143 +305,8 @@ describe("ProductPurchaseForm", () => {
     },
   );
 
-  const packagedCases = [
-    // Projected owner rules (purchaseConstraints): first whole package, then whole packages.
-    {
-      first: 1,
-      last: 2,
-      minimumQuantity: 10,
-      packageQuantity: 10,
-      quantityStep: 10,
-      stockCount: 26,
-    },
-    {
-      first: 1,
-      last: 1,
-      minimumQuantity: 200,
-      packageQuantity: 200,
-      quantityStep: 200,
-      stockCount: 210,
-    },
-    {
-      first: 2,
-      last: 5,
-      minimumQuantity: 400,
-      packageQuantity: 200,
-      quantityStep: 200,
-      stockCount: 1000,
-    },
-    {
-      first: 2,
-      last: 2,
-      minimumQuantity: 100,
-      packageQuantity: 50,
-      quantityStep: 50,
-      stockCount: 149,
-    },
-    {
-      first: 1,
-      last: 4,
-      minimumQuantity: 1.5,
-      packageQuantity: 1.5,
-      quantityStep: 1.5,
-      stockCount: 7,
-      unit: "m",
-    },
-  ];
-
-  it.each(packagedCases)(
-    "sells a packaged variant only in whole packages: %j",
-    async ({ first, last, ...constraints }) => {
-      const user = userEvent.setup();
-      const live = {
-        ...variants[0],
-        ...constraints,
-        orderQuantityMode: "LEGACY_PACKAGES" as const,
-      };
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm product={product} variants={[live]} />
-          <CartLines />
-        </CartProvider>,
-      );
-      expect(screen.queryByText(/Pouze celá balení/u)).toBeNull();
-      // No per-unit control or increment: the first order the shop sells is a whole package.
-      expect(screen.queryByRole("spinbutton", { name: "Množství M 2 × 5" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Koupit M 2 × 5" })).toBeNull();
-      expect(screen.queryByText(/^Odběr po/u)).toBeNull();
-      const packageInput = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Počet celých balení M 2 × 5",
-      });
-      expect(packageInput.value).toBe(String(first));
-      expect(packageInput.getAttribute("aria-valuemin")).toBe(String(first));
-      expect(packageInput.getAttribute("aria-valuemax")).toBe(String(last));
-      const buyPackage = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Koupit celé balení M 2 × 5",
-      });
-      // A typed count beyond the stock or below the first package snaps back into range at once.
-      await user.clear(packageInput);
-      await user.type(packageInput, "999");
-      await user.tab();
-      expect(packageInput.value).toBe(String(last));
-      expect(buyPackage.disabled).toBe(false);
-      await user.clear(packageInput);
-      await user.type(packageInput, "0");
-      expect(buyPackage.disabled).toBe(true);
-      await user.tab();
-      expect(packageInput.value).toBe(String(first));
-      expect(screen.queryByRole("alert")).toBeNull();
-      await user.click(buyPackage);
-      await waitFor(() =>
-        expect(
-          JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")[0]?.quantity,
-        ).toBe(Number((first * live.packageQuantity).toFixed(6))),
-      );
-    },
-  );
-
-  it.each(packagedCases.filter(({ first, last }) => last > first))(
-    "rejects a fractional package count within the stock range: %j",
-    async ({ first, last, ...constraints }) => {
-      const user = userEvent.setup();
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm
-            product={product}
-            variants={[{ ...variants[0], ...constraints, orderQuantityMode: "LEGACY_PACKAGES" }]}
-          />
-          <CartLines />
-        </CartProvider>,
-      );
-      const packageInput = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Počet celých balení M 2 × 5",
-      });
-      const buyPackage = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Koupit celé balení M 2 × 5",
-      });
-      expect(packageInput.getAttribute("aria-valuemax")).toBe(String(last));
-      await user.click(buyPackage);
-      await waitFor(() =>
-        expect(
-          JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")[0]?.quantity,
-        ).toBe(Number((first * constraints.packageQuantity).toFixed(6))),
-      );
-      await user.clear(packageInput);
-      await user.type(packageInput, `${first}.5`);
-      expect(buyPackage.disabled).toBe(true);
-      await user.tab();
-      const packageControl = packageInput.closest<HTMLElement>('[data-part="root"]');
-      if (packageControl === null) {
-        throw new Error("Missing package purchase control");
-      }
-      expect(within(packageControl).getByRole("alert").textContent).toBe(
-        "Zadejte platný počet celých balení podle dostupného skladu.",
-      );
-    },
-  );
-
   it.each([false, true])(
-    "rejects off-step quantities before purchase (variant list: %s)",
+    "corrects a typed off-step quantity up before purchase and buys that (variant list: %s)",
     async (variantList) => {
       const user = userEvent.setup();
       const live = { ...variants[0], minimumQuantity: 6, quantityStep: 6 };
@@ -521,130 +320,90 @@ describe("ProductPurchaseForm", () => {
           <CartLines />
         </CartProvider>,
       );
-      const input = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: variantList ? "Množství M 2 × 5" : "Množství",
-      });
-      const buy = screen.getByRole<HTMLButtonElement>("button", {
-        name: variantList ? "Koupit M 2 × 5" : "Koupit",
-      });
-      await user.clear(input);
-      await user.type(input, "15");
-      expect(buy.disabled).toBe(true);
-      expect(input.getAttribute("aria-invalid")).not.toBe("true");
-      await user.keyboard("{Enter}");
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-      const error = screen.getByText("Zadejte násobek 6 ks, například 12 nebo 18.");
-      const alert = error.closest('[role="alert"]');
-      if (alert === null) {
-        throw new Error("Missing quantity error alert");
-      }
-      expect(input.getAttribute("aria-errormessage")).toContain(alert.id);
-      expect(input.value).toBe("15");
-      await user.click(buy);
-      expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toHaveLength(0);
-      await user.clear(input);
-      await user.type(input, "12");
-      expect(buy.disabled).toBe(false);
-      await user.click(buy);
-      await waitFor(() =>
-        expect(
-          JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")[0]?.quantity,
-        ).toBe(12),
-      );
-    },
-  );
-
-  it.each([false, true])(
-    "explains an off-step quantity and corrects one out of range at once (variant list: %s)",
-    async (variantList) => {
-      const user = userEvent.setup();
-      const live = {
-        ...variants[0],
-        minimumQuantity: 10,
-        quantityStep: 10,
-        stockCount: 280,
-      };
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm
-            product={product}
-            variant={variantList ? undefined : live}
-            variants={variantList ? [live] : undefined}
-          />
-        </CartProvider>,
-      );
-      const input = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: variantList ? "Množství M 2 × 5" : "Množství",
-      });
-      const hint = screen.getByText("Odběr po 10 ks").closest('[data-status="default"]');
-      if (hint === null) {
-        throw new Error("Missing quantity hint");
-      }
+      const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: /^Množství/u });
+      const hint = screen.getByText("Po 6 ks");
       expect(input.getAttribute("aria-describedby")).toContain(hint.id);
       await user.clear(input);
-      await user.type(input, "4");
-      expect(input.getAttribute("aria-invalid")).not.toBe("true");
-      await user.type(input, "4");
-      expect(screen.queryByRole("alert")).toBeNull();
+      await user.type(input, "15");
       await user.tab();
-      expect(screen.getByRole("alert").textContent).toBe(
-        "Zadejte násobek 10 ks, například 40 nebo 50.",
-      );
-      expect(input.value).toBe("44");
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-      await user.clear(input);
-      await user.type(input, "40");
+      expect(input.value).toBe("18");
+      expect(screen.getByText("Upraveno na 18 ks. Prodává se po 6 ks.")).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(input.getAttribute("aria-invalid")).not.toBe("true");
-      await user.click(screen.getByRole("button", { name: "Zvýšit množství" }));
-      expect(input.value).toBe("50");
-      await user.clear(input);
-      await user.type(input, "4");
-      await user.tab();
-      await waitFor(() => expect(input.value).toBe("10"));
-      expect(screen.queryByRole("alert")).toBeNull();
-      await user.clear(input);
-      await user.type(input, "285");
-      await user.tab();
-      await waitFor(() => expect(input.value).toBe("280"));
-      expect(screen.queryByRole("alert")).toBeNull();
-      await user.clear(input);
-      await user.tab();
-      expect(screen.getByRole("alert").textContent).toBe("Zadejte množství.");
-      expect(input.value).toBe("");
+      expect(input.getAttribute("aria-invalid")).toBeNull();
+      const buy = screen.getByRole<HTMLButtonElement>("button", { name: /^Koupit 18 ks/u });
+      expect(buy.textContent).toBe("Koupit 18 ks");
+      await user.click(buy);
+      await waitFor(() => expect(cartLines()[0]?.quantity).toBe(18));
     },
   );
 
-  it.each([false, true])(
-    "suggests valid fractional quantities using the market number format (variant list: %s)",
-    async (variantList) => {
-      const user = userEvent.setup();
-      const live = {
-        ...variants[0],
-        minimumQuantity: 0.5,
-        quantityStep: 0.5,
-        unit: "m",
-      };
-      render(
-        <CartProvider storage={null}>
-          <ProductPurchaseForm
-            product={product}
-            variant={variantList ? undefined : live}
-            variants={variantList ? [live] : undefined}
-          />
-        </CartProvider>,
-      );
-      const input = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: variantList ? "Množství M 2 × 5" : "Množství",
-      });
-      await user.clear(input);
-      await user.type(input, "1.25");
-      await user.keyboard("{Enter}");
-      expect(screen.getByRole("alert").textContent).toBe(
-        "Zadejte násobek 0,5 m, například 1 nebo 1,5.",
-      );
-    },
-  );
+  it("adds whole packs with one tap and buys packs plus loose pieces from one row", async () => {
+    const user = userEvent.setup();
+    const live = {
+      ...variants[0],
+      minimumQuantity: 10,
+      packageQuantity: 500,
+      quantityStep: 10,
+      stockCount: 2707,
+    };
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={[live]} />
+        <CartLines />
+      </CartProvider>,
+    );
+    expect(screen.getAllByRole("spinbutton")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Přidat 1 celé balení, 500 ks" }));
+    await user.click(screen.getByRole("button", { name: "Zvýšit množství: M 2 × 5" }));
+    expect(screen.getByText("1 balení + 10 ks = 510 ks")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^Koupit 510 ks: M 2 × 5$/u }));
+    await waitFor(() => expect(cartLines()[0]?.quantity).toBe(510));
+  });
+
+  it("sells a legacy packaged variant by whole packages with the ordinary stepper", async () => {
+    const user = userEvent.setup();
+    const live = {
+      ...variants[0],
+      minimumQuantity: 200,
+      orderQuantityMode: "LEGACY_PACKAGES" as const,
+      packageQuantity: 200,
+      quantityStep: 200,
+      stockCount: 450,
+    };
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={[live]} />
+        <CartLines />
+      </CartProvider>,
+    );
+    expect(screen.getByText("Po 200 ks")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /celé balení/u })).toBeNull();
+    const plus = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Zvýšit množství: M 2 × 5",
+    });
+    await user.click(plus);
+    expect(plus.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: /^Koupit 400 ks/u }));
+    await waitFor(() => expect(cartLines()[0]?.quantity).toBe(400));
+  });
+
+  it("corrects a fractional quantity to the next multiple in the market number format", async () => {
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm
+          product={product}
+          variants={[{ ...variants[0], minimumQuantity: 0.5, quantityStep: 0.5, unit: "m" }]}
+        />
+      </CartProvider>,
+    );
+    const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: /^Množství/u });
+    await user.clear(input);
+    await user.type(input, "1,25");
+    await user.keyboard("{Enter}");
+    expect(input.value).toBe("1,5");
+    expect(screen.getByText("Upraveno na 1,5 m. Prodává se po 0,5 m.")).toBeTruthy();
+  });
 
   it("filters immediately and synchronizes typed range limits with the slider", async () => {
     const user = userEvent.setup();
@@ -660,18 +419,18 @@ describe("ProductPurchaseForm", () => {
     await user.type(minimum, "3");
     const sliders = screen.getAllByRole("slider", { name: /Průměr/u });
     expect(sliders[0].getAttribute("aria-valuenow")).toBe("3");
-    expect(screen.queryByRole("button", { name: /Koupit M 2/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Koupit .+: M 2/u })).toBeNull();
     await user.click(sliders[0]);
     await user.keyboard("{ArrowLeft}");
     minimum = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Minimum – Průměr (mm)" });
     expect(minimum.value).toBe("2");
     await user.clear(minimum);
     await user.type(minimum, "3");
-    expect(screen.queryByRole("button", { name: /Koupit M 2/u })).toBeNull();
-    expect(screen.getByRole("button", { name: /Koupit M 4/u })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Koupit .+: M 2/u })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Koupit .+: M 4/u })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Filtruj" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Obnovit filtry" }));
-    expect(screen.getByRole("button", { name: /Koupit M 2/u })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Koupit .+: M 2/u })).toBeTruthy();
   });
 
   it("preserves the Czech decimal editing buffer and focus while filtering", async () => {
@@ -701,9 +460,9 @@ describe("ProductPurchaseForm", () => {
         screen.getAllByRole("slider", { name: /Průměr/u })[0].getAttribute("aria-valuenow"),
       ).toBe("3.6"),
     );
-    expect(screen.queryByRole("button", { name: /Koupit M 3.5/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Koupit .+: M 3.5/u })).toBeNull();
     expect(
-      screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 4.5 × 16" }).value,
+      screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 4.5 × 16 (ks)" }).value,
     ).toBe("10");
     await user.click(screen.getByRole("button", { name: "Obnovit filtry" }));
     const resetMinimum = screen.getByRole<HTMLInputElement>("spinbutton", {
@@ -711,7 +470,9 @@ describe("ProductPurchaseForm", () => {
     });
     await user.click(resetMinimum);
     fireEvent.input(resetMinimum, { target: { value: "3.6" } });
-    await waitFor(() => expect(screen.queryByRole("button", { name: /Koupit M 3.5/u })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /^Koupit .+: M 3.5/u })).toBeNull(),
+    );
     await user.tab();
     // ui-kit 0.57 writes a controlled string value back in the next animation frame.
     await waitFor(() => expect(resetMinimum.value).toBe("3,6"));
@@ -747,7 +508,7 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    const row = screen.getByRole("button", { name: "Koupit M 2 × 5" }).closest("tr");
+    const row = screen.getByRole("button", { name: /^Koupit .+: M 2 × 5$/u }).closest("tr");
     if (row === null) {
       throw new Error("Missing variant row");
     }
@@ -780,10 +541,12 @@ describe("ProductPurchaseForm", () => {
       expect(within(table).getByText(item.sku)).toBeTruthy();
     }
 
-    const quantity = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 9 × 5" });
+    const quantity = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Množství M 9 × 5 (ks)",
+    });
     await user.clear(quantity);
     await user.type(quantity, "30");
-    await user.click(screen.getByRole("button", { name: "Koupit M 9 × 5" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit .+: M 9 × 5$/u }));
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
         expect.objectContaining({ quantity: 30, sku: allVariants[7].sku, variantId: "item-8" }),
@@ -837,7 +600,7 @@ describe("ProductPurchaseForm", () => {
     await user.type(minimum, "40");
     await waitFor(() => expect(screen.getByText("Zobrazeno 7 z 45 variant")).toBeTruthy());
     expect(within(table).getAllByRole("row")).toHaveLength(7 + 1);
-    await user.click(screen.getByRole("button", { name: "Koupit M 46 × 5" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit .+: M 46 × 5$/u }));
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
         expect.objectContaining({ quantity: 10, variantId: "item-45" }),
@@ -869,8 +632,8 @@ describe("ProductPurchaseForm", () => {
           <CartLines />
         </CartProvider>,
       );
-      const first = screen.getByRole("button", { name: "Koupit M 2 × 5" });
-      const second = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+      const first = screen.getByRole("button", { name: /^Koupit .+: M 2 × 5$/u });
+      const second = screen.getByRole("button", { name: /^Koupit .+: M 4 × 16$/u });
       try {
         await user.click(first);
         await waitFor(() => expect(requests).toBe(1));
@@ -906,7 +669,7 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Koupit M 4 × 16" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit .+: M 4 × 16$/u }));
 
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
@@ -934,15 +697,15 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Koupit M 2 × 5" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit .+: M 2 × 5$/u }));
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toHaveLength(1),
     );
-    await user.click(screen.getByRole("button", { name: "Koupit M 4 × 16" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit .+: M 4 × 16$/u }));
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toHaveLength(2),
     );
-    await user.click(screen.getByRole("button", { name: "Koupit" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit 1 ks: ŠROUBY/u }));
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toHaveLength(3),
     );
@@ -961,17 +724,17 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "Koupit M 2 × 5" }).hasAttribute("disabled")).toBe(
-      true,
-    );
+    expect(
+      screen.getByRole("button", { name: /^Koupit .+: M 2 × 5$/u }).hasAttribute("disabled"),
+    ).toBe(true);
     expect(
       screen
-        .getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 2 × 5" })
+        .getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 2 × 5 (ks)" })
         .hasAttribute("disabled"),
     ).toBe(true);
   });
 
-  it("adds the source package quantity when buying a complete package", async () => {
+  it("adds a whole legacy package with the ordinary buy button", async () => {
     const user = userEvent.setup();
 
     render(
@@ -987,7 +750,7 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Koupit celé balení M 2 × 5" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit 100 ks: M 2 × 5$/u }));
 
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
@@ -1011,8 +774,8 @@ describe("ProductPurchaseForm", () => {
     );
 
     expect(screen.queryByRole("searchbox")).toBeNull();
-    expect(screen.getByRole("button", { name: /Koupit M 4/u })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Koupit M 2/u })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Koupit .+: M 4/u })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Koupit .+: M 2/u })).toBeNull();
   });
 
   it("keeps variants with different materials and prices without those filters", () => {
@@ -1029,8 +792,8 @@ describe("ProductPurchaseForm", () => {
 
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("spinbutton", { name: /Cena/u })).toBeNull();
-    expect(screen.getByRole("button", { name: /Koupit M 4/u })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Koupit M 2/u })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Koupit .+: M 4/u })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Koupit .+: M 2/u })).toBeTruthy();
   });
 
   it("omits an empty filter panel when the source dimensions are unknown", () => {
@@ -1063,8 +826,8 @@ describe("ProductPurchaseForm", () => {
       </CartProvider>,
     );
 
-    expect(screen.getByRole<HTMLInputElement>("spinbutton").value).toBe("0.5");
-    await user.click(screen.getByRole("button", { name: "Koupit" }));
+    expect(screen.getByRole<HTMLInputElement>("spinbutton").value).toBe("0,5");
+    await user.click(screen.getByRole("button", { name: /^Koupit /u }));
 
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
@@ -1112,12 +875,14 @@ describe("ProductPurchaseForm", () => {
         </CartProvider>,
       );
       const quantity = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: variantList ? "Množství M 2 × 5" : "Množství",
+        name: variantList ? "Množství M 2 × 5 (ks)" : /^Množství/u,
       });
       await user.clear(quantity);
       await user.type(quantity, "2");
       await user.tab();
-      const buy = screen.getByRole("button", { name: variantList ? "Koupit M 2 × 5" : "Koupit" });
+      const buy = screen.getByRole("button", {
+        name: variantList ? /^Koupit .+: M 2 × 5$/u : /^Koupit /u,
+      });
       await user.click(buy);
       await waitFor(() =>
         expect(
@@ -1159,7 +924,7 @@ describe("ProductPurchaseForm", () => {
         <CartLines />
       </CartProvider>,
     );
-    await user.click(screen.getByRole("button", { name: "Koupit" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit /u }));
     await waitFor(() =>
       expect(screen.getByLabelText("Chyba nákupu").textContent).toContain("Cena se změnila"),
     );
@@ -1188,10 +953,10 @@ describe("ProductPurchaseForm", () => {
     );
     expect(
       screen
-        .getByRole<HTMLInputElement>("spinbutton", { name: "Množství" })
+        .getByRole<HTMLInputElement>("spinbutton", { name: /^Množství/u })
         .hasAttribute("disabled"),
     ).toBe(true);
-    expect(screen.getByRole("button", { name: "Koupit" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: /^Koupit /u }).hasAttribute("disabled")).toBe(true);
   });
 
   it("adds a single source variant through the simple purchase control", async () => {
@@ -1204,18 +969,21 @@ describe("ProductPurchaseForm", () => {
     );
 
     expect(screen.queryByRole("searchbox")).toBeNull();
-    const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství" });
+    const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: /^Množství/u });
     // 15 ks in stock sell one package of 10: the control starts and stops there.
     expect(input.value).toBe("10");
     expect(input.getAttribute("aria-valuemin")).toBe("10");
     expect(input.getAttribute("aria-valuemax")).toBe("10");
-    expect(screen.getByText("Odběr po 10 ks")).toBeTruthy();
+    expect(screen.getByText("Po 10 ks")).toBeTruthy();
     await user.clear(input);
     await user.type(input, "999");
     await user.tab();
     await waitFor(() => expect(input.value).toBe("10"));
+    expect(
+      screen.getByText("Upraveno na 10 ks. Skladem je 15 ks. Prodává se po 10 ks."),
+    ).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Koupit" }));
+    await user.click(screen.getByRole("button", { name: /^Koupit /u }));
 
     await waitFor(() =>
       expect(JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")).toEqual([
@@ -1242,7 +1010,7 @@ describe("ProductPurchaseForm", () => {
     const container = document.createElement("div");
     container.append(document.createRange().createContextualFragment(renderToString(ui)));
     document.body.append(container);
-    const buy = () => within(container).getByRole("button", { name: "Koupit" });
+    const buy = () => within(container).getByRole("button", { name: /^Koupit /u });
     // The server's HTML has no click handler until React hydrates it: it must not look ready.
     expect(buy().hasAttribute("disabled")).toBe(true);
     const root = await act(async () => hydrateRoot(container, ui));
@@ -1270,7 +1038,7 @@ describe("ProductPurchaseForm", () => {
         <CartLines />
       </CartProvider>,
     );
-    const buy = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+    const buy = screen.getByRole("button", { name: /^Koupit .+: M 4 × 16$/u });
     await user.click(buy);
     expect(buy.hasAttribute("disabled")).toBe(true);
     await waitFor(
@@ -1283,7 +1051,7 @@ describe("ProductPurchaseForm", () => {
     expect(screen.getByLabelText("Chyba nákupu").textContent).toBe("");
   }, 15_000);
 
-  it("tells the shopper the stock when the typed quantity is above it, before and after the clamp", async () => {
+  it("corrects a typed quantity above the stock down to it and says so in a live note", async () => {
     const user = userEvent.setup();
     render(
       <CartProvider storage={null}>
@@ -1293,22 +1061,19 @@ describe("ProductPurchaseForm", () => {
         />
       </CartProvider>,
     );
-    const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: "Množství M 4 × 16" });
-    const buy = screen.getByRole("button", { name: "Koupit M 4 × 16" });
+    const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Množství M 4 × 16 (ks)",
+    });
     await user.clear(input);
     await user.type(input, "3");
-    // Announced: a live status region next to the field, which also describes the field.
-    const notice = screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]');
-    expect(notice).not.toBeNull();
-    expect(input.getAttribute("aria-describedby")).toContain(notice?.id);
-    expect(buy.hasAttribute("disabled")).toBe(true);
     await user.tab();
     await waitFor(() => expect(input.value).toBe("2"));
-    expect(screen.getByText("Skladem je jen 2 ks.").closest('[role="status"]')).not.toBeNull();
-    expect(buy.hasAttribute("disabled")).toBe(false);
-    await user.clear(input);
-    await user.type(input, "1");
-    expect(screen.queryByText("Skladem je jen 2 ks.")).toBeNull();
+    const note = screen.getByText("Upraveno na 2 ks. Skladem je 2 ks.");
+    expect(note.getAttribute("aria-live")).toBe("polite");
+    expect(input.getAttribute("aria-describedby")).toContain(note.id);
+    expect(
+      screen.getByRole("button", { name: /^Koupit 2 ks: M 4 × 16$/u }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 });
 

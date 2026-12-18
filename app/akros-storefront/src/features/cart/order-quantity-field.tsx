@@ -48,19 +48,21 @@ const reasonText = (
     return t.reasonMinimum(format(rule.minimum), rule.unit);
   }
   if (reason === "stock") {
-    return rule.multiple === 1 ? t.reasonStock(format(rule.stock), rule.unit) : `${t.reasonStock(format(rule.stock), rule.unit)} ${multiple}`;
+    return rule.multiple === 1
+      ? t.reasonStock(format(rule.stock), rule.unit)
+      : `${t.reasonStock(format(rule.stock), rule.unit)} ${multiple}`;
   }
   return multiple;
 };
 
 /** The gross price of a quantity at its price tier, as the cart will compute it (net first). */
-export const usePurchaseTotal = (item: CartItemSnapshot, priceTiers: readonly CatalogPriceTier[] = []) => {
+export const usePurchaseTotal = (
+  item: CartItemSnapshot,
+  priceTiers: readonly CatalogPriceTier[] = [],
+) => {
   const formatPrice = useFormatPrice();
   const cs = useDictionary();
-  return (quantity: number) => {
-    if (item.priceMinor <= 0) {
-      return undefined;
-    }
+  return (quantity: number): string | undefined => {
     const [tier] = priceTiers
       .filter((entry) => entry.minimumQuantity <= quantity)
       .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
@@ -70,11 +72,25 @@ export const usePurchaseTotal = (item: CartItemSnapshot, priceTiers: readonly Ca
       quantity,
     });
     const amount = gross ?? Math.round((tier?.priceMinor ?? item.priceMinor) * quantity);
-    return cs.quantity.total(formatPrice(amount));
+    return item.priceMinor > 0 ? cs.quantity.total(formatPrice(amount)) : undefined;
   };
 };
 
 const steppingKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+
+// A mouse press keeps the focus (and a typed draft) in the field, as the kit's own trigger does.
+const keepFocus = (event: PointerEvent) => {
+  if (event.pointerType === "mouse") {
+    event.preventDefault();
+  }
+};
+
+// Enter commits the quantity (the spinbutton has already handled it); it never submits a surrounding form.
+const keepEnterInField = (event: KeyboardEvent) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+  }
+};
 
 export interface OrderQuantityFieldProps {
   /** The purchase action beside the stepper (a buy button); the cart has none. */
@@ -96,6 +112,162 @@ export interface OrderQuantityFieldProps {
   value: number;
 }
 
+/** The field's draft, its correction note, and every way the shopper changes the quantity. */
+const useQuantityDraft = ({
+  disabled,
+  onValueChange,
+  rule,
+  startsAtMinimum,
+  value,
+}: Pick<OrderQuantityFieldProps, "onValueChange" | "rule" | "value"> & {
+  disabled: boolean;
+  startsAtMinimum: boolean;
+}) => {
+  const [draft, setDraft] = useState<number | null>(null);
+  const [note, setNote] = useState<QuantityCorrection | null>(null);
+  const [pristine, setPristine] = useState(startsAtMinimum);
+  const unavailable = disabled || rule.maximum <= 0;
+  const shown = draft ?? value;
+  const current = draft !== null && isValidQuantity(rule, draft) ? draft : value;
+  const settle = (quantity: number, correction: QuantityCorrection | null = null) => {
+    setDraft(null);
+    setPristine(false);
+    setNote(correction?.reason ? correction : null);
+    if (quantity !== value) {
+      onValueChange(quantity);
+    }
+  };
+  const step = (direction: 1 | -1) => {
+    if (!unavailable) {
+      settle(stepQuantity(rule, shown, direction));
+    }
+  };
+  const handleSteppingKey = (event: KeyboardEvent) => {
+    if (!steppingKeys.has(event.key) || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    // Ahead of the spinbutton's own handler, which would add the step to an off-multiple quantity.
+    event.preventDefault();
+    if (unavailable) {
+      return;
+    }
+    if (event.key === "Home" || event.key === "End") {
+      settle(event.key === "Home" ? rule.minimum : rule.maximum);
+      return;
+    }
+    step(event.key === "ArrowUp" || event.key === "PageUp" ? 1 : -1);
+  };
+  return {
+    commit: (typed: number) => {
+      if (!unavailable) {
+        const correction = correctQuantity(rule, typed);
+        settle(correction.quantity, correction);
+      }
+    },
+    current,
+    /** An off-rule value (a cart line stored before its rule) and its nearest valid quantity. */
+    fix:
+      draft === null && !unavailable && !isValidQuantity(rule, value)
+        ? correctQuantity(rule, value)
+        : undefined,
+    handleEdit: (typed: number) => {
+      setDraft(typed);
+      setNote(null);
+    },
+    handleSteppingKey,
+    nextPack: unavailable
+      ? undefined
+      : addPack(rule, current, pristine && current === rule.minimum),
+    note,
+    settle,
+    shown,
+    step,
+    unavailable,
+  };
+};
+
+type QuantityText = Dictionary["quantity"];
+
+const QuantityFix = ({
+  fix,
+  format,
+  id,
+  onFix,
+  rule,
+  t,
+  value,
+}: {
+  fix: QuantityCorrection;
+  format: Format;
+  id: string;
+  onFix: () => void;
+  rule: QuantityRule;
+  t: QuantityText;
+  value: number;
+}) => (
+  <div className="sf-quantity__fix" id={id}>
+    <p>
+      {t.invalid(format(value), rule.unit)}{" "}
+      {fix.reason === null ? "" : reasonText(rule, fix.reason, t, format)}
+    </p>
+    <Button onClick={onFix} severity="primary" size="sm" type="button">
+      {t.fix(format(fix.quantity), rule.unit)}
+    </Button>
+  </div>
+);
+
+const QuantityPacks = ({
+  current,
+  format,
+  id,
+  nextPack,
+  onPack,
+  pack,
+  rule,
+  t,
+}: {
+  current: number;
+  format: Format;
+  id: string;
+  nextPack: number | undefined;
+  onPack: (quantity: number) => void;
+  pack: number;
+  rule: QuantityRule;
+  t: QuantityText;
+}) => {
+  const breakdown = packBreakdown(rule, current);
+  if (nextPack === undefined && breakdown === undefined) {
+    return null;
+  }
+  return (
+    <div className="sf-quantity__packs">
+      {nextPack !== undefined && (
+        <Button
+          appearance="outline"
+          aria-label={t.addPackLabel(format(pack), rule.unit)}
+          className="sf-quantity__pack"
+          onClick={() => onPack(nextPack)}
+          severity="secondary"
+          size="sm"
+          type="button"
+        >
+          {t.addPack(format(pack), rule.unit)}
+        </Button>
+      )}
+      {breakdown !== undefined && (
+        <p aria-live="polite" className="sf-quantity__breakdown" id={id}>
+          {t.breakdown(
+            breakdown.packs,
+            breakdown.loose === 0 ? "" : format(breakdown.loose),
+            format(current),
+            rule.unit,
+          )}
+        </p>
+      )}
+    </div>
+  );
+};
+
 /**
  * The one quantity control of the shop. Plus and minus move by the order multiple and never leave the valid range;
  * a typed quantity is corrected upward to the nearest orderable one when the field is left or Enter is pressed,
@@ -115,78 +287,18 @@ export const OrderQuantityField = ({
   totalFor,
   value,
 }: OrderQuantityFieldProps) => {
-  const cs = useDictionary();
-  const t = cs.quantity;
+  const t = useDictionary().quantity;
   const { locale } = useMoney();
   const id = useId();
-  const [draft, setDraft] = useState<number | null>(null);
-  const [note, setNote] = useState<QuantityCorrection | null>(null);
-  const [pristine, setPristine] = useState(startsAtMinimum);
-  const format: Format = (quantity) => formatOrderQuantity(quantity, locale, rule);
-  const unavailable = disabled || rule.maximum <= 0;
-  const shown = draft ?? value;
-  const current = draft !== null && isValidQuantity(rule, draft) ? draft : value;
-
-  const settle = (quantity: number, correction: QuantityCorrection | null) => {
-    setDraft(null);
-    setPristine(false);
-    setNote(correction?.reason ? correction : null);
-    if (quantity !== value) {
-      onValueChange(quantity);
-    }
-  };
-  const step = (direction: 1 | -1) => {
-    if (!unavailable) {
-      settle(stepQuantity(rule, shown, direction), null);
-    }
-  };
-  const commit = (typed: number) => {
-    if (!unavailable) {
-      settle(correctQuantity(rule, typed).quantity, correctQuantity(rule, typed));
-    }
-  };
-  const onSteppingKey = (event: KeyboardEvent) => {
-    if (!steppingKeys.has(event.key) || event.altKey || event.ctrlKey || event.metaKey) {
-      return;
-    }
-    // Ahead of the spinbutton's own handler, which would add the step to an off-multiple quantity.
-    event.preventDefault();
-    if (unavailable) {
-      return;
-    }
-    if (event.key === "Home") {
-      settle(rule.minimum, null);
-    } else if (event.key === "End") {
-      settle(rule.maximum, null);
-    } else {
-      step(event.key === "ArrowUp" || event.key === "PageUp" ? 1 : -1);
-    }
-  };
-  // A mouse press keeps the focus (and a typed draft) in the field, as the kit's own trigger does.
-  const keepFocus = (event: PointerEvent) => {
-    if (event.pointerType === "mouse") {
-      event.preventDefault();
-    }
-  };
-
-  const hint = ruleHint(rule, t, format);
-  const invalidValue = draft === null && !unavailable && !isValidQuantity(rule, value);
-  const fix = invalidValue ? correctQuantity(rule, value) : undefined;
-  let status = hint;
-  if (note?.reason) {
-    status = `${t.adjusted(format(note.quantity), rule.unit)} ${reasonText(rule, note.reason, t, format)}`;
-  }
-  const nextPack = unavailable ? undefined : addPack(rule, current, pristine && current === rule.minimum);
-  const breakdown = packBreakdown(rule, current);
+  const quantity = useQuantityDraft({ disabled, onValueChange, rule, startsAtMinimum, value });
+  const { current, fix, note, shown, unavailable } = quantity;
+  const format: Format = (amount) => formatOrderQuantity(amount, locale, rule);
+  const status = note?.reason
+    ? `${t.adjusted(format(note.quantity), rule.unit)} ${reasonText(rule, note.reason, t, format)}`
+    : ruleHint(rule, t, format);
   const total = totalFor?.(current);
-  const statusId = `${id}-status`;
-  const packsId = `${id}-packs`;
-  const fixId = `${id}-fix`;
-  const describedBy = [
-    statusId,
-    breakdown === undefined ? "" : packsId,
-    fix === undefined ? "" : fixId,
-  ]
+  const ids = { fix: `${id}-fix`, packs: `${id}-packs`, status: `${id}-status` };
+  const describedBy = [ids.status, ids.packs, fix === undefined ? "" : ids.fix]
     .filter(Boolean)
     .join(" ");
 
@@ -194,8 +306,8 @@ export const OrderQuantityField = ({
     <div className={`sf-quantity ${className}`} data-layout={layout} data-size={size}>
       <NumericInput
         allowMouseWheel={false}
-        className="sf-quantity__field"
         clampValueOnBlur={false}
+        className="sf-quantity__field"
         disabled={unavailable}
         formatOptions={{ maximumFractionDigits: rule.fractionDigits }}
         id={`${id}-input`}
@@ -203,22 +315,23 @@ export const OrderQuantityField = ({
         locale={locale}
         max={Math.max(rule.maximum, rule.minimum)}
         min={rule.minimum}
-        onChange={(typed) => {
-          setDraft(typed);
-          setNote(null);
-        }}
-        onValueCommit={({ valueAsNumber }) => commit(valueAsNumber)}
-        size={size === "lg" ? "lg" : "sm"}
+        onChange={quantity.handleEdit}
+        onValueCommit={({ valueAsNumber }) => quantity.commit(valueAsNumber)}
+        size={size}
         step={rule.multiple}
         value={shown}
       >
-        <NumericInput.Control className="sf-quantity__control" onKeyDownCapture={onSteppingKey}>
+        <NumericInput.Control
+          className="sf-quantity__control"
+          onKeyDown={keepEnterInField}
+          onKeyDownCapture={quantity.handleSteppingKey}
+        >
           <NumericInput.DecrementTrigger
-            aria-label={t.decrement}
+            aria-label={t.decrement(label)}
             className="sf-quantity__trigger"
             disabled={unavailable || shown <= rule.minimum}
             icon="token-icon-minus"
-            onClick={() => step(-1)}
+            onClick={() => quantity.step(-1)}
             onPointerDown={keepFocus}
           />
           <NumericInput.Input
@@ -227,11 +340,11 @@ export const OrderQuantityField = ({
             className="sf-quantity__input"
           />
           <NumericInput.IncrementTrigger
-            aria-label={t.increment}
+            aria-label={t.increment(label)}
             className="sf-quantity__trigger"
             disabled={unavailable || shown >= rule.maximum}
             icon="token-icon-plus"
-            onClick={() => step(1)}
+            onClick={() => quantity.step(1)}
             onPointerDown={keepFocus}
           />
         </NumericInput.Control>
@@ -242,54 +355,34 @@ export const OrderQuantityField = ({
           aria-live="polite"
           className="sf-quantity__status"
           data-note={note?.reason ? "" : undefined}
-          id={statusId}
+          id={ids.status}
         >
           {status}
         </p>
         {total !== undefined && <p className="sf-quantity__total">{total}</p>}
       </div>
       {fix !== undefined && (
-        <div className="sf-quantity__fix" id={fixId}>
-          <p>
-            {t.invalid(format(value), rule.unit)}{" "}
-            {fix.reason === null ? "" : reasonText(rule, fix.reason, t, format)}
-          </p>
-          <Button
-            onClick={() => settle(fix.quantity, null)}
-            severity="primary"
-            size="sm"
-            type="button"
-          >
-            {t.fix(format(fix.quantity), rule.unit)}
-          </Button>
-        </div>
+        <QuantityFix
+          fix={fix}
+          format={format}
+          id={ids.fix}
+          onFix={() => quantity.settle(fix.quantity)}
+          rule={rule}
+          t={t}
+          value={value}
+        />
       )}
-      {rule.pack !== undefined && !unavailable && (nextPack !== undefined || breakdown) && (
-        <div className="sf-quantity__packs">
-          {nextPack !== undefined && (
-            <Button
-              appearance="outline"
-              aria-label={t.addPackLabel(format(rule.pack), rule.unit)}
-              className="sf-quantity__pack"
-              onClick={() => settle(nextPack, null)}
-              severity="secondary"
-              size="sm"
-              type="button"
-            >
-              {t.addPack(format(rule.pack), rule.unit)}
-            </Button>
-          )}
-          {breakdown !== undefined && (
-            <p aria-live="polite" className="sf-quantity__breakdown" id={packsId}>
-              {t.breakdown(
-                breakdown.packs,
-                breakdown.loose === 0 ? "" : format(breakdown.loose),
-                format(current),
-                rule.unit,
-              )}
-            </p>
-          )}
-        </div>
+      {rule.pack !== undefined && !unavailable && (
+        <QuantityPacks
+          current={current}
+          format={format}
+          id={ids.packs}
+          nextPack={quantity.nextPack}
+          onPack={(next) => quantity.settle(next)}
+          pack={rule.pack}
+          rule={rule}
+          t={t}
+        />
       )}
     </div>
   );

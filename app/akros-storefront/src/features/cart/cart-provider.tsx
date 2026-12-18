@@ -22,8 +22,8 @@ import {
   createEmptyCart,
   getCartItemCount,
   isCartLineTarget,
-  normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
+import { correctQuantity, quantityRule } from "@/features/cart/order-quantity";
 import type { CartAction, CartState, CartLine, CartSelection } from "@/features/cart/cart-state";
 
 import { parseStoredCart } from "@/features/cart/cart-storage";
@@ -380,11 +380,12 @@ const requestCartAddition = async (
   try {
     const key = cartLineKey(item);
     const previous = cart.lines.find((line) => cartLineKey(line) === key);
-    // An off-rule earlier line plus this addition is sent as the nearest quantity the shop accepts (2 + 10 → 20).
+    const requested = item.cut === undefined ? (previous?.quantity ?? 0) + quantity : quantity;
+    // An off-rule earlier line plus this addition is sent as the next multiple the shop accepts (2 + 10 → 20); more
+    // than the stock is left for the owner to refuse, never silently reduced.
+    const corrected = correctQuantity(quantityRule(item), requested);
     const cumulativeQuantity =
-      item.cut === undefined
-        ? normalizeOrderQuantity(item, (previous?.quantity ?? 0) + quantity)
-        : quantity;
+      item.cut === undefined && corrected.reason !== "stock" ? corrected.quantity : requested;
     const [tier] = priceTiers
       .filter((entry) => entry.minimumQuantity <= cumulativeQuantity)
       .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);

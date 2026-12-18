@@ -174,7 +174,7 @@ const seedCart = (lines: CartState["lines"] = [screw]) => {
 const getSummary = () => screen.getByRole("complementary", { name: "Shrnutí" });
 const chooseDelivery = { name: "Vybrat dopravu a platbu" };
 const cartControls = (name: string) => {
-  const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: `Množství: ${name}` });
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", { name: `Množství ${name} (ks)` });
   const row = input.closest("tr");
   assert.ok(row);
   return { input, row };
@@ -297,7 +297,7 @@ describe("checkout cart composition", () => {
     recover();
     await screen.findByRole("link", chooseDelivery);
     expectSameLine("Vrut", survivor, 30);
-    expect(screen.queryByRole("spinbutton", { name: "Množství: Matice" })).toBeNull();
+    expect(screen.queryByRole("spinbutton", { name: "Množství Matice (ks)" })).toBeNull();
     expect(survivor.row.textContent).toContain("30 Kč");
     expect(getSummary()).toBe(originalSummary);
     expect(originalSummary.textContent).toContain("30 Kč");

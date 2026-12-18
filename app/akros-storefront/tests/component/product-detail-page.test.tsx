@@ -270,12 +270,9 @@ describe("product detail page", () => {
     expect(screen.queryByText("Počet v balení")).toBeNull();
     const table = screen.getByRole("table", { name: "Varianty produktu" });
     const packages = within(table)
-      .getAllByRole("button", { name: /^Koupit celé balení/u })
+      .getAllByRole("button", { name: /^Přidat 1 celé balení/u })
       .map((button) => button.textContent?.replaceAll(/\s/gu, " "));
-    expect(packages).toEqual([
-      expect.stringContaining("(500 ks)"),
-      expect.stringContaining("(100 ks)"),
-    ]);
+    expect(packages).toEqual(["+ 1 balení (500 ks)", "+ 1 balení (100 ks)"]);
   });
 
   it("shows the source weight and the purchase form of a product without variants", async () => {
@@ -283,7 +280,7 @@ describe("product detail page", () => {
     expect(screen.getByText("Hmotnost")).toBeTruthy();
     expect(screen.getByText("0,0034 kg")).toBeTruthy();
     expect(container.querySelector("main .sf-purchase-form")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Koupit" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Koupit \d/u })).toBeTruthy();
     expect(screen.getByRole("button", { name: `Uložit ${plain.name} do oblíbených` })).toBeTruthy();
   });
 

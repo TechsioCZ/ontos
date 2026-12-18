@@ -380,14 +380,12 @@ export const en: Dictionary = {
     availability: "Availability",
     backToShop: "Back to the shop",
     chooseDelivery: "Choose shipping and payment",
-    decrementQuantityOf: (label: string) => `Decrease quantity: ${label}`,
     defaultCarts: {
       commission: "Commission cart",
       default: "Default cart",
     },
     demoCheckoutNotice: "Checkout is not part of this interactive demo.",
     empty: "Your cart is empty.",
-    incrementQuantityOf: (label: string) => `Increase quantity: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Insufficient stock",
       MINIMUM_QUANTITY: "Adjust the quantity",
@@ -419,10 +417,6 @@ export const en: Dictionary = {
     priceCheckNote: "The cart verifies the current price",
     product: "Product",
     quantity: "Quantity",
-    quantityAdjusted: (quantity: string, unit: string) => `Adjusted to ${quantity} ${unit}`,
-    quantityOf: (label: string) => `Quantity: ${label}`,
-    quantityStep: (quantity: string, unit: string) => `In steps of ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Only ${quantity} ${unit} in stock.`,
     quote: {
       acceptPrices: "Accept the new prices",
       blocked: {
@@ -985,10 +979,6 @@ export const en: Dictionary = {
     basePrice: "Base price",
     belowPackageCount: (quantity: number, firstOrder: number, unit: string) =>
       `In stock: ${formatCount(quantity)} ${unit}, sold in ${formatCount(firstOrder)} ${unit}`,
-    buy: "Buy",
-    buyItem: (label: string) => `Buy ${label}`,
-    buyPackageOf: (label: string) => `Buy a whole package of ${label}`,
-    buyWholePackage: "Buy a whole package",
     cannotBuyNow: "It cannot be bought right now.",
     chooseVariant: "Choose a variant",
     code: "Code",
@@ -1018,14 +1008,12 @@ export const en: Dictionary = {
         "We couldn’t verify the availability of full-length bars for this cut. Please contact us.",
       variantCode: (sku: string) => `Variant code: ${sku}`,
     },
-    decrementPackages: "Decrease the number of packages",
     decrementQuantity: "Decrease quantity",
     details: "Product description",
     diameter: "Diameter (mm)",
     excludingVat: "excl. VAT",
     from: "from",
     imageNumber: (index: number) => `image ${index}`,
-    incrementPackages: "Increase the number of packages",
     incrementQuantity: "Increase quantity",
     length: "Length (mm)",
     material: "Material",
@@ -1037,13 +1025,9 @@ export const en: Dictionary = {
     noValidPrice: "OntOS did not return a valid price for this item.",
     noVariantsForFilters: "No variant matches the selected filters.",
     oneVariant: "Single variant",
-    orderIncrement: (quantity: string, unit: string) =>
-      `Order in increments of ${quantity} ${unit}`,
     originalPrice: "Original price",
     otherActions: "More product actions",
     packageQuantity: "Items per package",
-    packageQuantityInvalid: "Enter a valid number of whole packages within available stock.",
-    packagesOf: (label: string) => `Number of whole packages ${label}`,
     perUnit: "per unit",
     price: "Price",
     priceExcludingVat: "Price excl. VAT",
@@ -1058,14 +1042,8 @@ export const en: Dictionary = {
     priceUnavailable: "Price unavailable",
     priceUnavailableTitle: (reason: string) => `Price unavailable: ${reason}`,
     productActions: "Product actions",
-    quantityMinimum: (quantity: string, unit: string) => `Enter at least ${quantity} ${unit}.`,
-    quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
-      `Enter a multiple of ${step} ${unit}, for example ${lower} or ${upper}.`,
-    quantityOf: (label: string) => `Quantity ${label}`,
     quantityPricing: "Quantity discounts",
-    quantityRequired: "Enter a quantity.",
     removeFavorite: (name: string) => `Remove ${name} from favourites`,
-    selectQuantity: "Choose quantity",
     sendToFriend: "Send to a friend",
     sku: "Product code",
     stockStatus: {
@@ -1104,10 +1082,6 @@ export const en: Dictionary = {
     variantsPagination: "Variant pagination",
     variantsTitle: "Product variants",
     variantsUnknown: "Variant availability cannot be verified",
-    wholePackagesMinimum: (quantity: number, unit: string, minimum: number) =>
-      `Whole packages only, ${formatCount(quantity)} ${unit} each. Minimum order ${formatCount(minimum)} ${unit}.`,
-    wholePackagesOnly: (quantity: number, unit: string) =>
-      `Whole packages only, ${formatCount(quantity)} ${unit} each.`,
     yourPrice: "Your price",
   },
   productActions: {
@@ -1160,9 +1134,9 @@ export const en: Dictionary = {
     weight: "Weight",
   },
   quantity: {
-    addToCart: (quantity: string, unit: string) => `Add ${quantity} ${unit} to cart`,
     addPack: (pack: string, unit: string) => `+ 1 pack (${pack} ${unit})`,
     addPackLabel: (pack: string, unit: string) => `Add 1 whole pack, ${pack} ${unit}`,
+    addToCart: (quantity: string, unit: string) => `Add ${quantity} ${unit} to cart`,
     adjusted: (quantity: string, unit: string) => `Changed to ${quantity} ${unit}.`,
     breakdown: (packs: number, loose: string, total: string, unit: string) => {
       const word = packs === 1 ? "pack" : "packs";
@@ -1173,18 +1147,17 @@ export const en: Dictionary = {
     buy: (quantity: string, unit: string) => `Buy ${quantity} ${unit}`,
     buyLabel: (quantity: string, unit: string, label: string) =>
       `Buy ${quantity} ${unit}: ${label}`,
-    decrement: "Decrease quantity",
+    decrement: (label: string) => `Decrease quantity: ${label}`,
     fix: (quantity: string, unit: string) => `Change to ${quantity} ${unit}`,
     hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
     hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
       `Min. ${minimum} ${unit}, in multiples of ${multiple}`,
     hintMultiple: (multiple: string, unit: string) => `In multiples of ${multiple} ${unit}`,
-    increment: "Increase quantity",
+    increment: (label: string) => `Increase quantity: ${label}`,
     invalid: (quantity: string, unit: string) => `${quantity} ${unit} cannot be ordered.`,
     label: (label: string, unit: string) => `Quantity of ${label} (${unit})`,
     reasonMinimum: (minimum: string, unit: string) => `The minimum order is ${minimum} ${unit}.`,
-    reasonMultiple: (multiple: string, unit: string) =>
-      `Sold in multiples of ${multiple} ${unit}.`,
+    reasonMultiple: (multiple: string, unit: string) => `Sold in multiples of ${multiple} ${unit}.`,
     reasonStock: (stock: string, unit: string) => `${stock} ${unit} in stock.`,
     total: (price: string) => `Total ${price}`,
   },
@@ -1375,7 +1348,6 @@ export const en: Dictionary = {
     actions: "Variant actions",
     browserOnlyNote:
       "In this demo, favourites and watched variants are saved in this browser only.",
-    buyWhole: "Buy whole",
     cancel: "Cancel",
     clearSearch: "Clear search",
     close: "Close",
@@ -1419,6 +1391,5 @@ export const en: Dictionary = {
     variantDescription: "Variant description",
     variantSku: "Variant code",
     weightUnknown: "Not stated",
-    wholePackage: "package",
   },
 };

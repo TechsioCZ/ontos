@@ -376,14 +376,12 @@ export const sk: Dictionary = {
     availability: availabilityLabel,
     backToShop: "Späť do obchodu",
     chooseDelivery: "Vybrať dopravu a platbu",
-    decrementQuantityOf: (label: string) => `Znížiť množstvo: ${label}`,
     defaultCarts: {
       commission: "Komisný košík",
       default: "Predvolený košík",
     },
     demoCheckoutNotice: "Pokladňa nie je súčasťou tejto interaktívnej ukážky.",
     empty: "Košík je zatiaľ prázdny.",
-    incrementQuantityOf: (label: string) => `Zvýšiť množstvo: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Nedostatočná zásoba",
       MINIMUM_QUANTITY: "Upravte množstvo",
@@ -418,10 +416,6 @@ export const sk: Dictionary = {
     priceCheckNote: "Aktuálnu cenu overí košík",
     product: "Produkt",
     quantity: "Množstvo",
-    quantityAdjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}`,
-    quantityOf: (label: string) => `Množstvo: ${label}`,
-    quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Na sklade je len ${quantity} ${unit}.`,
     quote: {
       acceptPrices: "Prijať nové ceny",
       blocked: {
@@ -985,10 +979,6 @@ export const sk: Dictionary = {
     basePrice: "Základná cena",
     belowPackageCount: (quantity: number, firstOrder: number, unit: string) =>
       `Skladom ${formatCount(quantity)} ${unit}, predaj po ${formatCount(firstOrder)} ${unit}`,
-    buy: "Kúpiť",
-    buyItem: (label: string) => `Kúpiť ${label}`,
-    buyPackageOf: (label: string) => `Kúpiť celé balenie ${label}`,
-    buyWholePackage: "Kúpiť celé balenie",
     cannotBuyNow: "Kúpiť ju preto teraz nemožno.",
     chooseVariant: "Vybrať variant",
     code: "Kód",
@@ -1017,14 +1007,12 @@ export const sk: Dictionary = {
       unverifiedBars: "Dostupnosť celých tyčí pre tento rez sa nepodarilo overiť. Kontaktujte nás.",
       variantCode: (sku: string) => `Kód variantu: ${sku}`,
     },
-    decrementPackages: "Znížiť počet balení",
     decrementQuantity: "Znížiť množstvo",
     details: "Popis produktu",
     diameter: "Priemer (mm)",
     excludingVat: "bez DPH",
     from: "od",
     imageNumber: (index: number) => `obrázok ${index}`,
-    incrementPackages: "Zvýšiť počet balení",
     incrementQuantity: "Zvýšiť množstvo",
     length: "Dĺžka (mm)",
     material: "Materiál",
@@ -1036,12 +1024,9 @@ export const sk: Dictionary = {
     noValidPrice: "OntOS pre túto položku nevrátil platnú cenu.",
     noVariantsForFilters: "Pre zadané filtre sa nenašiel žiadny variant.",
     oneVariant: "Jeden variant",
-    orderIncrement: (quantity: string, unit: string) => `Odber po ${quantity} ${unit}`,
     originalPrice: "Pôvodná cena",
     otherActions: "Ďalšie akcie produktu",
     packageQuantity: "Počet v balení",
-    packageQuantityInvalid: "Zadajte platný počet celých balení podľa dostupného skladu.",
-    packagesOf: (label: string) => `Počet celých balení ${label}`,
     perUnit: "za jednotku",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
@@ -1056,14 +1041,8 @@ export const sk: Dictionary = {
     priceUnavailable: "Cena nie je dostupná",
     priceUnavailableTitle: (reason: string) => `Cena nie je dostupná: ${reason}`,
     productActions: "Akcie produktu",
-    quantityMinimum: (quantity: string, unit: string) => `Zadajte aspoň ${quantity} ${unit}.`,
-    quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
-      `Zadajte násobok ${step} ${unit}, napríklad ${lower} alebo ${upper}.`,
-    quantityOf: (label: string) => `Množstvo ${label}`,
     quantityPricing: "Množstevné zľavy",
-    quantityRequired: "Zadajte množstvo.",
     removeFavorite: (name: string) => `Odobrať ${name} z obľúbených`,
-    selectQuantity: "Zvoľte množstvo",
     sendToFriend: "Poslať priateľovi",
     sku: "Kód produktu",
     stockStatus: {
@@ -1102,10 +1081,6 @@ export const sk: Dictionary = {
     variantsPagination: "Stránkovanie variantov",
     variantsTitle: "Varianty produktu",
     variantsUnknown: "Dostupnosť variantov nemožno overiť",
-    wholePackagesMinimum: (quantity: number, unit: string, minimum: number) =>
-      `Iba celé balenia po ${formatCount(quantity)} ${unit}. Minimálny odber ${formatCount(minimum)} ${unit}.`,
-    wholePackagesOnly: (quantity: number, unit: string) =>
-      `Iba celé balenia po ${formatCount(quantity)} ${unit}.`,
     yourPrice: "Vaša cena",
   },
   productActions: {
@@ -1158,9 +1133,9 @@ export const sk: Dictionary = {
     weight: "Hmotnosť",
   },
   quantity: {
-    addToCart: (quantity: string, unit: string) => `Pridať ${quantity} ${unit} do košíka`,
     addPack: (pack: string, unit: string) => `+ 1 balenie (${pack} ${unit})`,
     addPackLabel: (pack: string, unit: string) => `Pridať 1 celé balenie, ${pack} ${unit}`,
+    addToCart: (quantity: string, unit: string) => `Pridať ${quantity} ${unit} do košíka`,
     adjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}.`,
     breakdown: (packs: number, loose: string, total: string, unit: string) => {
       let word = "balení";
@@ -1176,13 +1151,13 @@ export const sk: Dictionary = {
     buy: (quantity: string, unit: string) => `Kúpiť ${quantity} ${unit}`,
     buyLabel: (quantity: string, unit: string, label: string) =>
       `Kúpiť ${quantity} ${unit}: ${label}`,
-    decrement: "Znížiť množstvo",
+    decrement: (label: string) => `Znížiť množstvo: ${label}`,
     fix: (quantity: string, unit: string) => `Upraviť na ${quantity} ${unit}`,
     hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
     hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
       `Min. ${minimum} ${unit}, po ${multiple} ${unit}`,
     hintMultiple: (multiple: string, unit: string) => `Po ${multiple} ${unit}`,
-    increment: "Zvýšiť množstvo",
+    increment: (label: string) => `Zvýšiť množstvo: ${label}`,
     invalid: (quantity: string, unit: string) => `${quantity} ${unit} nie je možné objednať.`,
     label: (label: string, unit: string) => `Množstvo ${label} (${unit})`,
     reasonMinimum: (minimum: string, unit: string) => `Minimálny odber je ${minimum} ${unit}.`,
@@ -1372,7 +1347,6 @@ export const sk: Dictionary = {
   variants: {
     actions: "Akcie variantu",
     browserOnlyNote: "Obľúbené a stráženie sa v tejto ukážke ukladajú len v tomto prehliadači.",
-    buyWhole: "Kúpiť celé",
     cancel: "Zrušiť",
     clearSearch: "Vymazať hľadanie",
     close: "Zavrieť",
@@ -1416,6 +1390,5 @@ export const sk: Dictionary = {
     variantDescription: "Popis variantu",
     variantSku: "Kód variantu",
     weightUnknown: "Neuvedená",
-    wholePackage: "balenie",
   },
 };

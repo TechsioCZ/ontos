@@ -1,4 +1,7 @@
-import { isOrderQuantityValid, orderQuantityRules } from "@app/merchandise-storefront-contracts/order-quantity";
+import {
+  isOrderQuantityValid,
+  orderQuantityRules,
+} from "@app/merchandise-storefront-contracts/order-quantity";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -42,26 +45,47 @@ const metres = quantityRule({
 
 describe("the shared order quantity rule", () => {
   it("reads the minimum, multiple, stock maximum and a usable pack", () => {
-    expect(by10).toMatchObject({ maximum: 2700, minimum: 10, multiple: 10, pack: 500, stock: 2707 });
+    expect(by10).toMatchObject({
+      maximum: 2700,
+      minimum: 10,
+      multiple: 10,
+      pack: 500,
+      stock: 2707,
+    });
     expect(by10Low).toMatchObject({ maximum: 130, minimum: 10, pack: 200 });
     expect(by1).toMatchObject({ maximum: 689, minimum: 1, multiple: 1, pack: 500 });
     expect(metres).toMatchObject({ fractionDigits: 1, maximum: 3.5, minimum: 0.5, multiple: 0.5 });
     expect(metres.pack).toBeUndefined();
     // A pack that is no multiple of the order multiple is never offered: its packs would be refused.
     expect(
-      quantityRule({ minimumQuantity: 10, packageQuantity: 25, quantityStep: 10, stockCount: 99, unit: "ks" })
-        .pack,
+      quantityRule({
+        minimumQuantity: 10,
+        packageQuantity: 25,
+        quantityStep: 10,
+        stockCount: 99,
+        unit: "ks",
+      }).pack,
     ).toBeUndefined();
     // Legacy whole packs: the pack is the multiple, so plus already adds a pack.
     expect(
-      quantityRule({ minimumQuantity: 200, packageQuantity: 200, quantityStep: 200, stockCount: 450, unit: "ks" }),
+      quantityRule({
+        minimumQuantity: 200,
+        packageQuantity: 200,
+        quantityStep: 200,
+        stockCount: 450,
+        unit: "ks",
+      }),
     ).toMatchObject({ maximum: 400, minimum: 200, multiple: 200 });
   });
 
   it("shows a hint only for a real rule", () => {
     expect(hasQuantityRule(by10)).toBe(true);
     expect(hasQuantityRule(by1)).toBe(false);
-    expect(hasQuantityRule(quantityRule({ minimumQuantity: 20, quantityStep: 10, stockCount: 99, unit: "ks" }))).toBe(true);
+    expect(
+      hasQuantityRule(
+        quantityRule({ minimumQuantity: 20, quantityStep: 10, stockCount: 99, unit: "ks" }),
+      ),
+    ).toBe(true);
   });
 
   it.each([
@@ -85,8 +109,13 @@ describe("the shared order quantity rule", () => {
     expect(correctQuantity(metres, 0.7)).toEqual({ quantity: 1, reason: "multiple" });
     expect(correctQuantity(metres, 2.5)).toEqual({ quantity: 2.5, reason: null });
     expect(correctQuantity(metres, 9)).toEqual({ quantity: 3.5, reason: "stock" });
-    const tenths = quantityRule({ minimumQuantity: 0.29, quantityStep: 0.29, stockCount: 0.87, unit: "m" });
-    expect(tenths.maximum).toBe(0.87);
+    const tenths = quantityRule({
+      minimumQuantity: 0.29,
+      quantityStep: 0.29,
+      stockCount: 0.87,
+      unit: "m",
+    });
+    expect(tenths).toMatchObject({ maximum: 0.87 });
     expect(correctQuantity(tenths, 0.3)).toEqual({ quantity: 0.58, reason: "multiple" });
   });
 
@@ -132,10 +161,8 @@ describe("the shared order quantity rule", () => {
       expect(isOrderQuantityValid(quantity, owner)).toBe(true);
       expect(isOrderQuantityValid(stepQuantity(by10, typed, 1), owner)).toBe(true);
       expect(isOrderQuantityValid(stepQuantity(by10, typed, -1), owner)).toBe(true);
-      const pack = addPack(by10, quantity, false);
-      if (pack !== undefined) {
-        expect(isOrderQuantityValid(pack, owner)).toBe(true);
-      }
+      const pack = addPack(by10, quantity, false) ?? quantity;
+      expect(isOrderQuantityValid(pack, owner)).toBe(true);
     }
     expect(isValidQuantity(by10, 2)).toBe(false);
     expect(isValidQuantity(by10, 15)).toBe(false);
@@ -143,7 +170,12 @@ describe("the shared order quantity rule", () => {
   });
 
   it("has nothing to order when the stock holds less than the minimum", () => {
-    const short = quantityRule({ minimumQuantity: 10, quantityStep: 10, stockCount: 6, unit: "ks" });
+    const short = quantityRule({
+      minimumQuantity: 10,
+      quantityStep: 10,
+      stockCount: 6,
+      unit: "ks",
+    });
     expect(short.maximum).toBe(0);
     expect(isValidQuantity(short, 10)).toBe(false);
   });

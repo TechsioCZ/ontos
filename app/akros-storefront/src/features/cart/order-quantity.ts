@@ -44,8 +44,12 @@ const decimalsOf = (value: number) => {
   if (!Number.isFinite(value)) {
     return 0;
   }
-  const [, fraction = ""] = value.toFixed(QUANTITY_DECIMAL_PLACES).replace(/0+$/u, "").split(".");
-  return fraction.length;
+  const [, fraction = ""] = value.toFixed(QUANTITY_DECIMAL_PLACES).split(".");
+  let digits = fraction.length;
+  while (digits > 0 && fraction[digits - 1] === "0") {
+    digits -= 1;
+  }
+  return digits;
 };
 
 const positive = (value: number | undefined): value is number =>
@@ -165,7 +169,8 @@ export const addPack = (
     return undefined;
   }
   const { from, to } = scaled(rule.fractionDigits);
-  const base = fromMinimum && quantity < rule.pack ? 0 : to(correctQuantity(rule, quantity).quantity);
+  const base =
+    fromMinimum && quantity < rule.pack ? 0 : to(correctQuantity(rule, quantity).quantity);
   const next = base + to(rule.pack);
   return next <= to(rule.maximum) ? from(next) : undefined;
 };

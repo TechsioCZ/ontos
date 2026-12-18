@@ -46,7 +46,7 @@ describe("CartContent", () => {
     );
 
     expect(await screen.findByText("Test product")).not.toBeNull();
-    expect(screen.getByRole("spinbutton", { name: "Množství: Test product" })).toHaveProperty(
+    expect(screen.getByRole("spinbutton", { name: "Množství Test product (ks)" })).toHaveProperty(
       "value",
       "2",
     );

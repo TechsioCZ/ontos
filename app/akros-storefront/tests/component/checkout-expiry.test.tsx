@@ -741,7 +741,7 @@ describe("review submission", () => {
     quoteHold = held.promise;
     quotedShipping = 13_900;
     const user = userEvent.setup();
-    const quantity = screen.getByRole("spinbutton", { name: cs.cart.quantityOf("Šroub") });
+    const quantity = screen.getByRole("spinbutton", { name: cs.quantity.label("Šroub", "ks") });
     await user.clear(quantity);
     await user.type(quantity, "2{Enter}");
     try {

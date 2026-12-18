@@ -374,14 +374,12 @@ export const cs = {
     availability: "Dostupnost",
     backToShop: "Zpět do obchodu",
     chooseDelivery: "Vybrat dopravu a platbu",
-    decrementQuantityOf: (label: string) => `Snížit množství: ${label}`,
     defaultCarts: {
       commission: "Komisní košík",
       default: "Výchozí košík",
     },
     demoCheckoutNotice: "Pokladna není součástí této klikací ukázky.",
     empty: "Košík je zatím prázdný.",
-    incrementQuantityOf: (label: string) => `Zvýšit množství: ${label}`,
     issue: {
       INSUFFICIENT_STOCK: "Nedostatek kusů",
       MINIMUM_QUANTITY: "Upravte množství",
@@ -416,10 +414,6 @@ export const cs = {
     priceCheckNote: "Aktuální cenu ověří košík",
     product: "Produkt",
     quantity: "Množství",
-    quantityAdjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}`,
-    quantityOf: (label: string) => `Množství: ${label}`,
-    quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
-    quantityStockLimit: (quantity: string, unit: string) => `Skladem je jen ${quantity} ${unit}.`,
     quote: {
       acceptPrices: "Přijmout nové ceny",
       blocked: {
@@ -984,10 +978,6 @@ export const cs = {
     basePrice: "Základní cena",
     belowPackageCount: (quantity: number, firstOrder: number, unit: string) =>
       `Skladem ${formatCount(quantity)} ${unit}, prodej po ${formatCount(firstOrder)} ${unit}`,
-    buy: "Koupit",
-    buyItem: (label: string) => `Koupit ${label}`,
-    buyPackageOf: (label: string) => `Koupit celé balení ${label}`,
-    buyWholePackage: "Koupit celé balení",
     cannotBuyNow: "Koupit ji proto nyní nelze.",
     chooseVariant: "Vybrat variantu",
     code: "Kód",
@@ -1016,14 +1006,12 @@ export const cs = {
       unverifiedBars: "Dostupnost celých tyčí pro tento řez se nepodařilo ověřit. Kontaktujte nás.",
       variantCode: (sku: string) => `Kód varianty: ${sku}`,
     },
-    decrementPackages: "Snížit počet balení",
     decrementQuantity: "Snížit množství",
     details: "Popis produktu",
     diameter: "Průměr (mm)",
     excludingVat: "bez DPH",
     from: "od",
     imageNumber: (index: number) => `obrázek ${index}`,
-    incrementPackages: "Zvýšit počet balení",
     incrementQuantity: "Zvýšit množství",
     length: "Délka (mm)",
     material: "Materiál",
@@ -1035,12 +1023,9 @@ export const cs = {
     noValidPrice: "OntOS pro tuto položku nevrátil platnou cenu.",
     noVariantsForFilters: "Pro zadané filtry nebyla nalezena varianta.",
     oneVariant: "Jedna varianta",
-    orderIncrement: (quantity: string, unit: string) => `Odběr po ${quantity} ${unit}`,
     originalPrice: "Původní cena",
     otherActions: "Další akce produktu",
     packageQuantity: "Počet v balení",
-    packageQuantityInvalid: "Zadejte platný počet celých balení podle dostupného skladu.",
-    packagesOf: (label: string) => `Počet celých balení ${label}`,
     perUnit: "za jednotku",
     price: "Cena",
     priceExcludingVat: "Cena bez DPH",
@@ -1055,14 +1040,8 @@ export const cs = {
     priceUnavailable: "Cena není dostupná",
     priceUnavailableTitle: (reason: string) => `Cena není dostupná: ${reason}`,
     productActions: "Akce produktu",
-    quantityMinimum: (quantity: string, unit: string) => `Zadejte alespoň ${quantity} ${unit}.`,
-    quantityMultiple: (step: string, unit: string, lower: string, upper: string) =>
-      `Zadejte násobek ${step} ${unit}, například ${lower} nebo ${upper}.`,
-    quantityOf: (label: string) => `Množství ${label}`,
     quantityPricing: "Množstevní slevy",
-    quantityRequired: "Zadejte množství.",
     removeFavorite: (name: string) => `Odebrat ${name} z oblíbených`,
-    selectQuantity: "Zvolte množství",
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
     stockStatus: {
@@ -1101,10 +1080,6 @@ export const cs = {
     variantsPagination: "Stránkování variant",
     variantsTitle: "Varianty produktu",
     variantsUnknown: "Dostupnost variant nelze ověřit",
-    wholePackagesMinimum: (quantity: number, unit: string, minimum: number) =>
-      `Pouze celá balení po ${formatCount(quantity)} ${unit}. Minimální odběr ${formatCount(minimum)} ${unit}.`,
-    wholePackagesOnly: (quantity: number, unit: string) =>
-      `Pouze celá balení po ${formatCount(quantity)} ${unit}.`,
     yourPrice: "Vaše cena",
   },
   productActions: {
@@ -1157,9 +1132,9 @@ export const cs = {
     weight: "Hmotnost",
   },
   quantity: {
-    addToCart: (quantity: string, unit: string) => `Přidat ${quantity} ${unit} do košíku`,
     addPack: (pack: string, unit: string) => `+ 1 balení (${pack} ${unit})`,
     addPackLabel: (pack: string, unit: string) => `Přidat 1 celé balení, ${pack} ${unit}`,
+    addToCart: (quantity: string, unit: string) => `Přidat ${quantity} ${unit} do košíku`,
     adjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}.`,
     breakdown: (packs: number, loose: string, total: string, unit: string) =>
       loose === ""
@@ -1168,13 +1143,13 @@ export const cs = {
     buy: (quantity: string, unit: string) => `Koupit ${quantity} ${unit}`,
     buyLabel: (quantity: string, unit: string, label: string) =>
       `Koupit ${quantity} ${unit}: ${label}`,
-    decrement: "Snížit množství",
+    decrement: (label: string) => `Snížit množství: ${label}`,
     fix: (quantity: string, unit: string) => `Upravit na ${quantity} ${unit}`,
     hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
     hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
       `Min. ${minimum} ${unit}, po ${multiple} ${unit}`,
     hintMultiple: (multiple: string, unit: string) => `Po ${multiple} ${unit}`,
-    increment: "Zvýšit množství",
+    increment: (label: string) => `Zvýšit množství: ${label}`,
     invalid: (quantity: string, unit: string) => `${quantity} ${unit} nelze objednat.`,
     label: (label: string, unit: string) => `Množství ${label} (${unit})`,
     reasonMinimum: (minimum: string, unit: string) => `Minimální odběr je ${minimum} ${unit}.`,
@@ -1361,7 +1336,6 @@ export const cs = {
   variants: {
     actions: "Akce varianty",
     browserOnlyNote: "Oblíbené a hlídání se v této ukázce ukládají jen v tomto prohlížeči.",
-    buyWhole: "Koupit celé",
     cancel: "Zrušit",
     clearSearch: "Vymazat hledání",
     close: "Zavřít",
@@ -1405,6 +1379,5 @@ export const cs = {
     variantDescription: "Popis varianty",
     variantSku: "Kód varianty",
     weightUnknown: "Neuvedena",
-    wholePackage: "balení",
   },
 } as const;
