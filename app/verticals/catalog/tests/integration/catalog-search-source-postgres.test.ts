@@ -32,6 +32,7 @@ import {
   PublicCategoryHitsRowSchema,
 } from '@app/catalog-selection-contracts/public-category-documents';
 import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/public-category-search-routine';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -70,6 +71,11 @@ import { readCatalogSearchSource } from '../../src/persistence/catalog-search-so
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
+import type {
+  CategoryAssignmentOutcome,
+  CategoryMutationOutcome,
+  CategoryPersistence,
+} from '../../src/persistence/category-persistence.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
 import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persistence/discovery-fence-sql.ts';
 import { observeGuestClassificationFence } from '../../src/persistence/guest-product-classification.ts';
@@ -693,7 +699,28 @@ const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, rev
           [tenant, labelId, revisions.length],
         );
       }
+      return labelId;
     }),
+  );
+
+/** A later APPROVED decision `revision` of an existing label head, which the head advances to in the same commit. */
+const approveCategoryLabel = (admin: Client, tenant: string, labelId: string, revision: number, label: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.discovery_localized_label_revisions
+            (tenant_id, label_id, revision, label, state, reason, action_invocation_id, acting_principal_id)
+            values ($1, $2, $3, $4, 'APPROVED', 'Search source proof', gen_random_uuid(), gen_random_uuid())`,
+          [tenant, labelId, revision, label],
+        ),
+        admin.unsafe(
+          `update catalog.discovery_localized_labels set current_revision = $3 where tenant_id = $1 and label_id = $2`,
+          [tenant, labelId, revision],
+        ),
+      ],
+      inOrder,
+    ),
   );
 
 const CategoryOmissionSchema = Schema.Literals([
@@ -887,7 +914,7 @@ it.live(
       expect(yield* namesSince(beforeEmpty)).toEqual(['']);
       expect(yield* impactedIdsSince(beforeEmpty)).toEqual([]);
 
-      // A rename also moves the tenant classification counters stamped on every Product: that stays unbounded.
+      // A rename also moves the tenant classification counters the Guest coverage seal is stamped with: unbounded.
       const bumpHierarchy = admin.unsafe(
         `update catalog.product_category_hierarchy_revisions set hierarchy_revision = hierarchy_revision + 1
         where tenant_id = $1`,
@@ -1018,6 +1045,417 @@ it.live(
       const revoked = yield* step(retired.after, revokeGrant(admin, tenant, parentGrant));
       expect(revoked.moved).toEqual([direct]);
       expect(revoked.after.get(direct)?.vector.classification.state).toBe('ESTABLISHED_EMPTY');
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// The classification digest moves if and only if the Product's own public classification does
+
+/** The candidates of the Tenant's first page, by Product id. */
+const candidatesById = (runtime: Runtime, scope: OperationalScope) =>
+  inTenant(runtime, scope, rootPage).pipe(
+    Effect.map(
+      (response) =>
+        new Map(
+          pageOf(response).rows.map((row) => {
+            const candidate = candidateOf(row);
+            return [candidate.productRef.resourceId, candidate] as const;
+          }),
+        ),
+    ),
+  );
+type CandidatesById = Effect.Success<ReturnType<typeof candidatesById>>;
+
+/**
+ * The Products whose classification digest differs between two reads of the same Products. Every other candidate
+ * is byte-identical, its document digest included: nothing but the classification moved them.
+ */
+const digestMoved = (before: CandidatesById, after: CandidatesById) => {
+  const ids = [...before.keys()];
+  expect([...after.keys()]).toEqual(ids);
+  const moved = ids.filter(
+    (id) => before.get(id)?.vector.classification.digest !== after.get(id)?.vector.classification.digest,
+  );
+  const rewritten = ids.filter((id) => JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)));
+  expect(rewritten).toEqual(moved);
+  return moved;
+};
+
+/** The direct Categories through which a Product reaches `ancestorId`, one sorted list per published entry. */
+const viaOf = (candidates: CandidatesById, product: string, ancestorId: string) =>
+  candidates
+    .get(product)
+    ?.categories.ancestors.filter(({ ancestorRef }) => ancestorRef.resourceId === ancestorId)
+    .map(({ viaDirectCategories }) => viaDirectCategories.map(({ resourceId }) => resourceId).toSorted());
+
+type CategoryWriteOutcome = CategoryAssignmentOutcome | CategoryMutationOutcome;
+
+/** What a Catalog owner Category write did, read exhaustively from its tagged vocabulary. */
+const categoryWriteOf = (outcome: CategoryWriteOutcome) =>
+  Match.value(outcome).pipe(
+    Match.tag('added', 'created', 'moved', 'removed', 'renamed', 'retired', 'unchanged', ({ _tag }) => _tag),
+    Match.tag(
+      'hierarchy_conflict',
+      'lifecycle_conflict',
+      'not_found',
+      'reference_conflict',
+      'revision_conflict',
+      ({ reason }) => `refused: ${reason}`,
+    ),
+    Match.exhaustive,
+  );
+
+/** One Category write of Catalog's own persistence in the Tenant's runtime scope, as the staff Action makes it. */
+const categoryOwnerWrite = <E>(
+  runtime: Runtime,
+  scope: OperationalScope,
+  write: (
+    categories: CategoryPersistence,
+    base: CategoryWriteBase,
+  ) => Effect.Effect<CategoryWriteOutcome, E, CoreSearchStaffWriters>,
+) =>
+  uuid.pipe(
+    Effect.flatMap((actionInvocationId) =>
+      inTenant(runtime, scope, (transaction) =>
+        categoryPersistenceForScope(transaction, scope).pipe(
+          Effect.flatMap((categories) =>
+            write(categories, {
+              actionInvocationId,
+              principalId: scope.principalId,
+              reason: 'Classification digest proof',
+              tenantId: scope.tenantId,
+            }),
+          ),
+          withUnrecordedStaffWrites,
+        ),
+      ),
+    ),
+    Effect.map(categoryWriteOf),
+  );
+interface CategoryWriteBase {
+  readonly actionInvocationId: string;
+  readonly principalId: string;
+  readonly reason: string;
+  readonly tenantId: string;
+}
+
+/** A Category public by its identity grant under `parent`. */
+const addPublicCategory = Effect.fn('CatalogSearchSourcePostgres.addPublicCategory')(function* addPublicCategory(
+  admin: Client,
+  tenant: string,
+  parent: string | null,
+) {
+  const category = yield* uuid;
+  yield* addCategory(admin, tenant, category, parent);
+  yield* addGrant(admin, tenant, categoryGrant(category));
+  return category;
+});
+
+/** `count` titled Products of a fresh Tenant with its classification fence, in ascending id order. */
+const digestTenant = Effect.fn('CatalogSearchSourcePostgres.digestTenant')(function* digestTenant(count: number) {
+  const { admin, principalId, runtime } = yield* setup();
+  const tenant = yield* uuid;
+  const scope = scopeFor(tenant, principalId);
+  yield* addClassificationFence(admin, tenant);
+  const products = (yield* Effect.forEach(Array.from({ length: count }), () => uuid, oneByOne)).toSorted();
+  yield* Effect.forEach(products, (id) => addTitledProduct(admin, tenant, id, 'Product'), inOrder);
+  return { admin, products, runtime, scope, tenant };
+});
+
+it.live(
+  "moves the classification digest with the Product's own assignment, added and removed, and with no other Product's",
+  () =>
+    Effect.gen(function* ownAssignmentDigest() {
+      const { admin, products, runtime, scope, tenant } = yield* digestTenant(2);
+      const [own, other] = [products[0] ?? '', products[1] ?? ''];
+      const root = yield* addPublicCategory(admin, tenant, null);
+      const leaf = yield* addPublicCategory(admin, tenant, root);
+      const assignment = (kind: 'addAssignment' | 'removeAssignment', productId: string) =>
+        categoryOwnerWrite(runtime, scope, (categories, base) =>
+          categories[kind]({ ...base, categoryId: leaf, productId }),
+        );
+      const read = candidatesById(runtime, scope);
+
+      const initial = yield* read;
+      expect([own, other].map((id) => initial.get(id)?.vector.classification.state)).toEqual([
+        'ESTABLISHED_EMPTY',
+        'ESTABLISHED_EMPTY',
+      ]);
+      // The Product's own assignment added: its digest moves, the other Product's stays.
+      expect(yield* assignment('addAssignment', own)).toBe('added');
+      const assigned = yield* read;
+      expect(digestMoved(initial, assigned)).toEqual([own]);
+      expect(assigned.get(own)?.vector.classification.state).toBe('PRESENT');
+      // Another Product's assignment added and removed again: the first Product's digest never moves.
+      expect(yield* assignment('addAssignment', other)).toBe('added');
+      const otherAssigned = yield* read;
+      expect(digestMoved(assigned, otherAssigned)).toEqual([other]);
+      expect(otherAssigned.get(other)?.vector.classification).toEqual(assigned.get(own)?.vector.classification);
+      expect(yield* assignment('removeAssignment', other)).toBe('removed');
+      const otherRemoved = yield* read;
+      expect(digestMoved(otherAssigned, otherRemoved)).toEqual([other]);
+      expect(otherRemoved).toEqual(assigned);
+      // The Product's own assignment removed: its digest moves back to the empty classification's.
+      expect(yield* assignment('removeAssignment', own)).toBe('removed');
+      const removed = yield* read;
+      expect(digestMoved(otherRemoved, removed)).toEqual([own]);
+      expect(removed).toEqual(initial);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'keeps the digest of a Product whose Category Catalog cannot retire, and moves it only with the withdrawal',
+  () =>
+    Effect.gen(function* retirementDigest() {
+      const { admin, products, runtime, scope, tenant } = yield* digestTenant(2);
+      const [own, other] = [products[0] ?? '', products[1] ?? ''];
+      const root = yield* addPublicCategory(admin, tenant, null);
+      const reached = yield* addPublicCategory(admin, tenant, root);
+      const unrelated = yield* addPublicCategory(admin, tenant, null);
+      yield* assignCategory(admin, tenant, own, reached);
+      yield* assignCategory(admin, tenant, other, root);
+      const retire = (categoryId: string) =>
+        categoryOwnerWrite(runtime, scope, (categories, base) =>
+          categories.retireCategory({ ...base, categoryId, expectedRevision: 1 }),
+        );
+      const read = candidatesById(runtime, scope);
+
+      const initial = yield* read;
+      // Catalog never retires a Category a Product reaches: neither one with an assignment nor one with a child.
+      // So no retirement can leave a Product reaching a retired Category, and neither refusal moves a digest.
+      expect(yield* retire(reached)).toBe('refused: Category has assignments');
+      expect(yield* retire(root)).toBe('refused: Category has children');
+      expect(digestMoved(initial, yield* read)).toEqual([]);
+      // An unrelated Category retired, moving the tenant counters: no Product's digest moves.
+      expect(yield* retire(unrelated)).toBe('retired');
+      const unrelatedRetired = yield* read;
+      expect(digestMoved(initial, unrelatedRetired)).toEqual([]);
+      // The Product stops reaching its Category: its digest moves at the withdrawal, which is the change of its
+      // public classification, and the retirement that Catalog now accepts moves nothing.
+      const withdrawn = yield* categoryOwnerWrite(runtime, scope, (categories, base) =>
+        categories.removeAssignment({ ...base, categoryId: reached, productId: own }),
+      );
+      expect(withdrawn).toBe('removed');
+      const afterWithdrawal = yield* read;
+      expect(digestMoved(unrelatedRetired, afterWithdrawal)).toEqual([own]);
+      expect(yield* retire(reached)).toBe('retired');
+      expect(digestMoved(afterWithdrawal, yield* read)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'moves the digest when a label grant of a Category the Product reaches is revoked, and only then',
+  () =>
+    Effect.gen(function* labelGrantDigest() {
+      const { admin, products, runtime, scope, tenant } = yield* digestTenant(2);
+      const [own, other] = [products[0] ?? '', products[1] ?? ''];
+      const [reached, unrelated] = [
+        yield* addPublicCategory(admin, tenant, null),
+        yield* addPublicCategory(admin, tenant, null),
+      ];
+      const labelGrant = (category: string) =>
+        addGrant(admin, tenant, { ...categoryGrant(category), field: 'CATEGORY_LABEL', language: locale });
+      yield* addCategoryLabel(admin, tenant, reached, [['Vrtačky', 'APPROVED']]);
+      yield* addCategoryLabel(admin, tenant, unrelated, [['Zahrada', 'APPROVED']]);
+      const reachedLabel = yield* labelGrant(reached);
+      const unrelatedLabel = yield* labelGrant(unrelated);
+      yield* assignCategory(admin, tenant, own, reached);
+      yield* assignCategory(admin, tenant, other, unrelated);
+      const read = candidatesById(runtime, scope);
+
+      const initial = yield* read;
+      expect(initial.get(own)?.categories.direct[0]?.label?.text).toBe('Vrtačky');
+      // The label grant of a Category the Product does not reach revoked: its digest stays.
+      yield* revokeGrant(admin, tenant, unrelatedLabel);
+      const unrelatedRevoked = yield* read;
+      expect(digestMoved(initial, unrelatedRevoked)).toEqual([other]);
+      // The label grant of its own Category revoked: the label leaves its classification and its digest moves.
+      yield* revokeGrant(admin, tenant, reachedLabel);
+      const revoked = yield* read;
+      expect(digestMoved(unrelatedRevoked, revoked)).toEqual([own]);
+      expect(revoked.get(own)?.categories.direct[0]?.label).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'moves the digest with the text of a label the Product reaches, never with its revision alone',
+  () =>
+    Effect.gen(function* labelTextDigest() {
+      const { admin, products, runtime, scope, tenant } = yield* digestTenant(2);
+      const [own, other] = [products[0] ?? '', products[1] ?? ''];
+      const root = yield* addPublicCategory(admin, tenant, null);
+      const reached = yield* addPublicCategory(admin, tenant, root);
+      const unrelated = yield* addPublicCategory(admin, tenant, null);
+      const labelGrant = (category: string) =>
+        addGrant(admin, tenant, { ...categoryGrant(category), field: 'CATEGORY_LABEL', language: locale });
+      // The Product reaches the root's label through an ancestor path, the other Product an unrelated label.
+      const rootLabel = yield* addCategoryLabel(admin, tenant, root, [['Nářadí', 'APPROVED']]);
+      const unrelatedLabel = yield* addCategoryLabel(admin, tenant, unrelated, [['Zahrada', 'APPROVED']]);
+      yield* labelGrant(root);
+      yield* labelGrant(unrelated);
+      yield* assignCategory(admin, tenant, own, reached);
+      yield* assignCategory(admin, tenant, other, unrelated);
+      const read = candidatesById(runtime, scope);
+      const ancestorLabel = (candidates: CandidatesById) => candidates.get(own)?.categories.ancestors[0]?.label;
+
+      const initial = yield* read;
+      expect(ancestorLabel(initial)).toMatchObject({ revision: 1, text: 'Nářadí' });
+      // An unrelated label renamed: only the Product reaching it moves.
+      yield* approveCategoryLabel(admin, tenant, unrelatedLabel, 2, 'Zahrádka');
+      const unrelatedRenamed = yield* read;
+      expect(digestMoved(initial, unrelatedRenamed)).toEqual([other]);
+      // The label it reaches renamed: its digest moves.
+      yield* approveCategoryLabel(admin, tenant, rootLabel, 2, 'Kladiva');
+      const renamed = yield* read;
+      expect(digestMoved(unrelatedRenamed, renamed)).toEqual([own]);
+      expect(ancestorLabel(renamed)).toMatchObject({ revision: 2, text: 'Kladiva' });
+      // The same text approved again: no text, locale or use changed, so the public classification and its digest
+      // stay; the document still names the new label revision, so the candidate and its document digest move.
+      yield* approveCategoryLabel(admin, tenant, rootLabel, 3, 'Kladiva');
+      const reapproved = yield* read;
+      expect([...reapproved.values()].map(({ vector }) => vector.classification)).toEqual(
+        [...renamed.values()].map(({ vector }) => vector.classification),
+      );
+      expect(ancestorLabel(reapproved)).toMatchObject({ revision: 3, text: 'Kladiva' });
+      expect(reapproved.get(own)?.docDigest).not.toBe(renamed.get(own)?.docDigest);
+      expect(reapproved.get(other)).toEqual(renamed.get(other));
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'moves the digest when a second path reaches an ancestor the Product already reaches, and only then',
+  () =>
+    Effect.gen(function* secondPathDigest() {
+      const { admin, products, runtime, scope, tenant } = yield* digestTenant(2);
+      const [own, other] = [products[0] ?? '', products[1] ?? ''];
+      // The Product sits in `first` under `ancestor` and in the root `second`; the other Product likewise in its own.
+      const ancestor = yield* addPublicCategory(admin, tenant, null);
+      const first = yield* addPublicCategory(admin, tenant, ancestor);
+      const second = yield* addPublicCategory(admin, tenant, null);
+      const otherAncestor = yield* addPublicCategory(admin, tenant, null);
+      const otherFirst = yield* addPublicCategory(admin, tenant, otherAncestor);
+      const otherSecond = yield* addPublicCategory(admin, tenant, null);
+      yield* Effect.forEach(
+        [
+          [own, first],
+          [own, second],
+          [other, otherFirst],
+          [other, otherSecond],
+        ] as const,
+        ([product, category]) => assignCategory(admin, tenant, product, category),
+        inOrder,
+      );
+      const move = (categoryId: string, parentCategoryId: string) =>
+        categoryOwnerWrite(runtime, scope, (categories, base) =>
+          categories.moveCategory({ ...base, categoryId, expectedRevision: 1, parentCategoryId }),
+        );
+      const read = candidatesById(runtime, scope);
+
+      const initial = yield* read;
+      expect(viaOf(initial, own, ancestor)).toEqual([[first]]);
+      // Another Product gains a second path to its own ancestor: only that Product moves.
+      expect(yield* move(otherSecond, otherAncestor)).toBe('moved');
+      const otherPath = yield* read;
+      expect(digestMoved(initial, otherPath)).toEqual([other]);
+      // The Product's other direct Category moves under the ancestor it already reaches: its direct Categories are
+      // unchanged, but the ancestor is now reached through both, so its classification and digest move.
+      expect(yield* move(second, ancestor)).toBe('moved');
+      const secondPath = yield* read;
+      expect(digestMoved(otherPath, secondPath)).toEqual([own]);
+      expect(viaOf(secondPath, own, ancestor)).toEqual([[first, second].toSorted()]);
+      expect(secondPath.get(own)?.categories.direct).toEqual(otherPath.get(own)?.categories.direct);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  heavy,
+);
+
+it.live(
+  'names exactly 1,000 Products under a changed Category and answers 1,001 as unbounded, never as a cut set',
+  () =>
+    Effect.gen(function* keyedLookAhead() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const scope = scopeFor(tenant, principalId);
+      yield* addClassificationFence(admin, tenant);
+      const [parent, child] = [yield* uuid, yield* uuid];
+      yield* addCategory(admin, tenant, parent, null);
+      yield* addCategory(admin, tenant, child, parent);
+      /** `count` new Products of the Tenant, each assigned to `category` in the same commit. */
+      const assignedProducts = (count: number, category: string) =>
+        admin.withTransaction(
+          Effect.all(
+            [
+              admin.unsafe(
+                `insert into catalog.products
+                  (tenant_id, product_id, name, lifecycle_state, created_by_action_invocation_id, created_by_principal_id)
+                select $1, gen_random_uuid(), 'Owner name', 'ACTIVE', gen_random_uuid(), gen_random_uuid()
+                from generate_series(1, $2::integer)`,
+                [tenant, count],
+              ),
+              // Every earlier Product already has an assignment, so the unassigned ones are exactly the new ones.
+              admin.unsafe(
+                `insert into catalog.product_category_assignments
+                  (tenant_id, product_id, category_id, assigned_by_action_invocation_id, assigned_by_principal_id)
+                select p.tenant_id, p.product_id, $2, gen_random_uuid(), gen_random_uuid() from catalog.products p
+                where p.tenant_id = $1 and not exists (
+                  select 1 from catalog.product_category_assignments a
+                  where a.tenant_id = p.tenant_id and a.product_id = p.product_id
+                )`,
+                [tenant, category],
+              ),
+            ],
+            inOrder,
+          ),
+        );
+      const productIds = admin
+        .unsafe<{ readonly product_id: string }>(
+          'select product_id::text as product_id from catalog.products where tenant_id = $1 order by product_id',
+          [tenant],
+        )
+        .pipe(Effect.map((rows) => rows.map(({ product_id: id }) => id)));
+      // 999 Products under the parent and one under the child: 1,000 Products in the subtree. One of the 999 is also
+      // assigned to the child, so the subtree holds 1,001 assignments of 1,000 distinct Products.
+      yield* assignedProducts(999, parent);
+      yield* assignedProducts(1, child);
+      const all = yield* productIds;
+      expect(all).toHaveLength(1000);
+      yield* assignCategory(admin, tenant, all[0] ?? '', child);
+      yield* admin.unsafe('analyze catalog.products, catalog.product_category_assignments, catalog.product_categories');
+
+      const basis = inTenant(runtime, scope, (tx) => clockBasis(tx, tenant));
+      const namesSince = (before: CatalogSearchBasis) =>
+        inTenant(runtime, scope, (tx) => impactsSince(tx, before)).pipe(
+          Effect.map((response) => [...new Set(impactNamesOf(response).impacts)]),
+        );
+      const impacted = (before: CatalogSearchBasis) =>
+        inTenant(runtime, scope, (tx) => impactedSince(tx, before)).pipe(Effect.map(({ answer }) => answer));
+
+      // One Category marker alone: a name change of the parent, without the tenant counters (whose own marker is
+      // unbounded) and without a grant (whose head and revision would write two markers sharing one keyed budget).
+      const rename = (name: string) =>
+        admin.unsafe(
+          `update catalog.product_categories set name = $3, current_revision = current_revision + 1
+          where tenant_id = $1 and category_id = $2`,
+          [tenant, parent, name],
+        );
+
+      // Exactly 1,000 distinct Products: both reads name all of them, ascending.
+      const beforeKeyed = yield* basis;
+      yield* rename('Renamed');
+      expect(yield* namesSince(beforeKeyed)).toEqual([all.join(' ')]);
+      expect(impactedOf(yield* impacted(beforeKeyed)).map(({ resourceId }) => resourceId)).toEqual(all);
+
+      // One more Product in the subtree: 1,001 distinct Products. Neither read presents any 1,000 of them as the set.
+      yield* assignedProducts(1, child);
+      expect(yield* productIds).toHaveLength(1001);
+      const beforeUnbounded = yield* basis;
+      yield* rename('Renamed again');
+      expect(yield* namesSince(beforeUnbounded)).toEqual(['shared family']);
+      expect(answerOf(yield* impacted(beforeUnbounded))).toBe('rebuild');
     }).pipe(Effect.scoped, Effect.provide(services)),
   heavy,
 );
