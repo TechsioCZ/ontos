@@ -20,8 +20,10 @@ import {
 import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
 import {
+  readLinkedMediaDocument,
   readLinkedMediaRendition,
   relinkMediaToResource,
+  storeLinkedMediaDocument,
   storeLinkedMediaImage,
   unlinkMediaFromResource,
 } from '../../src/media/media-image-store.ts';
@@ -237,6 +239,68 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Core Media image stor
             .where(eq(mediaAssets.legalEntityId, fixture.legalEntityId)),
         );
         expect(assets).toEqual([]);
+      }),
+    ),
+  );
+
+  suite.effect('stores one PDF per content on its resource and serves it only there', () =>
+    Effect.scoped(
+      Effect.gen(function* mediaDocumentIntegration() {
+        const fixture = yield* mediaFixture;
+        const order = {
+          linkKind: 'erp-document',
+          moduleKey: 'merchandise',
+          resourceId: 'order-1',
+          resourceType: 'order',
+        };
+        const pdf = new TextEncoder().encode('%PDF-1.7\n1 0 obj <<>> endobj\ntrailer <<>>\n%%EOF\n');
+        const store = (mediaAssetId: string, contentBase64 = Base64.encode(pdf)) =>
+          fixture.inCompany(fixture.legalEntityId, (transaction) =>
+            storeLinkedMediaDocument(transaction, {
+              actionInvocationId: fixture.actionInvocationId,
+              ingestionSource: 'integration',
+              mediaAssetId,
+              principalId: fixture.principalId,
+              target: order,
+              upload: { contentBase64, filename: 'faktury/FV-2026-0001.pdf' },
+            }),
+          );
+        const stored = yield* store(fixture.actionInvocationId);
+        expect(stored).toEqual({
+          byteSize: pdf.byteLength,
+          contentSha256: yield* sha256(pdf),
+          filename: 'FV-2026-0001.pdf',
+          mediaAssetId: fixture.actionInvocationId,
+          mimeType: 'application/pdf',
+        });
+        // The same file delivered again under another invocation is the stored asset.
+        const crypto = yield* SecureRandom.SecureRandom;
+        expect((yield* store(yield* crypto.uuidV4())).mediaAssetId).toBe(fixture.actionInvocationId);
+
+        const read = (company: string, target = order) =>
+          fixture.inCompany(company, (transaction) =>
+            readLinkedMediaDocument(transaction, { mediaAssetId: fixture.actionInvocationId, target }),
+          );
+        const served = Option.getOrThrow(yield* read(fixture.legalEntityId));
+        expect(served).toMatchObject({ filename: 'FV-2026-0001.pdf', mimeType: 'application/pdf' });
+        expect(served.contentBase64).toBe(Base64.encode(pdf));
+        expect(Option.isNone(yield* read(fixture.otherLegalEntityId))).toBe(true);
+        expect(Option.isNone(yield* read(fixture.legalEntityId, { ...order, resourceId: 'order-2' }))).toBe(true);
+        // An image is never served as a document.
+        expect(
+          Option.isNone(
+            yield* fixture.inCompany(fixture.legalEntityId, (transaction) =>
+              readLinkedMediaRendition(transaction, {
+                mediaAssetId: fixture.actionInvocationId,
+                rendition: 'full',
+                target: order,
+              }),
+            ),
+          ),
+        ).toBe(true);
+
+        const refused = yield* store(yield* crypto.uuidV4(), Base64.encode(PNG)).pipe(Effect.flip);
+        expect(refused).toMatchObject({ code: 'media_type_unsupported' });
       }),
     ),
   );

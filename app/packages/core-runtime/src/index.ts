@@ -1483,12 +1483,27 @@ export {
 } from './media/media-image-contract.ts';
 export type { MediaImageMimeType, MediaImageUpload, MediaRendition } from './media/media-image-contract.ts';
 export {
+  MEDIA_DOCUMENT_MAX_BYTES,
+  MEDIA_DOCUMENT_MIME_TYPES,
+  MediaDocumentUploadSchema,
+  detectDocumentMimeType,
+} from './media/media-document-contract.ts';
+export type { MediaDocumentMimeType, MediaDocumentUpload } from './media/media-document-contract.ts';
+export {
+  readLinkedMediaDocument,
   readLinkedMediaRendition,
   relinkMediaToResource,
+  storeLinkedMediaDocument,
   storeLinkedMediaImage,
   unlinkMediaFromResource,
 } from './media/media-image-store.ts';
-export type { MediaLinkTarget, MediaRenditionContent, StoredMediaImage } from './media/media-image-store.ts';
+export type {
+  MediaDocumentContent,
+  MediaLinkTarget,
+  MediaRenditionContent,
+  StoredMediaDocument,
+  StoredMediaImage,
+} from './media/media-image-store.ts';
 export { MediaStoreUnavailable } from './media/media-store-unavailable.ts';
 export { MediaUploadRejected } from './media/media-upload-rejected.ts';
 

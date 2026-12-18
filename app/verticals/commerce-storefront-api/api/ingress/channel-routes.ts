@@ -238,6 +238,7 @@ export const channelRoutes: ChannelRouteTable = Option.getOrThrow(
       'storefront-live-changes.changes': declared('storefront-live-changes.changes'),
       'storefront-merchandise.customer-orders': declared('storefront-merchandise.customer-orders'),
       'storefront-merchandise.media': declared('storefront-merchandise.media'),
+      'storefront-merchandise.order-document': declared('storefront-merchandise.order-document'),
       'storefront-merchandise.records': declared('storefront-merchandise.records'),
       'storefront-orders.place': declared('storefront-orders.place'),
     },

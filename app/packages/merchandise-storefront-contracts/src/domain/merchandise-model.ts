@@ -770,8 +770,8 @@ export const OrderErpDocumentKindSchema = Schema.Literals([
 ]);
 export type OrderErpDocumentKind = typeof OrderErpDocumentKindSchema.Type;
 
-/** A follow-up ERP document of the order (invoice, advance invoice, credit note, delivery note). */
-export const OrderErpDocumentSchema = Schema.Struct({
+/** A follow-up ERP document of the order as the integrator reports it (invoice, advance invoice, credit note, delivery note). */
+export const OrderErpDocumentReportSchema = Schema.Struct({
   dueAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   issuedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   kind: OrderErpDocumentKindSchema,
@@ -781,10 +781,43 @@ export const OrderErpDocumentSchema = Schema.Struct({
   totalMinor: Schema.optionalKey(MinorAmountSchema),
   variableSymbol: Schema.optionalKey(TextSchema(20)),
 });
+export type OrderErpDocumentReport = typeof OrderErpDocumentReportSchema.Type;
+
+/** A Core Media Asset of the company: the identity Core stored a file under. */
+export const MediaAssetIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('MediaAssetId'));
+
+/** The ERP's PDF of a document, stored in Core Media and linked to the order (`POST …/orders/{id}/erp-documents`). */
+export const OrderErpDocumentFileSchema = Schema.Struct({
+  byteSize: Schema.Int.check(Schema.isGreaterThan(0)),
+  contentSha256: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
+  filename: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  mediaAssetId: MediaAssetIdSchema,
+});
+export type OrderErpDocumentFile = typeof OrderErpDocumentFileSchema.Type;
+
+/**
+ * A follow-up ERP document of the order: what the integrator reported, and its PDF once the integrator delivered it.
+ * A document is identified by its kind and number.
+ */
+export const OrderErpDocumentSchema = Schema.Struct({
+  ...OrderErpDocumentReportSchema.fields,
+  file: Schema.optionalKey(OrderErpDocumentFileSchema),
+});
 export type OrderErpDocument = typeof OrderErpDocumentSchema.Type;
 
+/** Most documents one order keeps. */
+export const ORDER_ERP_DOCUMENTS_MAX = 50;
 export const OrderErpShipmentsSchema = Schema.Array(OrderErpShipmentSchema).check(Schema.isMaxLength(20));
-export const OrderErpDocumentsSchema = Schema.Array(OrderErpDocumentSchema).check(Schema.isMaxLength(50));
+export const OrderErpDocumentReportsSchema = Schema.Array(OrderErpDocumentReportSchema).check(
+  Schema.isMaxLength(ORDER_ERP_DOCUMENTS_MAX),
+);
+export const OrderErpDocumentsSchema = Schema.Array(OrderErpDocumentSchema).check(
+  Schema.isMaxLength(ORDER_ERP_DOCUMENTS_MAX),
+);
+
+/** The key a document is downloaded by: `<kind>~<number>`, URL-safe once encoded. */
+export const orderErpDocumentKey = (document: { readonly kind: OrderErpDocumentKind; readonly number: string }) =>
+  `${document.kind}~${document.number}`;
 /** The ERP's own state text (ABRA header `X_Status`), kept as reported; nothing is derived from it. */
 export const ErpAbraStatusSchema = TextSchema(80);
 

@@ -2,7 +2,7 @@
  * Demo divergence (demo/sales-crm only): the Merchandise reads of the demo storefronts (AKROS, N1). Merchandise exists
  * only on demo, so main's Storefront API cannot name it. A storefront asks for one of the storefront views of
  * Merchandise's records read (a catalog page, the checkout options, a guest order's status or receipt), a product image,
- * or a signed-in customer's own orders; the edge answers only the storefront fields `@app/merchandise-storefront-contracts`
+ * the PDF of an order's ERP document for the order's own shopper, or a signed-in customer's own orders; the edge answers only the storefront fields `@app/merchandise-storefront-contracts`
  * states. A customer's orders are read for the account the presented portal session proves, never for an account the
  * storefront names.
  */
@@ -11,6 +11,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { OrderIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  StorefrontOrderDocumentRequestSchema,
+  StorefrontOrderDocumentSchema,
   StorefrontProductMediaRequestSchema,
   StorefrontProductMediaSchema,
 } from '@app/merchandise-storefront-contracts/storefront-media';
@@ -77,6 +79,11 @@ const storefrontMerchandiseEndpoints = [
     payload: StorefrontProductMediaRequestSchema,
     success: StorefrontProductMediaSchema,
   }),
+  HttpApiEndpoint.post('order-document', '/storefront/v1/merchandise/order-document', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontOrderDocumentRequestSchema,
+    success: StorefrontOrderDocumentSchema,
+  }),
   HttpApiEndpoint.get('customer-orders', '/storefront/v1/merchandise/customer-orders', {
     error: storefrontProblemSchemas,
     query: StorefrontCustomerOrdersQuerySchema,
@@ -107,6 +114,15 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           positive: [edgeTest(TEST_FILE, 'RD-02')],
           purpose:
             'One rendition of one product image, exactly as the product lists it, as base64 with its SHA-256 and media type. Merchandise records every delivery as access evidence of the exact asset.',
+        }),
+        'order-document': publicRead({
+          audience,
+          errorCodes: [...readCodes, 'CONTENT_NOT_FOUND'],
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'RD-08')],
+          ownerOperations: [MERCHANDISE_MEDIA],
+          positive: [edgeTest(TEST_FILE, 'RD-09')],
+          purpose:
+            'The PDF of one ERP document (invoice, deposit invoice, credit note, delivery note) of a storefront order, as base64 with its SHA-256, file name and media type, for the order’s own shopper only: the storefront names the order, its secret `clientRequestId` and the document by `kind` and `number`. Another order, a wrong `clientRequestId` or a document without a delivered PDF is `CONTENT_NOT_FOUND`. Merchandise records every delivery as access evidence of the exact asset.',
         }),
         records: publicRead({
           audience,

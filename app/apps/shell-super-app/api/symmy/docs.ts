@@ -24,6 +24,7 @@ const demoRoutes = {
   demoCategories: { method: 'POST', path: '/api/symmy/v1/categories/batch', successStatus: 200 },
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
+  demoOrderErpDocument: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-documents', successStatus: 200 },
   demoOrderErpImport: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-import', successStatus: 200 },
   demoOrderErpState: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-state', successStatus: 200 },
   demoOrders: { method: 'GET', path: '/api/symmy/v1/orders', successStatus: 200 },
@@ -139,6 +140,9 @@ Once an order is imported, report what ABRA holds for it with \`POST /orders/{id
 state changes: the order status, the amount ABRA holds as paid, shipments with tracking and the order's documents.
 This report is the only way ABRA changes an order in OntOS; \`erp-import\` never changes its status, payment or stock.
 A status change reaches the customer exactly like a staff change does, including the order e-mail.
+Send the PDF of each document (invoice, deposit invoice, credit note, delivery note) with
+\`POST /orders/{id}/erp-documents\` once \`erp-state\` was reported: the customer downloads it on the order and gets it
+by e-mail, and staff download it on the order.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
@@ -496,6 +500,60 @@ The response contains the new catalog \`revision\` and the stored image referenc
 An order outside the credential's company is not exposed. A missing order returns \`404\`.
 This operation does not change the order or create an invoice.`,
     summary: 'Export one order',
+    tag: 'Orders',
+  },
+  demoOrderErpDocument: {
+    description: `Deliver the PDF of one ABRA document of an order, by the order's owner ID \`{id}\`, after its state was
+reported with \`erp-state\` (before that the answer is \`409\`).
+
+- \`kind\` (\`DEPOSIT_INVOICE\`, \`INVOICE\`, \`CREDIT_NOTE\` or \`DELIVERY_NOTE\`) and \`number\` name the document, as in
+  \`erp-state\` \`documents[]\`. \`issuedAt\`, \`dueAt\`, \`totalMinor\`, \`paidMinor\` and \`variableSymbol\` are optional
+  and update the document's metadata; the document is added to the order when \`erp-state\` did not list it.
+- \`file\` {\`filename\`, \`contentBase64\`}: the PDF, base64, at most 5 MiB. Only a PDF is accepted, checked by its
+  content (\`%PDF-\`); anything else answers \`409\`.
+
+The customer sees the document under „Doklady“ on the order and downloads it there (signed in, or as a guest from the
+order confirmation), and receives one e-mail per document with a download link. Staff download it on the order in
+OntOS. A later \`erp-state\` keeps the file of every document it lists again.
+
+The answer is \`orderId\`, \`revision\`, \`document\` (\`kind\`, \`number\`, \`file\` with \`filename\`, \`byteSize\`
+and \`contentSha256\`) and \`outcome\`: \`applied\`, or \`unchanged\` when the order already holds this very file.
+Another file for the same \`kind\` and \`number\` replaces the stored one (a corrected document).
+Use a new \`idempotency-key\` per file, for example \`erp-document-<ABRA document id>-<objversion>\`; reuse it only to
+retry the same body. An order outside the credential's company answers \`404\`.`,
+    requestExamples: {
+      invoice: {
+        summary: 'Invoice PDF from ABRA',
+        value: {
+          dueAt: '2027-01-01T00:00:00Z',
+          file: {
+            contentBase64: 'JVBERi0xLjcKMSAwIG9iaiA8PD4+IGVuZG9iagp0cmFpbGVyIDw8Pj4KJSVFT0YK',
+            filename: 'FV-2026-0001.pdf',
+          },
+          issuedAt: '2026-12-18T09:00:00Z',
+          kind: 'INVOICE',
+          number: 'FV-2026-0001',
+          totalMinor: 65_701,
+          variableSymbol: '20260001',
+        },
+      },
+    },
+    responseExample: {
+      document: {
+        file: {
+          byteSize: 48,
+          contentSha256: '4cd9cee060ad985e44c2c3f6c6427ab82440aafe683a3675a486a843790b6103',
+          filename: 'FV-2026-0001.pdf',
+        },
+        kind: 'INVOICE',
+        number: 'FV-2026-0001',
+      },
+      orderId: '0b7c2a8e-5f0d-4b7a-9a43-6a1e2f3d4c5b',
+      outcome: 'applied',
+      ownerModuleId: 'demo.merchandise',
+      revision: 43,
+    },
+    summary: 'Deliver the PDF of one ABRA document of an order',
     tag: 'Orders',
   },
   demoOrderErpImport: {
@@ -891,6 +949,7 @@ const documentedOrder = [
   'demoOrder',
   'demoOrderErpImport',
   'demoOrderErpState',
+  'demoOrderErpDocument',
 ] as const satisfies readonly (keyof typeof symmyDocumentedRoutes)[];
 
 const tags = [

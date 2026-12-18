@@ -41,6 +41,7 @@ import {
 import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
+  OrderErpDocumentFiled,
   OrderErpStateOutcome,
   OrderErpStateReport,
   SourceLocalizedNames,
@@ -225,6 +226,8 @@ import {
   photoLibraryAfter,
 } from '@app/merchandise-storefront-contracts/product-images';
 import { galleryAfterChange, readProductImage } from './product-media.ts';
+import { fileOrderErpDocument, readOrderErpDocument } from './order-erp-documents.ts';
+import type { OrderErpDocumentRequest } from './order-erp-documents.ts';
 import {
   convertGrossMinor,
   currencyOf,
@@ -3300,7 +3303,10 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
 });
 
-type ErpImportResult = Exclude<CommandOf<'RecordOrderErpImport'>['result'], { readonly _tag: 'StateReported' }>;
+type ErpImportResult = Exclude<
+  CommandOf<'RecordOrderErpImport'>['result'],
+  { readonly _tag: 'DocumentFiled' | 'StateReported' }
+>;
 type ImportedReport = typeof OrderErpImportedSchema.Type;
 type RejectedReport = typeof OrderErpRejectedSchema.Type;
 type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseLifecycleConflict>;
@@ -3483,6 +3489,8 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   }
   return yield* Match.value(value.result).pipe(
     Match.tag('StateReported', (report) => recordOrderErpState(state, order, report, input)),
+    // The file goes to Core Media inside the Action transaction (`fileOrderErpDocument`), never through the state alone.
+    Match.tag('DocumentFiled', () => Effect.fail(conflict('Doklad z ERP se ukládá jen akcí integrace.'))),
     Match.orElse((result) => recordOrderErpImportReport(state, order, result, input)),
   );
 });
@@ -5162,6 +5170,49 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
       return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
     });
+    /**
+     * Files the PDF of one ERP document of an order (RecordOrderErpImport `DocumentFiled`): Core Media stores and links it
+     * inside this transaction, then the order's ERP view takes it. The order's own updatedAt stays: an ERP document is not
+     * an edit, and a staff draft of the order stays current.
+     */
+    const applyErpDocument = Effect.fn('Merchandise.applyErpDocument')(function* applyErpDocument(
+      command: CommandOf<'RecordOrderErpImport'>,
+      filed: OrderErpDocumentFiled,
+      resourceId: string,
+    ) {
+      const { head, synced, tax } = yield* syncTax(yield* lockedHead(false), command);
+      const working = yield* loadWorkingSet(transaction, store, head, workingSetRequestOf(command, resourceId)).pipe(
+        Effect.mapError(unavailable),
+      );
+      const order = working.state.orders.find(
+        (entry) => entry.id === command.orderId && entry.demoCleanup === undefined,
+      );
+      if (order === undefined) {
+        return yield* notFound(ORDER_MISSING);
+      }
+      const { decision, file } = yield* fileOrderErpDocument(transaction, {
+        actionInvocationId: resourceId,
+        filed,
+        order,
+        principalId: scope.principalId,
+      });
+      const entityIds = [yield* entityIdOf(order.id)];
+      const now = yield* DateTime.now;
+      const next = Match.value(decision).pipe(
+        Match.tag('Unchanged', () => working.state),
+        Match.tag('Apply', ({ erpState }) => ({
+          ...working.state,
+          orders: working.state.orders.map((entry): StoredOrder =>
+            entry.id === order.id ? { ...order, erpState } : entry,
+          ),
+        })),
+        Match.exhaustive,
+      );
+      // An unchanged document writes nothing; a rates sync alone still advances the revision.
+      const revision = yield* persist(working, next, now, tax, synced);
+      const outcome = next === working.state ? ('unchanged' as const) : ('applied' as const);
+      return { entityIds, erpDocument: { file, outcome }, revision };
+    });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
       expectedRevision: number,
@@ -5336,6 +5387,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       if (isMerchandiseAiCommand(command)) {
         return yield* applyAi(command, expectedRevision, resourceId);
+      }
+      if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
+        return yield* applyErpDocument(command, command.result, resourceId);
       }
       return yield* applyOnce(command, expectedRevision, resourceId);
     });
@@ -5791,7 +5845,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       writeMerchandiseStaffEntries(transaction, scope, target);
     /** Every order and product of the company, read in this transaction. */
     const staffIds = merchandiseStaffIdsOf(transaction, scope);
-    return { apply, productImage, records, staffIds, writeStaffEntries };
+    /** The PDF of one ERP document of an order for the governed media read. */
+    const orderErpDocument = (input: OrderErpDocumentRequest) => readOrderErpDocument(transaction, store, input);
+    return { apply, orderErpDocument, productImage, records, staffIds, writeStaffEntries };
   },
   Effect.mapError((cause) =>
     Object.defineProperty(

@@ -14,6 +14,10 @@ import {
   SymmyDemoOrderErpStateRequestSchema,
   SymmyDemoOrderErpStateResponseSchema,
 } from '../../api/symmy/demo-order-erp-state-contract.ts';
+import {
+  SymmyDemoOrderErpDocumentRequestSchema,
+  SymmyDemoOrderErpDocumentResponseSchema,
+} from '../../api/symmy/demo-order-erp-documents-contract.ts';
 import { symmyDocumentedRoutes, symmyOpenApiDocument } from '../../api/symmy/docs.ts';
 import { SymmyGroupCustomersBatchRequestSchema } from '../../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
@@ -72,6 +76,11 @@ describe('Symmy API documentation', () => {
       expect(accepted(SymmyDemoOrderErpStateRequestSchema, example.value)).toBe(true);
     }
     expect(accepted(SymmyDemoOrderErpStateResponseSchema, demoOrderErpState.responseExample)).toBe(true);
+    const { demoOrderErpDocument } = symmyDocumentedRoutes;
+    expect(accepted(SymmyDemoOrderErpDocumentRequestSchema, demoOrderErpDocument.requestExamples.invoice.value)).toBe(
+      true,
+    );
+    expect(accepted(SymmyDemoOrderErpDocumentResponseSchema, demoOrderErpDocument.responseExample)).toBe(true);
   });
 
   it('describes only the working routes, each behind the API key', () => {
@@ -94,6 +103,7 @@ describe('Symmy API documentation', () => {
         '/api/symmy/v1/orders/{id}',
         '/api/symmy/v1/orders/{id}/erp-import',
         '/api/symmy/v1/orders/{id}/erp-state',
+        '/api/symmy/v1/orders/{id}/erp-documents',
         '/api/symmy/v1/categories/batch',
         '/api/symmy/v1/catalog/products/batch',
         '/api/symmy/v1/products/media',

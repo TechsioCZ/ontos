@@ -34,6 +34,7 @@ const revision = 'fixture-approved-revision';
 const orderId = '00000000-0000-4000-8000-0000000000a1';
 const statePath = `/api/symmy/v1/orders/${orderId}/erp-state`;
 const importPath = `/api/symmy/v1/orders/${orderId}/erp-import`;
+const documentPath = `/api/symmy/v1/orders/${orderId}/erp-documents`;
 const ownerActionUrl =
   'https://symmy-owner-relay.invalid/module-api/merchandise/fixture-build/merchandise-api/merchandise/actions/record-order-erp-import';
 const decodeRoute = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema);
@@ -76,7 +77,22 @@ const decodeAnswerBody = Schema.decodeUnknownSync(Schema.Record(Schema.String, S
 /** The state report a call carried, or `null` for an import report. */
 const reportOf = ({ command }: OwnerPayload) =>
   Match.value(command.result).pipe(
-    Match.tagsExhaustive({ Imported: () => null, Rejected: () => null, StateReported: (report) => report }),
+    Match.tagsExhaustive({
+      DocumentFiled: () => null,
+      Imported: () => null,
+      Rejected: () => null,
+      StateReported: (report) => report,
+    }),
+  );
+/** The document a call filed, or `null` for any other report. */
+const filedOf = ({ command }: OwnerPayload) =>
+  Match.value(command.result).pipe(
+    Match.tagsExhaustive({
+      DocumentFiled: ({ document, file }) => ({ document, file }),
+      Imported: () => null,
+      Rejected: () => null,
+      StateReported: () => null,
+    }),
   );
 const applied = (erpState: { readonly outcome: string; readonly paymentStatus?: string; readonly status: string }) =>
   Response.json({ entityIds: [orderId], erpState, revision: 42 });
@@ -365,5 +381,59 @@ it.effect('an owner answer without the state outcome is never passed off as a su
   Effect.gen(function* missingOutcome() {
     const server = yield* start(() => Response.json({ entityIds: [orderId], revision: 42 }));
     expect((yield* server.post(statePath, shipped, 'erp-state-no-outcome')).status).toBe(503);
+  }),
+);
+
+it.effect('a document PDF reaches the owner as DocumentFiled; its storage id never leaves OntOS', () =>
+  Effect.gen(function* fileDocument() {
+    const invoice = symmyDocumentedRoutes.demoOrderErpDocument.requestExamples.invoice.value;
+    const file = {
+      byteSize: 48,
+      contentSha256: '4cd9cee060ad985e44c2c3f6c6427ab82440aafe683a3675a486a843790b6103',
+      filename: 'FV-2026-0001.pdf',
+      mediaAssetId: '00000000-0000-4000-8000-0000000000f1',
+    };
+    const server = yield* start((_payload, call) =>
+      Response.json({
+        entityIds: [orderId],
+        erpDocument: { file, outcome: call === 0 ? 'applied' : 'unchanged' },
+        revision: 43,
+      }),
+    );
+    const answer = yield* server.post(documentPath, invoice, 'erp-document-1');
+    expect(answer).toEqual({
+      body: {
+        document: {
+          file: { byteSize: 48, contentSha256: file.contentSha256, filename: 'FV-2026-0001.pdf' },
+          kind: 'INVOICE',
+          number: 'FV-2026-0001',
+        },
+        orderId,
+        outcome: 'applied',
+        ownerModuleId: 'demo.merchandise',
+        revision: 43,
+      },
+      status: 200,
+    });
+    const [call] = server.calls;
+    expect(call === undefined ? null : filedOf(call.payload)).toEqual({
+      document: {
+        dueAt: DateTime.makeUnsafe('2027-01-01T00:00:00Z'),
+        issuedAt: DateTime.makeUnsafe('2026-12-18T09:00:00Z'),
+        kind: 'INVOICE',
+        number: 'FV-2026-0001',
+        totalMinor: 65_701,
+        variableSymbol: '20260001',
+      },
+      file: invoice.file,
+    });
+    // A state report with the same key is another owner request: keys are scoped to the document.
+    yield* server.post(statePath, shipped, 'erp-document-1');
+    const keys = server.calls.map(({ idempotencyKey }) => idempotencyKey);
+    expect(new Set(keys).size).toBe(2);
+    // A body that is not a document (no file) never reaches the owner.
+    const { file: _file, ...withoutFile } = invoice;
+    expect((yield* server.post(documentPath, withoutFile, 'erp-document-2')).status).toBe(400);
+    expect(server.calls).toHaveLength(2);
   }),
 );

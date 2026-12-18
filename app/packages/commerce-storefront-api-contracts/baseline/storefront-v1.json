@@ -9616,6 +9616,31 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].erpState.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].file.byteSize": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].file.contentSha256": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file.filename": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file.mediaAssetId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "200.orders[].erpState.documents[].issuedAt": {
           "enum": [],
           "required": false,
@@ -11978,6 +12003,89 @@
         }
       }
     },
+    "storefront-merchandise.order-document": {
+      "method": "POST",
+      "path": "/storefront/v1/merchandise/order-document",
+      "request": {
+        "body": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.clientRequestId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "body.number": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.orderId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.contentBase64": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.contentSha256": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.filename": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.mimeType": {
+          "enum": [
+            "application/pdf"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "storefront-merchandise.records": {
       "method": "POST",
       "path": "/storefront/v1/merchandise/records",
@@ -12669,6 +12777,31 @@
         "200.orders[].erpState.documents[].dueAt": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].file.byteSize": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].file.contentSha256": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file.filename": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].file.mediaAssetId": {
+          "enum": [],
+          "required": true,
           "type": "string"
         },
         "200.orders[].erpState.documents[].issuedAt": {

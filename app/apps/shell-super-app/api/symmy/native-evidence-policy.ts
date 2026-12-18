@@ -106,6 +106,8 @@ const demoEndpointRoutes = {
   demoOrderErpImport: 'productsBatch',
   // The ERP state report writes the order through the same owner operation, under the same company writer.
   demoOrderErpState: 'productsBatch',
+  // A document's PDF is filed on the order through the same owner operation, under the same company writer.
+  demoOrderErpDocument: 'productsBatch',
   demoOrders: 'adminProducts',
 } as const satisfies Record<string, keyof typeof SYMMY_ROUTES>;
 const routePurposes: ReadonlyMap<string, WorkloadPurpose> = new Map([

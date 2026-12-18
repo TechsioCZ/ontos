@@ -1,4 +1,4 @@
-// Core Media: the governed file store for images that a module attaches to its own resources.
+// Core Media: the governed file store for images and documents that a module attaches to its own resources.
 // Core owns the Media Asset (metadata, content identity, lifecycle), its stored renditions and the ResourceRef link.
 // A module stores and links an image only inside its own Action transaction, and serves bytes only through a governed
 // Read whose access evidence names the exact asset and content hash. Storage keys and asset identities stay internal.
@@ -8,9 +8,12 @@ import { Base64 } from 'effect/encoding';
 
 import { mediaAssetRenditions, mediaAssets, mediaLinks } from '../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
+import { MEDIA_DOCUMENT_MAX_BYTES, detectDocumentMimeType } from './media-document-contract.ts';
+import type { MediaDocumentMimeType, MediaDocumentUpload } from './media-document-contract.ts';
 import { MEDIA_IMAGE_LIMITS, MEDIA_IMAGE_MIME_TYPES, detectImageMimeType } from './media-image-contract.ts';
 import type { MediaImageMimeType, MediaImageUpload, MediaRendition } from './media-image-contract.ts';
 import { MediaStoreUnavailable } from './media-store-unavailable.ts';
+import type { MediaIngestionSourceSchema } from './public-contract.ts';
 import { MediaUploadRejected } from './media-upload-rejected.ts';
 
 /** The module resource an asset is attached to (a ResourceRef without the tenant, which the scope supplies). */
@@ -22,6 +25,7 @@ export interface MediaLinkTarget {
 }
 
 type MediaTransaction = Pick<ScopedTransactionExecutor, 'insert' | 'scope' | 'select' | 'update'>;
+type IngestionSource = typeof MediaIngestionSourceSchema.Type;
 
 export interface StoredMediaImage {
   readonly byteSize: number;
@@ -100,7 +104,7 @@ const validateRendition = Effect.fn('CoreMedia.validateRendition')(function* val
 const graphemes = new Intl.Segmenter();
 
 /** Keeps a display name a person recognises; path separators and control characters never reach presentation. */
-export const displayFilenameOf = (filename: string): string => {
+export const displayFilenameOf = (filename: string, fallback = 'obrazek'): string => {
   const base = filename.split(/[\\/]/u).at(-1) ?? '';
   // Control characters (C0 and DEL) never reach a display name.
   const cleaned = Array.from(graphemes.segment(base), ({ segment }) => segment)
@@ -110,14 +114,14 @@ export const displayFilenameOf = (filename: string): string => {
     })
     .join('')
     .trim();
-  return cleaned === '' ? 'obrazek' : cleaned.slice(0, 200);
+  return cleaned === '' ? fallback : cleaned.slice(0, 200);
 };
 
 const insertLink = (
   transaction: MediaTransaction,
   input: {
     readonly actionInvocationId: string | undefined;
-    readonly linkSource: 'import' | 'system' | 'user';
+    readonly linkSource: IngestionSource;
     readonly mediaAssetId: string;
     readonly principalId: string | undefined;
     readonly target: MediaLinkTarget;
@@ -304,6 +308,22 @@ export const relinkMediaToResource = Effect.fn('CoreMedia.relinkMediaToResource'
   return true;
 });
 
+/** Renditions of a ready asset of the company that is actively linked to the target: delivery never goes by id alone. */
+const linkedRenditionWhere = (
+  transaction: MediaTransaction,
+  legalEntityId: string,
+  input: { readonly mediaAssetId: string; readonly target: MediaLinkTarget },
+  renditions: readonly MediaRendition[],
+) =>
+  and(
+    eq(mediaAssetRenditions.tenantId, transaction.scope.tenantId),
+    eq(mediaAssetRenditions.mediaAssetId, input.mediaAssetId),
+    inArray(mediaAssetRenditions.rendition, [...renditions]),
+    eq(mediaAssets.legalEntityId, legalEntityId),
+    eq(mediaAssets.processingStatus, 'ready'),
+    sql`exists (select 1 from ${mediaLinks} where ${activeLinkWhere(transaction, input.target, [input.mediaAssetId])})`,
+  );
+
 /**
  * The stored rendition of one asset that is actively linked to the target in the transaction's company. A missing
  * thumbnail falls back to the full rendition. None when the asset is not linked there: delivery never serves an
@@ -313,7 +333,7 @@ export const readLinkedMediaRendition = Effect.fn('CoreMedia.readLinkedMediaRend
   transaction: MediaTransaction,
   input: { readonly mediaAssetId: string; readonly rendition: MediaRendition; readonly target: MediaLinkTarget },
 ) {
-  const { legalEntityId, tenantId } = transaction.scope;
+  const { legalEntityId } = transaction.scope;
   if (legalEntityId === undefined) {
     return Option.none<MediaRenditionContent>();
   }
@@ -333,14 +353,7 @@ export const readLinkedMediaRendition = Effect.fn('CoreMedia.readLinkedMediaRend
       ),
     )
     .where(
-      and(
-        eq(mediaAssetRenditions.tenantId, tenantId),
-        eq(mediaAssetRenditions.mediaAssetId, input.mediaAssetId),
-        inArray(mediaAssetRenditions.rendition, [...new Set<MediaRendition>([input.rendition, 'full'])]),
-        eq(mediaAssets.legalEntityId, legalEntityId),
-        eq(mediaAssets.processingStatus, 'ready'),
-        sql`exists (select 1 from ${mediaLinks} where ${activeLinkWhere(transaction, input.target, [input.mediaAssetId])})`,
-      ),
+      linkedRenditionWhere(transaction, legalEntityId, input, [...new Set<MediaRendition>([input.rendition, 'full'])]),
     )
     .pipe(Effect.mapError(unavailable));
   const row = rows.find((candidate) => candidate.rendition === input.rendition) ?? rows[0];
@@ -356,4 +369,181 @@ export const readLinkedMediaRendition = Effect.fn('CoreMedia.readLinkedMediaRend
     mimeType,
     rendition: row.rendition === 'thumbnail' ? 'thumbnail' : 'full',
   } satisfies MediaRenditionContent);
+});
+
+export interface StoredMediaDocument {
+  readonly byteSize: number;
+  readonly contentSha256: string;
+  /** The display name Core keeps for the file (path and control characters removed). */
+  readonly filename: string;
+  readonly mediaAssetId: string;
+  readonly mimeType: MediaDocumentMimeType;
+}
+
+export interface MediaDocumentContent {
+  readonly contentBase64: string;
+  readonly contentSha256: string;
+  readonly filename: string;
+  readonly mediaAssetId: string;
+  readonly mimeType: MediaDocumentMimeType;
+}
+
+const validateDocument = Effect.fn('CoreMedia.validateDocument')(function* validateDocument(
+  upload: MediaDocumentUpload,
+) {
+  const decoded = Base64.decode(upload.contentBase64);
+  if (Result.isFailure(decoded) || decoded.success.byteLength === 0) {
+    return yield* rejected('media_content_invalid', 'The document content is not valid base64');
+  }
+  const bytes = decoded.success;
+  if (bytes.byteLength > MEDIA_DOCUMENT_MAX_BYTES) {
+    return yield* rejected('media_too_large', `The document exceeds the ${MEDIA_DOCUMENT_MAX_BYTES} byte limit`);
+  }
+  const mimeType = detectDocumentMimeType(bytes);
+  if (mimeType === undefined) {
+    return yield* rejected('media_type_unsupported', 'Only PDF documents are accepted');
+  }
+  return { bytes, contentBase64: Base64.encode(bytes), contentSha256: yield* sha256Hex(bytes), mimeType };
+});
+
+/**
+ * Validates an uploaded document (PDF only, by its signature; at most {@link MEDIA_DOCUMENT_MAX_BYTES}), stores it as a
+ * sealed Media Asset of the transaction's company with its one `full` rendition, and links it to the target, all in the
+ * caller's Action transaction. A document of the same content already linked to the target is returned as it is: the
+ * same file delivered again is stored once.
+ */
+export const storeLinkedMediaDocument = Effect.fn('CoreMedia.storeLinkedMediaDocument')(function* storeDocument(
+  transaction: MediaTransaction,
+  input: {
+    readonly actionInvocationId: string | undefined;
+    readonly ingestionSource: IngestionSource;
+    readonly mediaAssetId: string;
+    readonly principalId: string | undefined;
+    readonly target: MediaLinkTarget;
+    readonly upload: MediaDocumentUpload;
+  },
+) {
+  const { legalEntityId, tenantId } = transaction.scope;
+  if (legalEntityId === undefined) {
+    return yield* rejected('media_content_invalid', 'Media requires a selected company');
+  }
+  const document = yield* validateDocument(input.upload);
+  const [linked] = yield* transaction
+    .select({ displayFilename: mediaAssets.displayFilename, mediaAssetId: mediaAssets.mediaAssetId })
+    .from(mediaAssets)
+    .innerJoin(
+      mediaLinks,
+      and(eq(mediaLinks.tenantId, mediaAssets.tenantId), eq(mediaLinks.mediaAssetId, mediaAssets.mediaAssetId)),
+    )
+    .where(
+      and(
+        eq(mediaAssets.tenantId, tenantId),
+        eq(mediaAssets.legalEntityId, legalEntityId),
+        eq(mediaAssets.contentSha256, document.contentSha256),
+        eq(mediaAssets.mimeType, document.mimeType),
+        eq(mediaAssets.processingStatus, 'ready'),
+        eq(mediaLinks.targetModuleKey, input.target.moduleKey),
+        eq(mediaLinks.targetResourceType, input.target.resourceType),
+        eq(mediaLinks.targetResourceId, input.target.resourceId),
+        eq(mediaLinks.linkKind, input.target.linkKind),
+        isNull(mediaLinks.deletedAt),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  if (linked !== undefined) {
+    return {
+      byteSize: document.bytes.byteLength,
+      contentSha256: document.contentSha256,
+      filename: linked.displayFilename,
+      mediaAssetId: linked.mediaAssetId,
+      mimeType: document.mimeType,
+    } satisfies StoredMediaDocument;
+  }
+  const filename = displayFilenameOf(input.upload.filename, 'doklad.pdf');
+  yield* transaction
+    .insert(mediaAssets)
+    .values({
+      byteSize: BigInt(document.bytes.byteLength),
+      contentSha256: document.contentSha256,
+      displayFilename: filename,
+      ingestedByPrincipalId: input.principalId,
+      ingestionSource: input.ingestionSource,
+      legalEntityId,
+      mediaAssetId: input.mediaAssetId,
+      mimeType: document.mimeType,
+      originalFilename: input.upload.filename,
+      processingStatus: 'ready',
+      sealedAt: sql`now()`,
+      storageKey: `media-asset/${input.mediaAssetId}`,
+      storageProvider: 'database',
+      tenantId,
+    })
+    .pipe(Effect.mapError(unavailable));
+  yield* transaction
+    .insert(mediaAssetRenditions)
+    .values({
+      bytes: sql`decode(${document.contentBase64}, 'base64')`,
+      byteSize: document.bytes.byteLength,
+      contentSha256: document.contentSha256,
+      mediaAssetId: input.mediaAssetId,
+      mimeType: document.mimeType,
+      rendition: 'full',
+      tenantId,
+    })
+    .pipe(Effect.mapError(unavailable));
+  yield* insertLink(transaction, {
+    actionInvocationId: input.actionInvocationId,
+    linkSource: input.ingestionSource,
+    mediaAssetId: input.mediaAssetId,
+    principalId: input.principalId,
+    target: input.target,
+  });
+  return {
+    byteSize: document.bytes.byteLength,
+    contentSha256: document.contentSha256,
+    filename,
+    mediaAssetId: input.mediaAssetId,
+    mimeType: document.mimeType,
+  } satisfies StoredMediaDocument;
+});
+
+/** The stored bytes of one document actively linked to the target in the transaction's company; none otherwise. */
+export const readLinkedMediaDocument = Effect.fn('CoreMedia.readLinkedMediaDocument')(function* readDocument(
+  transaction: MediaTransaction,
+  input: { readonly mediaAssetId: string; readonly target: MediaLinkTarget },
+) {
+  const { legalEntityId } = transaction.scope;
+  if (legalEntityId === undefined) {
+    return Option.none<MediaDocumentContent>();
+  }
+  const [row] = yield* transaction
+    .select({
+      contentBase64: sql<string>`encode(${mediaAssetRenditions.bytes}, 'base64')`,
+      contentSha256: mediaAssetRenditions.contentSha256,
+      filename: mediaAssets.displayFilename,
+      mimeType: mediaAssetRenditions.mimeType,
+    })
+    .from(mediaAssetRenditions)
+    .innerJoin(
+      mediaAssets,
+      and(
+        eq(mediaAssets.tenantId, mediaAssetRenditions.tenantId),
+        eq(mediaAssets.mediaAssetId, mediaAssetRenditions.mediaAssetId),
+      ),
+    )
+    .where(linkedRenditionWhere(transaction, legalEntityId, input, ['full']))
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  if (row === undefined || row.mimeType !== 'application/pdf') {
+    return Option.none<MediaDocumentContent>();
+  }
+  return Option.some({
+    // Postgres wraps encode() output every 76 characters.
+    contentBase64: row.contentBase64.replaceAll('\n', ''),
+    contentSha256: row.contentSha256,
+    filename: row.filename,
+    mediaAssetId: input.mediaAssetId,
+    mimeType: row.mimeType,
+  } satisfies MediaDocumentContent);
 });

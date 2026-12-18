@@ -5562,6 +5562,66 @@
         }
       ]
     },
+    "storefront-merchandise.order-document": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/order-document",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "clientRequestId": "sf-6f1c2b9e-0f4e-4c5e-9a7b-1d2e3f4a5b6c",
+              "kind": "INVOICE",
+              "number": "FV-2026-0001",
+              "orderId": "order-0001"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "contentBase64": "JVBERi0xLjcKJSVFT0YK",
+              "contentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "filename": "FV-2026-0001.pdf",
+              "mimeType": "application/pdf"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/order-document",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "clientRequestId": "sf-6f1c2b9e-0f4e-4c5e-9a7b-1d2e3f4a5b6c",
+              "kind": "INVOICE",
+              "number": "FV-2026-0001",
+              "orderId": "order-0001"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadovaný obsah není k dispozici.",
+              "status": 404,
+              "title": "content not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/content-not-found",
+              "code": "CONTENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.content.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-merchandise.records": {
       "availability": "PUBLISHED",
       "exchanges": [

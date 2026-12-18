@@ -4,6 +4,7 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
+import { MediaDocumentUploadSchema } from '@app/core-runtime/media/document-contract';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
 import { BigDecimal, Option, Schema } from 'effect';
 import {
@@ -46,7 +47,9 @@ import {
   OrderAddressSchema,
   OrderContactSchema,
   OrderErpReportedStatusSchema,
-  OrderErpDocumentsSchema,
+  OrderErpDocumentFileSchema,
+  OrderErpDocumentReportSchema,
+  OrderErpDocumentReportsSchema,
   OrderErpShipmentsSchema,
   OrderIdSchema,
   OrderPaymentStatusSchema,
@@ -446,7 +449,7 @@ const ApplyChangeOrderStatusCommandSchema = Schema.TaggedStruct('ChangeOrderStat
  */
 export const OrderErpStateReportSchema = Schema.TaggedStruct('StateReported', {
   abraStatus: Schema.optionalKey(ErpAbraStatusSchema),
-  documents: Schema.optionalKey(OrderErpDocumentsSchema),
+  documents: Schema.optionalKey(OrderErpDocumentReportsSchema),
   /** The ERP order document: its id, and its number, which must be the one reported as imported. */
   erpDocument: Schema.Struct({ id: ErpRecordIdSchema, number: ErpDocumentNumberSchema }),
   observedAt: Schema.DateTimeUtcFromString,
@@ -465,9 +468,22 @@ export const OrderErpStateReportSchema = Schema.TaggedStruct('StateReported', {
 export type OrderErpStateReport = typeof OrderErpStateReportSchema.Type;
 
 /**
+ * The ERP's PDF of one document of an order whose ERP state was reported (invoice, advance invoice, credit note,
+ * delivery note). Core Media stores it (PDF only, by content) and links it to the order; the order's document of the
+ * same kind and number takes the file and the metadata sent here, and is added when the order does not list it yet.
+ * The same file again changes nothing; another file of the same document replaces it (a corrected document).
+ */
+export const OrderErpDocumentFiledSchema = Schema.TaggedStruct('DocumentFiled', {
+  document: OrderErpDocumentReportSchema,
+  file: MediaDocumentUploadSchema,
+});
+export type OrderErpDocumentFiled = typeof OrderErpDocumentFiledSchema.Type;
+
+/**
  * The ERP integrator's report on one exported order: imported as an ERP document, refused with the ERP's reason, or,
- * once imported, the state the ERP holds for it (`StateReported`). Import reports change only the order's ERP import
- * state; a state report also applies the ERP's status and payment to the order.
+ * once imported, the state the ERP holds for it (`StateReported`) and the PDFs of its documents (`DocumentFiled`).
+ * Import reports change only the order's ERP import state; a state report also applies the ERP's status and payment to
+ * the order.
  */
 export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('RecordOrderErpImport', {
   orderId: OrderIdSchema,
@@ -475,8 +491,16 @@ export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('Recor
     Schema.TaggedStruct('Imported', { documentNumber: ErpDocumentNumberSchema }),
     Schema.TaggedStruct('Rejected', { reason: ErpImportRejectionReasonSchema }),
     OrderErpStateReportSchema,
+    OrderErpDocumentFiledSchema,
   ]),
 });
+
+/** What a `DocumentFiled` did (`applied`, or `unchanged` for the file already stored) and the stored file. */
+export const OrderErpDocumentOutcomeSchema = Schema.Struct({
+  file: OrderErpDocumentFileSchema,
+  outcome: Schema.Literals(['applied', 'unchanged']),
+});
+export type OrderErpDocumentOutcome = typeof OrderErpDocumentOutcomeSchema.Type;
 
 /** What a `StateReported` did: applied, nothing new (`unchanged`), or older than the stored report (`stale`). */
 export const OrderErpStateOutcomeSchema = Schema.Struct({
@@ -656,6 +680,8 @@ export type MerchandiseCommandPayloadEncoded = typeof MerchandiseCommandPayloadS
 /** Identifiers of the entities the command created or changed, in command order. */
 export const ApplyCommandResultSchema = Schema.Struct({
   entityIds: Schema.Array(EntityIdSchema),
+  /** RecordOrderErpImport `DocumentFiled`: what filing the document did and its stored file. */
+  erpDocument: Schema.optionalKey(OrderErpDocumentOutcomeSchema),
   /** RecordOrderErpImport `StateReported`: what the report did and the order's status and payment after it. */
   erpState: Schema.optionalKey(OrderErpStateOutcomeSchema),
   /** The gallery reference of an image a ChangeProductImages upload stored. */
