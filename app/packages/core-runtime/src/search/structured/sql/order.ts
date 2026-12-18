@@ -896,16 +896,16 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
   const document = lexical
     ? vectorsSql(caller, operands, {
         entry: sql`d.entry_id`,
-        inline: sql`e.lex_full`,
+        inline: sql`d.lex_full`,
         kind: STRUCTURED_VECTOR_FULL,
         member: SQL_ZERO,
         prefixLength: structuredScopePrefix(scope.scopeId).length,
-        segmented: sql`e.segmented`,
+        segmented: sql`d.segmented`,
       })
     : SQL_EMPTY_JSON;
   const adjustments =
     window.include.adjustments === true ? sql`'adjustments', ${detailAdjustmentsSql(plan)}, ` : sql.empty();
-  return sql`jsonb_build_object(${adjustments}'codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
+  return sql`jsonb_build_object(${adjustments}'codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(d.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
 };
 
 /**
@@ -921,12 +921,13 @@ export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds
   const prefixCodes = codes !== undefined && codes.prefixes.length > 0 ? codes : undefined;
   const relations = [
     ...(codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, codes, entryIds))]),
-    relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
+    relation('doc', structuredDocSql(plan, sql`true`, entryIds, true)),
     relation('paths', structuredPathsSql(plan, { details: true })),
     ...(prefixCodes === undefined ? [] : [relation('page_entry', pageEntryCodeSql(plan, prefixCodes), true)]),
   ];
-  // Fetch vectors and spans by page entry, not by scanning and joining the staff corpus.
+  // The entry's text vector and spans come from `doc`, which already reads the page entries: one
+  // entry read per page row, not two.
   const evidence = sql`left join lateral (select p.ordinal, p.bits from paths p where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and p.text_tier is not null order by p.text_tier, p.ordinal limit 1) ev on true`;
   const source = prefixCodes === undefined ? sql`doc d` : sql`page_entry d`;
-  return sql`with ${structuredSqlList(relations)} select coalesce(jsonb_agg(${detailObjectSql(plan)}), ${SQL_EMPTY_JSON}) as details from ${source} cross join lateral (select e.lex_full, e.segmented, e.role_spans from ${searchStructuredEntries} e where e.entry_id = d.entry_id and ${structuredScopePredicate(scope, 'e')} offset 0) e ${evidence}`;
+  return sql`with ${structuredSqlList(relations)} select coalesce(jsonb_agg(${detailObjectSql(plan)}), ${SQL_EMPTY_JSON}) as details from ${source} ${evidence}`;
 };
