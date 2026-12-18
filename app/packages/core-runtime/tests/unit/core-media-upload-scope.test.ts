@@ -56,7 +56,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media upload s
     }),
   );
 
-  suite.effect('has no physical delete or overwrite of a confirmed object, and the port has none to call', () =>
+  suite.effect('has no physical delete or overwrite of a confirmed object, and the port names none', () =>
     Effect.gen(function* noDelete() {
       const sources = yield* loadUploadSources;
       forbid(sources, 'a delete', /\bdelete\w*/iu);
@@ -129,7 +129,7 @@ it('exposes no storage location, provider or key in either Action payload or res
   }
 });
 
-it('adds only the upload legs, rename, the integrity record, the document link and public use (D27) as Core Media Actions: no delete', () => {
+it('adds only the upload legs, rename, the integrity record, the document link, public use (D27) and the disposal request as Core Media Actions', () => {
   const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
     'core.media.change-document-link',
@@ -137,6 +137,7 @@ it('adds only the upload legs, rename, the integrity record, the document link a
     'core.media.grant-public-use',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
+    'core.media.request-asset-disposal',
     'core.media.revoke-public-use',
     'core.media.upload-asset',
   ]);

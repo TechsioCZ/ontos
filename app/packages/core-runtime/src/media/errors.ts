@@ -88,6 +88,25 @@ const MediaLengthRequiredValue = actionErrorSchema('MediaLengthRequired', {
 export type MediaLengthRequired = InstanceType<typeof MediaLengthRequiredValue>;
 export { MediaLengthRequiredValue as MediaLengthRequired };
 
+/** The content of this asset was disposed of (ADR-0042). The asset row stays, so this is not an absent asset. */
+const MediaContentErasedValue = actionErrorSchema('MediaContentErased', {
+  code: Schema.Literal('media_content_erased'),
+  ...safeReason,
+});
+export type MediaContentErased = InstanceType<typeof MediaContentErasedValue>;
+export { MediaContentErasedValue as MediaContentErased };
+
+export const mediaContentErased = (): MediaContentErased =>
+  new MediaContentErasedValue({ code: 'media_content_erased', reason: 'The content of this asset was disposed of' });
+
+/** A disposal request that names a Legal Hold or a retention obligation: nothing is changed or erased. */
+const MediaDisposalBlockedValue = actionErrorSchema('MediaDisposalBlocked', {
+  code: Schema.Literal('media_disposal_blocked'),
+  ...safeReason,
+});
+export type MediaDisposalBlocked = InstanceType<typeof MediaDisposalBlockedValue>;
+export { MediaDisposalBlockedValue as MediaDisposalBlocked };
+
 /**
  * Every outcome a Core Media operation may fail with. The idempotency conflict is the Action runtime's
  * own error: Core Media reuses it rather than defining a second request-hash conflict.
@@ -96,6 +115,8 @@ export type MediaFailure =
   | ActionRequestHashConflict
   | MediaAssetNotFound
   | MediaContentConflict
+  | MediaContentErased
+  | MediaDisposalBlocked
   | MediaForbidden
   | MediaIngestUncertain
   | MediaIntegrityFailed
@@ -108,6 +129,8 @@ export const MediaFailureSchema = Schema.Union([
   ActionRequestHashConflict,
   MediaAssetNotFoundValue,
   MediaContentConflictValue,
+  MediaContentErasedValue,
+  MediaDisposalBlockedValue,
   MediaForbiddenValue,
   MediaIngestUncertainValue,
   MediaIntegrityFailedValue,
@@ -120,14 +143,16 @@ export const isMediaFailure = Schema.is(MediaFailureSchema);
 
 /**
  * The HTTP status each failure keeps at a Core Media edge (ERRORS.md): a definite denial is 403, an absent or
- * foreign-tenant asset 404, a state or idempotency conflict 409, a body of unstated length 411, proven corruption or a
- * size the store cannot write 422, and uncertainty 503.
+ * foreign-tenant asset 404, a state or idempotency conflict or a blocked disposal 409, disposed content 410, a body of
+ * unstated length 411, proven corruption or a size the store cannot write 422, and uncertainty 503.
  * The record is keyed by tag, so a new failure cannot be added without choosing its status.
  */
 const MEDIA_FAILURE_STATUS = {
   ActionRequestHashConflict: 409,
   MediaAssetNotFound: 404,
   MediaContentConflict: 409,
+  MediaContentErased: 410,
+  MediaDisposalBlocked: 409,
   MediaForbidden: 403,
   MediaIngestUncertain: 503,
   MediaIntegrityFailed: 422,

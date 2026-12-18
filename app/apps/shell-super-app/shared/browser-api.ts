@@ -357,6 +357,7 @@ export type ShellPreconditionRequiredProblem = typeof ShellPreconditionRequiredP
 export type ShellCapabilityUnavailableProblem = typeof ShellCapabilityUnavailableProblemSchema.Type;
 export type ShellInternalProblem = typeof ShellInternalProblemSchema.Type;
 export type ShellLengthRequiredProblem = typeof ShellLengthRequiredProblemSchema.Type;
+export type ShellContentErasedProblem = typeof ShellContentErasedProblemSchema.Type;
 export type ShellRateLimitedProblem = typeof ShellRateLimitedProblemSchema.Type;
 
 export type IdentityProblem =
@@ -371,8 +372,10 @@ export type IdentityProblem =
   | ShellCapabilityUnavailableProblem
   | ShellInternalProblem;
 
-/** Every failure of the byte-upload edge: the identity problems and the one that is its own, `411`. */
-export type MediaUploadProblem = IdentityProblem | ShellLengthRequiredProblem;
+/** Every failure of an Action that writes against a Media Asset: the identity problems and disposed content, `410`. */
+export type MediaActionProblem = IdentityProblem | ShellContentErasedProblem;
+/** Every failure of the byte-upload edge: those and its own `411`. */
+export type MediaUploadProblem = MediaActionProblem | ShellLengthRequiredProblem;
 
 const safeTenantIdentityFields = {
   displayName: Schema.String,
@@ -779,6 +782,8 @@ export const ShellCapabilityUnavailableProblemSchema = makeRetryableProblemDetai
 export const ShellInternalProblemSchema = makeProblemDetailsSchema('ShellInternalProblem', 500);
 /** A byte upload that did not state its exact Content-Length: no body is read for it. */
 export const ShellLengthRequiredProblemSchema = makeProblemDetailsSchema('ShellLengthRequiredProblem', 411);
+/** The content of a Media Asset was disposed of: the asset still exists, its bytes may not be read or written. */
+export const ShellContentErasedProblemSchema = makeProblemDetailsSchema('ShellContentErasedProblem', 410);
 export const ShellRateLimitedProblemSchema = makeProblemDetailsSchema('ShellRateLimitedProblem', 429, {
   retryAfterSeconds: Schema.Finite,
 });
@@ -796,7 +801,8 @@ const identityErrors = [
   ShellInternalProblemSchema,
 ] as const;
 
-const mediaUploadErrors = [...identityErrors, ShellLengthRequiredProblemSchema] as const;
+const mediaActionErrors = [...identityErrors, ShellContentErasedProblemSchema] as const;
+const mediaUploadErrors = [...mediaActionErrors, ShellLengthRequiredProblemSchema] as const;
 
 /**
  * What a client is told when its bytes are stored and sealed: the asset is `ready`, with the size and SHA-256 of
@@ -1156,7 +1162,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionRenameDisplayFilename').add(
       HttpApiEndpoint.post('executeRenameDisplayFilename', '/core/actions/rename-display-filename', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: RenameDisplayFilenameRequestSchema,
         success: RenameDisplayFilenameResultSchema,
@@ -1168,7 +1174,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionConfirmAsset').add(
       HttpApiEndpoint.post('executeConfirmAsset', '/core/actions/confirm-asset', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: ConfirmAssetRequestSchema,
         success: ConfirmAssetResultSchema,
@@ -1228,7 +1234,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionGrantPublicUse').add(
       HttpApiEndpoint.post('executeGrantPublicUse', '/core/actions/grant-public-use', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: GrantPublicUseRequestSchema,
         success: GrantPublicUseResultSchema,

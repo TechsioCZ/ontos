@@ -23,6 +23,7 @@ export { MediaIntegrityRecorder, integrityRecordRequest } from './integrity-reco
 export { ProvenMediaIntegrityFinding } from './integrity-contract.ts';
 export { logMediaRecovery, mediaRecoveryRef } from './recovery-log.ts';
 export { ObjectStorage, unconfiguredObjectStorage } from './object-storage.ts';
+export type { EraseResult } from './object-storage.ts';
 export { loadS3ObjectStorageConfig, mediaDigestStepTimeoutLayer } from './s3-config.ts';
 export { DigestStepTimeout } from './content-digest.ts';
 export { MediaRestoreHold, mediaRestoreHoldLayer } from './restore-hold.ts';

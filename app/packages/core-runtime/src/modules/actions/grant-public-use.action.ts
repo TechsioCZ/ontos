@@ -5,7 +5,13 @@ import { Effect, Schema } from 'effect';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
 import { actionErrorSchema } from '../../actions/error-schema.ts';
-import { MediaAssetNotFound, MediaNotReady, MediaUnavailable, mediaUnavailable } from '../../media/errors.ts';
+import {
+  MediaAssetNotFound,
+  MediaContentErased,
+  MediaNotReady,
+  MediaUnavailable,
+  mediaUnavailable,
+} from '../../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
 import {
   GrantPublicUsePayloadSchema,
@@ -37,6 +43,7 @@ const services = (transaction: Parameters<typeof mediaPublicUseStoreFromTransact
 
 const GrantPublicUseFailureSchema = Schema.Union([
   MediaAssetNotFound,
+  MediaContentErased,
   MediaNotReady,
   MediaTypeNotPublic,
   MediaUnavailable,
@@ -47,7 +54,8 @@ const handleGrantPublicUse = Effect.fn('GrantPublicUseAction.handle')(function* 
   context: ActionHandlerContext<typeof domainEvents, ReturnType<typeof services>>,
 ) {
   const mediaAssetId = yield* resolveMediaAssetRef(payload.mediaAssetRef, context.scope.tenantId);
-  const asset = yield* context.services.repository.find(mediaAssetId);
+  // Held until commit: a concurrent disposal waits and then revokes this grant, or has refused it already.
+  const asset = yield* context.services.repository.findPresentForUpdate(mediaAssetId);
   if (asset.processingStatus !== 'ready') {
     return yield* new MediaNotReady({
       code: 'media_not_ready',

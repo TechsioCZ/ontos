@@ -174,6 +174,7 @@ const principalOf = (world: World, actor: Actor, legalEntityId?: string) => {
 
 interface AssetRow {
   readonly byte_size: bigint;
+  readonly content_disposal_requested_at: Date | null;
   readonly content_sha256: string | null;
   readonly ingested_by_principal_id: string | null;
   readonly ingestion_source: string;
@@ -448,6 +449,7 @@ const verifiableRowOf = Effect.fn('CoreMediaRecoveryHarness.verifiableRow')(func
   }
   return {
     byteSize: row.byte_size,
+    contentDisposalRequestedAt: row.content_disposal_requested_at,
     contentSha256: row.content_sha256,
     processingStatus: row.processing_status,
     sealedAt: row.sealed_at,

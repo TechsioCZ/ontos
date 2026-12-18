@@ -15,6 +15,7 @@ import { grantPublicUseAction } from './grant-public-use.action.ts';
 import { recordAssetIntegrityFailureAction } from './record-asset-integrity-failure.action.ts';
 import { recordSupportImpersonationAction } from './record-support-impersonation.action.ts';
 import { renameDisplayFilenameAction } from './rename-display-filename.action.ts';
+import { requestAssetDisposalAction } from './request-asset-disposal.action.ts';
 import { reservePrincipalBindingAction } from './reserve-principal-binding.action.ts';
 import { revokePublicUseAction } from './revoke-public-use.action.ts';
 import { saveTenantThemeAction } from './save-tenant-theme.action.ts';
@@ -42,6 +43,7 @@ export const coreActionCatalog: readonly CoreActionDescriptor[] = Object.freeze(
   recordAssetIntegrityFailureAction.descriptor,
   recordSupportImpersonationAction.descriptor,
   renameDisplayFilenameAction.descriptor,
+  requestAssetDisposalAction.descriptor,
   reservePrincipalBindingAction.descriptor,
   revokePublicUseAction.descriptor,
   saveTenantThemeAction.descriptor,

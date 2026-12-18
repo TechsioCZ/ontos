@@ -20,6 +20,7 @@ const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const manifestRow = (mediaAssetId: string) => ({
   byteSize: String(bytes.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: Hex.encode(sha256(bytes)),
   mediaAssetId,
   processingStatus: 'ready',

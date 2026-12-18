@@ -18,6 +18,7 @@ import {
   isMediaIntegrityFinding,
   MediaVerifiedReadInterrupted,
   openVerifiedMediaStream,
+  statReadyMediaAsset,
   verifyReadyMediaAsset,
 } from '../../src/media/verified-read.ts';
 import type { MediaVerifiableAsset } from '../../src/media/verified-read.ts';
@@ -42,6 +43,7 @@ const PROVIDER = 'in-memory-test-double';
 
 const readyAsset = (overrides: Partial<MediaVerifiableAsset> = {}): MediaVerifiableAsset => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
@@ -292,6 +294,28 @@ it.effect('refuses a row that is not a sealed ready identity before it asks the 
     ] as const;
     for (const [asset, reason] of refusals) {
       expect(yield* verify(storage.service, asset)).toEqual({ outcome: 'inconsistent_metadata', reason });
+    }
+    expect(yield* storage.calls).toEqual([{ key, operation: 'put' }]);
+  }),
+);
+
+it.effect('withholds a disposed asset before it asks the provider anything, whatever the row or the store holds', () =>
+  Effect.gen(function* disposed() {
+    const storage = yield* withStored(content);
+    const contentDisposalRequestedAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+    const refused = { outcome: 'inconsistent_metadata', reason: 'content_disposed' } as const;
+    // The disposal answers first: a disposed reservation is disposed, not merely unfinished.
+    for (const processingStatus of ['ready', 'uploaded', 'failed'] as const) {
+      const asset = readyAsset({ contentDisposalRequestedAt, processingStatus });
+      expect(yield* verify(storage.service, asset)).toEqual(refused);
+      expect(yield* statReadyMediaAsset(asset).pipe(Effect.provideService(ObjectStorage, storage.service))).toEqual(
+        refused,
+      );
+      const opened = yield* openVerifiedMediaStream(asset).pipe(
+        Effect.provideService(ObjectStorage, storage.service),
+        Effect.flip,
+      );
+      expect(opened.read).toEqual(refused);
     }
     expect(yield* storage.calls).toEqual([{ key, operation: 'put' }]);
   }),
