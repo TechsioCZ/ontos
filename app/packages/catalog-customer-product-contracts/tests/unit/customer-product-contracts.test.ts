@@ -2,6 +2,8 @@ import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM,
+  CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM,
   CUSTOMER_PRODUCT_VARIANT_MAXIMUM,
   CustomerProductDetailRequestSchema,
   CustomerProductDetailResponseSchema,
@@ -189,6 +191,34 @@ describe('customer Product contracts', () => {
         yield* described([value(small, [{ amount: '1e3', kind: 'MEASUREMENT', unit: 'mm' }])], [carrying(small)]),
       ).toBe(false);
       expect(yield* acceptsDetail({ ...translated, variantAxes: [], variants: [{ variantId }] })).toBe(false);
+    }),
+  );
+
+  it.effect('holds as many axes as Catalog lets a Product declare and as many items as an axis allows values', () =>
+    Effect.gen(function* boundedAxes() {
+      const key = 'a'.repeat(64);
+      const axes = (count: number) =>
+        acceptsDetail({
+          ...translated,
+          variantAxes: Array.from({ length: count }, (_, index) => ({
+            axisId: idOf(index),
+            values: [{ items: [{ kind: 'TEXT' }], key }],
+          })),
+          variants: [
+            { axisValues: Array.from({ length: count }, (_, index) => ({ axisId: idOf(index), key })), variantId },
+          ],
+        });
+      expect(yield* axes(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM)).toBe(true);
+      expect(yield* axes(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM + 1)).toBe(false);
+      const axisId = idOf(0);
+      const items = (count: number) =>
+        acceptsDetail({
+          ...translated,
+          variantAxes: [{ axisId, values: [{ items: Array.from({ length: count }, () => ({ kind: 'TEXT' })), key }] }],
+          variants: [{ axisValues: [{ axisId, key }], variantId }],
+        });
+      expect(yield* items(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM)).toBe(true);
+      expect(yield* items(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM + 1)).toBe(false);
     }),
   );
 });

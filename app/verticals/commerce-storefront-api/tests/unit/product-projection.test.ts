@@ -1,4 +1,8 @@
-import { CustomerProductDetailResponseSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import {
+  CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM,
+  CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM,
+  CustomerProductDetailResponseSchema,
+} from '@app/catalog-customer-product-contracts/customer-product-detail';
 import { CustomerProductSummarySchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront-api-contracts/products';
@@ -11,6 +15,8 @@ const shown = '0b6f5a52-9d0e-4a53-9b7e-3f6f0f3c9a11';
 const untranslated = '1c7a6b63-ae1f-4b64-8c8f-4a7a1a4dab22';
 const variantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
 const unitId = '4f0d9e96-db4c-4e97-9fbc-7d0d4d7ade55';
+
+const axisIdOf = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
 const items = Schema.decodeUnknownSync(Schema.Array(CustomerProductSummarySchema))([
   { locale: 'cs-CZ', name: 'Židle', productId: shown, translationStatus: 'PRESENT' },
@@ -168,6 +174,39 @@ describe('Anonymous Product projection', () => {
         visibilityContext: 'PUBLIC',
       })._tag,
     ).toBe('Failure');
+  });
+
+  it('passes on every Catalog answer at its limits of axes and of items per value', () => {
+    const key = 'a'.repeat(64);
+    const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      locale: 'cs-CZ',
+      name: 'Židle',
+      productId: shown,
+      translationStatus: 'PRESENT',
+      variantAxes: Array.from({ length: CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM }, (_, index) => ({
+        axisId: axisIdOf(index),
+        values: [
+          {
+            items: Array.from({ length: CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM }, () => ({ kind: 'TEXT' })),
+            key,
+          },
+        ],
+      })),
+      variants: [
+        {
+          axisValues: Array.from({ length: CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM }, (_, index) => ({
+            axisId: axisIdOf(index),
+            key,
+          })),
+          variantId,
+        },
+      ],
+    });
+    expect(
+      Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projectProductDetail(view), {
+        onExcessProperty: 'error',
+      })._tag,
+    ).toBe('Success');
   });
 
   it('answers a Product with no recorded Variant as an empty list, not as an outage', () => {
