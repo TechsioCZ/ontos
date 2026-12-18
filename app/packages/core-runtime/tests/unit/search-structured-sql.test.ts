@@ -977,14 +977,13 @@ describe('page statement', () => {
 
   it('renders a shopper read with boosts and buries to the exact statements it ran before Explain named them', () => {
     const shopper = planOf(boosted, { window: shopperWindow });
-    // SHA-256 of the text and parameters the code before rank attribution existed (commit 3ef17c50ad) rendered for
-    // this read: the attribution's code changes neither for a read that does not ask for it.
+    // SHA-256 of the text and parameters of this read's statements, recomputed after F05 read each page entry once and counted the result once (e85f3c0d55, 0c38a64c76); before that they were the statements of 3ef17c50ad, from before rank attribution existed. A read that does not ask for the attribution must keep exactly these.
     expect([
       digest(structuredPageStatement(shopper)),
       digest(structuredPageDetailsStatement(shopper, [anchorRowId])),
     ]).toEqual([
-      'de234e0d552a056535bf3c2ceb728924a28dc5c90f92087afaf895728271b9f7',
-      '10207e00e4163fdada8ff6c8d9e682daeee41031127fbaed561e4d1cfeab9f3b',
+      'fb7dad7f761414446deab2224da3c6f980f004f30640b10e4a0dff3e84015e83',
+      '27ad01b66a5de0637709877dd599575d2c23489bcb320bf1012d6308b7e6f88d',
     ]);
   });
 
