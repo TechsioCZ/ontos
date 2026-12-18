@@ -129,7 +129,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
             items: [
               'Utahujte pomalu a rovnoměrně, ideálně momentovým klíčem',
               'Použijte mazivo nebo pastu proti zadírání',
-              'Nekombinujte šroub a matici ze stejné tvrdé oceli bez maziva',
+              'Šroub a matici ze stejné jakosti nerezu (například A2 s A2) vždy namažte',
             ],
           },
           {
@@ -138,7 +138,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
           },
         ],
         perex:
-          'Přetažení šroubu z nerezové oceli může způsobit jeho zadření. Poradíme, jak utahovat závity M4 až M20 bezpečně.',
+          'Přetažení šroubu z nerezové oceli může způsobit jeho zadření. Poradíme, jak bezpečně utahovat běžné závity M6 až M10.',
         seoDescription: 'Utahovací momenty nerezových šroubů A2 a A4 a jak zabránit zadření závitu.',
         seoTitle: 'Utahovací momenty nerezových spojů',
         title: 'Správné utahovací momenty pro nerezové spoje',
@@ -154,7 +154,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
             items: [
               'Tighten slowly and evenly, ideally with a torque wrench',
               'Use a lubricant or an anti-seize paste',
-              'Do not pair a screw and a nut of the same hard steel without lubricant',
+              'Always lubricate a screw and nut of the same stainless grade (A2 with A2, for example)',
             ],
           },
           {
@@ -163,7 +163,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
           },
         ],
         perex:
-          'Overtightening a stainless steel screw can make it seize. Here is how to tighten M4 to M20 threads safely.',
+          'Overtightening a stainless steel screw can make it seize. Here is how to tighten common M6 to M10 threads safely.',
         seoDescription: 'Tightening torques for A2 and A4 stainless screws and how to prevent thread galling.',
         seoTitle: 'Tightening torques for stainless joints',
         title: 'The right tightening torques for stainless joints',
@@ -179,7 +179,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
             items: [
               'Uťahujte pomaly a rovnomerne, ideálne momentovým kľúčom',
               'Použite mazivo alebo pastu proti zadieraniu',
-              'Nekombinujte skrutku a maticu z rovnakej tvrdej ocele bez maziva',
+              'Skrutku a maticu z rovnakej akosti nerezu (napríklad A2 s A2) vždy namažte',
             ],
           },
           {
@@ -188,7 +188,7 @@ export const AKROS_BLOG_ARTICLES: readonly BlogArticle[] = [
           },
         ],
         perex:
-          'Pretiahnutie skrutky z nehrdzavejúcej ocele môže spôsobiť jej zadretie. Poradíme, ako bezpečne uťahovať závity M4 až M20.',
+          'Pretiahnutie skrutky z nehrdzavejúcej ocele môže spôsobiť jej zadretie. Poradíme, ako bezpečne uťahovať bežné závity M6 až M10.',
         seoDescription: 'Uťahovacie momenty nerezových skrutiek A2 a A4 a ako zabrániť zadretiu závitu.',
         seoTitle: 'Uťahovacie momenty nerezových spojov',
         title: 'Správne uťahovacie momenty pre nerezové spoje',
