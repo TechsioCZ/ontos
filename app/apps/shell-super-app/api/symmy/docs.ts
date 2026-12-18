@@ -794,15 +794,18 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
   decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
   also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
-  nothing (any whole quantity from 1). Send it on every sync: once sent, the ERP owns the rule, the value staff
-  entered is replaced and staff see it read-only. Left out, the shop keeps what it has. The shop checks the product
-  page, the cart and the order itself, so ABRA no longer receives a line it refuses as \`není násobkem nedělitelného
-  množství\`.
+  nothing: the ERP then sets no step, so any quantity from 1 is accepted, decimals too (2.5 m of a metre card), and a
+  minimum staff entered stays; a rule the ERP sent earlier is removed. Send it on every sync: while a multiple is in
+  force the ERP owns the rule, the value staff entered is replaced and staff see it read-only. Left out, the shop keeps
+  what it has. The shop checks the product page, the cart and the order itself, and staff orders are held to the same
+  multiple, so ABRA no longer receives a line it refuses as \`není násobkem nedělitelného množství\`.
 - \`variants[].packaging.packageQuantity\`: the pieces in one pack, as a decimal text in the card's main unit, for
   example \`"100"\`. The shop then offers whole packs beside loose pieces (2 packs + 3 pieces = 203). It never forces
-  a multiple of the pack; only \`orderMultiple\` does. Send \`null\` for no pack. Once sent, the ERP owns the pack and
-  staff see it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS
-  names the field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
+  a multiple of the pack; only \`orderMultiple\` does. A variant with a pack is ordered in whole steps (of
+  \`orderMultiple\`, else of 1), so send no pack for a card sold in fractions (metres). Send \`null\` when ABRA holds
+  no pack: a pack the ERP sent earlier is removed, one staff entered stays. While the ERP's pack is in force staff see
+  it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS names the
+  field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.

@@ -83,7 +83,7 @@ it.effect('an ERP order multiple refuses 2 and 15 pieces at checkout and places 
   }),
 );
 
-it.effect('a changed multiple is a real update, null clears it to 1, and a left-out one keeps it', () =>
+it.effect('a changed multiple is a real update, null removes the ERP rule, and a left-out one keeps it', () =>
   Effect.gen(function* ownership() {
     const imported = yield* apply(empty, source, 'import');
     const replay = yield* apply(imported.state, source, 'replay', later);
@@ -95,18 +95,20 @@ it.effect('a changed multiple is a real update, null clears it to 1, and a left-
     );
     expect(twenty.sourceUpsert?.outcome).toBe('UPDATED');
     expect(twenty.state.products[0]).toMatchObject({ minimumQuantity: 20, sourceOrderMultiple: 20 });
-    const cleared = yield* apply(
-      twenty.state,
-      { ...source, variants: [{ ...sourceVariant, orderMultiple: null }] },
-      'y',
-    );
+    const clearing = { ...source, variants: [{ ...sourceVariant, orderMultiple: null }] };
+    const cleared = yield* apply(twenty.state, clearing, 'y');
     expect(cleared.sourceUpsert?.outcome).toBe('UPDATED');
-    expect(cleared.state.products[0]).toMatchObject({
-      minimumQuantity: 1,
-      orderQuantityMode: 'MINIMUM_MULTIPLE',
-      sourceOrderMultiple: 1,
-    });
+    const [clearedProduct] = cleared.state.products;
+    expect(clearedProduct?.minimumQuantity).toBeUndefined();
+    expect(clearedProduct?.orderQuantityMode).toBeUndefined();
+    expect(clearedProduct?.sourceOrderMultiple).toBeUndefined();
+    // No ERP multiple forces no step: 3 and a decimal quantity are ordered as before the ERP stated anything.
     expect(issueCodes(yield* apply(cleared.state, order(3), 'order-3'))).toEqual([]);
+    const decimal = yield* apply(cleared.state, order(2.5), 'order-2.5');
+    expect(decimal.storefrontOrder?.outcome).toBe('PLACED');
+    expect(decimal.state.orders[0]?.lines[0]?.quantity).toBe(2.5);
+    // Symmy sends null on every sync: a row the ERP never ruled changes nothing.
+    expect((yield* apply(cleared.state, clearing, 'y-again', later)).sourceUpsert?.outcome).toBe('UNCHANGED');
     const kept = yield* apply(twenty.state, { ...source, variants: [sourceVariant] }, 'z');
     expect(kept.sourceUpsert?.outcome).toBe('UNCHANGED');
     expect(kept.state.products[0]).toMatchObject({ minimumQuantity: 20, sourceOrderMultiple: 20 });
@@ -207,6 +209,57 @@ it.effect('a shop product linked by its SKU takes the ERP multiple, replacing th
   }),
 );
 
+it.effect('null from the ERP keeps the minimum and pack staff entered on a linked shop product', () =>
+  Effect.gen(function* nullKeepsStaffRule() {
+    const native = yield* apply(
+      empty,
+      {
+        _tag: 'CreateProduct',
+        active: true,
+        category: 'Kabely',
+        lowStockThreshold: 0,
+        minimumQuantity: 2,
+        name: 'Staff metre item',
+        packageQuantity: 50,
+        priceMinor: 185,
+        sku: '10056200030000',
+        taxClassificationCode: 'cz.vat.standard',
+        unit: 'm',
+      },
+      'native',
+    );
+    const linked = yield* apply(
+      native.state,
+      { ...source, variants: [{ ...sourceVariant, orderMultiple: null, packageQuantity: null }] },
+      'link',
+    );
+    const [product] = linked.state.products;
+    expect(product).toMatchObject({ minimumQuantity: 2, packageQuantity: 50 });
+    expect(product?.sourceOrderMultiple).toBeUndefined();
+    expect(product?.sourcePackaging).toBeUndefined();
+  }),
+);
+
+it.effect('a staff order and a staff edit are held to the ERP multiple, as Abra refuses anything else', () =>
+  Effect.gen(function* staffOrders() {
+    const imported = yield* apply(empty, source, 'import');
+    const staffOrder = (quantity: number) =>
+      apply(
+        imported.state,
+        { _tag: 'CreateOrder', id: 'staff-order', lines: [{ productId, quantity }], partyId: 'party-1' },
+        `staff-${String(quantity)}`,
+      );
+    const two = yield* Effect.flip(staffOrder(2));
+    expect(two.reason).toContain('10056200030000');
+    const placed = yield* staffOrder(20);
+    expect(placed.state.orders[0]?.lines[0]?.quantity).toBe(20);
+    const edit = (quantity: number) =>
+      apply(placed.state, { _tag: 'EditOrder', id: 'staff-order', lines: [{ productId, quantity }] }, 'edit', later);
+    expect((yield* Effect.flip(edit(25))).reason).toContain('10');
+    expect((yield* edit(30)).state.orders[0]?.lines[0]?.quantity).toBe(30);
+  }),
+);
+
 it.effect(
   'an ERP pack sells whole packs beside loose pieces, never as a forced multiple, and staff cannot change it',
   () =>
@@ -214,12 +267,11 @@ it.effect(
       const packed = { ...source, variants: [{ ...sourceVariant, packageQuantity: 100 }] };
       const imported = yield* apply(empty, packed, 'import');
       expect(imported.state.products[0]).toMatchObject({
-        minimumQuantity: 1,
         orderQuantityMode: 'MINIMUM_MULTIPLE',
         packageQuantity: 100,
-        sourceOrderMultiple: 1,
         sourcePackaging: true,
       });
+      expect(imported.state.products[0]?.sourceOrderMultiple).toBeUndefined();
       // 2 packs and 3 loose pieces.
       const twoPacksThree = yield* apply(imported.state, order(203), 'order-203');
       expect(twoPacksThree.storefrontOrder?.outcome).toBe('PLACED');
@@ -238,7 +290,10 @@ it.effect(
       );
       expect(unpacked.sourceUpsert?.outcome).toBe('UPDATED');
       expect(unpacked.state.products[0]?.packageQuantity).toBeUndefined();
-      expect(unpacked.state.products[0]?.sourcePackaging).toBe(true);
+      expect(unpacked.state.products[0]?.sourcePackaging).toBeUndefined();
+      // With neither a pack nor a multiple from the ERP, no step is left: 2.5 is ordered.
+      expect(unpacked.state.products[0]?.orderQuantityMode).toBeUndefined();
+      expect(issueCodes(yield* apply(unpacked.state, order(2.5), 'order-unpacked-2.5'))).toEqual([]);
       const both = yield* apply(
         imported.state,
         { ...source, variants: [{ ...sourceVariant, orderMultiple: 10, packageQuantity: 100 }] },

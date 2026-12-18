@@ -119,10 +119,10 @@ const VariantSchema = Schema.Struct({
   lifecycle: Schema.optionalKey(Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED'])),
   localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
   /**
-   * The ERP's sales terms of the variant, owned by the ERP once sent. `orderMultiple` (Abra
+   * The ERP's sales terms of the variant, owned by the ERP while it states them. `orderMultiple` (Abra
    * `storeunits.x_indivisiblequantity` of the main unit): a line must be a multiple of it, and it is the minimum.
-   * `packageQuantity`: the pieces in one pack, sold as whole packs beside loose pieces. `null` states there is none. A
-   * term left out keeps what the shop has.
+   * `packageQuantity`: the pieces in one pack, sold as whole packs beside loose pieces. `null` states there is none
+   * (no step forced; what the ERP set earlier goes). A term left out keeps what the shop has.
    */
   packaging: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   prices: Schema.optionalKey(Schema.Array(PriceSchema)),
