@@ -295,7 +295,6 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'implementation-1633-owner-read-admission',
         'implementation-1752-privacy-admission',
         'implementation-1618-owner-admission',
-        'performance-1599-released-search-gates',
       ].includes(input.purpose)
     : input.mode === 'empty' &&
       [
@@ -319,6 +318,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1281-party-legacy',
         'party-verification-removal',
         'github-325-portal-permission-backfill',
+        'performance-1599-released-search-gates',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 
