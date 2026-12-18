@@ -4460,10 +4460,10 @@ export const makeShellAuthenticationApiRuntime = (
     coreActionRenameDisplayFilenameHeldGroupLive,
 
     // @ontos-core-action confirm-asset
-    coreActionConfirmAssetHandlersLive,
+    coreActionConfirmAssetHandlersLive.pipe(Layer.provide(moduleCredentialLayer)),
 
     // @ontos-core-action upload-asset
-    coreActionUploadAssetHandlersLive,
+    coreActionUploadAssetHandlersLive.pipe(Layer.provide(moduleCredentialLayer)),
 
     // @ontos-core-action save-tenant-theme
     coreActionSaveTenantThemeGroupLive,
@@ -4482,7 +4482,7 @@ export const makeShellAuthenticationApiRuntime = (
     // @ontos-codesmith-core-action-server-layers:end
     coreMediaDownloadHandlersLive,
     documentDownloadHandlersLive,
-    coreMediaUploadHandlersLive,
+    coreMediaUploadHandlersLive.pipe(Layer.provide(moduleCredentialLayer)),
     publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,
     externalIdentityGroupLive,
