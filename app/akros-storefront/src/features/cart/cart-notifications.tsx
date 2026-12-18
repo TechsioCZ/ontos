@@ -6,22 +6,24 @@ import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Toaster, toaster } from "@techsio/ui-kit/molecules/toast";
-import { formatQuantity, getMaximumOrderQuantity } from "@/features/cart/cart-state";
+import { formatQuantity } from "@/features/cart/cart-state";
+import { quantityRule } from "@/features/cart/order-quantity";
 import type { Dictionary } from "@/i18n";
-import { useDictionary } from "@/ontos/market-context";
+import { useDictionary, useMoney } from "@/ontos/market-context";
 import { useCart } from "./cart-provider";
 
 const feedbackCopy = (
   { kind, line, quantity }: NonNullable<ReturnType<typeof useCart>["feedback"]>,
   toast: Dictionary["cart"]["toast"],
+  locale: string,
 ) => {
   if (kind === "limited") {
     return {
-      detail: getMaximumOrderQuantity(line) > 0 ? toast.alreadyAtMaximum : toast.checkAvailability,
+      detail: quantityRule(line).maximum > 0 ? toast.alreadyAtMaximum : toast.checkAvailability,
       title: toast.limitedTitle,
     };
   }
-  const amount = formatQuantity(quantity);
+  const amount = formatQuantity(quantity, locale);
   return kind === "restored"
     ? { detail: toast.restored(amount, line.unit), title: toast.restoredTitle }
     : { detail: toast.added(amount, line.unit), title: toast.addedTitle };
@@ -29,6 +31,7 @@ const feedbackCopy = (
 
 export const CartRemovalNotice = () => {
   const { dismissRemove, removedItem, undoRemove } = useCart();
+  const { locale } = useMoney();
   const {
     cart: { toast },
     notifications,
@@ -41,7 +44,7 @@ export const CartRemovalNotice = () => {
     <div className="flex flex-wrap items-center gap-3 py-3 text-sm" data-sf-cart-notification>
       <output className="min-w-0 basis-48 grow wrap-anywhere">
         <strong>{toast.removedTitle}</strong> {line.variantLabel ?? line.name} (
-        {formatQuantity(line.quantity)} {line.unit})
+        {formatQuantity(line.quantity, locale)} {line.unit})
       </output>
       <Button onClick={() => undoRemove(id)} severity="primary" size="sm" type="button">
         {toast.undo}
@@ -63,6 +66,7 @@ export const CartNotifications = () => {
   const feedbackId = `sf-cart-feedback-${owner}`;
   const { feedback, purchaseError } = useCart();
   const dictionary = useDictionary();
+  const { locale } = useMoney();
   const { toast } = dictionary.cart;
   const { notifications } = dictionary;
 
@@ -78,7 +82,7 @@ export const CartNotifications = () => {
         return;
       }
       const { kind, limited, line } = feedback;
-      const { detail, title } = feedbackCopy(feedback, toast);
+      const { detail, title } = feedbackCopy(feedback, toast, locale);
       toaster.create({
         description: (
           <div className="grid gap-3" data-sf-cart-notification>
@@ -105,7 +109,7 @@ export const CartNotifications = () => {
     return () => {
       active = false;
     };
-  }, [feedback, feedbackId, toast]);
+  }, [feedback, feedbackId, locale, toast]);
 
   useEffect(
     () => () => {

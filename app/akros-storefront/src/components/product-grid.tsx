@@ -159,6 +159,7 @@ const renderProductAction = ({
       imageSrc: product.imageSrc,
       minimumQuantity: product.stock.minimumQuantity,
       name: product.productName ?? product.name,
+      packageQuantity: product.stock.packageQuantity,
       priceExcludingVatMinor: product.priceExcludingVatMinor,
       priceMinor: product.priceMinor,
       productId: product.id,
@@ -177,7 +178,7 @@ const renderProductAction = ({
     if (product.variantLabel !== undefined && product.variantLabel !== "") {
       item.variantLabel = product.variantLabel;
     }
-    return <AddToCartButton item={item} quantity={product.stock.minimumQuantity} />;
+    return <AddToCartButton item={item} />;
   }
   return (
     <LinkButton as={StoreLink} block href={detailHref} severity="primary" size="sm" uppercase>

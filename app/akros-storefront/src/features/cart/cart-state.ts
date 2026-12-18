@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { goodsGrossMinor, lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import { correctQuantity, quantityRule } from "./order-quantity";
 
 /** Requested cut, pending Catalog, Pricing and Inventory confirmation. */
 export const CartCutRequestSchema = Schema.Struct({
@@ -13,6 +14,8 @@ export interface CartItemSnapshot {
   imageSrc: string;
   minimumQuantity: number;
   name: string;
+  /** Physical pack size, offered as whole packs beside the quantity. */
+  packageQuantity?: number;
   priceExcludingVatMinor?: number;
   priceMinor: number;
   productId: string;
@@ -59,87 +62,10 @@ export type CartAction =
 
 export const createEmptyCart = (): CartState => ({ lines: [], version: 3 });
 
-const getDecimalPlaces = (value: number) => {
-  const [, fraction = ""] = value.toString().split(".");
-  return Math.min(fraction.length, 6);
-};
-
-const getQuantityScale = (item: CartItemSnapshot) =>
-  10 **
-  Math.max(
-    getDecimalPlaces(item.minimumQuantity),
-    getDecimalPlaces(item.quantityStep ?? item.minimumQuantity),
-    getDecimalPlaces(item.stockCount),
-  );
-
-export const getMaximumOrderQuantity = (item: CartItemSnapshot): number => {
-  const scale = getQuantityScale(item);
-  const step = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  // Quantities have at most six decimal places. Remove binary multiplication noise
-  // before counting complete steps (e.g. 0.29 * 100 is just below 29).
-  const stock = Math.round(item.stockCount * scale);
-  const minimum = Math.round(item.minimumQuantity * scale);
-
-  if (step <= 0 || stock < minimum) {
-    return 0;
-  }
-  return (Math.floor(stock / step) * step) / scale;
-};
-
-/** Match legacy purchase rounding without changing the recorded physical package. */
-export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuantity: number) => {
-  if (packageQuantity <= item.minimumQuantity) {
-    return packageQuantity;
-  }
-  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
-  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  if (increment <= 0) {
-    return packageQuantity;
-  }
-  return (Math.ceil(Math.round(packageQuantity * scale) / increment) * increment) / scale;
-};
-
-/** Whole boxes must also satisfy the sales-unit increment, including fractional units. */
-export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQuantity: number) => {
-  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
-  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  const pack = Math.round(packageQuantity * scale);
-  if (increment <= 0 || pack <= 0) {
-    return { max: 0, min: 1, step: 1 };
-  }
-  let divisor = increment;
-  let remainder = pack;
-  while (remainder !== 0) {
-    [divisor, remainder] = [remainder, divisor % remainder];
-  }
-  const step = increment / divisor;
-  const minimumUnits = Math.round(item.minimumQuantity * scale);
-  const maximumUnits = Math.round(getMaximumOrderQuantity(item) * scale);
-  return {
-    max: Math.floor(maximumUnits / pack / step) * step,
-    min: Math.max(1, Math.ceil(minimumUnits / pack / step)) * step,
-    step,
-  };
-};
-
+/** The quantity the shop accepts for this item nearest to the requested one; 0 when none is in stock. */
 export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number): number => {
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    return 0;
-  }
-
-  const scale = getQuantityScale(item);
-  const step = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  const requested = Math.round(quantity * scale);
-  const maximum = Math.round(getMaximumOrderQuantity(item) * scale);
-  if (step <= 0 || maximum <= 0) {
-    return 0;
-  }
-
-  const normalized = Math.max(
-    Math.ceil(Math.round(item.minimumQuantity * scale) / step) * step,
-    Math.floor(requested / step) * step,
-  );
-  return Math.min(normalized, maximum) / scale;
+  const rule = quantityRule(item);
+  return rule.maximum <= 0 ? 0 : correctQuantity(rule, quantity).quantity;
 };
 
 export const cartLineKey = ({
@@ -188,8 +114,7 @@ export const addCartItems = (state: CartState, items: CartLine[]) => {
       continue;
     }
     const target = Math.round((previous + item.quantity) * 1_000_000) / 1_000_000;
-    const normalized = normalizeOrderQuantity(item, target);
-    const quantity = normalized <= target ? Math.max(previous, normalized) : previous;
+    const quantity = Math.max(previous, normalizeOrderQuantity(item, target));
     const increment = Math.round((quantity - previous) * 1_000_000) / 1_000_000;
     if (increment > 0) {
       const next = { ...item, quantity };
@@ -313,5 +238,5 @@ export const getCartSubtotal = (cart: CartState): number | null => {
     : goodsGrossMinor({ lines: lines.filter((line) => line !== null), pricesIncludeVat: false });
 };
 
-export const formatQuantity = (quantity: number): string =>
-  quantity.toLocaleString("cs-CZ", { maximumFractionDigits: 6 });
+export const formatQuantity = (quantity: number, locale: string): string =>
+  quantity.toLocaleString(locale, { maximumFractionDigits: 6 });

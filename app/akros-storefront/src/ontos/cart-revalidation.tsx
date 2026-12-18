@@ -14,7 +14,7 @@ import {
   formatQuantity,
 } from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
-import { useDictionary, useFormatPrice, useStorePathname } from "./market-context";
+import { useDictionary, useFormatPrice, useMoney, useStorePathname } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
 import { isCartQuote } from "./cart-quote";
 import type { Quote, QuoteLineIssue } from "./cart-quote";
@@ -65,6 +65,7 @@ const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
         ? {
             ...line,
             minimumQuantity: current.minimumQuantity,
+            packageQuantity: current.packageQuantity,
             quantityStep: current.quantityStep,
             stockCount: current.stockCount,
           }
@@ -369,6 +370,7 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
   const cs = useDictionary();
   const { cart, dispatch } = useCart();
   const formatPrice = useFormatPrice();
+  const { locale } = useMoney();
   const formatTotal = (minor: number | null) => (minor === null ? "—" : formatPrice(minor));
   return (
     <div role="alert">
@@ -393,7 +395,7 @@ const QuotePriceChanges = ({ quote }: { quote: Quote }) => {
                 <strong>{formatPrice(next.priceMinor)}</strong>
               </p>
               <p>
-                {cs.cart.quote.priceChangeLine(formatQuantity(next.quantity), next.unit)}{" "}
+                {cs.cart.quote.priceChangeLine(formatQuantity(next.quantity, locale), next.unit)}{" "}
                 {formatTotal(getLineTotal(previous))} →{" "}
                 <strong>{formatTotal(getLineTotal(next))}</strong>
               </p>

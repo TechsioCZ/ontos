@@ -5,13 +5,9 @@ import {
 } from "@app/merchandise-storefront-contracts/order-quantity";
 import { describe, it, expect } from "vitest";
 import { purchaseConstraints } from "@/ontos/purchase-constraints";
-import {
-  cartReducer,
-  createEmptyCart,
-  getMaximumOrderQuantity,
-  getPackageQuantityConstraints,
-  normalizeOrderQuantity,
-} from "@/features/cart/cart-state";
+import { cartReducer, createEmptyCart, normalizeOrderQuantity } from "@/features/cart/cart-state";
+import type { CartItemSnapshot } from "@/features/cart/cart-state";
+import { quantityRule } from "@/features/cart/order-quantity";
 import { parseStoredCart } from "@/features/cart/cart-storage";
 import { projectProducts } from "@/ontos/catalog-projection";
 
@@ -26,23 +22,9 @@ const item = {
   unit: "ks",
 };
 
+const getMaximumOrderQuantity = (live: CartItemSnapshot) => quantityRule(live).maximum;
+
 describe("AKROS order increments", () => {
-  it.each([
-    { expected: { max: 1, min: 1, step: 1 }, minimum: 10, pack: 200, stock: 280 },
-    { expected: { max: 8, min: 2, step: 2 }, minimum: 500, pack: 250, stock: 2000 },
-    { expected: { max: 6, min: 3, step: 3 }, minimum: 4.5, pack: 30, stock: 200 },
-    { expected: { max: 0, min: 3, step: 3 }, minimum: 4.5, pack: 30, stock: 45 },
-    { expected: { max: 40, min: 10, step: 10 }, minimum: 10, pack: 1, stock: 42 },
-    { expected: { max: 9, min: 3, step: 3 }, minimum: 0.3, pack: 0.2, stock: 2 },
-  ])("offers only compatible whole-package counts: %j", ({ expected, minimum, pack, stock }) => {
-    const live = { ...item, stockCount: stock, ...purchaseConstraints(minimum) };
-    const constraints = getPackageQuantityConstraints(live, pack);
-    expect(constraints).toEqual(expected);
-    for (let boxes = constraints.min; boxes <= constraints.max; boxes += constraints.step) {
-      const units = Math.round(boxes * pack * 1e6) / 1e6;
-      expect(normalizeOrderQuantity(live, units)).toBe(units);
-    }
-  });
   it("separates packaging on products without variants", () => {
     const page = projectProducts({
       products: [
@@ -119,9 +101,9 @@ describe("AKROS order increments", () => {
       expect(normalizeOrderQuantity(live, minimum * 2)).toBe(minimum * 2);
     },
   );
-  it("normalizes off-step cart requests to a valid order increment", () => {
+  it("corrects off-step cart requests up to the next order increment, within the stock", () => {
     const live = { ...item, stockCount: 29, ...purchaseConstraints(6) };
-    expect(normalizeOrderQuantity(live, 15)).toBe(12);
+    expect(normalizeOrderQuantity(live, 15)).toBe(18);
     expect(normalizeOrderQuantity(live, 2)).toBe(6);
     expect(normalizeOrderQuantity(live, 30)).toBe(24);
   });
@@ -209,7 +191,9 @@ describe("AKROS order quantities follow the owner's order rule", () => {
         expect(isOrderQuantityValid(quantity, owner)).toBe(true);
       }
       expect(normalizeOrderQuantity(live, 1)).toBe(first);
-      expect(normalizeOrderQuantity(live, first + pack / 2)).toBe(first);
+      expect(normalizeOrderQuantity(live, first + pack / 2)).toBe(
+        Math.min(maximum, Number((first + pack).toFixed(6))),
+      );
       expect(normalizeOrderQuantity(live, maximum + pack)).toBe(maximum);
       const cart = cartReducer(createEmptyCart(), { item: live, quantity: first, type: "add" });
       expect(cart.lines[0]?.quantity).toBe(first);
@@ -234,9 +218,9 @@ describe("AKROS order quantities follow the owner's order rule", () => {
       expect(normalizeOrderQuantity(live, minimum * 2)).toBe(minimum * 2);
     },
   );
-  it("normalizes off-step cart requests to a valid order increment", () => {
+  it("corrects off-step cart requests up to the next order increment, within the stock", () => {
     const live = { ...item, stockCount: 29, ...purchaseConstraints(6) };
-    expect(normalizeOrderQuantity(live, 15)).toBe(12);
+    expect(normalizeOrderQuantity(live, 15)).toBe(18);
     expect(normalizeOrderQuantity(live, 2)).toBe(6);
     expect(normalizeOrderQuantity(live, 30)).toBe(24);
   });

@@ -33,6 +33,7 @@ const quoteLine = Schema.Struct({
   imageSrc: Schema.String,
   minimumQuantity: Schema.Number,
   name: Schema.String,
+  packageQuantity: Schema.optional(Schema.Number),
   priceExcludingVatMinor: Schema.optional(Schema.Number),
   priceMinor: Schema.Number,
   productId: Schema.String,

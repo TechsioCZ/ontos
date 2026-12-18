@@ -98,16 +98,14 @@ const VariantDetailBody = ({
               {variant.minimumQuantity.toLocaleString(money.locale)} {variant.unit}
             </dd>
           </div>
-          {variant.packageQuantity === 0
-            ? 0
-            : variant.packageQuantity !== undefined && (
-                <div>
-                  <dt>{cs.variants.packaging}</dt>
-                  <dd>
-                    {variant.packageQuantity.toLocaleString(money.locale)} {variant.unit}
-                  </dd>
-                </div>
-              )}
+          {variant.packageQuantity !== undefined && variant.packageQuantity > 0 && (
+            <div>
+              <dt>{cs.variants.packaging}</dt>
+              <dd>
+                {variant.packageQuantity.toLocaleString(money.locale)} {variant.unit}
+              </dd>
+            </div>
+          )}
           <div>
             <dt>{cs.productPage.weight}</dt>
             <dd>

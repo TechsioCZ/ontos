@@ -6,7 +6,7 @@ import { AddressStep } from "@/features/checkout/address-step";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
-import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import { AddToCartButton } from "../support/add-to-cart";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { FavoriteButton } from "@/features/favorites/favorite-button";

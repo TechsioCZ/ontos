@@ -199,7 +199,7 @@ export const sk: Dictionary = {
       failed: "Objednávku sa nepodarilo zopakovať.",
       goToCart: "Prejsť do košíka",
       limited: (added: number, requested: number, unit: string, sku: string) =>
-        `${sku}: pridané ${added.toLocaleString("sk-SK", { maximumFractionDigits: 6 })} z ${requested.toLocaleString("sk-SK", { maximumFractionDigits: 6 })} ${unit} podľa dostupnosti a objednávacieho množstva.`,
+        `${sku}: pridané ${added.toLocaleString("sk-SK", { maximumFractionDigits: 6 })} ${unit} namiesto ${requested.toLocaleString("sk-SK", { maximumFractionDigits: 6 })} ${unit} podľa dostupnosti a objednávacieho množstva.`,
       notOffered: (sku: string) => `${sku}: variant už nie je v ponuke.`,
       pending: "Pridávam…",
       priceUnavailable: (sku: string) => `${sku}: cena nie je dostupná.`,
@@ -1156,6 +1156,39 @@ export const sk: Dictionary = {
     showAllVariants: "Zobraziť všetky varianty",
     showCurrentProduct: "Zobraziť aktuálny produkt",
     weight: "Hmotnosť",
+  },
+  quantity: {
+    addToCart: (quantity: string, unit: string) => `Pridať ${quantity} ${unit} do košíka`,
+    addPack: (pack: string, unit: string) => `+ 1 balenie (${pack} ${unit})`,
+    addPackLabel: (pack: string, unit: string) => `Pridať 1 celé balenie, ${pack} ${unit}`,
+    adjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}.`,
+    breakdown: (packs: number, loose: string, total: string, unit: string) => {
+      let word = "balení";
+      if (packs === 1) {
+        word = "balenie";
+      } else if (packs >= 2 && packs <= 4) {
+        word = "balenia";
+      }
+      return loose === ""
+        ? `${formatCount(packs)} ${word} = ${total} ${unit}`
+        : `${formatCount(packs)} ${word} + ${loose} ${unit} = ${total} ${unit}`;
+    },
+    buy: (quantity: string, unit: string) => `Kúpiť ${quantity} ${unit}`,
+    buyLabel: (quantity: string, unit: string, label: string) =>
+      `Kúpiť ${quantity} ${unit}: ${label}`,
+    decrement: "Znížiť množstvo",
+    fix: (quantity: string, unit: string) => `Upraviť na ${quantity} ${unit}`,
+    hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
+    hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
+      `Min. ${minimum} ${unit}, po ${multiple} ${unit}`,
+    hintMultiple: (multiple: string, unit: string) => `Po ${multiple} ${unit}`,
+    increment: "Zvýšiť množstvo",
+    invalid: (quantity: string, unit: string) => `${quantity} ${unit} nie je možné objednať.`,
+    label: (label: string, unit: string) => `Množstvo ${label} (${unit})`,
+    reasonMinimum: (minimum: string, unit: string) => `Minimálny odber je ${minimum} ${unit}.`,
+    reasonMultiple: (multiple: string, unit: string) => `Predáva sa po ${multiple} ${unit}.`,
+    reasonStock: (stock: string, unit: string) => `Na sklade je ${stock} ${unit}.`,
+    total: (price: string) => `Spolu ${price}`,
   },
   search: {
     allResults: (count: number) => `Zobraziť všetky produkty (${count.toLocaleString("sk-SK")})`,

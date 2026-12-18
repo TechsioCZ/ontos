@@ -201,7 +201,7 @@ export const en: Dictionary = {
       failed: "The order could not be placed again.",
       goToCart: "Go to cart",
       limited: (added: number, requested: number, unit: string, sku: string) =>
-        `${sku}: added ${added.toLocaleString("en-GB", { maximumFractionDigits: 6 })} of ${requested.toLocaleString("en-GB", { maximumFractionDigits: 6 })} ${unit} based on availability and order quantity.`,
+        `${sku}: added ${added.toLocaleString("en-GB", { maximumFractionDigits: 6 })} ${unit} instead of ${requested.toLocaleString("en-GB", { maximumFractionDigits: 6 })} ${unit} based on availability and order quantity.`,
       notOffered: (sku: string) => `${sku}: this variant is no longer offered.`,
       pending: "Adding…",
       priceUnavailable: (sku: string) => `${sku}: price not available.`,
@@ -1158,6 +1158,35 @@ export const en: Dictionary = {
     showAllVariants: "Show all variants",
     showCurrentProduct: "Show the current product",
     weight: "Weight",
+  },
+  quantity: {
+    addToCart: (quantity: string, unit: string) => `Add ${quantity} ${unit} to cart`,
+    addPack: (pack: string, unit: string) => `+ 1 pack (${pack} ${unit})`,
+    addPackLabel: (pack: string, unit: string) => `Add 1 whole pack, ${pack} ${unit}`,
+    adjusted: (quantity: string, unit: string) => `Changed to ${quantity} ${unit}.`,
+    breakdown: (packs: number, loose: string, total: string, unit: string) => {
+      const word = packs === 1 ? "pack" : "packs";
+      return loose === ""
+        ? `${formatCount(packs)} ${word} = ${total} ${unit}`
+        : `${formatCount(packs)} ${word} + ${loose} ${unit} = ${total} ${unit}`;
+    },
+    buy: (quantity: string, unit: string) => `Buy ${quantity} ${unit}`,
+    buyLabel: (quantity: string, unit: string, label: string) =>
+      `Buy ${quantity} ${unit}: ${label}`,
+    decrement: "Decrease quantity",
+    fix: (quantity: string, unit: string) => `Change to ${quantity} ${unit}`,
+    hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
+    hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
+      `Min. ${minimum} ${unit}, in multiples of ${multiple}`,
+    hintMultiple: (multiple: string, unit: string) => `In multiples of ${multiple} ${unit}`,
+    increment: "Increase quantity",
+    invalid: (quantity: string, unit: string) => `${quantity} ${unit} cannot be ordered.`,
+    label: (label: string, unit: string) => `Quantity of ${label} (${unit})`,
+    reasonMinimum: (minimum: string, unit: string) => `The minimum order is ${minimum} ${unit}.`,
+    reasonMultiple: (multiple: string, unit: string) =>
+      `Sold in multiples of ${multiple} ${unit}.`,
+    reasonStock: (stock: string, unit: string) => `${stock} ${unit} in stock.`,
+    total: (price: string) => `Total ${price}`,
   },
   search: {
     allResults: (count: number) => `Show all products (${count.toLocaleString("en")})`,

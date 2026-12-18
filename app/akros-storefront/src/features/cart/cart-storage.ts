@@ -2,7 +2,7 @@ import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/me
 import { Effect, Option, Result, Schema } from "effect";
 
 import type { CartLine, CartState } from "./cart-state";
-import { CartCutRequestSchema, createEmptyCart, normalizeOrderQuantity } from "./cart-state";
+import { CartCutRequestSchema, createEmptyCart } from "./cart-state";
 
 const positiveQuantity = Schema.Finite.check(Schema.isGreaterThan(0));
 const nonNegativePrice = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -20,6 +20,7 @@ const storedLineSchema = Schema.Struct({
   imageSrc: Schema.String,
   minimumQuantity: positiveQuantity,
   name: Schema.String,
+  packageQuantity: storedOptional(positiveQuantity),
   priceExcludingVatMinor: storedOptional(nonNegativePrice),
   priceMinor: nonNegativePrice,
   productId: Schema.String,
@@ -76,8 +77,8 @@ const parseStoredLine = (
     return line;
   }
   delete line.cutQuote;
-  const quantity = normalizeOrderQuantity(line, line.quantity);
-  return quantity > 0 ? { ...line, quantity } : undefined;
+  // An off-rule stored quantity stays as the shopper left it: the cart shows it with a one-tap fix.
+  return line;
 };
 
 export const parseStoredCart = (value: string | null): CartState => {

@@ -414,6 +414,11 @@ const verifiedCartLine = (
     vatRate: product.vatRate,
     ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
   };
+  if (item.packageQuantity === undefined) {
+    delete result.packageQuantity;
+  } else {
+    result.packageQuantity = item.packageQuantity;
+  }
   // Fresh kg per sales unit from the projection; unknown stays absent.
   const unitWeightKg = variant ? variant.sourceNetWeight : product.netWeight;
   if (unitWeightKg !== undefined) {
@@ -469,15 +474,15 @@ const quoteLine = (
     .filter((candidate) => candidate.minimumQuantity <= line.quantity)
     .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
   const price = tier?.priceMinor ?? item.priceMinor;
+  const offRule = quantityIssues(item, line, label, messages);
   return {
-    issues: [
-      ...stockIssues(item, line, label, messages),
-      ...quantityIssues(item, line, label, messages),
-    ],
+    issues: [...stockIssues(item, line, label, messages), ...offRule],
     line: verifiedCartLine(line, product, variant, price, tier),
-    // Net first: the net unit price is what the order is checked against; the gross shown follows it.
+    // Net first: the net unit price is what the order is checked against; the gross shown follows it. A quantity
+    // the shop does not accept has no price to accept yet (below the first tier): the cart offers its fix instead.
     priceChanged:
-      line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price,
+      offRule.length === 0 &&
+      (line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price),
   };
 };
 

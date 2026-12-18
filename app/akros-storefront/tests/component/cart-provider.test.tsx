@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderStorefront as render } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
-import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import { AddToCartButton } from "../support/add-to-cart";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import { cs } from "@/i18n/cs";

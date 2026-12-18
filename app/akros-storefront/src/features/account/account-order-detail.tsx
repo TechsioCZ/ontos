@@ -82,7 +82,7 @@ export const AccountOrderDetail = ({
   const money = orderMoney(order);
   const status = cs.account.orderStatus[order.status];
   const lineQuantity = (line: CustomerOrder["lines"][number]) =>
-    line.cut === undefined ? formatQuantity(line.quantity) : formatCartCut(line.cut, locale);
+    line.cut === undefined ? formatQuantity(line.quantity, locale) : formatCartCut(line.cut, locale);
   // Net first: a line's net plus its VAT; an order stored gross first shows its stored line gross.
   const lineTotal = (line: CustomerOrder["lines"][number]) =>
     formatPrice(lineGrossMinor(line, amountRuleOf(order)), money);

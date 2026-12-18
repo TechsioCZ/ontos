@@ -38,7 +38,7 @@
   --padding-table-cell-sm: var(--padding-table-cell-sm-y) var(--sf-cart-cell-padding);
 }
 
-[data-sf-cart-quantity] {
+[data-sf-cart-line-quantity] .sf-quantity__control {
   --color-form-control-bg: var(--color-transparent);
   --color-numeric-input-input-bg-hover: var(--color-transparent);
   --color-numeric-input-input-bg-focus: var(--color-transparent);
@@ -62,7 +62,7 @@
   }
 }
 
-[data-sf-cart-quantity] [data-part="input"] {
+[data-sf-cart-line-quantity] .sf-quantity__control [data-part="input"] {
   --color-numeric-input-input-bg: var(--color-base);
   --color-numeric-input-input-bg-hover: var(--color-base);
   --color-numeric-input-input-bg-focus: var(--color-base);
@@ -78,13 +78,8 @@
   @apply grid min-w-0 justify-items-center gap-(--dimension-4);
 }
 
-[data-sf-cart-quantity-details] {
-  --text-status-text-sm: var(--sf-cart-secondary-size);
-  @apply text-center text-(--color-fg-secondary);
-}
-
-[data-sf-cart-quantity-copy] {
-  @apply flex flex-wrap justify-center gap-x-(--dimension-8) text-balance;
+[data-sf-cart-line-quantity] .sf-quantity__meta {
+  font-size: var(--text-sm);
 }
 
 @utility sf-cart-row-content {

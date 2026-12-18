@@ -197,7 +197,7 @@ export const cs = {
       failed: "Objednávku se nepodařilo zopakovat.",
       goToCart: "Přejít do košíku",
       limited: (added: number, requested: number, unit: string, sku: string) =>
-        `${sku}: přidáno ${added.toLocaleString("cs-CZ", { maximumFractionDigits: 6 })} z ${requested.toLocaleString("cs-CZ", { maximumFractionDigits: 6 })} ${unit} podle dostupnosti a objednacího množství.`,
+        `${sku}: přidáno ${added.toLocaleString("cs-CZ", { maximumFractionDigits: 6 })} ${unit} místo ${requested.toLocaleString("cs-CZ", { maximumFractionDigits: 6 })} ${unit} podle dostupnosti a objednacího množství.`,
       notOffered: (sku: string) => `${sku}: varianta již není v nabídce.`,
       pending: "Přidávám…",
       priceUnavailable: (sku: string) => `${sku}: cena není dostupná.`,
@@ -1155,6 +1155,32 @@ export const cs = {
     showAllVariants: "Zobrazit všechny varianty",
     showCurrentProduct: "Zobrazit aktuální produkt",
     weight: "Hmotnost",
+  },
+  quantity: {
+    addToCart: (quantity: string, unit: string) => `Přidat ${quantity} ${unit} do košíku`,
+    addPack: (pack: string, unit: string) => `+ 1 balení (${pack} ${unit})`,
+    addPackLabel: (pack: string, unit: string) => `Přidat 1 celé balení, ${pack} ${unit}`,
+    adjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}.`,
+    breakdown: (packs: number, loose: string, total: string, unit: string) =>
+      loose === ""
+        ? `${formatCount(packs)} balení = ${total} ${unit}`
+        : `${formatCount(packs)} balení + ${loose} ${unit} = ${total} ${unit}`,
+    buy: (quantity: string, unit: string) => `Koupit ${quantity} ${unit}`,
+    buyLabel: (quantity: string, unit: string, label: string) =>
+      `Koupit ${quantity} ${unit}: ${label}`,
+    decrement: "Snížit množství",
+    fix: (quantity: string, unit: string) => `Upravit na ${quantity} ${unit}`,
+    hintMinimum: (minimum: string, unit: string) => `Min. ${minimum} ${unit}`,
+    hintMinimumMultiple: (minimum: string, multiple: string, unit: string) =>
+      `Min. ${minimum} ${unit}, po ${multiple} ${unit}`,
+    hintMultiple: (multiple: string, unit: string) => `Po ${multiple} ${unit}`,
+    increment: "Zvýšit množství",
+    invalid: (quantity: string, unit: string) => `${quantity} ${unit} nelze objednat.`,
+    label: (label: string, unit: string) => `Množství ${label} (${unit})`,
+    reasonMinimum: (minimum: string, unit: string) => `Minimální odběr je ${minimum} ${unit}.`,
+    reasonMultiple: (multiple: string, unit: string) => `Prodává se po ${multiple} ${unit}.`,
+    reasonStock: (stock: string, unit: string) => `Skladem je ${stock} ${unit}.`,
+    total: (price: string) => `Celkem ${price}`,
   },
   search: {
     allResults: (count: number) => `Zobrazit všechny produkty (${count.toLocaleString("cs-CZ")})`,

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { toaster } from "@techsio/ui-kit/molecules/toast";
-import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import { AddToCartButton } from "../support/add-to-cart";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { CartContent } from "@/features/cart/cart-content";

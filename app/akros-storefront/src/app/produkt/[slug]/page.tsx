@@ -501,7 +501,7 @@ const ProductFacts = ({ data }: { data: ProductPageData }) => {
         <div>
           <dt>{cs.product.minimumOrder}</dt>
           <dd>
-            {hasMultipleVariants && product.quantityStep !== undefined && product.quantityStep !== 0
+            {hasMultipleVariants
               ? cs.product.minimumOrderByVariant
               : `${number(purchaseItem.minimumQuantity)} ${purchaseItem.unit}`}
           </dd>

@@ -14,6 +14,7 @@ import { useCart } from "./cart-provider";
 import type { Dictionary } from "@/i18n";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import { cartLineKey, formatQuantity, getLineTotal } from "@/features/cart/cart-state";
+import { isValidQuantity, quantityRule } from "@/features/cart/order-quantity";
 import { formatCheckoutPrice } from "@/features/checkout/checkout-format";
 
 const getItemCountLabel = (cs: Dictionary, count: number) => {
@@ -210,7 +211,7 @@ export const MiniCart = () => {
                             </span>
                           </span>
                         ) : (
-                          `${formatQuantity(line.quantity)} ${line.unit}`
+                          `${formatQuantity(line.quantity, money.locale)} ${line.unit}`
                         )}
                       </strong>
                       <span className="grid min-w-0 gap-0.5">
@@ -218,6 +219,18 @@ export const MiniCart = () => {
                         {(line.variantLabel ?? "") !== "" && (
                           <span className="truncate text-xs font-normal">{line.variantLabel}</span>
                         )}
+                        {line.cut === undefined &&
+                          !isValidQuantity(quantityRule(line), line.quantity) && (
+                            <span
+                              className="text-xs font-normal normal-case text-(--color-danger)"
+                              data-sf-mini-cart-quantity-issue=""
+                            >
+                              {cs.quantity.invalid(
+                                formatQuantity(line.quantity, money.locale),
+                                line.unit,
+                              )}
+                            </span>
+                          )}
                       </span>
                       {(!line.cut || line.cutQuote) && line.priceMinor > 0 && lineTotal !== null ? (
                         <PriceBlock

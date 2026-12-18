@@ -1,24 +1,17 @@
 "use client";
 
 import StoreLink from "@/components/store-link";
-import { useId, useState } from "react";
 import type { CSSProperties } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Link } from "@techsio/ui-kit/atoms/link";
-import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { CartRemovalNotice } from "@/features/cart/cart-notifications";
 import { useCart } from "@/features/cart/cart-provider";
-import {
-  cartLineKey,
-  formatCartCut,
-  getLineTotal,
-  getMaximumOrderQuantity,
-  normalizeOrderQuantity,
-} from "@/features/cart/cart-state";
+import { cartLineKey, formatCartCut, getLineTotal } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
-import { useStockLimit } from "@/features/cart/stock-limit";
+import { OrderQuantityField } from "@/features/cart/order-quantity-field";
+import { isValidQuantity, quantityRule } from "@/features/cart/order-quantity";
 import { formatCheckoutPrice } from "./checkout-format";
 import { formatCartProductName } from "./cart-product-name";
 import { useCartQuote } from "@/ontos/cart-revalidation";
@@ -90,131 +83,36 @@ const LineAvailability = ({ line, quote }: { line: CartLine; quote: CartQuoteSta
   );
 };
 
+/** Quantity issues the line's own control already explains with its one-tap fix. */
+const fixedByControl = new Set(["MINIMUM_QUANTITY", "PACKAGE_QUANTITY", "INSUFFICIENT_STOCK"]);
+
+const lineMessages = <Issue extends { code: string }>(line: CartLine, issues: Issue[]) =>
+  line.cut === undefined && !isValidQuantity(quantityRule(line), line.quantity)
+    ? issues.filter((issue) => !fixedByControl.has(issue.code))
+    : issues;
+
+/** A cart line's quantity: the shared control, so an off-rule line gets its one-tap fix here. */
 const CartQuantity = ({ line }: { line: CartLine }) => {
-  const cs = useDictionary();
-  const { locale } = useMoney();
-  const id = useId();
   const { dispatch } = useCart();
-  const [draftQuantity, setDraftQuantity] = useState<number | null>(null);
-  const [adjustedQuantity, setAdjustedQuantity] = useState<number | null>(null);
-  const maximum = getMaximumOrderQuantity(line);
-  const [stockLimited, trackStockLimit] = useStockLimit(maximum);
-  const step = line.quantityStep ?? line.minimumQuantity;
-  const formatQuantity = (quantity: number) =>
-    quantity.toLocaleString(locale, { maximumFractionDigits: 6 });
-  const atLimit = maximum > 0 && Math.max(line.quantity, draftQuantity ?? 0) >= maximum;
-  const commit = (quantity: number) =>
-    dispatch({
-      productId: line.productId,
-      quantity,
-      type: "set-quantity",
-      variantId: line.variantId,
-    });
-  const commitDraft = () => {
-    if (draftQuantity !== null && Number.isFinite(draftQuantity) && draftQuantity > 0) {
-      const rounded = Math.ceil(draftQuantity / step - 0.000001) * step;
-      const quantity = normalizeOrderQuantity(line, rounded);
-      commit(quantity);
-      if (quantity !== draftQuantity) {
-        setAdjustedQuantity(quantity);
-      }
-    }
-    setDraftQuantity(null);
-  };
-  let quantityCopy = line.unit;
-  if (adjustedQuantity !== null) {
-    quantityCopy = cs.cart.quantityAdjusted(formatQuantity(adjustedQuantity), line.unit);
-  } else if (step !== 1) {
-    quantityCopy = cs.cart.quantityStep(formatQuantity(step), line.unit);
-  }
   const quantityStyle: CSSProperties & { "--sf-cart-quantity-characters": number } = {
-    "--sf-cart-quantity-characters": Math.max(
-      2,
-      quantityCharacterFormat.format(
-        draftQuantity === null || Number.isNaN(draftQuantity) ? line.quantity : draftQuantity,
-      ).length,
-    ),
+    "--sf-cart-quantity-characters": Math.max(2, quantityCharacterFormat.format(line.quantity).length),
   };
   return (
-    <div data-sf-cart-line-quantity>
-      <NumericInput
-        allowMouseWheel={false}
-        formatOptions={{ maximumFractionDigits: 6 }}
-        id={id}
-        locale="cs-CZ"
-        max={maximum}
-        min={line.minimumQuantity}
-        onBlur={commitDraft}
-        onChange={(quantity) => {
-          // An emptied field reports NaN. Keep it as the draft, so the field stays empty while the shopper retypes;
-          // blur then restores the cart quantity.
-          setDraftQuantity(quantity);
-          setAdjustedQuantity(null);
-          trackStockLimit(quantity);
-          if (!Number.isFinite(quantity)) {
-            return;
-          }
-          // Preserve unfinished typing (e.g. "2" on the way to "20" with a minimum of 10).
-          if (quantity > 0 && normalizeOrderQuantity(line, quantity) === quantity) {
-            commit(quantity);
-          }
-        }}
-        size="sm"
-        step={step}
-        value={draftQuantity ?? line.quantity}
-      >
-        <NumericInput.Control data-sf-cart-quantity style={quantityStyle}>
-          <NumericInput.DecrementTrigger
-            aria-label={cs.cart.decrementQuantityOf(line.variantLabel ?? line.name)}
-            icon="token-icon-minus"
-          />
-          <NumericInput.Input
-            aria-describedby={`${id}-quantity-details`}
-            aria-label={cs.cart.quantityOf(line.variantLabel ?? line.name)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                commitDraft();
-              }
-            }}
-          />
-          <NumericInput.IncrementTrigger
-            aria-label={cs.cart.incrementQuantityOf(line.variantLabel ?? line.name)}
-            icon="token-icon-plus"
-            title={
-              atLimit ? cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit) : undefined
-            }
-          />
-        </NumericInput.Control>
-      </NumericInput>
-      {stockLimited ? (
-        // A new announced element (not the details changing role), so assistive tech reads it out.
-        <StatusText
-          data-sf-cart-quantity-details
-          id={`${id}-quantity-details`}
-          key="stock-limit"
-          size="sm"
-          status="warning"
-        >
-          {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
-        </StatusText>
-      ) : (
-        <StatusText
-          data-sf-cart-quantity-details
-          id={`${id}-quantity-details`}
-          key="details"
-          size="sm"
-        >
-          <span data-sf-cart-quantity-copy>
-            <span>{quantityCopy}</span>
-            {atLimit && (
-              <span className="sr-only">
-                {cs.cart.quantityStockLimit(formatQuantity(maximum), line.unit)}
-              </span>
-            )}
-          </span>
-        </StatusText>
-      )}
+    <div data-sf-cart-line-quantity style={quantityStyle}>
+      <OrderQuantityField
+        label={line.variantLabel ?? line.name}
+        layout="cart"
+        onValueChange={(quantity) =>
+          dispatch({
+            productId: line.productId,
+            quantity,
+            type: "set-quantity",
+            variantId: line.variantId,
+          })
+        }
+        rule={quantityRule(line)}
+        value={line.quantity}
+      />
     </div>
   );
 };
@@ -358,7 +256,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                       <YourPrice confirmed={confirmedLine(line)} />
                     )}
                     {quote?.status === "ready" &&
-                      quote.lineIssues(line.productId, line.variantId).map((issue) => (
+                      lineMessages(line, quote.lineIssues(line.productId, line.variantId)).map((issue) => (
                         <span
                           className="basis-full wrap-anywhere text-(length:--sf-cart-secondary-size) text-(--color-danger)"
                           key={issue.message}

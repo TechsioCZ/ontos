@@ -7,22 +7,13 @@
   --sf-variant-table-border-color: var(--color-base-dark);
   --sf-variant-table-button-font-size: 10px;
   --sf-variant-table-quantity-width: calc(var(--dimension-96) + var(--dimension-32));
-  --sf-variant-table-minimum-button-width: var(--dimension-80);
-  --sf-variant-table-package-button-width: 128px;
-  --sf-variant-table-package-button-height: 38px;
-  --sf-variant-table-package-button-font-size: 13px;
-  --sf-variant-table-package-button-caption-font-size: var(--dimension-8);
-  --sf-variant-table-minimum-order-width: calc(
-    var(--sf-variant-table-quantity-width) + var(--sf-variant-table-minimum-button-width) +
-      var(--dimension-6) * 2
-  );
-  --sf-variant-table-package-order-width: calc(
-    var(--sf-variant-table-quantity-width) + var(--sf-variant-table-package-button-width) +
-      var(--dimension-6) * 2 + 1px
+  --sf-variant-table-order-button-width: 128px;
+  --sf-variant-table-order-width: calc(
+    var(--sf-variant-table-quantity-width) + var(--sf-variant-table-order-button-width) +
+      var(--dimension-8)
   );
   --sf-variant-table-purchase-column-width: calc(
-    var(--sf-variant-table-minimum-order-width) + var(--sf-variant-table-package-order-width) +
-      var(--dimension-24)
+    var(--sf-variant-table-order-width) + var(--dimension-24)
   );
   --sf-variant-table-cell-separator-color: var(--color-border-primary);
   --sf-variant-table-header-bg: var(--color-base-dark);
@@ -31,14 +22,8 @@
   --sf-variant-table-row-gap: var(--dimension-6);
   --sf-variant-table-row-radius: var(--radius-sm);
   --sf-variant-table-stock-fg: var(--color-fg-status-success);
-  --sf-variant-table-compact-quantity-width: 152px;
-  --sf-variant-table-compact-button-line-height: 1.2;
-  --sf-variant-table-list-order-width: calc(
-    var(--sf-variant-table-compact-quantity-width) + var(--dimension-8) +
-      var(--sf-variant-table-package-button-width)
-  );
   --sf-variant-table-list-columns: minmax(0, 1fr) calc(var(--dimension-96) + var(--dimension-48))
-    var(--sf-variant-table-list-order-width);
+    var(--sf-variant-table-order-width);
 }
 
 .sf-variant-data-table {
@@ -63,25 +48,11 @@
   --text-table-sm: 10px;
 }
 
-.sf-variant-table__quantity-control {
+.sf-variant-table__purchase-cell .sf-quantity__control {
   --padding-input-md: var(--dimension-0) var(--dimension-4);
   --padding-input-inline-sm: var(--dimension-4);
   --padding-input-inline-md: var(--dimension-4);
   --padding-numeric-input-input-sm: var(--dimension-4);
-}
-
-.sf-variant-table__order--package {
-  --color-button-bg-secondary-active: var(--color-base-dark);
-  --color-button-bg-secondary-base: var(--color-base-dark);
-  --color-button-bg-secondary-hover: var(--color-neutral-800);
-  --color-button-fg-secondary: var(--color-base-light);
-}
-
-.sf-variant-table__buy-button--package {
-  --height-form-control-sm: var(--sf-variant-table-package-button-height);
-  --padding-button-sm: var(--dimension-2) var(--dimension-6);
-  --text-button-sm: var(--sf-variant-table-package-button-font-size);
-  --font-weight-button: var(--font-weight-semibold);
 }
 
 /* Keep these boundaries aligned with the named container tokens above. */
@@ -94,8 +65,15 @@
     --text-numeric-input-sm: var(--text-base);
   }
 
-  .sf-variant-table__buy-button,
-  .sf-variant-table__buy-button--package {
+  .sf-variant-table__purchase-cell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sf-variant-table__purchase-cell .sf-quantity {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .sf-variant-table__purchase-cell .sf-quantity__buy {
     --height-form-control-sm: var(--dimension-48);
     --padding-button-sm: var(--dimension-2) var(--dimension-6);
     --text-button-sm: var(--text-sm);

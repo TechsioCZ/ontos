@@ -62,13 +62,15 @@ describe("batch additions into an existing cart (reorder)", () => {
     expect(result.cart.lines[0].quantity).toBe(2.5);
   });
 
-  it("ignores floating point noise and never rounds a request up to a new minimum", () => {
+  it("ignores floating point noise and corrects a request up to a new minimum with a notice", () => {
     const decimal = { ...line, minimumQuantity: 0.1, quantity: 0.3, stockCount: 10, unit: "m" };
     const result = addCartItems({ lines: [decimal], version: 3 }, [{ ...decimal, quantity: 0.6 }]);
     expect(result.cart.lines[0]).toMatchObject({ quantity: 0.9, unit: "m" });
     expect(result.notices).toEqual([]);
     const belowMinimum = addCartItems(createEmptyCart(), [{ ...line, quantity: 5 }]);
-    expect(belowMinimum.cart.lines).toEqual([]);
-    expect(belowMinimum.notices).toHaveLength(1);
+    expect(belowMinimum.cart.lines).toEqual([{ ...line, quantity: 10 }]);
+    expect(belowMinimum.notices).toEqual([
+      expect.objectContaining({ added: 10, kind: "limited", requested: 5 }),
+    ]);
   });
 });

@@ -6,12 +6,14 @@ import {
   cartReducer,
   createEmptyCart,
   getCartItemCount,
-  getMaximumOrderQuantity,
   getCartSubtotal,
   getLineTotal,
   normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
+import { quantityRule } from "@/features/cart/order-quantity";
+
+const getMaximumOrderQuantity = (item: CartItemSnapshot) => quantityRule(item).maximum;
 
 const screw: CartItemSnapshot = {
   imageAlt: "Screw",
@@ -99,18 +101,6 @@ describe("local demo cart", () => {
     expect(cart.lines).toEqual([]);
   });
 
-  it("removes a line when its quantity is set to zero", () => {
-    const cart = { lines: [{ ...screw, quantity: 2 }], version: 3 as const };
-
-    expect(
-      cartReducer(cart, {
-        productId: screw.productId,
-        quantity: 0,
-        type: "set-quantity",
-      }).lines,
-    ).toEqual([]);
-  });
-
   it("clears all lines after completing the local checkout", () => {
     const cart = { lines: [{ ...screw, quantity: 2 }], version: 3 as const };
 
@@ -185,7 +175,7 @@ describe("local demo cart", () => {
     expect(getCartSubtotal(cart)).toBe(123);
   });
 
-  it("keeps cart quantities on the feed minimum and within available stock", () => {
+  it("corrects cart quantities up to the feed multiple and down to the stock", () => {
     const profile = {
       ...screw,
       minimumQuantity: 0.5,
@@ -193,8 +183,9 @@ describe("local demo cart", () => {
       unit: "m",
     };
 
-    expect(normalizeOrderQuantity(profile, 0.7)).toBe(0.5);
-    expect(normalizeOrderQuantity(profile, 2.8)).toBe(2.5);
+    expect(normalizeOrderQuantity(profile, 0.2)).toBe(0.5);
+    expect(normalizeOrderQuantity(profile, 0.7)).toBe(1);
+    expect(normalizeOrderQuantity(profile, 2.8)).toBe(3);
     expect(normalizeOrderQuantity(profile, 20)).toBe(3.5);
     expect(getMaximumOrderQuantity(profile)).toBe(3.5);
   });
