@@ -3,7 +3,9 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   agentRules: false,
-  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
+  env: {
+    ONTOS_SOURCE_REVISION: process.env.ONTOS_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? "unknown",
+  },
   experimental: {
     dynamicOnHover: true,
     staleTimes: { dynamic: 30, static: 30 },

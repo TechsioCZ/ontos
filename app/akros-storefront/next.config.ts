@@ -12,7 +12,9 @@ const extraImageHosts = (process.env.STOREFRONT_IMAGE_HOSTS ?? "")
 // (.next/standalone/akros-storefront/server.js). The server serves image URLs as is.
 const nextConfig: NextConfig = {
   agentRules: false,
-  env: { ONTOS_SOURCE_REVISION: process.env.GITHUB_SHA ?? "unknown" },
+  env: {
+    ONTOS_SOURCE_REVISION: process.env.ONTOS_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? "unknown",
+  },
   output: "standalone",
   // Build-only tooling the workspace hoists next to Next.js; the server never loads it. Native
   // binaries (@next/swc, sharp) also stay out: the runner builds on glibc, Zerops runs musl.
