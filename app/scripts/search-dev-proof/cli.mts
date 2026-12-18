@@ -1,6 +1,19 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Cause, Config, Console, DateTime, Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from 'effect';
+import {
+  Cause,
+  Config,
+  Console,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+  Scope,
+} from 'effect';
 import type { Redacted } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
@@ -38,7 +51,7 @@ import type { StaffProofResult, StaffSearchMode } from './staff.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, questionOf, runStorefrontProof } from './storefront.mts';
 import { runSuggestionGroupsProof } from './suggestion-groups.mts';
-import { runTextProof } from './text-proof.mts';
+import { openTextProducts, runSynonymLifecycle, runTextChecks } from './text-proof.mts';
 import { runTimings } from './timing.mts';
 
 /*
@@ -183,6 +196,17 @@ const runProof = (
       token,
       wideQuery: options.wideQuery,
     });
+    // Typo, word form and order on the run's own text Products, which live until the synonym lifecycle (#1639, #1640).
+    enter('storefront');
+    const textProducts = yield* Scope.fork(yield* Effect.scope);
+    const text = yield* openTextProducts({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      runId,
+      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
+      token,
+    }).pipe(Scope.provide(textProducts));
+    yield* runTextChecks(text);
     // A sentinel question on every route, then DEV's logs must hold none of them (#1709). It changes nothing, so it
     // runs after the measuring stages and before the first settings change.
     enter('query-retention');
@@ -214,17 +238,11 @@ const runProof = (
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
     });
-    // Typo, word form, order and the synonym lifecycle on the run's own Products, retired again at its end. After the
-    // settings checks, whose changes are rolled back and verified, because its synonym lifecycle changes and restores
-    // the configuration.
-    enter('storefront');
-    yield* runTextProof({
-      actor: staff.pipe(Option.map(({ actor }) => actor)),
-      config,
-      runId,
-      timeout: Duration.seconds(options.freshnessTimeoutSeconds),
-      token,
-    });
+    // The synonym lifecycle changes and restores the configuration, so it follows the settings checks; then the text
+    // Products are retired, before the drills (#1766).
+    enter('configuration');
+    yield* runSynonymLifecycle(text);
+    yield* Scope.close(textProducts, Exit.void);
     // Each drill changes the index state of the Demo storefront and ends only once it serves again, so the drills
     // follow every check that compares live answers and finish before the outage stage brings about its own rebuild.
     enter('storefront');

@@ -202,8 +202,22 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
     retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
 
-11. **No search words in DEV's logs** (`query-retention.mts`, `dev-logs.mts`, #1709 H6-F01), after the suggestion
-    groups and before the settings checks: it changes nothing. demo-owner asks staff full search and suggestions, and
+11. **Typo, word form and order** (`text-proof.mts`), after the suggestion groups, as demo-owner on the Storefront
+    Client's storefront: three run Products are created, activated and published (`text-products.mts`):
+    `Dřevěný stůl <word>`, one titled exactly `kod<token>` and one whose Variant carries `KOD<TOKEN>` as its current SKU
+    (with that Variant's guest SKU lookup, match and display grants). Each must be served by the listing first. They
+    stay published until the synonym lifecycle (14) and are then retired in Catalog (`cleanup` phase), whatever
+    happened, before the index drills. A Product whose SKU an owner refused after activation is among them, but no
+    check uses it.
+    - **Typo and word form** (`language.mts`, #1639): `drveny <word>` (one letter dropped from `dřevěný`) must name the
+      Product with a `TYPO` match and `stolem <word>` (a form of the seed lexeme `stůl`) with a `MORPHOLOGY` match, on
+      the listing, the full search and the suggestions. A switch the active configuration turned off makes the check
+      BLOCKED without a question.
+    - **Order** (`order.mts`, #1640): `kod<token>` must answer the SKU Product (current `SKU` code match) before the
+      exact-title Product (`EXACT_TITLE` match) on all three routes, and the same listing asked again the same order.
+
+12. **No search words in DEV's logs** (`query-retention.mts`, `dev-logs.mts`, #1709 H6-F01), after the text checks
+    and before the settings checks: it changes nothing. demo-owner asks staff full search and suggestions, and
     the Storefront Client asks the listing, full search and suggestions, one sentinel question each (`stopa<token>` and
     two letters per route): a word no record carries. A question not answered with HTTP 200 is BLOCKED, since it proves
     nothing about its route. Then the zcli wrapper reads the newest 1000 lines of each DEV log sink: the application
@@ -215,7 +229,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     or no answered sentinel is BLOCKED. The application ships no telemetry exporter or APM, so these Zerops logs are
     DEV's sinks. The check creates nothing.
 
-12. **Settings checks** (`settings-proof.mts`), after the log check and before the index drills, as demo-owner
+13. **Settings checks** (`settings-proof.mts`), after the log check and before the synonym lifecycle, as demo-owner
     on the storefront of the lifecycle (7). Each change reads its own baseline exactly like the lifecycle
     (`settings.mts`: storefront layer alone reproduces the fingerprint, no pending draft, otherwise BLOCKED and nothing
     changes), is saved, validated READY, activated, polled live to the freshness bound, and then always rolled back
@@ -234,30 +248,17 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       Pin conditioned on exactly that question puts the last of them first; the others must keep their order, and the
       rollback must bring back the original order. Without such a query it is BLOCKED.
 
-13. **Text, order and the synonym lifecycle** (`text-proof.mts`), after the settings checks and before the index
-    drills, as demo-owner on the Storefront Client's storefront: three run Products are created, activated and
-    published (`text-products.mts`): `Dřevěný stůl <word>`, one titled exactly `kod<token>` and one whose Variant
-    carries `KOD<TOKEN>` as its current SKU (with that Variant's guest SKU lookup, match and display grants). Each must
-    be served by the listing first.
-    - **Typo and word form** (`language.mts`, #1639): `drveny <word>` (one letter dropped from `dřevěný`) must name the
-      Product with a `TYPO` match and `stolem <word>` (a form of the seed lexeme `stůl`) with a `MORPHOLOGY` match, on
-      the listing, the full search and the suggestions. A switch the active configuration turned off makes the check
-      BLOCKED without a question.
-    - **Order** (`order.mts`, #1640): `kod<token>` must answer the SKU Product (current `SKU` code match) before the
-      exact-title Product (`EXACT_TITLE` match) on all three routes, and the same listing asked again the same order.
-    - **Synonym lifecycle** (`lexicon.mts`, #1766): only over an active draft head whose storefront options layer alone
-      reproduces the fingerprint (so no Lexicon rule exists) and with synonyms on, else BLOCKED. The alias
-      `sopka<token>` must find nothing; a ONE_WAY rule `sopka<token>` → `<word>` is saved (a LEXICON revision naming
-      demo-owner), validated READY and activated; the alias must then name the Product with a `SYNONYM` match on every
-      route. The rule is retired (its layer keeps the ADD and adds the RETIRE), validated and activated; the alias must
-      find nothing again. The restore always runs once anything changed: it saves the storefront Lexicon empty,
-      validates it and rolls back to the original activation, then requires the original options, fingerprint, draft
-      head and an alias that finds nothing.
+14. **Synonym lifecycle** (`lexicon.mts`, #1766), after the settings checks and before the index drills, as demo-owner
+    on the storefront of the lifecycle (7), on the word Product of step 11: only over an active draft head whose
+    storefront options layer alone reproduces the fingerprint (so no Lexicon rule exists) and with synonyms on, else
+    BLOCKED. The alias `sopka<token>` must find nothing; a ONE_WAY rule `sopka<token>` → `<word>` is saved (a LEXICON
+    revision naming demo-owner), validated READY and activated; the alias must then name the Product with a `SYNONYM`
+    match on every route. The rule is retired (its layer keeps the ADD and adds the RETIRE), validated and activated;
+    the alias must find nothing again. The restore always runs once anything changed: it saves the storefront Lexicon
+    empty, validates it and rolls back to the original activation, then requires the original options, fingerprint,
+    draft head and an alias that finds nothing.
 
-    At the end every text Product the run made ACTIVE is retired in Catalog (`cleanup` phase), whatever happened.
-    A Product whose SKU an owner refused after activation is among them, but no check uses it.
-
-14. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+15. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
     and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
     ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
     for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
@@ -281,7 +282,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
       listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
 
-15. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+16. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
     serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
     second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
