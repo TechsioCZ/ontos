@@ -11,6 +11,7 @@ import { build } from 'esbuild';
 
 import { askedQuantityOf, purchaseResponseOf } from '../../src/bff/purchase-response.ts';
 import { PURCHASE_MEDIA_TYPE } from '../../src/storefront/purchase-media-type.ts';
+import { OPTIONS_PATH, optionsPageFor } from './harness-options.ts';
 import { emptyView, pageFor } from './harness-world.ts';
 import { fileURLToPath } from 'node:url';
 
@@ -103,6 +104,8 @@ const serve = async (page: Page): Promise<Harness> => {
         .fulfill({ body: await answer.text(), headers: Object.fromEntries(answer.headers), status: answer.status })
         .catch(() => null);
       answered.push(variantId ?? '');
+    } else if (url.pathname === OPTIONS_PATH) {
+      await route.fulfill({ body: documentOf(optionsPageFor(variantId)), contentType: 'text/html; charset=utf-8' });
     } else {
       const view = url.pathname === '/empty' ? emptyView() : pageFor(variantId);
       await route.fulfill({ body: documentOf(view), contentType: 'text/html; charset=utf-8' });
@@ -262,4 +265,52 @@ test('with no script, no quantity is offered, since no address carries one', asy
   await serve(page);
   await page.goto(`${ORIGIN}/?variant=variant-2`);
   await expect(page.getByRole('button', { name: 'Zvýšit množství' })).toHaveCount(0);
+});
+
+test('options are chosen one at a time in place, and a value no listed Variant has beside the chosen ones cannot be chosen', async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== 'javascript', 'needs JavaScript');
+  const { releaseSlowAnswer } = await serve(page);
+  await page.goto(`${ORIGIN}${OPTIONS_PATH}?variant=variant-2`);
+  await expect(variant(page, 'Červená')).toHaveAttribute('aria-current', 'true');
+  await expect(variant(page, '20 cm')).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByText('120')).toBeVisible();
+  await page.evaluate(() => {
+    document.body.dataset['marker'] = 'kept';
+  });
+  // Blue comes only in 20 cm, so choosing it chooses Variant 3, whose ask fails, in place and keeping the focus.
+  const blue = variant(page, 'Modrá');
+  await blue.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('nepodařilo načíst')).toBeVisible();
+  await expect(blue).toHaveAttribute('aria-current', 'true');
+  await expect(blue).toBeFocused();
+  await expect(variant(page, '10 cm')).toHaveAttribute('aria-disabled', 'true');
+  expect(page.url()).toBe(`${ORIGIN}${OPTIONS_PATH}?variant=variant-2`);
+  expect(await page.evaluate(() => document.body.dataset['marker'])).toBe('kept');
+  // Picking the chosen colour again opens the choice: nothing is priced, and 10 cm can be chosen again.
+  await blue.click();
+  await expect(page.getByText('Vyberte variantu')).toBeVisible();
+  await variant(page, '10 cm').click();
+  await expect(variant(page, 'Modrá')).toHaveAttribute('aria-disabled', 'true');
+  releaseSlowAnswer();
+  await variant(page, 'Červená').click();
+  await expect(page.getByText('90')).toBeVisible();
+});
+
+test('with no script, an option is chosen by following its link to the listed Variant that has it', async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== 'no-javascript', 'the no-JavaScript project only');
+  await serve(page);
+  await page.goto(`${ORIGIN}${OPTIONS_PATH}?variant=variant-2`);
+  await variant(page, '10 cm').click();
+  await expect(variant(page, '10 cm')).toHaveAttribute('aria-current', 'true');
+  await expect(variant(page, 'Červená')).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByText('90')).toBeVisible();
+  // The chosen value's link names no Variant: the choice is open again.
+  await variant(page, '10 cm').click();
+  await expect(page.locator('[aria-current="true"]')).toHaveCount(0);
+  await expect(page.getByText('Vyberte variantu')).toBeVisible();
 });
