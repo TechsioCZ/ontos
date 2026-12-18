@@ -545,7 +545,12 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
                 <dt>
                   {cs.product.from} {number(tier.minimumQuantity)} {purchaseItem.unit}
                 </dt>
-                <dd>{formatPrice(tier.priceMinor, money)}</dd>
+                <dd>
+                  {formatPrice(tier.priceMinor, money)}
+                  <span className="sf-price-tiers__net">
+                    {formatPrice(tier.priceExcludingVatMinor, money)} {cs.product.excludingVat}
+                  </span>
+                </dd>
               </div>
             ))}
           </dl>

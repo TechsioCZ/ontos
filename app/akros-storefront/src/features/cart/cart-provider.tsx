@@ -348,6 +348,7 @@ const cartLineSchema = Schema.Struct({
   priceMinor: Schema.Number,
   productId: Schema.String,
   quantity: Schema.Number,
+  quantityPriceFrom: Schema.optionalKey(Schema.Number),
   quantityStep: Schema.optionalKey(Schema.Number),
   sku: Schema.String,
   slug: Schema.String,

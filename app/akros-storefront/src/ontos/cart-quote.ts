@@ -37,6 +37,7 @@ const quoteLine = Schema.Struct({
   priceMinor: Schema.Number,
   productId: Schema.String,
   quantity: Schema.Number,
+  quantityPriceFrom: Schema.optional(Schema.Number),
   quantityStep: Schema.optional(Schema.Number),
   sku: Schema.String,
   slug: Schema.String,

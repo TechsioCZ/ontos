@@ -16,6 +16,8 @@ export interface CartItemSnapshot {
   priceExcludingVatMinor?: number;
   priceMinor: number;
   productId: string;
+  /** The quantity break the server quote charges the line at, when it is cheaper than the base price. */
+  quantityPriceFrom?: number;
   quantityStep?: number;
   sku: string;
   slug: string;

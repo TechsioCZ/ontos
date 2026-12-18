@@ -25,6 +25,7 @@ const line = {
 };
 const writeCart = (
   lines: readonly (typeof line & {
+    quantityPriceFrom?: number;
     quantityStep?: number;
     variantId?: string;
     variantLabel?: string;
@@ -72,6 +73,20 @@ describe("checkout cart quantity", () => {
     expect(JSON.parse(window.localStorage.getItem("akros-demo-cart-v3") ?? "null").lines).toEqual([
       onePiece,
     ]);
+  });
+
+  it("names the quantity break a confirmed line is charged at, and nothing for a base-price line", async () => {
+    writeCart([
+      { ...line, quantity: 1000, quantityPriceFrom: 1000 },
+      { ...line, productId: "nut", slug: "nut" },
+    ]);
+    render(
+      <CartProvider>
+        <CartItemsTable />
+      </CartProvider>,
+    );
+    const breaks = await screen.findAllByText(/^Množstevní cena od 1\s000 ks$/u);
+    expect(breaks).toHaveLength(1);
   });
 
   it("renders capitalised catalogue names in sentence case without modifying stored data", async () => {

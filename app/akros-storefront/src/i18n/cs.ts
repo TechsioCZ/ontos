@@ -463,6 +463,7 @@ export const cs = {
     quantity: "Množství",
     quantityAdjusted: (quantity: string, unit: string) => `Upraveno na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množství: ${label}`,
+    quantityPriceFrom: (quantity: string, unit: string) => `Množstevní cena od ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Skladem je jen ${quantity} ${unit}.`,
     quote: {

@@ -712,6 +712,19 @@ body {
   margin: 0;
 }
 
+.sf-price-tiers dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 var(--dimension-8);
+  align-items: baseline;
+}
+
+.sf-price-tiers__net {
+  color: var(--color-fg-secondary);
+  font-size: 0.875em;
+}
+
 .sf-product-parameters {
   display: grid;
   gap: 4px;
