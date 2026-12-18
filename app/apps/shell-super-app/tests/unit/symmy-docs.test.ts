@@ -31,6 +31,7 @@ describe('Symmy API documentation', () => {
       symmyDocumentedRoutes;
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.newProduct.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.priceChange.value)).toBe(true);
+    expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.orderMultiple.value)).toBe(true);
     expect(accepted(SymmyStockBatchRequestSchema, inventoryStockBatch.requestExamples.stock.value)).toBe(true);
     expect(accepted(SymmyCustomerGroupsBatchRequestSchema, customerGroupsBatch.requestExamples.group.value)).toBe(true);
     expect(accepted(SymmyPriceListsBatchRequestSchema, priceListsBatchUpsert.requestExamples.list.value)).toBe(true);

@@ -16,7 +16,7 @@ import {
   requireScopedSourceExecutionFenceOpen,
 } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
@@ -38,6 +38,7 @@ import {
   symmyJobRoutes,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
+  symmyVariantSalesTerms,
 } from '../db/schema.ts';
 import type { SymmyDurableRouteKey } from '../db/schema.ts';
 import { projectSymmyExecutionJob, symmyJobExecutionStore } from './symmy-job-execution-store.ts';
@@ -73,7 +74,11 @@ import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-batch.ts';
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
-import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '../../shared/domain/symmy-product-batch.ts';
+import type {
+  SymmyProductPriceGroupFacts,
+  SymmyProductRows,
+  SymmyVariantSalesTerms,
+} from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
 import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
@@ -85,7 +90,7 @@ import type {
 } from './symmy-customer-group-membership-plan.ts';
 import { buildSymmyPriceBatchPlan } from './symmy-price-batch-plan.ts';
 import { buildSymmyPriceListPlan } from './symmy-price-list-plan.ts';
-import { buildSymmyProductPlan } from './symmy-product-plan.ts';
+import { buildSymmyProductPlan, symmyProductVariantSalesTerms } from './symmy-product-plan.ts';
 import { buildSymmyStockPlan } from './symmy-stock-plan.ts';
 import { readSymmyPriceReadSource, readSymmyRetentionPolicies } from './symmy-route-settings-store.ts';
 import type { PriceSourceSystem } from '@app/pricing-contracts/domain/price-source-provenance';
@@ -1798,6 +1803,13 @@ interface SymmyJobStore {
   readonly poll: (jobId: string) => Effect.Effect<Option.Option<SymmyJobPollResult>, SymmyJobStoreError>;
   readonly prepareIntake: (input: SymmyJobAdmissionRequest) => Effect.Effect<SymmyPinnedJobPlan, SymmyJobStoreError>;
   readonly readSyncAdmission: (admissionId: string) => Effect.Effect<SymmySyncAdmissionReceipt, SymmyJobStoreError>;
+  /** The sales terms the ERP stated for each of the Catalog Variants that has any (`products/batch`). */
+  readonly readVariantSalesTerms: (
+    variantIds: readonly string[],
+  ) => Effect.Effect<
+    readonly { readonly salesTerms: SymmyVariantSalesTerms; readonly variantId: string }[],
+    SymmyJobStoreError
+  >;
   readonly routeContext: (input: {
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
@@ -1870,6 +1882,58 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
     return yield* routeDenied('request_outside_route')();
   }
   return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
+});
+
+/**
+ * Keeps the sales terms a newly admitted products job states, per Catalog Variant, merged term by term into what is
+ * kept: a stated term (null included) replaces the kept one, a term left out stays. A replayed admission keeps nothing
+ * again, so a retried old request never brings back terms a newer one replaced.
+ */
+const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(function* keepVariantSalesTerms(
+  transaction: ScopedTransactionExecutor,
+  tenantId: string,
+  jobId: string,
+  rows: SymmyProductRows,
+) {
+  const stated = yield* symmyProductVariantSalesTerms({ digest: hash, rows, tenantId });
+  if (stated.length === 0) {
+    return;
+  }
+  yield* transaction
+    .insert(symmyVariantSalesTerms)
+    .values(stated.map(({ salesTerms, variantId }) => ({ jobId, tenantId, terms: salesTerms, variantId })))
+    .onConflictDoUpdate({
+      set: {
+        jobId: sql`excluded.job_id`,
+        terms: sql`${symmyVariantSalesTerms.terms} || excluded.terms`,
+        updatedAt: sql`now()`,
+      },
+      target: [symmyVariantSalesTerms.tenantId, symmyVariantSalesTerms.variantId],
+    })
+    .pipe(Effect.mapError(unavailable));
+});
+
+/** The sales terms kept for each of the Catalog Variants that has any, in the order asked. */
+const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(function* readVariantSalesTerms(
+  transaction: ScopedTransactionExecutor,
+  tenantId: string,
+  variantIds: readonly string[],
+) {
+  if (variantIds.length === 0) {
+    return [];
+  }
+  const rows = yield* transaction
+    .select({ terms: symmyVariantSalesTerms.terms, variantId: symmyVariantSalesTerms.variantId })
+    .from(symmyVariantSalesTerms)
+    .where(
+      and(eq(symmyVariantSalesTerms.tenantId, tenantId), inArray(symmyVariantSalesTerms.variantId, [...variantIds])),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const byVariant = new Map(rows.map((row) => [row.variantId, row.terms] as const));
+  return variantIds.flatMap((variantId) => {
+    const terms = byVariant.get(variantId);
+    return terms === undefined ? [] : [{ salesTerms: terms, variantId }];
+  });
 });
 
 export const symmyJobStoreFactory = (
@@ -2011,6 +2075,9 @@ export const symmyJobStoreFactory = (
           );
           if (Option.isSome(commitments)) {
             Object.assign(receipt, { sourceEffectCommitments: commitments.value });
+          }
+          if (input.products !== undefined) {
+            yield* keepVariantSalesTerms(transaction, route.tenantId, inserted.jobId, input.products);
           }
         }
         if (Option.isSome(selection)) {
@@ -2263,6 +2330,14 @@ export const symmyJobStoreFactory = (
       // Reading the immutable original receipt does not require the writer to remain enrolled.
       // The issuer independently checks fresh WRITE authority for Actions and READ authority for recovery.
       return yield* syncReceipt(transaction, entry.admission, true);
+    }),
+    readVariantSalesTerms: Effect.fn('SymmyJobStore.readVariantSalesTermsOf')(function* readSalesTerms(
+      variantIds: readonly string[],
+    ) {
+      if (transaction.scope.tenantId !== scope.tenantId) {
+        return yield* unavailable();
+      }
+      return yield* readVariantSalesTerms(transaction, scope.tenantId, variantIds);
     }),
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
       readonly code?: string;

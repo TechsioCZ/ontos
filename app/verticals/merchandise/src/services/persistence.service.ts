@@ -805,12 +805,34 @@ const carriedVariantTiers = (
     rate,
   });
 
+/**
+ * The order rule the ERP's order multiple sets (Abra's indivisible quantity; `null`: it states none, so 1): the multiple
+ * is the minimum and the step. `undefined` (not stated) leaves the target as it is.
+ */
+const withSourceOrderRule = <Target extends Product | ProductVariant>(
+  target: Target,
+  orderMultiple: number | null | undefined,
+): Target => {
+  if (orderMultiple === undefined) {
+    return target;
+  }
+  const multiple = orderMultiple ?? 1;
+  return { ...target, minimumQuantity: multiple, orderQuantityMode: 'MINIMUM_MULTIPLE', sourceOrderMultiple: multiple };
+};
+
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
-  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant; a client value is ignored.
-  const { catalogVariantId: _clientCatalogVariant, ...withoutSource } = variant;
-  return previous?.catalogVariantId === undefined
-    ? withoutSource
-    : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
+  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so does the order rule
+  // the ERP owns (a staff edit keeps its minimum and step); a client value of either is ignored.
+  const {
+    catalogVariantId: _clientCatalogVariant,
+    sourceOrderMultiple: _clientOrderMultiple,
+    ...withoutSource
+  } = variant;
+  const sourced =
+    previous?.catalogVariantId === undefined
+      ? withoutSource
+      : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
+  return withSourceOrderRule(sourced, previous?.sourceOrderMultiple);
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1024,6 +1046,9 @@ const sourceOwnedKey = (product: Product) =>
     product.category,
     product.description,
     product.unit,
+    product.minimumQuantity,
+    product.orderQuantityMode,
+    product.sourceOrderMultiple,
     product.sku,
     product.erpCode,
     product.catalogProductId,
@@ -1042,6 +1067,9 @@ const sourceOwnedKey = (product: Product) =>
       variant.unit,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
+      variant.minimumQuantity,
+      variant.orderQuantityMode,
+      variant.sourceOrderMultiple,
     ]),
   ]);
 
@@ -1144,7 +1172,9 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
     return yield* Effect.undefined;
   }
   const plainPrice = plain?.priceNetMinor ?? undefined;
-  const base = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
+  const repricedTarget = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
+  // The ERP's order rule goes with its price: onto the plain product, or onto each linked variant below.
+  const base = withSourceOrderRule(repricedTarget, plain?.orderMultiple);
   const variants =
     target.variants === undefined
       ? undefined
@@ -1162,7 +1192,10 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
               price === undefined || price === native.priceMinor
                 ? [native]
                 : yield* normalizeVariants(target, [{ ...untiered, priceMinor: price }], input);
-            return { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId };
+            return withSourceOrderRule(
+              { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
+              pair.source.orderMultiple,
+            );
           }),
           { concurrency: 1 },
         );
@@ -1207,7 +1240,8 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
 
 /**
  * One Symmy product as an ordinary product row (see ApplyUpsertSourceProductCommandSchema). Symmy owns the name, code,
- * lifecycle, unit, price, stock and, when it sends one, the description: a sent text replaces the row's, an empty one
+ * lifecycle, unit, price, stock, the order rule once it sends an order multiple (see withSourceOrderRule) and, when it
+ * sends one, the description: a sent text replaces the row's, an empty one
  * clears it, and a left-out description keeps the row's. A picture is filled only while the row has none, so staff
  * gallery enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
  */
@@ -1246,8 +1280,9 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
   return normalized.map((variant, index) => {
-    const catalogVariantId = value.variants[index]?.catalogVariantId;
-    return catalogVariantId === undefined ? variant : { ...variant, catalogVariantId };
+    const source = value.variants[index];
+    const ruled = withSourceOrderRule(variant, source?.orderMultiple);
+    return source === undefined ? ruled : { ...ruled, catalogVariantId: source.catalogVariantId };
   });
 });
 
@@ -1358,7 +1393,10 @@ const sourceProductPresentation = (
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
       ? { ...described, images: [value.imageUrl], imageSrc: value.imageUrl }
       : described;
-  const sourced = single === undefined ? illustrated : { ...illustrated, catalogVariantId: single.catalogVariantId };
+  const sourced =
+    single === undefined
+      ? illustrated
+      : withSourceOrderRule({ ...illustrated, catalogVariantId: single.catalogVariantId }, single.orderMultiple);
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
@@ -1763,7 +1801,11 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
-  const patched = { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product;
+  // The order rule the ERP owns stays: a staff edit keeps its minimum and step.
+  const patched = withSourceOrderRule(
+    { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+    product.sourceOrderMultiple,
+  );
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;
   if (patchAdditionalCategoryIds !== undefined) {

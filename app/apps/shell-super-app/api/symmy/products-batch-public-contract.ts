@@ -90,6 +90,9 @@ const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVaria
   if (variant.sku !== undefined) {
     mapped.sku = variant.sku;
   }
+  if (variant.packaging !== undefined) {
+    mapped.salesTerms = variant.packaging;
+  }
   if (variant.gtin !== undefined) {
     mapped.gtin = {
       candidateJson: yield* encodeSymmyGtinCandidate(variant.gtin.code),

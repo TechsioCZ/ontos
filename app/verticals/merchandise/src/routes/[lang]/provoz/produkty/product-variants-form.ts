@@ -58,6 +58,8 @@ export interface VariantDetailDraft {
   readonly description: string;
   readonly flags: VariantFlagsDraft;
   readonly imageSrc: string;
+  /** The ERP owns the order rule (`sourceOrderMultiple`): the minimum is shown, never edited. */
+  readonly minimumFromErp?: boolean;
   readonly minimumIsStep?: boolean;
   readonly minimumQuantityText: string;
   readonly originalPriceText: string;
@@ -108,6 +110,7 @@ const VariantRowSchema = Schema.Struct({
   isRecommended: Schema.Boolean,
   isSale: Schema.Boolean,
   key: Schema.String,
+  minimumFromErp: Schema.Boolean,
   minimumIsStep: Schema.Boolean,
   minimumQuantityText: Schema.String,
   name: Schema.String,
@@ -140,6 +143,7 @@ const variantsForm = FormReact.make(
         isRecommended: SwitchField,
         isSale: SwitchField,
         key: unrenderedField<string>(),
+        minimumFromErp: unrenderedField<boolean>(),
         minimumIsStep: unrenderedField<boolean>(),
         minimumQuantityText: TextField,
         name: TextField,
@@ -172,6 +176,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   isRecommended: draft.flags.isRecommended,
   isSale: draft.flags.isSale,
   key: draft.key,
+  minimumFromErp: draft.minimumFromErp === true,
   minimumIsStep: draft.minimumIsStep === true,
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
@@ -195,6 +200,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     flags: { isAction: row.isAction, isNew: row.isNew, isRecommended: row.isRecommended, isSale: row.isSale },
     imageSrc: row.imageSrc,
     key: row.key,
+    minimumFromErp: row.minimumFromErp,
     minimumIsStep: row.minimumIsStep,
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,

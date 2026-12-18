@@ -199,8 +199,10 @@ and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and nev
   is the material net (\`cut.materialNetMinor\` when present, else quantity × \`unitPriceMinor\`) plus a cutting
   service net (\`cut.cuttingGrossMinor\` − \`cut.cuttingVatMinor\`) at the line's \`vatRate\`; write the cutting as its
   own non-stock row and check the two against the line's \`totalNetMinor\`.
-- OntOS checks minimum and package quantities against its own catalog, not ABRA's \`x_indivisiblequantity\`. When ABRA
-  refuses a line, report the order \`rejected\` with \`erp-import\`, naming the line's \`sku\`.
+- OntOS checks each line against the variant's order multiple. Send ABRA's \`x_indivisiblequantity\` in
+  \`products/batch\` (\`variants[].packaging.orderMultiple\`); until a variant has it, OntOS checks only the minimum
+  and pack staff entered. When ABRA refuses a line, report the order \`rejected\` with \`erp-import\`, naming the
+  line's \`sku\`.
 
 **No discounts.** Orders carry no discount amounts and no discount rows: \`unitPriceMinor\` is the final unit price the
 buyer was charged. Keep ABRA's discounts at 0 (\`documentdiscount\`, \`dealerdiscount\`, row \`rowdiscount\`) and apply
@@ -789,6 +791,13 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - \`variants[].prices\`: the price before VAT as a decimal text, for example \`"125.50"\`, with \`currencyCode\` \`CZK\`.
   The shop sells in whole haléře: a price with more than 2 decimals (for example \`"0.364"\`) is not rounded, the
   product goes off sale in the shop until an exact price arrives.
+- \`variants[].packaging.orderMultiple\`: the ABRA \`storeunits.x_indivisiblequantity\` of the card's main unit, as a
+  decimal text in that unit, for example \`"10"\`. The shop then sells the variant only in multiples of it, and it is
+  also the minimum: with \`"10"\` a shopper can order 10, 20 or 30 pieces, never 2. Send \`null\` when ABRA holds 0 or
+  nothing (any whole quantity from 1). Send it on every sync: once sent, the ERP owns the rule, the value staff
+  entered is replaced and staff see it read-only. Left out, the shop keeps what it has. The shop checks the product
+  page, the cart and the order itself, so ABRA no longer receives a line it refuses as \`není násobkem nedělitelného
+  množství\`.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -845,6 +854,26 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
           ],
         },
       },
+      orderMultiple: {
+        summary: 'An ERP item sold only in multiples of 10 (ABRA x_indivisiblequantity 10)',
+        value: {
+          products: [
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-0010' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební produkt po 10 ks',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-0010' },
+                  packaging: { orderMultiple: '10' },
+                  prices: [{ amount: '1.85', currencyCode: 'CZK' }],
+                  sku: 'SYMMY-TEST-BY10',
+                },
+              ],
+            },
+          ],
+        },
+      },
       priceChange: {
         summary: 'A new price for an ERP item',
         value: {
@@ -864,7 +893,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
       },
     },
     responseExample: queuedJob,
-    summary: 'Send products, texts, item numbers and prices',
+    summary: 'Send products, texts, item numbers, prices and order multiples',
     tag: 'Products',
   },
 } satisfies Partial<Readonly<Record<SymmyRouteKey | keyof typeof demoRoutes, DocumentedRoute>>>;

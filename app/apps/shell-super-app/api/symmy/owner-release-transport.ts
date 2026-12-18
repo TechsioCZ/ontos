@@ -16,6 +16,7 @@ const operations: ReadonlyMap<string, ReadonlySet<string>> = new Map([
       'symmy-integration/actions/admit-symmy-sync',
       'reads/symmy-job-status',
       'reads/symmy-route-context',
+      'reads/symmy-variant-sales-terms',
     ]),
   ],
   ['inventory', new Set(['reads/source-stock-position-resolution', 'reads/catalog-variant-on-hand-page'])],

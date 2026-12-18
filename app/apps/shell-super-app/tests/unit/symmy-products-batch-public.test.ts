@@ -37,6 +37,9 @@ const product = (extra: Fields = {}, variants: readonly Fields[] = [{}]): Produc
   variants,
 });
 
+/** A request of one product whose one variant states `packaging`. */
+const packagedBody = (packaging: Json) => ({ products: [identified(product({}, [{ packaging }]), 0)] });
+
 describe('Symmy products batch public mapping', () => {
   it.effect('hands each product to the owner admission with its variants in request order and nothing else', () =>
     Effect.gen(function* ownerRows() {
@@ -255,6 +258,40 @@ describe('Symmy products batch public mapping', () => {
       }
     }),
   );
+
+  it.effect('carries the ERP order multiple of each variant to the admission as its sales terms', () =>
+    Effect.gen(function* salesTerms() {
+      const rows = yield* map([
+        product({}, [{ packaging: { orderMultiple: '10' } }, { packaging: { orderMultiple: null } }, {}]),
+      ]);
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+        idempotencyKey: 'order-multiple',
+        priceGroupFacts: [],
+        products: rows,
+        routeKey: 'productsBatch',
+      });
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
+      );
+      expect(roundtrip.products?.[0]?.variants.map((variant) => variant.salesTerms)).toEqual([
+        { orderMultiple: '10' },
+        { orderMultiple: null },
+        undefined,
+      ]);
+      expect(roundtrip.products?.[0]?.unsupported).toEqual([]);
+    }),
+  );
+
+  it('refuses an order multiple that is not a positive decimal text of at most six places', () => {
+    const decode = Schema.decodeUnknownResult(SymmyProductsBatchRequestSchema, { onExcessProperty: 'error' });
+    for (const orderMultiple of ['10', '0.5', '2.000001', '1000000', null]) {
+      expect(decode(packagedBody({ orderMultiple }))._tag).toBe('Success');
+    }
+    for (const orderMultiple of ['0', '-10', '1.0000001', '1000001', '1e3', ' 10', 10]) {
+      expect(decode(packagedBody({ orderMultiple }))._tag).toBe('Failure');
+    }
+    expect(decode(packagedBody({ orderMultiple: '10', unknown: 1 }))._tag).toBe('Failure');
+  });
 
   it.effect('never carries a price list ref, a contract version or a reason', () =>
     Effect.gen(function* noOwnerFacts() {
