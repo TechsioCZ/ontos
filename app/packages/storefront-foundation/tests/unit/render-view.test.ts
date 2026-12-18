@@ -5,6 +5,7 @@ import {
   changeQuantity,
   initialSelection,
   isSafeHref,
+  openChoice,
   jsonForScript,
   publicRecordOf,
   purchaseStatus,
@@ -208,4 +209,16 @@ it('asks nothing of a Product with no Variants or of a Variant with no unit, and
   const left = selectVariant(pending, variants, 'v3');
   expect(left.state.asked).toBeUndefined();
   expect(receive(left.state, 1, facts('v1', '1', 'u1'))).toBe(left.state);
+});
+
+it('leaves the choice open again: nothing is asked, the Variant left keeps no price, and its late answer is dropped', () => {
+  const pending = selectVariant(initialSelection('1', SCOPE), variants, 'v1').state;
+  const open = openChoice(pending, variants);
+  expect(open.ask).toBeUndefined();
+  expect(open.state.selectedVariantId).toBeUndefined();
+  expect(purchaseStatus(open.state, variants)).toBe('NO_CHOICE');
+  expect(receive(open.state, 1, facts('v1', '1', 'u1'))).toBe(open.state);
+  expect(openChoice(receive(pending, 1, facts('v1', '1', 'u1')), variants).state.facts).toBeUndefined();
+  // Nothing was chosen, so leaving the choice open changes nothing.
+  expect(openChoice(open.state, variants).state).toBe(open.state);
 });

@@ -38,6 +38,7 @@ export {
   initialSelection,
   isSafeHref,
   jsonForScript,
+  openChoice,
   PageViewKindSchema,
   PurchaseStatusSchema,
   publicRecordOf,

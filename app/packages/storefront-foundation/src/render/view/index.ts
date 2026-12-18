@@ -6,6 +6,7 @@ export {
   changeQuantity,
   INITIAL_QUANTITY,
   initialSelection,
+  openChoice,
   PurchaseStatusSchema,
   purchaseStatus,
   receive,
