@@ -324,8 +324,10 @@ const cs = {
       "Podrobnosti o konkrétních způsobech platby zatím nejsou dostupné. Kontaktujte nás prosím.",
     shippingDescriptions: {
       CESKA_POSTA: "Doručení zásilky na vaši adresu Českou poštou.",
+      DPD: "Kurýr DPD doručí zásilku na vámi zvolenou adresu.",
       OSOBNI_ODBER: "Osobní převzetí objednávky.",
       PPL: "Kurýr PPL doručí zásilku na vámi zvolenou adresu.",
+      TOPTRANS: "Toptrans doručí paletovou nebo nadrozměrnou zásilku na vámi zvolenou adresu.",
       ZASILKOVNA: "Vyzvednutí zásilky na výdejním místě Zásilkovny.",
     },
     unavailable: "Informace o dopravě a platbě se nyní nepodařilo načíst.",
@@ -832,8 +834,10 @@ const en: typeof cs = {
       "Details of specific payment methods are not available yet. Please contact us.",
     shippingDescriptions: {
       CESKA_POSTA: "Delivery to your address by Česká pošta.",
+      DPD: "A DPD courier will deliver your parcel to your chosen address.",
       OSOBNI_ODBER: "Collect your order in person.",
       PPL: "A PPL courier will deliver your parcel to your chosen address.",
+      TOPTRANS: "Toptrans will deliver your pallet or oversized shipment to your chosen address.",
       ZASILKOVNA: "Collect your parcel at a Zásilkovna pickup point.",
     },
     unavailable: "Shipping and payment information could not be loaded right now.",
