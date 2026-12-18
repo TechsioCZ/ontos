@@ -51,6 +51,7 @@ export const en: Dictionary = {
       cutReorderAction: "Set up the same cut",
       cutReorderHint: "You can check the price and availability before adding them to the cart.",
       cutReorderTitle: "Cut profiles",
+      erpDocumentDownload: "Download PDF",
       erpDocumentDue: (date: string) => `due ${date}`,
       erpDocumentIssued: (date: string) => `issued ${date}`,
       erpDocumentKinds: {

@@ -509,7 +509,7 @@ reported with \`erp-state\` (before that the answer is \`409\`).
 - \`kind\` (\`DEPOSIT_INVOICE\`, \`INVOICE\`, \`CREDIT_NOTE\` or \`DELIVERY_NOTE\`) and \`number\` name the document, as in
   \`erp-state\` \`documents[]\`. \`issuedAt\`, \`dueAt\`, \`totalMinor\`, \`paidMinor\` and \`variableSymbol\` are optional
   and update the document's metadata; the document is added to the order when \`erp-state\` did not list it.
-- \`file\` {\`filename\`, \`contentBase64\`}: the PDF, base64, at most 5 MiB. Only a PDF is accepted, checked by its
+- \`file\` {\`filename\`, \`contentBase64\`}: the PDF, base64, at most 2 MiB. Only a PDF is accepted, checked by its
   content (\`%PDF-\`); anything else answers \`409\`.
 
 The customer sees the document under „Doklady“ on the order and downloads it there (signed in, or as a guest from the

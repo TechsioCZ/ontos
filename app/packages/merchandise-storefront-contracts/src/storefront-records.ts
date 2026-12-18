@@ -13,6 +13,8 @@ import {
   CustomerAccountIdSchema,
   MinorAmountSchema,
   OrderIdReferenceSchema,
+  OrderErpDocumentFileSchema,
+  OrderErpDocumentReportSchema,
   OrderErpStateSchema,
   OrderIdSchema,
   OrderPaymentStatusSchema,
@@ -71,7 +73,21 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
 export type StorefrontCatalogQuery = typeof StorefrontCatalogQuerySchema.Type;
 
 /** Customer-safe order status: no contact, address, lines or totals. `statusLabel` is Czech. */
+/** An ERP document's PDF as a shopper sees it: its name and size, never where Core Media stores it. */
+export const StorefrontOrderDocumentFileSchema = Schema.Struct(
+  Struct.pick(OrderErpDocumentFileSchema.fields, ['byteSize', 'filename']),
+);
+
+/** An ERP document of the order whose PDF the shopper can download (`storefront-merchandise.order-document`). */
+export const StorefrontOrderStatusDocumentSchema = Schema.Struct({
+  file: StorefrontOrderDocumentFileSchema,
+  kind: OrderErpDocumentReportSchema.fields.kind,
+  number: OrderErpDocumentReportSchema.fields.number,
+});
+
 export const StorefrontOrderStatusSchema = Schema.Struct({
+  /** The ERP documents of the order with a PDF to download; absent while there is none. */
+  documents: Schema.optionalKey(Schema.Array(StorefrontOrderStatusDocumentSchema)),
   id: OrderIdReferenceSchema,
   number: Schema.String,
   payment: Schema.optionalKey(
@@ -176,10 +192,17 @@ export const StorefrontCheckoutOptionsSchema = Schema.Struct({
   ),
 });
 
+/** An ERP document as the customer sees it: its PDF by name and size, never where Core Media stores it. */
+const StorefrontOrderErpDocumentSchema = Schema.Struct({
+  ...OrderErpDocumentReportSchema.fields,
+  file: Schema.optionalKey(StorefrontOrderDocumentFileSchema),
+});
+
 /** What the customer sees of the ERP's report: shipments and document numbers, never the ERP's ids or raw state. */
-const StorefrontOrderErpStateSchema = Schema.Struct(
-  Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'erpDocumentId', 'status']),
-);
+const StorefrontOrderErpStateSchema = Schema.Struct({
+  ...Struct.omit(OrderErpStateSchema.fields, ['abraStatus', 'documents', 'erpDocumentId', 'status']),
+  documents: Schema.optionalKey(Schema.Array(StorefrontOrderErpDocumentSchema)),
+});
 
 /**
  * The order a storefront answers: every field but `erpImport`, which only staff and the ERP integrator see, with the

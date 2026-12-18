@@ -2,6 +2,8 @@ import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
 import { storefrontRead } from "./gateway";
 
+import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type { OrderErpDocumentKind } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Option, Schema } from "effect";
 import { flow } from "effect/Function";
 import { orderStatusLabels, orderStatuses } from "./order-model";
@@ -14,6 +16,12 @@ const OrderStatusRequestSchema = Schema.Struct({
 export type OrderStatusRequest = typeof OrderStatusRequestSchema.Type;
 
 export interface LiveOrderStatus {
+  /** The ERP documents of the order with a PDF the guest can download. */
+  documents?: {
+    file: { byteSize: number; filename: string };
+    kind: OrderErpDocumentKind;
+    number: string;
+  }[];
   /** DELIVERED or CANCELLED: the browser stops polling. */
   final: boolean;
   id: string;
@@ -36,6 +44,15 @@ export const parseOrderStatusRequest = flow(
 const decodeStatus = Schema.decodeUnknownOption(
   Schema.Struct({
     orderStatus: Schema.Struct({
+      documents: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            file: Schema.Struct({ byteSize: Schema.Int, filename: Schema.String }),
+            kind: OrderErpDocumentKindSchema,
+            number: Schema.String,
+          }),
+        ),
+      ),
       id: Schema.String,
       number: Schema.String,
       payment: Schema.optionalKey(
@@ -70,7 +87,7 @@ export const readOrderStatus = async (
   if (value === undefined || value.id !== request.orderId) {
     return null;
   }
-  const { number, payment, status, updatedAt } = value;
+  const { documents, number, payment, status, updatedAt } = value;
   const result: LiveOrderStatus = {
     final: status === "DELIVERED" || status === "CANCELLED",
     id: request.orderId,
@@ -81,6 +98,13 @@ export const readOrderStatus = async (
   };
   if (payment !== undefined) {
     result.payment = payment;
+  }
+  if (documents !== undefined && documents.length > 0) {
+    result.documents = documents.map(({ file, kind, number: documentNumber }) => ({
+      file: { ...file },
+      kind,
+      number: documentNumber,
+    }));
   }
   return result;
 };

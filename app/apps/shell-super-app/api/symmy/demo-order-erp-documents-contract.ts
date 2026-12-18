@@ -11,7 +11,7 @@ import { SymmyDemoOrderIdSchema } from './demo-orders-contract.ts';
 
 /**
  * The PDF of one ERP document of an imported order whose state was reported (`erp-state`): the document by kind and
- * number with its metadata (as in `erp-state` `documents`), and `file`, the PDF as base64 (at most 5 MiB).
+ * number with its metadata (as in `erp-state` `documents`), and `file`, the PDF as base64 (at most 2 MiB).
  */
 export const SymmyDemoOrderErpDocumentRequestSchema = Schema.Struct({
   ...OrderErpDocumentReportSchema.fields,

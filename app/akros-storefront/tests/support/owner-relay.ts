@@ -170,9 +170,13 @@ const readProblem = (
 
 const notPermitted = { code: "STOREFRONT_NOT_PERMITTED", status: 403 } as const;
 const productHidden = { code: "PRODUCT_NOT_FOUND_OR_VISIBLE", status: 404 } as const;
+const contentNotFound = { code: "CONTENT_NOT_FOUND", status: 404 } as const;
 
 /** A read answered as its owner answered it, or as the edge's problem of the owner's refusal. */
-const readAnswer = async (response: Response, hidden: typeof notPermitted | typeof productHidden) =>
+const readAnswer = async (
+  response: Response,
+  hidden: typeof contentNotFound | typeof notPermitted | typeof productHidden,
+) =>
   response.ok
     ? new Response(await response.text(), { headers: { "content-type": "application/json" } })
     : readProblem(response.status, hidden);
@@ -299,6 +303,21 @@ const governedRoutes = new Map<string, GovernedRoute>([
           }),
         ),
         productHidden,
+      ),
+  ],
+  [
+    `${STOREFRONT_API_PATH}/merchandise/order-document`,
+    async (request, ask) =>
+      await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: { orderDocument: await jsonOf(request) },
+            method: "POST",
+            owner: "merchandise",
+            path: "/reads/media",
+          }),
+        ),
+        contentNotFound,
       ),
   ],
   [

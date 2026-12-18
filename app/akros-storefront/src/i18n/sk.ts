@@ -51,6 +51,7 @@ export const sk: Dictionary = {
       cutReorderAction: "Nastaviť rovnaký rez",
       cutReorderHint: "Cenu a dostupnosť uvidíte pred pridaním do košíka.",
       cutReorderTitle: "Narezané profily",
+      erpDocumentDownload: "Stiahnuť PDF",
       erpDocumentDue: (date: string) => `splatnosť ${date}`,
       erpDocumentIssued: (date: string) => `vystavené ${date}`,
       erpDocumentKinds: {
