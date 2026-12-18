@@ -29184,6 +29184,15 @@
                           "catalogVariantId": {
                             "type": "string"
                           },
+                          "sourceOrderMultiple": {
+                            "type": "number"
+                          },
+                          "sourcePackaging": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -29726,6 +29735,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -30457,6 +30475,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -32796,6 +32823,15 @@
                           "catalogVariantId": {
                             "type": "string"
                           },
+                          "sourceOrderMultiple": {
+                            "type": "number"
+                          },
+                          "sourcePackaging": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -33338,6 +33374,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [
@@ -34069,6 +34114,15 @@
                                 },
                                 "catalogVariantId": {
                                   "type": "string"
+                                },
+                                "sourceOrderMultiple": {
+                                  "type": "number"
+                                },
+                                "sourcePackaging": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
                                 }
                               },
                               "required": [

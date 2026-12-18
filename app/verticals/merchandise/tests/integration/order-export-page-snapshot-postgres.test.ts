@@ -199,7 +199,11 @@ it.live('a concurrent committed removal cannot split the order count from its pa
   concurrentOrderChange('remove'),
 );
 
-interface ExportOrderFields { erpImport?: unknown; status?: OrderStatus; updatedAt?: DateTime.Utc }
+interface ExportOrderFields {
+  erpImport?: unknown;
+  status?: OrderStatus;
+  updatedAt?: DateTime.Utc;
+}
 const exportDocument = (
   id: string,
   number: string,
