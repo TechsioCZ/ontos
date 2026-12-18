@@ -105,3 +105,19 @@ existing module-credential configuration to the three ingress handlers.
   The earlier successful build and composed proof above retain their exact recorded revision.
 - CI's failed checkout jobs and Lean Core comparison-base fetch reported GitHub connection,
   interrupted pack or HTTP 503 errors. No application or check was weakened to bypass those failures.
+
+## CI concurrency repair
+
+The native constructor-import check was reproduced failing while generation removed an executable
+`.ontos-contract-*/bundle.mjs` beneath an actual vertical. The package-ownership scan had enumerated
+the temporary bundle as source, then its read failed with `ENOENT`. Isolated native lint passed.
+
+Module owner bundles now live under the owning vertical's `.codex/module-contract-bundles` artifact
+root, retaining Node package self-reference and dependency resolution. The module-contract source
+walker recognizes that exact artifact directory; `.codex-source` remains authored source. The
+regression walks the owner's sources while the bundle entry exists and loads an owner self-import.
+
+Concurrent verification after the repair passed: native lint of the actual database access checker
+(zero diagnostics), the full generation suite (287/287 across 18 files), and workspace typechecking.
+The focused module-contract generator suite passed 20/20, and source-walk tests passed 2/2. Temporary
+diagnostic instrumentation was removed before committing the repair.
