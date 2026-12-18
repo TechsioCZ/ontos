@@ -71,6 +71,9 @@ const mapPrice = (price: Price): PriceRow => {
   if (price.effectiveFrom !== undefined) {
     mapped.effectiveFrom = DateTime.formatIso(price.effectiveFrom);
   }
+  if (price.minimumQuantity !== undefined) {
+    mapped.minimumQuantity = price.minimumQuantity;
+  }
   if (price.priceGroupCode !== undefined) {
     mapped.priceGroupCode = price.priceGroupCode;
   }

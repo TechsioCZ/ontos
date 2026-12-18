@@ -17,7 +17,9 @@ import {
   PriceNonNegativeDecimalSchema,
   PricePositiveDecimalSchema,
 } from '@app/pricing-contracts/domain/price-definition';
+import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
 import {
+  isSymmyBasePrice,
   SymmyGtinCandidateCodeSchema,
   SymmyProductPlanSizeSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
@@ -100,6 +102,11 @@ const PriceSchema = Schema.Struct({
   ),
   currencyCode: PricingCurrencyCodeSchema,
   effectiveFrom: Schema.optionalKey(instant),
+  /**
+   * The quantity from which this price applies (decimal text). Left out or `1` it is the base price; the other prices of
+   * the same currency, price group, scope and unit basis form its quantity tiers, each strictly cheaper than the one below.
+   */
+  minimumQuantity: Schema.optionalKey(PricePositiveDecimalSchema),
   priceGroupCode: Schema.optionalKey(text(300)),
   unitBasis: Schema.optionalKey(Schema.Struct({ quantity: PricePositiveDecimalSchema, unitRef: ProductUnitRefSchema })),
 });
@@ -109,6 +116,47 @@ const distinctIdentifiers = (
   rows: readonly { readonly identifier: { readonly type: string; readonly value: string } }[],
 ) => new Set(rows.map(({ identifier }) => `${identifier.type}\u0000${identifier.value}`)).size === rows.length;
 
+/** The prices that are one price table: the same currency, price group, commercial scope and unit basis. */
+const priceTableKeyOf = (price: typeof PriceSchema.Type) =>
+  [
+    price.currencyCode,
+    price.priceGroupCode ?? '',
+    price.commercialScope?.channelRef?.resourceId ?? '',
+    price.commercialScope?.commerceMarketRef?.resourceId ?? '',
+    price.commercialScope?.sellingLegalEntityRef?.resourceId ?? '',
+    price.unitBasis === undefined ? '' : `${price.unitBasis.quantity}@${price.unitBasis.unitRef.resourceId}`,
+  ].join('\u0000');
+
+/**
+ * Why the prices of a variant do not form quantity tiers, or undefined when they do. A price table that names a tier
+ * (a minimum quantity above `1`) needs its base price at `1`, a distinct minimum quantity for every entry, and each tier
+ * strictly cheaper than the one below it. A table that names no tier is not checked, so prices without tiers stay as they are.
+ */
+const priceTierProblem = (prices: readonly (typeof PriceSchema.Type)[]): string | undefined => {
+  for (const table of Map.groupBy(prices, priceTableKeyOf).values()) {
+    if (table.every(isSymmyBasePrice)) {
+      continue;
+    }
+    const [base, ...tiers] = table.toSorted((left, right) =>
+      compareQuantityTierDecimalValues(left.minimumQuantity ?? '1', right.minimumQuantity ?? '1'),
+    );
+    if (base === undefined || !isSymmyBasePrice(base)) {
+      return 'A quantity tier needs the base price at minimumQuantity 1 for the same currency, price group, scope and unit basis';
+    }
+    let below = base;
+    for (const tier of tiers) {
+      if (compareQuantityTierDecimalValues(tier.minimumQuantity ?? '1', below.minimumQuantity ?? '1') === 0) {
+        return 'Quantity tiers of one price need distinct minimumQuantity values';
+      }
+      if (compareQuantityTierDecimalValues(tier.amount, below.amount) >= 0) {
+        return 'Each quantity tier must be strictly cheaper than the tier below it as the quantity grows';
+      }
+      below = tier;
+    }
+  }
+  return undefined;
+};
+
 const VariantSchema = Schema.Struct({
   attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
   /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
@@ -117,7 +165,9 @@ const VariantSchema = Schema.Struct({
   identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
   lifecycle: Schema.optionalKey(Schema.Literals(['WORK_IN_PROGRESS', 'ACTIVE', 'RETIRED'])),
   localized: Schema.optionalKey(Schema.Array(LocalizedSchema)),
-  prices: Schema.optionalKey(Schema.Array(PriceSchema)),
+  prices: Schema.optionalKey(
+    Schema.Array(PriceSchema).check(Schema.makeFilter((prices) => priceTierProblem(prices) ?? true)),
+  ),
   sku: Schema.optionalKey(text(300)),
 });
 

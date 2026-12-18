@@ -28,6 +28,7 @@ export {
   SymmyProductPlanSizeSchema,
   SymmyProductPriceGroupFactsSchema,
   SymmyProductRowsSchema,
+  isSymmyBasePrice,
 } from './domain/symmy-product-batch.ts';
 export type {
   SymmyProductHintKind,

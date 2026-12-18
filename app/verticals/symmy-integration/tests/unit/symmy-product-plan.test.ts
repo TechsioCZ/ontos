@@ -998,6 +998,29 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
+  it.effect('writes only the base price of a variant with quantity tiers and reports the tiers as a PriceHint', () =>
+    Effect.gen(function* tiers() {
+      const rows = rowsOf(
+        product({}, [
+          variant({
+            prices: [
+              price({ amount: '3.90' }),
+              price({ amount: '3.60', minimumQuantity: '100' }),
+              price({ amount: '3.46', minimumQuantity: '1000' }),
+            ],
+          }),
+        ]),
+      );
+      const plan = Option.getOrThrow(yield* build(rows));
+      expect(itemKeys(plan)).toEqual(['product-0', 'product-0-variant-0-price-0']);
+      expect(priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))?.monetaryAmount).toEqual({
+        amount: '3.90',
+        currencyCode: 'CZK',
+      });
+      expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual([{ branchKey: 'PriceHint', kind: 'PriceHint' }]);
+    }),
+  );
+
   it.effect('reports a price for another selling legal entity instead of writing it', () =>
     Effect.gen(function* foreign() {
       const rows = rowsOf(
