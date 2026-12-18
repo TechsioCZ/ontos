@@ -7,6 +7,9 @@ status: accepted
 Accepted by the Product Owner for [D20 / #1428](https://github.com/TechsioCZ/ontos/issues/1428) and
 the [roadmap #253, step 20](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584).
 
+[ADR-0042](0042-core-media-content-disposal.md) supersedes this record on deletion only: Core Media can
+erase the content of an asset and keeps its row as a tombstone.
+
 ## Context
 
 OntOS needs a small Core-owned capability to persist and govern access to files. The existing Core
