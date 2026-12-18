@@ -483,6 +483,8 @@ const StepSchema = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   run: Schema.optionalKey(Schema.String),
   shell: Schema.optionalKey(Schema.String),
+  // A bound on how long the step may run, not on which tests it runs.
+  'timeout-minutes': Schema.optionalKey(Schema.Number),
   'working-directory': Schema.optionalKey(Schema.String),
 });
 const WorkflowSchema = Schema.Struct({
