@@ -298,3 +298,30 @@ describe("feed route", () => {
     expect(unknownFeed.status).toBe(404);
   });
 });
+
+describe("sitemap", () => {
+  it("lists the homepage, every category and every product of the live market", async () => {
+    const { nextRequest } = await import("../support/next-request");
+    const request = nextRequest("https://shop.test/sitemap.xml", {
+      headers: { host: "shop.test", "x-forwarded-proto": "https" },
+    });
+    const { default: sitemap } = await import("@/app/sitemap");
+    try {
+      const entries = await request.run(async () => await sitemap());
+      expect(entries.map((entry) => entry.url).toSorted()).toEqual([
+        "https://shop.test/cs",
+        "https://shop.test/cs/kategorie/din-933",
+        "https://shop.test/cs/kategorie/srouby",
+        "https://shop.test/cs/produkt/podlozka-m8",
+        "https://shop.test/cs/produkt/sroub-din-933-a2",
+      ]);
+      expect(entries.find((entry) => entry.url.endsWith("/podlozka-m8"))?.alternates).toEqual({
+        languages: { cs: "https://shop.test/cs/produkt/podlozka-m8" },
+      });
+      // The tree and the listing cards only: no product is read with its variant records.
+      expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
+    } finally {
+      await request.close();
+    }
+  });
+});
