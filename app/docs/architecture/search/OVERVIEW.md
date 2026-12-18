@@ -417,16 +417,23 @@ continuation.
 (`commerce.search.preview.authorize`) receives a single-use receipt bound to the exact request; the storefront edge
 presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
 (Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
-`in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
-match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what
-Core probes codes with). Explain reads nothing beyond the two released pages,
+`in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, the ids of that
+side's boost and bury rules Core added to its rank (`boosts`, `buries`), and each public match reason of the hit with
+the query words Core matched by it (for a code, the whole typed input, which is what Core probes codes with). For the
+rules, the Explain read alone asks Core to attribute adjustments (`include.adjustments`): the page statement is
+unchanged, and the details statement of the page rows also returns, per row, the indexes of the boosts and buries
+whose selector holds by the rank's own predicates (a facet value on a matched Variant path, a Product on the row; none
+for a protected current code, whose rank ignores them); the in-memory evaluator decides the same. Commerce Search
+compiles the rule of each index again from the same rules, instant and query and refuses the answer unless that is
+exactly the order Core ranked with. A shopper read never asks, and runs the same statements as without the feature.
+Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
-state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
-none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
-ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`). A shop's tier order ranks but never
-changes a stated reason: Core states the most specific one that holds, exact title, whole word, word start, morphology,
-synonym, typo, whatever tier ranked the hit, and on whichever Variant the caller sees it holds, not only on the Variant
-the order ranked the hit by. A Variant's text states a reason only through its fact sources, as every reason does.
+state scores, tiers, filters (preview takes none) or undisclosed matches. A field the query word only starts is stated
+as `prefix`, as on the storefront: Core ranks it in the `direct` tier and names it in the slot evidence
+(`prefixRoles`). A shop's tier order ranks but never changes a stated reason: Core states the most specific one that
+holds, exact title, whole word, word start, morphology, synonym, typo, whatever tier ranked the hit, and on whichever
+Variant the caller sees it holds, not only on the Variant the order ranked the hit by. A Variant's text states a reason
+only through its fact sources, as every reason does.
 
 ### Groups and live policy decisions on the fast path
 
