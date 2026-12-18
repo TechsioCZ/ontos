@@ -24,7 +24,11 @@ const pagePaths = (directory: string): string[] =>
     if (name !== "page.tsx") {
       return [];
     }
-    const segments = path.relative(appRoot, directory).split("/").filter(Boolean);
+    // A route group (`(home)`) organizes files without adding a path segment.
+    const segments = path
+      .relative(appRoot, directory)
+      .split("/")
+      .filter((segment) => segment !== "" && !(segment.startsWith("(") && segment.endsWith(")")));
     const firstDynamic = segments.findIndex((segment) => segment.startsWith("["));
     const fixed = firstDynamic === -1 ? segments : segments.slice(0, firstDynamic);
     return [`/${fixed.join("/")}`];
