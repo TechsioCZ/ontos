@@ -1,6 +1,7 @@
 import { PeopleSearchReadLive } from '@app/core-runtime/people/search';
 import { ShellPeopleSystemSearchLive } from './modules/shell-system-search.ts';
 import { requestPeopleSearchRebuild } from './people-search-rebuild.ts';
+import { isClientCancellation } from './client-cancellation.ts';
 import { RequestPeopleSearchRebuildHttpResponseSchema } from '../shared/core-actions/request-people-search-rebuild.ts';
 import {
   ActiveApplicationCompositionConfigLive,
@@ -631,6 +632,12 @@ const recoverUnexpectedDefect =
       Effect.flatMap((exit): Effect.Effect<Value, Error | Failure, FailureRequirements> => {
         if (Exit.isSuccess(exit)) {
           return Effect.succeed(exit.value);
+        }
+        if (isClientCancellation(exit.cause)) {
+          return Effect.annotateLogs(
+            Effect.logInfo('request cancelled by the client', { route: message }),
+            requestLogAnnotations(request),
+          ).pipe(Effect.andThen(Effect.failCause(exit.cause)));
         }
         return exit.cause.reasons.some(Cause.isDieReason)
           ? Effect.annotateLogs(
