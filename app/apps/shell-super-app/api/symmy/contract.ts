@@ -232,6 +232,12 @@ export const SymmyPriceListsReadQuerySchema = Schema.Struct({
   priceLimit: Schema.optionalKey(symmyReadLimitSchema),
   priceOffset: Schema.optionalKey(symmyReadOffsetSchema),
 });
+/** The public `GET /admin/orders` query: paging and the start of an incremental pull. */
+export const SymmyOrdersReadQuerySchema = Schema.Struct({
+  limit: Schema.optionalKey(symmyReadLimitSchema),
+  offset: Schema.optionalKey(symmyReadOffsetSchema),
+  updatedFrom: Schema.optionalKey(Schema.DateTimeUtcFromString),
+});
 /** A comma-separated `fields` list decoded to its names; one name outside the route's own list gives 400. */
 const symmyFieldsQuerySchema = (maxLength: number, isName: (name: string) => boolean, description: string) =>
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxLength)).pipe(

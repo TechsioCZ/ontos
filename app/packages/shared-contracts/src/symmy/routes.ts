@@ -19,6 +19,12 @@ export const SYMMY_ROUTES = {
     path: `${SYMMY_REST_PREFIX}/admin/customers`,
     successStatus: 200,
   },
+  adminOrders: {
+    method: 'GET',
+    mode: 'business_read',
+    path: `${SYMMY_REST_PREFIX}/admin/orders`,
+    successStatus: 200,
+  },
   adminProducts: {
     method: 'GET',
     mode: 'business_read',
@@ -54,6 +60,12 @@ export const SYMMY_ROUTES = {
     method: 'PUT',
     mode: 'item_results',
     path: `${SYMMY_REST_PREFIX}/inventory/stock/batch`,
+    successStatus: 200,
+  },
+  invoicesBatch: {
+    method: 'PUT',
+    mode: 'item_results',
+    path: `${SYMMY_REST_PREFIX}/invoices/batch`,
     successStatus: 200,
   },
   job: {

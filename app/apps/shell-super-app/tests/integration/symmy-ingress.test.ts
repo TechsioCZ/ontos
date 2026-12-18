@@ -296,6 +296,9 @@ const publicRegionsBody = {
   ],
 };
 const publicReadBody = (path: string, references: readonly string[]) => {
+  if (path === SYMMY_ROUTES.adminOrders.path) {
+    return { count: 0, limit: 50, offset: 0, orders: [] };
+  }
   if (path === SYMMY_ROUTES.adminCustomers.path) {
     return publicCustomersReadBody;
   }
@@ -501,6 +504,25 @@ const stockBatchJson = (rows: readonly ReturnType<typeof stockRow>[]) => ({
   headers: { 'content-type': 'application/json' },
 });
 
+const invoiceRow = (invoiceNumber: string) => ({
+  amount: '1210.50',
+  currencyCode: 'CZK',
+  invoiceNumber,
+  issuedAt: '2026-01-31',
+  orderNumber: 'ORDER-1',
+});
+const invoicesBatchJson = (invoices: readonly ReturnType<typeof invoiceRow>[]) => ({
+  body: JSON.stringify({ invoices }),
+  headers: { 'content-type': 'application/json' },
+});
+/** The answer for a row no owner stores yet. */
+const unacceptedInvoice = (invoiceNumber: string) => ({
+  effects: [{ owner: 'commerce.order', reason: 'owner_not_activated', status: 'unsupported' }],
+  invoiceNumber,
+  orderNumber: 'ORDER-1',
+  outcome: 'not_accepted',
+});
+
 const priceProductRef = { ...stockUnitRef, resourceType: 'commerce.catalog.product' };
 const priceVariantRef = {
   ...stockUnitRef,
@@ -656,6 +678,9 @@ const productsJson = (body: Schema.Json = publicProductsBody) => ({
 
 /** The body each durable or synchronous POST route accepts: the public body, or an operator fixture identity. */
 const routeBody = (path: string) => {
+  if (path === SYMMY_ROUTES.invoicesBatch.path) {
+    return invoicesBatchJson([invoiceRow('INV-1'), invoiceRow('INV-2')]);
+  }
   if (path === SYMMY_ROUTES.inventoryStockBatch.path) {
     return stockBatchJson([stockRow('item-1'), stockRow('item-2')]);
   }
@@ -2220,6 +2245,7 @@ it.effect('uses each approved route’s declared success status for internal fix
       const path = definition.path.replace('{code}', groupCode).replace('{id}', jobId);
       const isStock = path === SYMMY_ROUTES.inventoryStockBatch.path;
       const isGroups = path === SYMMY_ROUTES.customerGroupsBatch.path;
+      const isInvoices = path === SYMMY_ROUTES.invoicesBatch.path;
       const postBody = routeBody(path);
       const init =
         definition.method === 'GET'
@@ -2227,7 +2253,7 @@ it.effect('uses each approved route’s declared success status for internal fix
           : {
               ...postBody,
               headers:
-                definition.mode === 'durable_job' || isStock || isGroups
+                definition.mode === 'durable_job' || isStock || isGroups || isInvoices
                   ? { ...fixtureJson.headers, 'idempotency-key': idempotencyKey, 'x-api-key': validKey }
                   : { ...fixtureJson.headers, 'x-api-key': validKey },
               method: definition.method,
@@ -2251,10 +2277,15 @@ it.effect('uses each approved route’s declared success status for internal fix
         },
         job_read: { items: expectedItems, jobId, status: 'indeterminate' },
       };
-      expect(body).toEqual(expectedBodies[definition.mode]);
+      expect(body).toEqual(
+        isInvoices
+          ? { items: ['INV-1', 'INV-2'].map((number) => expect.objectContaining(unacceptedInvoice(number))) }
+          : expectedBodies[definition.mode],
+      );
     }
-    expect(server.authAttempts).toHaveLength(12);
-    expect(server.assertions()).toBe(12);
+    expect(server.authAttempts).toHaveLength(14);
+    expect(server.assertions()).toBe(14);
+    // The orders and invoices routes are answered by the Shell and never reach the dispatch.
     expect(forwarded).toEqual([
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminCustomers' },
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminProducts' },
@@ -2422,6 +2453,101 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
     expect((yield* post(valid, authorized, '?limit=1')).status).toBe(400);
     expect((yield* post(valid, { ...authorized, 'idempotency-key': 'not a key' })).status).toBe(400);
     const reflected = yield* post(JSON.stringify({ stock: [{ ...row, itemKey: validKey }] }), authorized);
+    expect(reflected.status).toBe(400);
+    expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);
+    expect(calls).toBe(0);
+  }),
+);
+
+it.effect('serves an empty orders page without reaching an owner and rejects any other query', () =>
+  Effect.gen(function* servesEmptyOrders() {
+    let calls = 0;
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          observe: () => {
+            calls += 1;
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const get = (query: string, key = validKey) =>
+      Effect.promise(() =>
+        server.request(`${SYMMY_ROUTES.adminOrders.path}${query}`, {
+          headers: { 'x-api-key': key },
+          method: 'GET',
+        }),
+      );
+    const response = yield* get('?limit=20&offset=40&updatedFrom=2026-01-01T10:00:00Z');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(yield* Effect.promise(() => response.json())).toEqual({ count: 0, limit: 20, offset: 40, orders: [] });
+    for (const query of [
+      '?limit=0',
+      '?limit=101',
+      '?offset=-1',
+      '?updatedFrom=yesterday',
+      '?q=a',
+      `?updatedFrom=${validKey}`,
+    ]) {
+      const refused = yield* get(query);
+      expect(refused.status, query).toBe(400);
+      expect(yield* Effect.promise(() => refused.text())).not.toContain(validKey);
+    }
+    expect((yield* get('', 'wrong-key')).status).toBe(401);
+    expect(calls).toBe(0);
+  }),
+);
+
+it.effect('never accepts an invoice and requires a replay key and a strict body', () =>
+  Effect.gen(function* refusesInvoices() {
+    let calls = 0;
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          observe: () => {
+            calls += 1;
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const put = (body: string, headers: Record<string, string>, query = '') =>
+      Effect.promise(() =>
+        server.request(`${SYMMY_ROUTES.invoicesBatch.path}${query}`, {
+          body,
+          headers: { 'content-type': 'application/json', ...headers },
+          method: 'PUT',
+        }),
+      );
+    const authorized = { 'idempotency-key': idempotencyKey, 'x-api-key': validKey };
+    const row = invoiceRow('INV-1');
+    const valid = invoicesBatchJson([row]).body;
+    const response = yield* put(valid, authorized);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(yield* Effect.promise(() => response.json())).toEqual({
+      items: [expect.objectContaining(unacceptedInvoice('INV-1'))],
+    });
+    const withoutKey = yield* put(valid, { 'x-api-key': validKey });
+    expect(withoutKey.status).toBe(428);
+    expect(withoutKey.headers.get('content-type')).toContain('application/problem+json');
+    expect((yield* put(valid, { 'idempotency-key': idempotencyKey })).status).toBe(401);
+    const bodies = [
+      ['no invoices', {}],
+      ['an empty list', { invoices: [] }],
+      ['a repeated invoice', { invoices: [row, row] }],
+      ['an unknown property', { invoices: [row], unknown: true }],
+      ['an unknown row property', { invoices: [{ ...row, pdf: 'x' }] }],
+      ['a numeric amount', { invoices: [{ ...row, amount: 1 }] }],
+      ['a day that does not exist', { invoices: [{ ...row, issuedAt: '2026-02-30' }] }],
+    ] as const;
+    for (const [name, body] of bodies) {
+      expect((yield* put(JSON.stringify(body), authorized)).status, name).toBe(400);
+    }
+    expect((yield* put(valid, authorized, '?limit=1')).status).toBe(400);
+    const reflected = yield* put(invoicesBatchJson([invoiceRow(validKey)]).body, authorized);
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);
     expect(calls).toBe(0);
@@ -3374,11 +3500,18 @@ it.effect('does not dispatch wrong methods, unrecognized paths or cross-mounted 
     const wrongMethod = yield* Effect.promise(() => server.request(SYMMY_ROUTES.productsBatch.path, { method: 'GET' }));
     expect(wrongMethod.status).toBe(405);
     expect(wrongMethod.headers.get('allow')).toBe('POST');
-    for (const route of [SYMMY_ROUTES.customerGroupsBatch, SYMMY_ROUTES.inventoryStockBatch]) {
+    for (const route of [
+      SYMMY_ROUTES.customerGroupsBatch,
+      SYMMY_ROUTES.inventoryStockBatch,
+      SYMMY_ROUTES.invoicesBatch,
+    ]) {
       const posted = yield* Effect.promise(() => server.request(route.path, { method: 'POST' }));
       expect(posted.status).toBe(405);
       expect(posted.headers.get('allow')).toBe('PUT');
     }
+    const postedOrders = yield* Effect.promise(() => server.request(SYMMY_ROUTES.adminOrders.path, { method: 'POST' }));
+    expect(postedOrders.status).toBe(405);
+    expect(postedOrders.headers.get('allow')).toBe('GET');
     const extension = yield* Effect.promise(() =>
       server.request(SYMMY_ROUTES.adminProducts.path, { method: 'PROPFIND' }),
     );

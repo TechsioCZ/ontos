@@ -43,6 +43,7 @@ import {
   symmyUnavailableProblem,
   SymmyInternalPlanPayloadSchema,
   SymmyInternalReadQuerySchema,
+  SymmyOrdersReadQuerySchema,
 } from './contract.ts';
 import { SymmyGroupCustomersBatchRequestSchema } from './group-customers-batch-request-contract.ts';
 import type {
@@ -64,6 +65,10 @@ import type { SymmyInternalRegionsProjectionSchema } from './regions-projection-
 import { mapSymmyCustomersBatchRequest } from './customers-batch-public-contract.ts';
 import { SymmyCustomerGroupsBatchResponseSchema } from './customer-groups-batch-public-contract.ts';
 import { SymmyStockBatchResponseSchema } from './stock-batch-public-contract.ts';
+import { answerSymmyInvoicesBatch, SymmyInvoicesBatchResponseSchema } from './invoices-batch-public-contract.ts';
+import { SymmyInvoicesBatchRequestSchema } from './invoices-batch-request-contract.ts';
+import type { SymmyInvoicesBatchRequest } from './invoices-batch-request-contract.ts';
+import { emptySymmyOrdersPage, SymmyOrdersResponseSchema } from './orders-public-contract.ts';
 import { SymmyStockBatchRequestSchema } from './stock-batch-request-contract.ts';
 import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from './price-lists-batch-upsert-request-contract.ts';
@@ -103,7 +108,9 @@ export const SymmyHostMount = Context.Reference<boolean>('@app/shell-super-app/a
 type RouteKeyWith<Fields> = {
   [Key in SymmyRouteKey]: (typeof SYMMY_ROUTES)[Key] extends Fields ? Key : never;
 }[SymmyRouteKey];
-type Reads = RouteKeyWith<{ readonly mode: 'business_read' }>;
+/** Routes no owner serves yet: the Shell answers them itself, so they never acquire a route assertion. */
+type ShellAnsweredRoutes = (InvoicesApply | OrdersRead)['route'];
+type Reads = Exclude<RouteKeyWith<{ readonly mode: 'business_read' }>, ShellAnsweredRoutes>;
 type JobWrites = RouteKeyWith<{ readonly mode: 'durable_job' }> | keyof typeof SYMMY_FIXTURE_ROUTES;
 type SelectedWrites = RouteKeyWith<{ readonly selector: 'code' }>;
 
@@ -118,6 +125,10 @@ interface FixtureRead {
     readonly q?: string;
   };
   readonly route: Reads;
+}
+interface OrdersRead {
+  readonly query: typeof SymmyOrdersReadQuerySchema.Type;
+  readonly route: 'adminOrders';
 }
 interface RegionsRead extends FixtureRead {
   readonly fields: readonly SymmyRegionFieldName[] | undefined;
@@ -147,6 +158,12 @@ interface StockApply {
   readonly stock: SymmyStockBatchRequest['stock'];
 }
 type FixtureApply = GroupApply | StockApply;
+/** The public invoices. No owner stores them, so the Shell answers without a dispatch. */
+interface InvoicesApply {
+  readonly idempotencyKey?: typeof SymmyClientIdempotencyKeySchema.Type;
+  readonly invoices: SymmyInvoicesBatchRequest['invoices'];
+  readonly route: 'invoicesBatch';
+}
 /** The public price lists. The owner admission builds the plan; the dispatch reads the catalog head it fences on. */
 interface PriceListsSubmit {
   readonly idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type;
@@ -197,7 +214,7 @@ type FixtureSubmit =
   | PriceBatchSubmit
   | PriceListsSubmit
   | ProductsSubmit;
-export type SymmyIngressRequest = FixtureRead | FixturePoll | FixtureApply | FixtureSubmit;
+export type SymmyIngressRequest = FixtureRead | FixturePoll | FixtureApply | FixtureSubmit | InvoicesApply | OrdersRead;
 
 export interface SymmyIngressAdmission {
   /** Request-local issuer capability. A fresh credential is verified for every receiving attempt. */
@@ -207,7 +224,7 @@ export interface SymmyIngressAdmission {
   }) => Effect.Effect<SymmyOwnerAssertion, SymmyIngressProblem>;
   readonly acquireRouteAssertion?: (input: {
     readonly code?: string;
-    readonly routeKey: Exclude<SymmyRouteKey, 'job'> | keyof typeof SYMMY_FIXTURE_ROUTES;
+    readonly routeKey: Exclude<SymmyRouteKey, 'job' | ShellAnsweredRoutes> | keyof typeof SYMMY_FIXTURE_ROUTES;
   }) => Effect.Effect<
     SymmyOwnerAssertion & { readonly route: typeof SymmyRouteContextResponseSchema.Type },
     SymmyIngressProblem
@@ -368,6 +385,18 @@ const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* 
     const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyStockBatchRequestSchema))({
       stock: request.stock,
     }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+    return encoded.includes(raw);
+  }
+  if ('invoices' in request) {
+    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyInvoicesBatchRequestSchema))({
+      invoices: request.invoices,
+    }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+    return encoded.includes(raw);
+  }
+  if (request.route === 'adminOrders') {
+    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyOrdersReadQuerySchema))(request.query).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
+    );
     return encoded.includes(raw);
   }
   if ('customers' in request) {
@@ -615,6 +644,17 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
     ),
   ),
 );
+/** One result per submitted row, in request order. A replay key is required although no row is stored. */
+const handleInvoicesApply = handle(SymmyInvoicesBatchResponseSchema, (_ingress, input: FixtureInput<InvoicesApply>) =>
+  // Nothing is stored, so a repeated key with another body cannot be detected; the constant answer makes that safe.
+  input.request.idempotencyKey === undefined
+    ? Effect.fail(symmyIdempotencyRequiredProblem)
+    : Effect.succeed(answerSymmyInvoicesBatch({ invoices: input.request.invoices })),
+);
+// Deliberately an empty 200 page, unlike the unconfigured reads: orders stay empty until OntOS can export them.
+const handleOrdersRead = handle(SymmyOrdersResponseSchema, (_ingress, input: FixtureInput<OrdersRead>) =>
+  Effect.succeed(emptySymmyOrdersPage(input.request.query)),
+);
 const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) =>
   ingress.dispatch.submit(input).pipe(
     Effect.map((jobId) => ({ jobId, status: 'queued' as const })),
@@ -653,6 +693,14 @@ const groupRequest = (
     ? { customerGroups, route: 'customerGroupsBatch' }
     : { customerGroups, idempotencyKey, route: 'customerGroupsBatch' };
 
+const invoicesRequest = (
+  invoices: SymmyInvoicesBatchRequest['invoices'],
+  idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type | undefined,
+): InvoicesApply =>
+  idempotencyKey === undefined
+    ? { invoices, route: 'invoicesBatch' }
+    : { idempotencyKey, invoices, route: 'invoicesBatch' };
+
 const stockRequest = (
   stock: SymmyStockBatchRequest['stock'],
   idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type | undefined,
@@ -669,6 +717,7 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         route: 'adminCustomers',
       }),
     )
+    .handle('adminOrders', ({ query }) => handleOrdersRead({ query, route: 'adminOrders' }))
     .handle('adminProducts', ({ query: { fields, ...read } }) =>
       handleProductsRead({
         fields: fields?.filter(isSymmyProductFieldName),
@@ -712,6 +761,9 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
     )
     .handle('inventoryStockBatch', ({ headers, payload }) =>
       handleStockApply(stockRequest(payload.stock, headers['idempotency-key'])),
+    )
+    .handle('invoicesBatch', ({ headers, payload }) =>
+      handleInvoicesApply(invoicesRequest(payload.invoices, headers['idempotency-key'])),
     )
     .handle('job', ({ params }) => handlePoll({ id: params.id, route: 'job' }))
     .handle('priceListPricesBatch', ({ headers, payload }) =>

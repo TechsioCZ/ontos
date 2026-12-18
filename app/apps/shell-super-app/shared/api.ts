@@ -6,6 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/ef
 import { OpenApi } from 'effect/http-api';
 import {
   SymmyCustomersReadQuerySchema,
+  SymmyOrdersReadQuerySchema,
   SymmyPriceListsReadQuerySchema,
   SymmyProductsReadQuerySchema,
   SymmyRegionsReadQuerySchema,
@@ -28,6 +29,9 @@ import { SymmyCustomersBatchRequestSchema } from '../api/symmy/customers-batch-r
 import { SymmyCustomerGroupsBatchResponseSchema } from '../api/symmy/customer-groups-batch-public-contract.ts';
 import { SymmyCustomerGroupsBatchRequestSchema } from '../api/symmy/customer-groups-batch-request-contract.ts';
 import { SymmyGroupCustomersRoutePayloadSchema } from '../api/symmy/group-customers-batch-request-contract.ts';
+import { SymmyInvoicesBatchResponseSchema } from '../api/symmy/invoices-batch-public-contract.ts';
+import { SymmyInvoicesBatchRequestSchema } from '../api/symmy/invoices-batch-request-contract.ts';
+import { SymmyOrdersResponseSchema } from '../api/symmy/orders-public-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../api/symmy/price-lists-prices-batch-request-contract.ts';
 import { SymmyPriceListsResponseSchema } from '../api/symmy/price-lists-public-contract.ts';
@@ -48,6 +52,11 @@ const adminCustomersEndpoint = HttpApiEndpoint.get('adminCustomers', SYMMY_ROUTE
   ...symmyReadOptions,
   query: SymmyCustomersReadQuerySchema,
   success: SymmyCustomersResponseSchema,
+});
+const adminOrdersEndpoint = HttpApiEndpoint.get('adminOrders', SYMMY_ROUTES.adminOrders.path, {
+  ...symmyReadOptions,
+  query: SymmyOrdersReadQuerySchema,
+  success: SymmyOrdersResponseSchema,
 });
 const adminProductsEndpoint = HttpApiEndpoint.get('adminProducts', SYMMY_ROUTES.adminProducts.path, {
   ...symmyReadOptions,
@@ -77,6 +86,11 @@ const inventoryStockBatchEndpoint = HttpApiEndpoint.put('inventoryStockBatch', S
   ...symmyWriteOptions,
   payload: SymmyStockBatchRequestSchema,
   success: SymmyStockBatchResponseSchema,
+});
+const invoicesBatchEndpoint = HttpApiEndpoint.put('invoicesBatch', SYMMY_ROUTES.invoicesBatch.path, {
+  ...symmyWriteOptions,
+  payload: SymmyInvoicesBatchRequestSchema,
+  success: SymmyInvoicesBatchResponseSchema,
 });
 const jobEndpoint = HttpApiEndpoint.get('job', nativeSymmyPath(SYMMY_ROUTES.job.path), symmyJobOptions);
 const priceListPricesBatchEndpoint = HttpApiEndpoint.post(
@@ -114,6 +128,7 @@ const sellerVatDeclarationsFixtureBatchEndpoint = HttpApiEndpoint.post(
 type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
   HttpApiEndpoint.AddMiddleware<
     | typeof adminCustomersEndpoint
+    | typeof adminOrdersEndpoint
     | typeof adminProductsEndpoint
     | typeof adminRegionsEndpoint
     | typeof assortmentRulesFixtureBatchEndpoint
@@ -121,6 +136,7 @@ type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
     | typeof customerGroupsBatchEndpoint
     | typeof customersBatchEndpoint
     | typeof inventoryStockBatchEndpoint
+    | typeof invoicesBatchEndpoint
     | typeof jobEndpoint
     | typeof priceListPricesBatchEndpoint
     | typeof priceListsEndpoint
@@ -145,6 +161,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
   .annotate(OpenApi.Exclude, true)
   .add(
     adminCustomersEndpoint,
+    adminOrdersEndpoint,
     adminProductsEndpoint,
     adminRegionsEndpoint,
     assortmentRulesFixtureBatchEndpoint,
@@ -152,6 +169,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
     customerGroupsBatchEndpoint,
     customersBatchEndpoint,
     inventoryStockBatchEndpoint,
+    invoicesBatchEndpoint,
     jobEndpoint,
     priceListPricesBatchEndpoint,
     priceListsEndpoint,
