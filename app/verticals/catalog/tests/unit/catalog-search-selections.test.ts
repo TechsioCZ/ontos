@@ -364,7 +364,7 @@ const fixture = (script: Script) => {
   });
   return { headReads: () => headReads, input, layer, members, owned, owner, prepare, prepared, reads, releases };
 };
-const read = (script: Script = {}, mode?: 'retail-roster') => {
+const read = (script: Script = {}) => {
   const { input, layer, members, owned, owner, prepare, prepared, reads, releases } = fixture(script);
   return Effect.gen(function* run() {
     const db = yield* makeWithDefaults();
@@ -377,7 +377,7 @@ const read = (script: Script = {}, mode?: 'retail-roster') => {
                 executor,
                 input,
                 owner,
-                script.pricing === undefined ? mode : { amount: script.amount ?? '2', owner: { prepare } },
+                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', owner: { prepare } },
               ),
         ),
       ),
@@ -685,11 +685,29 @@ it.effect('pairs two independently released empty rosters only at the same Produ
   }),
 );
 
-it.effect('allows 30 Retail targets and denies 31 before any owner assessment or pricing read', () =>
+/** The retail search pricing read over the real selections reader and this fixture's owner; no price may be read. */
+const retailFromRoster = ({ layer, owner }: ReturnType<typeof fixture>) => {
+  const readRetail = (executor: Parameters<typeof readCatalogSearchSelectionsWith>[0]) =>
+    readCatalogRetailSearchPricingWith(
+      { ...request, amount: '2' },
+      {
+        pricing: () => Effect.die('No price is read for a roster past one batch'),
+        selections: (input) => readCatalogSearchSelectionsWith(executor, input, owner),
+      },
+    );
+  return Effect.gen(function* rosterOnly() {
+    const db = yield* makeWithDefaults();
+    return yield* db.transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(Effect.flatMap(readRetail)),
+    );
+  }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
+};
+
+it.effect('prices 30 Retail targets and answers 31 as too many to price, before any price is read', () =>
   Effect.gen(function* overflow() {
     yield* TestClock.setTime(DateTime.toEpochMillis(at));
     const members = population(28);
-    const accepted = yield* read({ members }, 'retail-roster');
+    const accepted = yield* read({ members });
     const priced = yield* read({ members, pricing: 'exact' });
     const paired = yield* readCatalogRetailSearchPricingWith(
       { ...request, amount: '2' },
@@ -704,13 +722,18 @@ it.effect('allows 30 Retail targets and denies 31 before any owner assessment or
       expect(paired.selections.products[0]?.selections).toHaveLength(30);
       expect(paired.pricing.handoffs).toHaveLength(30);
     }
-    const excess = yield* read({ members: population(29) }, 'retail-roster');
-    expect(excess.reads).toHaveLength(0);
-    expect(excess.result).toStrictEqual({ kind: 'incomplete' });
-    expect(yield* retail({ members: population(29) })).toStrictEqual({
-      headReads: 1,
-      releases: 0,
-      result: { kind: 'unavailable' },
-    });
+    // The roster is read in full, as for any Product the customer may see: 31 selections are a fact about the question.
+    const excess = yield* read({ members: population(29) });
+    expect(excess.result.kind).toBe('verified');
+    if (excess.result.kind === 'verified') {
+      expect(excess.result.products[0]?.selections).toHaveLength(31);
+    }
+    // One priced batch holds 30, so the retail read answers too many from that verified roster and never reads a
+    // price: a retry cannot price it, unlike an outage.
+    const oversized = fixture({ members: population(29) });
+    const answer = yield* retailFromRoster(oversized);
+    expect(answer).toStrictEqual({ kind: 'too_many' });
+    // One roster read: one head read, one release, and the owner's two reads of each of the 31 selections.
+    expect([oversized.headReads(), oversized.releases.length, oversized.reads.length]).toStrictEqual([1, 1, 62]);
   }),
 );

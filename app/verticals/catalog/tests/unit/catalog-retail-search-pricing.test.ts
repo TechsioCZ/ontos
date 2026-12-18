@@ -16,7 +16,7 @@ const wire = makeCatalogSearchPricingWire({
   tenantId: '11111111-1111-4111-8111-000000000001',
   validUntil: DateTime.makeUnsafe(60_000),
 });
-const { bare, expectedBasis, group, ref, response } = wire;
+const { bare, expectedBasis, group, response } = wire;
 const request = Schema.decodeUnknownSync(CatalogSearchPricingRequestSchema)(wire.request);
 const selections = Schema.decodeUnknownSync(CatalogSearchSelectionsResponseSchema);
 const pricing = Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema);
@@ -44,16 +44,9 @@ it.effect('reads independent selections before requesting the exact amount and r
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
-it.effect('withholds pricing for missing, stale or oversized authorization', () =>
+// A roster past one priced batch is answered as too many by the real selections reader: catalog-search-selections.
+it.effect('withholds pricing for missing or stale authorization', () =>
   Effect.gen(function* beforePricing() {
-    const choices = Array.from({ length: 31 }, (_, i) => {
-      const variantRef = ref('variant', i + 20);
-      return {
-        ...bare.choice,
-        quantityBasis: { ...bare.choice.quantityBasis, targetRef: variantRef },
-        selection: { ...bare.choice.selection, variantRef },
-      };
-    });
     for (const value of [
       { kind: 'incomplete' },
       { kind: 'unavailable' },
@@ -63,11 +56,6 @@ it.effect('withholds pricing for missing, stale or oversized authorization', () 
         yield* read(request, { pricing: unexpected, selections: () => Effect.succeed(selections(value)) }),
       ).toEqual(unavailable);
     }
-    // A verified roster past one batch is answered as too many, without reading a price: no retry can price it.
-    const oversized = selections({ ...roster, products: [{ ...group, selections: choices }] });
-    expect(yield* read(request, { pricing: unexpected, selections: () => Effect.succeed(oversized) })).toEqual({
-      kind: 'too_many',
-    });
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 

@@ -73,5 +73,5 @@ export const readCatalogRetailSearchPricing = (
 ) =>
   readCatalogRetailSearchPricingWith(request, {
     pricing: (input, amount) => readCatalogSearchPricing(transaction, scope, input, amount),
-    selections: (input) => readCatalogSearchSelections(transaction, scope, input, 'retail-roster'),
+    selections: (input) => readCatalogSearchSelections(transaction, scope, input),
   });
