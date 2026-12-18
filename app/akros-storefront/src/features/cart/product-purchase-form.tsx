@@ -5,6 +5,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { Table } from "@techsio/ui-kit/organisms/table";
 import { ProductVariantLink } from "@/components/product-variant-link";
+import { StockLocations } from "@/components/stock-locations";
 import type { ProductVariantList } from "@/features/cart/product-variants-context";
 import { useProductVariants } from "@/features/cart/product-variants-context";
 
@@ -626,6 +627,13 @@ const VariantRow = ({
         >
           {variantAvailabilityLabel(cs, item)}
         </strong>
+        <StockLocations
+          dictionary={cs}
+          locale={money.locale}
+          locations={item.stockLocations}
+          mode="row"
+          unit={item.unit}
+        />
       </td>
       <td>
         <div className="sf-variant-table__price">
@@ -633,6 +641,13 @@ const VariantRow = ({
             <span className="sf-variant-table__availability" data-available={isAvailable}>
               {variantAvailabilityLabel(cs, item)}
             </span>
+            <StockLocations
+              dictionary={cs}
+              locale={money.locale}
+              locations={item.stockLocations}
+              mode="row"
+              unit={item.unit}
+            />
           </div>
           {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
             <span className="grid gap-1">

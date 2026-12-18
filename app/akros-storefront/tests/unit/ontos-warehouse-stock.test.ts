@@ -1,0 +1,247 @@
+import { Schema } from "effect";
+import type { readProducts as ReadProducts } from "@/ontos/catalog-server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { browserAt, serveHttp } from "../support/http";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import type { nextRequest } from "../support/next-request";
+
+const legalEntityId = "71000000-0000-4000-8000-000000000024";
+const marketId = "0b3d6c1e-2f4a-4c5b-8d6e-7f8091a2b3c4";
+const variantId = "22222222-2222-4222-8222-222222222222";
+const storefrontAppId = "sroubshop-storefront";
+const effectivePeriod = { startsAt: "2020-01-01T00:00:00.000Z" };
+
+const inventoryRequestSchema = Schema.Struct({
+  customerConfigurationId: Schema.String,
+  variantRefs: Schema.Array(
+    Schema.Struct({
+      moduleId: Schema.String,
+      resourceId: Schema.String,
+      resourceType: Schema.String,
+      tenantId: Schema.String,
+    }),
+  ),
+});
+let network: Awaited<ReturnType<typeof serveHttp>>;
+let requestContext: typeof nextRequest;
+let readProducts: typeof ReadProducts;
+let inventoryReads: { body: typeof inventoryRequestSchema.Type; tenantId: string }[];
+let answerInventory = true;
+
+const product = () => ({
+  active: true,
+  availability: "IN_STOCK",
+  catalogVariantId: variantId,
+  categoryId: "srouby",
+  currency: "CZK",
+  currentPriceMinor: 100,
+  grossPriceMinor: 121,
+  id: "p1",
+  imageAlt: "p1",
+  imageSrc: "/akros/products/product-01.jpg",
+  minimumQuantity: 1,
+  name: "p1",
+  sku: "P1",
+  slug: "p1",
+  stockOnHand: 5,
+  stockTracked: true,
+  unit: "ks",
+  variantRecords: [
+    {
+      active: true,
+      availability: "IN_STOCK",
+      catalogVariantId: variantId,
+      grossPriceMinor: 121,
+      id: "v1",
+      label: "A",
+      minimumQuantity: 1,
+      name: "A",
+      priceMinor: 100,
+      priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 }],
+      sku: "V1",
+      stockOnHand: 5,
+      unit: "ks",
+    },
+  ],
+  variantSummary: { count: 1, minGrossPriceMinor: 121, stockOnHand: 5, units: ["ks"] },
+});
+
+const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
+  const context = requestContext("http://shop.test/", {
+    headers: { "x-akros-market-locale": "cs" },
+  });
+  try {
+    return await context.run(action);
+  } finally {
+    await context.close();
+  }
+};
+
+beforeEach(async () => {
+  inventoryReads = [];
+  answerInventory = true;
+  vi.resetModules();
+  network = await serveHttp(
+    ownerDouble(async (owner) => {
+      if (owner.owner === "commerce-market-catalog") {
+        return Response.json({
+          associations: [
+            {
+              channel: "B2C",
+              effectivePeriod,
+              marketRef: { resourceId: marketId },
+              sellingLegalEntityRef: { resourceId: legalEntityId },
+              storefrontRef: { appId: storefrontAppId, tenantId: "test-tenant" },
+            },
+          ],
+          markets: [
+            {
+              effectivePeriod,
+              lifecycle: "ACTIVE",
+              marketCode: "AKROS-CS",
+              marketRef: { resourceId: marketId },
+              sellingLegalEntityRef: { resourceId: legalEntityId },
+              supportedLocales: ["cs"],
+            },
+          ],
+        });
+      }
+      if (owner.owner === "inventory") {
+        const body = Schema.decodeUnknownSync(inventoryRequestSchema)(owner.query);
+        inventoryReads.push({ body, tenantId: body.variantRefs[0]?.tenantId ?? "" });
+        if (!answerInventory) {
+          return Response.json({ code: "owner_unavailable" }, { status: 500 });
+        }
+        return Response.json({
+          items: [
+            {
+              positions: [
+                { locationName: "Sklad Praha", quantity: "3" },
+                { locationName: "Sklad Ostrava", quantity: "0" },
+                { locationName: "Sklad Brno" },
+              ],
+              variantId,
+            },
+          ],
+        });
+      }
+      const { view } = Schema.decodeUnknownSync(
+        Schema.Struct({
+          view: Schema.Struct({
+            storefrontCatalog: Schema.Struct({
+              featured: Schema.optional(Schema.Boolean),
+              includeCategories: Schema.optional(Schema.Boolean),
+              marketId: Schema.optional(Schema.String),
+              mode: Schema.optional(Schema.String),
+            }),
+          }),
+        }),
+      )(owner.query);
+      const query = view.storefrontCatalog;
+      if (query.mode === "categories" && query.marketId !== undefined) {
+        return Response.json({
+          market: { configured: true, currency: "CZK", marketCode: "AKROS-CS", marketId },
+          products: [],
+          revision: 1,
+        });
+      }
+      if (query.mode === "categories") {
+        return Response.json({
+          categories: [
+            {
+              hasChildren: false,
+              id: "srouby",
+              name: "Šrouby",
+              parentId: null,
+              position: 1,
+              published: true,
+              slug: "srouby",
+            },
+          ],
+          revision: 1,
+        });
+      }
+      if (view.storefrontCatalog.featured === true) {
+        return Response.json({
+          homepageFeaturedProductIds: [],
+          page: 1,
+          pageSize: 20,
+          products: [],
+          revision: 1,
+          total: 0,
+        });
+      }
+      return Response.json({
+        homepageFeaturedProductIds: [],
+        page: 1,
+        pageSize: 1,
+        products: [product()],
+        revision: 1,
+        total: 1,
+      });
+    }),
+  );
+  browserAt(network.origin);
+  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  stubStorefrontClient();
+  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", storefrontAppId);
+  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  vi.stubEnv(
+    "ONTOS_STOREFRONT_ERP_OFFERS",
+    JSON.stringify({ [legalEntityId]: { customerConfigurationId: "customer-config-1" } }),
+  );
+  ({ nextRequest: requestContext } = await import("../support/next-request"));
+  ({ readProducts } = await import("@/ontos/catalog-server"));
+});
+
+afterEach(async () => {
+  try {
+    await network.idle();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await network.close();
+  }
+});
+
+describe("warehouse stock on a product detail read", () => {
+  it("attaches every warehouse of a linked Catalog Variant in Inventory order", async () => {
+    const page = await inRequest(() =>
+      readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
+    );
+    expect(page.products[0]?.detail.variants[0]?.stockLocations).toEqual([
+      { name: "Sklad Praha", quantity: "3" },
+      { name: "Sklad Ostrava", quantity: "0" },
+      { name: "Sklad Brno" },
+    ]);
+    expect(inventoryReads).toHaveLength(1);
+    expect(inventoryReads[0]?.body).toEqual({
+      customerConfigurationId: "customer-config-1",
+      variantRefs: [
+        {
+          moduleId: "commerce.catalog",
+          resourceId: variantId,
+          resourceType: "commerce.catalog.variant",
+          tenantId: "00000000-0000-4000-8000-000000000001",
+        },
+      ],
+    });
+  });
+
+  it("keeps the product readable when Inventory refuses the warehouse read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    answerInventory = false;
+    const page = await inRequest(() =>
+      readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
+    );
+    expect(page.products[0]?.detail.variants[0]).toMatchObject({ id: "v1", stockCount: 5 });
+    expect(page.products[0]?.detail.variants[0]?.stockLocations).toBeUndefined();
+    expect(inventoryReads.length).toBeGreaterThan(0);
+  });
+
+  it("does not ask Inventory for a read that does not request warehouses", async () => {
+    const page = await inRequest(() => readProducts({ pageSize: 1, slug: "p1" }, "full"));
+    expect(page.products[0]?.detail.variants[0]?.stockLocations).toBeUndefined();
+    expect(inventoryReads).toHaveLength(0);
+  });
+});

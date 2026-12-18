@@ -42,7 +42,7 @@ export const generateMetadata = async ({ params }: CategoryPageProps): Promise<M
 };
 
 const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery => {
-  const query: CatalogQuery = { categorySlug, pageSize: productsPerPage, sort: filters.sort };
+  const query: CatalogQuery = { categorySlug, pageSize: productsPerPage, sort: "name" };
   if (filters.q !== "") {
     query.q = filters.q;
   }

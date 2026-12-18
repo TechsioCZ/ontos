@@ -856,10 +856,6 @@ export const sk: Dictionary = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Názov alebo SKU",
     queryPlaceholder: "Hľadať v kategórii",
-    sort: "Zoradenie",
-    sortName: "Názov A–Z",
-    sortPriceAsc: "Cena od najnižšej",
-    sortPriceDesc: "Cena od najvyššej",
     submit: "Filtrovať",
     unitPriceNote: "Cena za jednotku s DPH, pri variantoch najnižšia cena „od“.",
   },
@@ -1035,6 +1031,10 @@ export const sk: Dictionary = {
     selectQuantity: "Zvoľte množstvo",
     sendToFriend: "Poslať priateľovi",
     sku: "Kód produktu",
+    stockLocationQuantity: (name: string, quantity: string, unit: string) =>
+      `${name}: ${quantity} ${unit}`,
+    stockLocations: "Sklady",
+    stockLocationUnknown: "Neznáme",
     stockStatus: {
       "below-package": "Skladom menej ako balenie",
       "in-stock": "Skladom",

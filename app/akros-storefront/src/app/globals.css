@@ -503,6 +503,28 @@ body {
   font-weight: 700;
 }
 
+.sf-variant-detail__stock-locations,
+.sf-variant-detail__stock-locations dd,
+.sf-variant-detail__stock-locations ul {
+  margin: 0;
+  padding: 0;
+}
+
+.sf-variant-detail__stock-locations ul {
+  display: grid;
+  gap: var(--dimension-4);
+  list-style: none;
+}
+
+.sf-variant-detail__stock-locations dt {
+  color: var(--color-fg-secondary);
+  font-size: var(--text-sm);
+}
+
+.sf-variant-detail__stock-locations dd {
+  font-size: var(--text-sm);
+}
+
 .sf-product-detail__stock--limited,
 .sf-product-detail__stock--unavailable {
   color: var(--sf-product-detail-stock-unavailable-fg);
@@ -769,6 +791,17 @@ body {
 
 .sf-variant-table__availability[data-available="true"] {
   color: var(--sf-variant-table-stock-fg);
+}
+
+.sf-variant-table__locations {
+  display: grid;
+  gap: var(--dimension-2);
+  margin-top: var(--dimension-4);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-regular);
+  text-transform: none;
+  white-space: normal;
 }
 
 .sf-variant-table__price strong {

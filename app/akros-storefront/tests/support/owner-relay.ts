@@ -363,6 +363,36 @@ const governedRoutes = new Map<string, GovernedRoute>([
     },
   ],
   [
+    `${STOREFRONT_API_PATH}/catalog-reads/inventory-on-hand`,
+    async (request, ask) => {
+      const { customerConfigurationId, variantIds } = Schema.decodeUnknownSync(
+        Schema.Struct({
+          customerConfigurationId: Schema.String,
+          variantIds: Schema.Array(Schema.String),
+        }),
+      )(await jsonOf(request));
+      return await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: {
+              customerConfigurationId,
+              variantRefs: variantIds.map((resourceId) => ({
+                moduleId: "commerce.catalog",
+                resourceId,
+                resourceType: "commerce.catalog.variant",
+                tenantId: STOREFRONT_TENANT_ID,
+              })),
+            },
+            method: "POST",
+            owner: "inventory",
+            path: "/reads/catalog-variant-on-hand-page",
+          }),
+        ),
+        notPermitted,
+      );
+    },
+  ],
+  [
     `${STOREFRONT_API_PATH}/catalog-reads/media`,
     async (request, ask) => {
       const { assetId, productId, rendition } = Schema.decodeUnknownSync(CatalogMediaRouteSchema)(

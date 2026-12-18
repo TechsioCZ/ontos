@@ -854,10 +854,6 @@ export const cs = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Název nebo SKU",
     queryPlaceholder: "Hledat v kategorii",
-    sort: "Řazení",
-    sortName: "Název A–Z",
-    sortPriceAsc: "Cena od nejnižší",
-    sortPriceDesc: "Cena od nejvyšší",
     submit: "Filtrovat",
     unitPriceNote: "Cena za jednotku s DPH, u variant nejnižší cena „od“.",
   },
@@ -1034,6 +1030,10 @@ export const cs = {
     selectQuantity: "Zvolte množství",
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
+    stockLocationQuantity: (name: string, quantity: string, unit: string) =>
+      `${name}: ${quantity} ${unit}`,
+    stockLocations: "Sklady",
+    stockLocationUnknown: "Neznámé",
     stockStatus: {
       "below-package": "Skladem méně než balení",
       "in-stock": "Skladem",

@@ -12,8 +12,61 @@ import type { Owners, Sent } from './storefront-wire-edge.ts';
 
 const MARKET_PATH = '/commerce-market-catalog-api/reads/current-market-catalog';
 const MEDIA_PATH = '/catalog-api/reads/catalog-media-content';
+const INVENTORY_PATH = '/inventory-api/reads/catalog-variant-on-hand-page';
 const productId = '11111111-1111-4111-8111-111111111111';
 const assetId = '22222222-2222-4222-8222-222222222222';
+const variantId = '33333333-3333-4333-8333-333333333333';
+const variantRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: variantId,
+  resourceType: 'commerce.catalog.variant',
+  tenantId: client.tenantId,
+};
+const location = (displayName: string, resourceId: string) => ({
+  displayName,
+  ref: {
+    moduleId: 'commerce.inventory',
+    resourceId,
+    resourceType: 'commerce.inventory.stock-location',
+    tenantId: client.tenantId,
+  },
+});
+const unitRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: '44444444-4444-4444-8444-444444444444',
+  resourceType: 'commerce.catalog.product-unit',
+  tenantId: client.tenantId,
+};
+const onHand = {
+  backend: { backendId: 'backend-1', kind: 'ontos_wms' },
+  customerConfigurationId: 'customer-config-1',
+  items: [
+    {
+      outcome: 'ON_HAND',
+      positions: [
+        {
+          onHand: {
+            _tag: 'OWNER_RECORDED',
+            observedAt: '2026-12-18T08:00:00.000Z',
+            quantity: { amount: '3', unitRef },
+          },
+          positionRef: { resourceId: 'position-1' },
+          stockLocation: location('Sklad Praha', 'location-1'),
+        },
+        {
+          onHand: { _tag: 'NOT_ESTABLISHED', state: 'UNKNOWN' },
+          positionRef: { resourceId: 'position-2' },
+          stockLocation: location('Sklad Ostrava', 'location-2'),
+        },
+      ],
+      stockItem: {},
+      total: { amount: '3', unitRef },
+      variantRef,
+    },
+  ],
+  purpose: 'INFORMATIONAL_DISPLAY',
+  sharingEligibility: 'NOT_EVALUATED',
+};
 
 const period = { startsAt: '2026-01-01T00:00:00.000Z' };
 const catalog = {
@@ -59,6 +112,9 @@ const owners: Owners = ({ pathname }) => {
       associations: catalog.associations.map((association) => ({ ...association, provenance: { kind: 'MIGRATION' } })),
     });
   }
+  if (pathname === INVENTORY_PATH) {
+    return json(200, onHand);
+  }
   return pathname === MEDIA_PATH ? json(200, image) : undefined;
 };
 
@@ -97,6 +153,33 @@ describe('Storefront catalog reads (demo)', () => {
       expect(hidden.status).toBe(404);
       expect(decodeJson(hidden.text)).toMatchObject({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' });
     }),
+  );
+
+  it.live(
+    'RD-03 answers the warehouses of the storefront Tenant’s Catalog Variants and marks an unestablished figure',
+    () =>
+      Effect.gen(function* inventoryOnHand() {
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+        const answer = yield* wire.send(
+          ask('/catalog-reads/inventory-on-hand', {
+            customerConfigurationId: 'customer-config-1',
+            variantIds: [variantId],
+          }),
+        );
+        expect(answer.status).toBe(200);
+        expect(decodeJson(answer.text)).toStrictEqual({
+          items: [
+            {
+              positions: [{ locationName: 'Sklad Praha', quantity: '3' }, { locationName: 'Sklad Ostrava' }],
+              variantId,
+            },
+          ],
+        });
+        expect(wire.calls[0]?.body).toStrictEqual({
+          customerConfigurationId: 'customer-config-1',
+          variantRefs: [variantRef],
+        });
+      }),
   );
 
   it.live('ID-03 RD-08 refuses a read without a token or from an unlisted origin', () =>
