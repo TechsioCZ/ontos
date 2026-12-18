@@ -1102,7 +1102,7 @@ The accepted examples use two NET lines, 100.00 @ 21% and 100.00 @ 12%: Shipping
 `200.00 + 99.00 + 49.51 = 348.51`, using published Tax rather than exact `49.507…`; Shipping 99.00
 GROSS gives `200.00 + 99.00 + 33.00 = 332.00`, never `346.02` with Shipping VAT counted twice.
 For a NON_PAYER, `1,000.00 + 99.00 + 0.00 = 1,099.00`; zero Tax does not remove the Shipping charge.
-Purchase Payable Amount does not transfer Pricing, Delivery/Shipping or TAX ownership, is not Purchase
+Purchase Payable Amount does not transfer Pricing, Delivery or TAX ownership, is not Purchase
 Value, and is not a Payment authorization/settlement fact.
 _Avoid_: adding a component already included in Pricing's total, using carrier cost as the Shipping
 charge, adding the entire Purchase Tax Total to GROSS Shipping, Purchase Value including VAT, Pricing
@@ -1113,7 +1113,7 @@ adding Price + Shipping + Tax.
 contributes its authoritative `pricing_net_commercial_total`, which already includes Pricing-owned
 Commercial Fees, Pricing-owned Discounts, Promotion allocations, any governed ZERO_FLOOR
 adjustments, and Pricing line rounding. Purchase Value then adds only separately owner-issued
-Delivery/Shipping and other commercial components not already included, and excludes VAT and other
+Delivery and other commercial components not already included, and excludes VAT and other
 taxes. A Pricing Fee total is breakdown evidence and must never be added again. Purchase Value carries
 the source evidence required by its owners and does not transfer Pricing or FX ownership.
 
@@ -1423,6 +1423,79 @@ Replacing any open **Cart**, even an empty one, requires explicit confirmation o
 **Assisted Support** — Audited staff capability exposing customer context without silently assuming
 customer identity. Customer-affecting Actions remain explicit and attributed to the operator.
 
+## Pre-order delivery
+
+**Delivery** — Commerce capability owning **Delivery Methods**, **Delivery Offers**, service
+eligibility for an exact purchase and the customer-charged **Shipping charge**. **Availability**
+establishes the general purchase promise. **Checkout** coordinates final **Delivery Destination** resolution, selection,
+confirmation and revalidation.
+
+**Carrier Service** — A specific contracted service of a carrier, qualified by its actual source,
+account and environment. The carrier name alone establishes neither service eligibility nor support
+for **Cash on Delivery**.
+
+**Delivery Method** — Reusable merchant choice of one **Carrier Service** or collection at one
+merchant location. Replacing the carrier, service or merchant location changes the method identity.
+Changing a name or tariff preserves identity. An enabled method still requires permission in the
+selling scope and eligibility for the purchase.
+_Avoid_: carrier name as method, method reference as offer.
+
+**Pickup Destination** — Identifiable carrier point, locker or merchant location where goods can
+be collected. A stable place reference is separate from its Current address, status, suitability
+for a service and support for payment there. A selected and validated place can serve as the
+**Delivery Destination** of one purchase.
+
+**Delivery Offer** — Revisioned terms issued by **Delivery** for one **Delivery Method**, the
+exact purchase in its **Commerce Purchasing Context** and the applicable destination. The purchase
+preserves every **Purchase Demand Occurrence**, including independently equal selections. Where
+delivery is required, **Checkout** selects one eligible offer covering the entire purchase.
+_Avoid_: a Cart preference, a general price indication, proof of shipment.
+
+**Delivery Offer Discovery** — Evaluation of permitted choices and completeness for a prospective
+purchase. A proven restriction, missing purchase input and unavailable evidence have different
+meanings. An incomplete result can still contain independently verified choices.
+
+**Delivery Offer Verification** — Current assessment of the selected **Delivery Offer** and its
+revision against the same purchase, destination and applicable terms. A material change, including
+a price change in either direction, requires renewed confirmation or selection. Expired evidence
+cannot establish unchanged terms. **Accepted** terms survive later changes.
+
+**Shipping Tariff** — Merchant-approved fixed price or price per applicable weight band for a
+**Delivery Method** and destination country in the selling scope. The shared tariff is the
+default. A manually configured B2B tariff takes precedence for matching purchases in the
+**B2B Channel**. It cannot authorize an ineligible service.
+
+For a carrier's weight-based method, the **Carrier Service** determines the applicable band,
+including its exact boundaries, and service eligibility. The merchant sets the customer price
+for that band. Tariff weight is the sum of each selection's shipping weight times the requested
+quantity in compatible units, without an extra packaging allowance. It does not establish
+the packed dimensions or actual parcel weight required by the service.
+
+**Carrier Cost** — Merchant expense for a **Carrier Service**, separate from the customer price.
+
+**Carrier Quote** — Prospective price quoted by the carrier to the merchant. It does not set the
+**Shipping charge** under the merchant tariff.
+
+**Shipping charge** — **Monetary Amount** issued by **Delivery** for the selected **Delivery Offer**
+with its own currency, explicit [Shipping amount basis](../tax/CONTEXT.md), revision and
+affected **Purchase Demand Occurrences**. The applicable tariff precedes any
+[Free-shipping Entitlement](../promotion/GLOSSARY.md). Applying the entitlement preserves its
+exact offer target and separately identifies the resulting amount. A proven zero, a missing
+amount and a purchase requiring no delivery are distinct.
+_Avoid_: **Carrier Cost**, **Pricing Commercial Fee**, a second merchandise discount.
+
+**Cash on Delivery** — **Payment Method** for collection by a carrier. Payment at a merchant pickup
+location is pay-on-pickup/on-site. **Delivery** supplies support for the exact offer, place,
+collection modality, **Purchase Payable Amount** and currency. The **Payment domain family** decides applicability
+and owns authorization and collection evidence.
+
+**Shipping Adapter** — Boundary translating service, pickup and collection facts from the
+configured **Integration Route** while preserving source, scope and validity. A provider outage
+does not establish ineligibility or authorize a different route.
+
+**Shipment** — Physical dispatch under **Fulfillment** after **Order** acceptance. A pre-order
+**Delivery Offer** does not establish shipment, stock protection or payment.
+
 ## Commerce domains
 
 **Catalog** — Domain owning Product, Variant, Product Type, Attribute Definition/Value, Brand,
@@ -1562,7 +1635,7 @@ the activation threshold, with no separate minimum-purchase parameter or carried
 
 **Whole-purchase Contractual Eligible Basis** — Sum of strictly positive merchandise line values after
 Price/Tier, Fees and every line-scoped Pricing-owned Discount, but before the whole-purchase
-contribution and Promotion. Shipping/Delivery and non-positive lines are not recipients or weights;
+contribution and Promotion. The **Shipping charge** and non-positive lines are excluded from allocation;
 these intermediate values are not the final published Line Commercial Values.
 
 **Whole-purchase Contractual Allocation** — Deterministic proportional distribution of one applicable
