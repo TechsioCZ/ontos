@@ -1,7 +1,7 @@
 {
   "id": "42320ced-548d-49fa-bd03-9f9e74c9e245",
   "prevIds": [
-    "0d7cae7c-7a4b-4f28-8579-7397b28984bc"
+    "1b1dc400-f9da-4cc8-9737-eba6c255c431"
   ],
   "version": "8",
   "dialect": "postgres",
@@ -907,6 +907,19 @@
       "table": "discovery_group_units"
     },
     {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "held_until",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_group_units"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -1063,6 +1076,19 @@
       "table": "discovery_group_units"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "category_unit_id",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1071,6 +1097,19 @@
       "generated": null,
       "identity": null,
       "name": "channel",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_slices"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_unit_id",
       "entityType": "columns",
       "schema": "commerce_search",
       "table": "discovery_slices"
@@ -1136,32 +1175,6 @@
       "generated": null,
       "identity": null,
       "name": "retired_at",
-      "entityType": "columns",
-      "schema": "commerce_search",
-      "table": "discovery_slices"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "category_unit_id",
-      "entityType": "columns",
-      "schema": "commerce_search",
-      "table": "discovery_slices"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "content_unit_id",
       "entityType": "columns",
       "schema": "commerce_search",
       "table": "discovery_slices"
@@ -1695,6 +1708,58 @@
       "generated": null,
       "identity": null,
       "name": "profile_fingerprint",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_failed_attempts",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_failure",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_retry_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclamation",
       "entityType": "columns",
       "schema": "commerce_search",
       "table": "slice_lanes"
@@ -2261,6 +2326,34 @@
       "method": "btree",
       "concurrently": false,
       "name": "commerce_search_slice_lanes_non_retired_uk",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "slice_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"state\" = 'RETIRED' and (\"reclamation\" ->> 'state') is distinct from 'RECLAIMED'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_slice_lanes_reclaim_idx",
       "entityType": "indexes",
       "schema": "commerce_search",
       "table": "slice_lanes"
@@ -3150,6 +3243,20 @@
     {
       "value": "\"state\" in ('REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED')",
       "name": "commerce_search_slice_lanes_state_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "\"reclamation\" is null or (\"state\" = 'RETIRED' and jsonb_typeof(\"reclamation\") = 'object')",
+      "name": "commerce_search_slice_lanes_reclamation_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "(\"reclaim_failed_attempts\" = 0 and \"reclaim_failure\" is null and \"reclaim_retry_at\" is null) or (\n        \"reclaim_failed_attempts\" > 0 and \"reclaim_failure\" in ('CORE_REFUSED', 'MALFORMED_RECORD', 'UNAVAILABLE')\n        and \"reclaim_retry_at\" is not null and \"state\" = 'RETIRED')",
+      "name": "commerce_search_slice_lanes_reclaim_attempts_ck",
       "entityType": "checks",
       "schema": "commerce_search",
       "table": "slice_lanes"
