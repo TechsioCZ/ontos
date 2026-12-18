@@ -438,7 +438,8 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         const failure = yield* h.apply().pipe(Effect.flip);
         expect(failure).toMatchObject({ reason, retryable: true, status: 503 });
         expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(false);
-        expect(h.requests).toHaveLength(1);
+        // Both rows of the request are read together; the earlier one's refusal is still the answer.
+        expect(h.requests).toHaveLength(2);
       }
       const outage = yield* harness({ ownerStatus: 503 }).apply().pipe(Effect.flip);
       expect(Schema.is(SymmyStockSourceUnavailableProblemSchema)(outage)).toBe(true);

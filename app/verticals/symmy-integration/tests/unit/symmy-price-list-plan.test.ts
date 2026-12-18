@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admission.ts';
@@ -361,7 +362,11 @@ describe('Symmy price list admission payload', () => {
     expect(Result.isFailure(parse(withoutRows))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, catalogHead: 0 }))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, priceLists: [] }))).toBe(true);
-    expect(Result.isFailure(parse({ ...admission, priceLists: Array.from({ length: 17 }, () => rows[0]) }))).toBe(true);
+    expect(
+      Result.isFailure(
+        parse({ ...admission, priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => rows[0]) }),
+      ),
+    ).toBe(true);
     expect(Result.isFailure(parse({ ...admission, fixtureId: 'fixture-safe' }))).toBe(true);
     expect(Result.isFailure(parse({ ...admission, contractVersion: 'INTERNAL_C14' }))).toBe(true);
   });

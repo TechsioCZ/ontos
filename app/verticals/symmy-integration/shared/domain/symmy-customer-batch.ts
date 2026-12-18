@@ -1,10 +1,10 @@
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { AddContactPointPayloadSchema, CreatePartyPayloadSchema } from '@app/party-registry/api';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
-/** A plan holds at most sixteen items and an item at most thirty-two effects. */
-const SYMMY_CUSTOMER_BATCH_MAX_ITEMS = 16;
+/** An item holds at most thirty-two effects. */
 const SYMMY_CUSTOMER_MAX_EFFECTS = 32;
 
 /**
@@ -148,8 +148,8 @@ export const symmyCustomerBatchLimit = (customers: readonly SizedCustomer[]): st
   if (sizes.some(({ effects }) => effects > SYMMY_CUSTOMER_MAX_EFFECTS)) {
     return `A customer needs at most ${SYMMY_CUSTOMER_MAX_EFFECTS} owner effects`;
   }
-  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_CUSTOMER_BATCH_MAX_ITEMS
-    ? `A request needs at most ${SYMMY_CUSTOMER_BATCH_MAX_ITEMS} plan items: its customers, their contacts and their addresses`
+  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_BATCH_MAX_PLAN_ITEMS
+    ? `A request needs at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} plan items: its customers, their contacts and their addresses`
     : undefined;
 };
 

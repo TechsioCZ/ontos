@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -25,9 +26,9 @@ const decode = (body: Body) =>
 const accepts = (body: Body) => Result.isSuccess(decode(body));
 
 describe('Symmy stock batch request', () => {
-  it('accepts one to sixteen rows', () => {
+  it('accepts one row up to a full plan', () => {
     expect(accepts({ stock: [row] })).toBe(true);
-    expect(accepts({ stock: Array.from({ length: 16 }, () => row) })).toBe(true);
+    expect(accepts({ stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => row) })).toBe(true);
   });
 
   it('accepts canonical amounts', () => {
@@ -39,7 +40,7 @@ describe('Symmy stock batch request', () => {
   it('rejects a missing, empty, oversized or wrongly typed stock list', () => {
     expect(accepts({})).toBe(false);
     expect(accepts({ stock: [] })).toBe(false);
-    expect(accepts({ stock: Array.from({ length: 17 }, () => row) })).toBe(false);
+    expect(accepts({ stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => row) })).toBe(false);
     expect(accepts({ stock: row })).toBe(false);
     expect(accepts({ stock: null })).toBe(false);
   });

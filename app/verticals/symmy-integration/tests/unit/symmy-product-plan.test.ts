@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS, symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
 
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { Cause, DateTime, Effect, Exit, Match, Option, Result, Schema } from 'effect';
@@ -1264,10 +1264,12 @@ describe('Symmy product plan size', () => {
     expect(Result.isFailure(decode([product({}, [variant({ localized: texts(32) })])]))).toBe(true);
   });
 
-  it('rejects a request that needs more than sixteen plan items', () => {
+  it('rejects a request that needs more plan items than one plan holds', () => {
     const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => product())))).toBe(true);
-    const priced = Array.from({ length: 9 }, () => product({}, [variant({ prices: [price()] })]));
+    expect(Result.isSuccess(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => product())))).toBe(true);
+    const priced = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1 }, () =>
+      product({}, [variant({ prices: [price()] })]),
+    );
     expect(Result.isFailure(decode(priced))).toBe(true);
   });
 });

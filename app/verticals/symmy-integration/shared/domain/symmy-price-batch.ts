@@ -1,5 +1,6 @@
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { RevisePricePayloadSchema } from '@app/pricing/actions/revise-price';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 import { SymmyPriceListPriceSchema } from './symmy-price-list-batch.ts';
@@ -7,9 +8,6 @@ import { SymmyPriceListPriceSchema } from './symmy-price-list-batch.ts';
 const define = DefinePricePayloadSchema.fields;
 const revise = RevisePricePayloadSchema.members[0].fields;
 const [, pricedGroupSelector] = define.identityKey.fields.priceGroupSelector.members;
-
-/** The most items one request may hold: every price is one plan item. */
-const SYMMY_PRICE_BATCH_MAX_ITEMS = 16;
 
 /** The reason every Symmy price write states. The caller never supplies it. */
 export const SYMMY_PRICE_BATCH_REASON = 'Symmy price import';
@@ -40,7 +38,7 @@ export type SymmyPriceBatchRevise = typeof SymmyPriceBatchReviseSchema.Type;
 export const SymmyPriceBatchSchema = Schema.Struct({
   priceGroupRef: SymmyPriceGroupRefSchema,
   prices: Schema.NonEmptyArray(Schema.Union([SymmyPriceBatchDefineSchema, SymmyPriceBatchReviseSchema])).check(
-    Schema.isMaxLength(SYMMY_PRICE_BATCH_MAX_ITEMS),
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
   ),
 });
 export type SymmyPriceBatch = typeof SymmyPriceBatchSchema.Type;
@@ -61,5 +59,5 @@ export const SymmyPriceReviseFactsSchema = Schema.Struct({
 export type SymmyPriceReviseFacts = typeof SymmyPriceReviseFactsSchema.Type;
 
 export const SymmyPriceReviseFactsListSchema = Schema.Array(SymmyPriceReviseFactsSchema).check(
-  Schema.isMaxLength(SYMMY_PRICE_BATCH_MAX_ITEMS),
+  Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
 );

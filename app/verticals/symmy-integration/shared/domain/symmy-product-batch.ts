@@ -5,6 +5,7 @@ import { ProductDescriptionSchema, ProductNameSchema, ProductUuidSchema } from '
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
@@ -14,11 +15,11 @@ const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
 const localized = SetVariantLocalizedFactsPayloadSchema.fields;
 
-/** A plan holds at most sixteen items and an item at most thirty-two effects. */
-export const SYMMY_PRODUCT_BATCH_MAX_ITEMS = 16;
+/** An item holds at most thirty-two effects. */
 export const SYMMY_PRODUCT_MAX_EFFECTS = 32;
+// A plain literal: the published contract check refuses a computed text, so the limit is not repeated here.
 export const SYMMY_PRODUCT_PLAN_LIMIT_REASON =
-  'The Product batch exceeds the enrolled route capacity of 32 owner effects per plan item or 16 plan items. Split the batch or reduce its Categories, variants, localized values or prices.';
+  'The Product batch exceeds the enrolled route capacity of 32 owner effects per plan item or the plan item limit of one request. Split the batch or reduce its variants, localized values or prices.';
 
 export class SymmyProductPlanLimitError extends Schema.TaggedError<SymmyProductPlanLimitError>()(
   'SymmyProductPlanLimitError',
@@ -153,8 +154,8 @@ export const symmyProductBatchLimit = (products: readonly SizedProduct[]): strin
   if (sizes.some(({ effects }) => effects > SYMMY_PRODUCT_MAX_EFFECTS)) {
     return `A product needs at most ${SYMMY_PRODUCT_MAX_EFFECTS} owner effects`;
   }
-  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_PRODUCT_BATCH_MAX_ITEMS
-    ? `A request needs at most ${SYMMY_PRODUCT_BATCH_MAX_ITEMS} plan items: its products, their variants with effects of their own and their prices`
+  return sizes.reduce((total, { items }) => total + items, 0) > SYMMY_BATCH_MAX_PLAN_ITEMS
+    ? `A request needs at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} plan items: its products, their variants with effects of their own and their prices`
     : undefined;
 };
 
@@ -187,7 +188,7 @@ export type SymmyProductRows = typeof SymmyProductRowsSchema.Type;
  */
 export const SymmyProductPriceGroupFactsSchema = Schema.Array(
   Schema.Struct({ code: identifierValue, priceGroupRef: SymmyPriceGroupRefSchema }),
-).check(Schema.isMaxLength(SYMMY_PRODUCT_BATCH_MAX_ITEMS));
+).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS));
 export type SymmyProductPriceGroupFacts = typeof SymmyProductPriceGroupFactsSchema.Type;
 
 const sourceKey = CatalogSourceCorrelationSchema.fields;
@@ -204,7 +205,7 @@ export const SymmyProductCatalogFactsSchema = Schema.Struct({
       recordId: sourceKey.recordId,
       variants: Schema.Array(Schema.Struct({ recordId: sourceKey.recordId, variantId: ProductUuidSchema })),
     }),
-  ).check(Schema.isMaxLength(SYMMY_PRODUCT_BATCH_MAX_ITEMS)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   recordNamespace: sourceKey.recordNamespace,
   routeScope: sourceKey.routeScope,
 });

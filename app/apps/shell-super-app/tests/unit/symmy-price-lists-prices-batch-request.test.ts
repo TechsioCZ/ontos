@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -51,9 +52,13 @@ describe('Symmy price list prices batch request', () => {
     expect(accepts(body([define, revise]))).toBe(true);
   });
 
-  it('limits the request to one to sixteen items', () => {
-    expect(accepts(body(Array.from({ length: 16 }, (_, index) => distinctDefine(index))))).toBe(true);
-    expect(accepts(body(Array.from({ length: 17 }, (_, index) => distinctDefine(index))))).toBe(false);
+  it('limits the request to one item up to a full plan', () => {
+    expect(accepts(body(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, (_, index) => distinctDefine(index))))).toBe(
+      true,
+    );
+    expect(
+      accepts(body(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, index) => distinctDefine(index)))),
+    ).toBe(false);
     expect(accepts(body([]))).toBe(false);
     expect(accepts({ priceGroupId })).toBe(false);
   });

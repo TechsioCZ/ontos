@@ -6,6 +6,7 @@ import {
   PriceGroupPurposeSchema,
 } from '@app/price-group-catalog-contracts/price-group';
 import { SymmyPriceListCodeSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 import {
@@ -39,19 +40,18 @@ const SymmyPriceListSchema = Schema.Struct({
   purpose: PriceGroupPurposeSchema,
 });
 
-const MAX_PLAN_ITEMS = 16;
-
 /**
- * The public body of `POST /price-lists/batch-upsert`. Each price list and each price is one plan item, and a
- * plan allows sixteen, so the lists and their prices together are limited to sixteen.
+ * The public body of `POST /price-lists/batch-upsert`. Each price list and each price is one plan item, so the
+ * lists and their prices together are limited to `SYMMY_BATCH_MAX_PLAN_ITEMS`.
  */
 export const SymmyPriceListsBatchRequestSchema = Schema.Struct({
   priceLists: Schema.NonEmptyArray(SymmyPriceListSchema),
 }).check(
   Schema.makeFilter(({ priceLists }) =>
-    priceLists.length + priceLists.reduce((total, { prices }) => total + (prices?.length ?? 0), 0) <= MAX_PLAN_ITEMS
+    priceLists.length + priceLists.reduce((total, { prices }) => total + (prices?.length ?? 0), 0) <=
+    SYMMY_BATCH_MAX_PLAN_ITEMS
       ? undefined
-      : `A request holds at most ${MAX_PLAN_ITEMS} price lists and prices together`,
+      : `A request holds at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} price lists and prices together`,
   ),
 );
 export type SymmyPriceListsBatchRequest = typeof SymmyPriceListsBatchRequestSchema.Type;

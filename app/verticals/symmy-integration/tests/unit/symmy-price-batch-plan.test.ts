@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admission.ts';
@@ -360,7 +361,10 @@ describe('Symmy price batch admission payload', () => {
       Result.isFailure(
         parse({
           ...admission,
-          priceBatch: { ...priceBatch, prices: Array.from({ length: 17 }, () => priceBatch.prices[0]) },
+          priceBatch: {
+            ...priceBatch,
+            prices: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => priceBatch.prices[0]),
+          },
         }),
       ),
     ).toBe(true);

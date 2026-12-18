@@ -1,3 +1,4 @@
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -38,9 +39,9 @@ describe('Symmy products batch request: products', () => {
     ).toBe(true);
   });
 
-  it('limits the request to one to sixteen products', () => {
-    expect(accepts({ products: Array.from({ length: 16 }, () => product) })).toBe(true);
-    expect(accepts({ products: Array.from({ length: 17 }, () => product) })).toBe(false);
+  it('limits the request to one product up to a full plan', () => {
+    expect(accepts({ products: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => product) })).toBe(true);
+    expect(accepts({ products: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => product) })).toBe(false);
     expect(accepts({ products: [] })).toBe(false);
     expect(accepts({})).toBe(false);
   });
@@ -63,14 +64,16 @@ describe('Symmy products batch request: products', () => {
     expect(accepts(withVariant({ localized: [{ description: '', locale: 'cs' }] }))).toBe(false);
   });
 
-  it('limits a product to thirty-two owner effects and a request to sixteen plan items', () => {
+  it('limits a product to thirty-two owner effects and a request to the plan items of one plan', () => {
     expect(accepts(withVariant({ localized: texts(31) }))).toBe(true);
     expect(accepts(withVariant({ localized: texts(32) }))).toBe(false);
     expect(accepts(withProduct({ categoryIds: categoryIds(31) }))).toBe(true);
     expect(accepts(withProduct({ categoryIds: categoryIds(32) }))).toBe(false);
     const priced = { name: 'P', variants: [{ prices: [price] }] };
-    expect(accepts({ products: Array.from({ length: 8 }, () => priced) })).toBe(true);
-    expect(accepts({ products: Array.from({ length: 9 }, () => priced) })).toBe(false);
+    // Each of these is two items: the product and its price.
+    const half = Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2);
+    expect(accepts({ products: Array.from({ length: half }, () => priced) })).toBe(true);
+    expect(accepts({ products: Array.from({ length: half + 1 }, () => priced) })).toBe(false);
   });
 
   it('checks the identifier, lifecycle and localized texts', () => {

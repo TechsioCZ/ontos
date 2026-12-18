@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
@@ -325,7 +326,7 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
-  it.effect('holds the worst case of one customer inside one plan: 23 owner effects, 16 items at most', () =>
+  it.effect('holds the worst case of one customer inside one plan', () =>
     Effect.gen(function* plansWorstCase() {
       // 3 + 5 contacts + 10 addresses = 18 effects over 16 items.
       const plan = Option.getOrThrow(
@@ -336,15 +337,9 @@ describe('Symmy customer plan from the public rows', () => {
       expect(plan.items[0]?.effects).toHaveLength(3);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
       expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
-      // Ten contacts and ten addresses need 21 items: the request is refused before a plan is built.
+      // The most one customer can state, ten contacts and ten addresses, stays inside its effect and item bounds.
       const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
-        true,
-      );
-      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
-        true,
-      );
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(6) })]))).toBe(
+      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
         true,
       );
     }),
@@ -545,11 +540,14 @@ describe('Symmy customer plan from the public rows', () => {
 describe('Symmy customer rows', () => {
   const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
 
-  it('refuses a request whose customers, contacts and addresses need more than sixteen plan items', () => {
-    expect(Result.isSuccess(decode([withAddresses(10), withAddresses(4)]))).toBe(true);
-    expect(Result.isFailure(decode([withAddresses(10), withAddresses(5)]))).toBe(true);
-    expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => person())))).toBe(true);
-    expect(Result.isFailure(decode(Array.from({ length: 17 }, () => person())))).toBe(true);
+  it('refuses a request whose customers, contacts and addresses need more plan items than one plan holds', () => {
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddresses(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect(Result.isSuccess(decode([...full, withAddresses(remaining - 1)]))).toBe(true);
+    expect(Result.isFailure(decode([...full, withAddresses(remaining)]))).toBe(true);
+    expect(Result.isSuccess(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => person())))).toBe(true);
+    expect(Result.isFailure(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => person())))).toBe(true);
   });
 
   it('refuses an empty request', () => {

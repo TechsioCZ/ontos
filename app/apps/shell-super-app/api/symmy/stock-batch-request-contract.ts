@@ -1,6 +1,7 @@
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { InventorySourceAssertionProposalSchema } from '@app/inventory/source-assertion';
 import { SymmyStockRowSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -22,8 +23,8 @@ const SymmyPublicStockRowSchema = Schema.Struct({
   sourceReference: InventorySourceAssertionProposalSchema.fields.sourceReference,
 });
 
-/** The public body of `PUT /inventory/stock/batch`: one to sixteen rows. */
+/** The public body of `PUT /inventory/stock/batch`: one or more rows, within one plan. */
 export const SymmyStockBatchRequestSchema = Schema.Struct({
-  stock: Schema.NonEmptyArray(SymmyPublicStockRowSchema).check(Schema.isMaxLength(16)),
+  stock: Schema.NonEmptyArray(SymmyPublicStockRowSchema).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
 });
 export type SymmyStockBatchRequest = typeof SymmyStockBatchRequestSchema.Type;

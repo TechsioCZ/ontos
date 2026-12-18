@@ -1685,6 +1685,9 @@ const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute'
   return { route, template };
 });
 
+// A full plan has more effects than one statement can bind: PostgreSQL allows 65,535 parameters.
+const effectInsertChunk = 1000;
+
 /**
  * Writes the planned effects of a newly admitted job. An ERP membership job binds each of its memberships to the
  * ledger order its own admission reserved; one whose customers the owner names no profile for pins no effect at all,
@@ -1709,9 +1712,11 @@ const insertPlannedEffects = Effect.fn('SymmyJobStore.insertPlannedEffects')(fun
       version: 0,
     })),
   );
-  if (effects.length > 0) {
-    yield* transaction.insert(symmyJobEffects).values(effects).pipe(Effect.mapError(unavailable));
-  }
+  yield* Effect.forEach(
+    EffectArray.chunksOf(effects, effectInsertChunk),
+    (chunk) => transaction.insert(symmyJobEffects).values(chunk).pipe(Effect.mapError(unavailable)),
+    { concurrency: 1, discard: true },
+  );
   if (!ledgerOrdered) {
     return Option.none<readonly string[]>();
   }

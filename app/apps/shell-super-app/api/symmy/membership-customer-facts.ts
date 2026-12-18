@@ -12,6 +12,7 @@ import type { SymmyGroupCustomerRows } from '@app/symmy-integration/symmy-intern
 import { Duration, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
+import { forEachOwnerRead } from './bounded-owner-reads.ts';
 import { SymmyUnavailableProblemSchema, symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -85,7 +86,7 @@ export const readSymmyMembershipCustomerFacts = Effect.fn('SymmyMembershipIntake
       recordType: customersRoute.sourceEntityKind,
       route: { id: customersRoute.sourceRouteId, revision: customersRoute.sourceRouteRevision },
     }).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-    const candidates = yield* Effect.forEach(
+    const candidates = yield* forEachOwnerRead(
       rows,
       Effect.fn('SymmyMembershipIntake.currentCustomer')(function* currentCustomer({ customerId }) {
         // The customer intake names the customer by the same record: one rule, shared by both.
@@ -132,7 +133,6 @@ export const readSymmyMembershipCustomerFacts = Effect.fn('SymmyMembershipIntake
           Match.orElse(unavailable),
         );
       }),
-      { concurrency: 1 },
     );
     return yield* Schema.decodeUnknownEffect(customerFactsSchema)({
       authority,

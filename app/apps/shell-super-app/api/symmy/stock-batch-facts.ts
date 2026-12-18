@@ -7,6 +7,7 @@ import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api
 import type { SymmyStockPositionFacts, SymmyStockRows } from '@app/symmy-integration/symmy-internal-contracts';
 import { Effect, Match, Redacted, Schema } from 'effect';
 
+import { forEachOwnerRead } from './bounded-owner-reads.ts';
 import {
   SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockInputProblemSchema,
@@ -79,7 +80,7 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
   const unique = new Map(
     rows.map((row) => [`${row.itemKey.length}:${row.itemKey}${row.locationKey.length}:${row.locationKey}`, row]),
   );
-  return yield* Effect.forEach(
+  return yield* forEachOwnerRead(
     unique.values(),
     Effect.fn('SymmyStockBatch.resolvePosition')(function* resolvePosition(row) {
       const request = yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionRequestSchema)({
@@ -141,6 +142,5 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
         Match.exhaustive,
       );
     }),
-    { concurrency: 1 },
   );
 });

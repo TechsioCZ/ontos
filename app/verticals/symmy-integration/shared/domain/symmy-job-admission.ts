@@ -15,6 +15,7 @@ import {
 } from './symmy-product-batch.ts';
 
 import { SymmyPolicyFixtureRouteKeySchema } from './symmy-policy-fixture-intents.ts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 
 export { SymmyJobIdSchema } from './symmy-job-identities.ts';
 
@@ -166,7 +167,9 @@ export const AdmitSymmyJobResultSchema = Schema.Struct({
   phase: Schema.Literal('admitted'),
   sourceBindingCommitments: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)))),
   sourceEffectCommitments: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(Schema.isMaxLength(16)),
+    Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))).check(
+      Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
+    ),
   ),
   sourcePreparationId: Schema.optionalKey(
     Schema.String.check(Schema.isUUID()).pipe(

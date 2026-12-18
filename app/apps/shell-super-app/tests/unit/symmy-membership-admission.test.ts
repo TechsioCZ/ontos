@@ -336,11 +336,14 @@ describe('membership fresh admission owner reads', () => {
             ConfigProvider.fromUnknown({ ONTOS_SYMMY_CUSTOMER_RECORD_PROVENANCE: JSON.stringify(claims) }),
           ),
         );
-      expect(
-        current.calls
-          .slice(1, -1)
-          .map(({ body }) => Schema.decodeUnknownSync(CustomerProfileSourceRequestSchema)(body)),
-      ).toEqual(canonicalIds.map((recordId) => ({ ...customerSource, mode: 'CURRENT', recordId })));
+      // Customers are read concurrently, so the order of the reads on the wire is not fixed; the facts below keep it.
+      const reads = current.calls
+        .slice(1, -1)
+        .map(({ body }) => Schema.decodeUnknownSync(CustomerProfileSourceRequestSchema)(body));
+      expect(reads).toHaveLength(canonicalIds.length);
+      expect(reads).toEqual(
+        expect.arrayContaining(canonicalIds.map((recordId) => ({ ...customerSource, mode: 'CURRENT', recordId }))),
+      );
       const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
       const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
         Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),

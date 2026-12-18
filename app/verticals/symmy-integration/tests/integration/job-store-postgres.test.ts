@@ -5,6 +5,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, inArray } from 'drizzle-orm';
@@ -17,7 +18,7 @@ import { expect, it } from 'effect-rstest';
 import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyPriceListRowsSchema } from '../../shared/domain/symmy-price-list-batch.ts';
-import { symmyImportJobs, symmyIntegrationRelations, symmyJobRoutes } from '../../src/db/schema.ts';
+import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 
 const fixtureScope = (tenantId: string, principalId: string, legalEntityId: string): OperationalScope => ({
@@ -397,4 +398,72 @@ it.effect('answers missing runtime retention configuration as unavailable and ke
     expect(logged).toEqual([]);
     expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+);
+
+it.effect(
+  'admits a full plan whose effects exceed what one insert statement can bind',
+  () =>
+    Effect.gen(function* verifyFullPlanAdmission() {
+      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+      const admin = yield* openDatabase(connections.admin.connectionString);
+      const tenantId = crypto.randomUUID();
+      const principalId = crypto.randomUUID();
+      const legalEntityId = crypto.randomUUID();
+      const routeId = crypto.randomUUID();
+      const owner = fixtureScope(tenantId, principalId, legalEntityId);
+      yield* Effect.addFinalizer(() =>
+        admin
+          .delete(symmyJobEffects)
+          .where(eq(symmyJobEffects.tenantId, tenantId))
+          .pipe(
+            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+            Effect.orDie,
+          ),
+      );
+      // Twenty effects an item are 10,000 effect rows: more bind parameters than PostgreSQL takes in one statement.
+      const effectsPerItem = 20;
+      const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        items: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, (_item, item) => ({
+          effects: Array.from({ length: effectsPerItem }, (_effect, effect) => ({
+            effectKey: `effect-${effect}`,
+            operation: {
+              entrypointKey: 'integration.symmy.fixture-effect',
+              moduleId: 'integration.symmy',
+              schemaVersion: '1',
+            },
+          })),
+          itemKey: `item-${item}`,
+          source: {
+            entityKind: 'CUSTOMER_GROUP',
+            issuerId: 'issuer',
+            sourceNamespace: 'groups',
+            sourceRecordId: `record-${item}`,
+          },
+        })),
+      });
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['internal-full-batch'],
+        fixturePlan,
+        legalEntityId,
+        mappingVersion: 'mapping-v1',
+        principalId,
+        routeId,
+        routeKey: 'productsBatch',
+        routeRevision: 'route-v1',
+        tenantId,
+      });
+      const accepted = yield* withScopedStore(connections.runtime.connectionString, owner, (store) =>
+        store.admit({ fixtureId: 'internal-full-batch', idempotencyKey: 'full-batch-key', routeKey: 'productsBatch' }),
+      );
+      expect(accepted).toMatchObject({ executionReady: true, inserted: true });
+      const effects = yield* admin
+        .select({ effectId: symmyJobEffects.effectId })
+        .from(symmyJobEffects)
+        .where(eq(symmyJobEffects.jobId, accepted.jobId));
+      expect(effects).toHaveLength(SYMMY_BATCH_MAX_PLAN_ITEMS * effectsPerItem);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
+  // Ten thousand effect rows take several seconds to pin and insert.
+  60_000,
 );

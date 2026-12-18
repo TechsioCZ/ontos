@@ -1,11 +1,10 @@
-import { symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS, symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { SYMMY_PRICE_REASON } from '../../shared/domain/symmy-price-list-batch.ts';
 import {
-  SYMMY_PRODUCT_BATCH_MAX_ITEMS,
   SYMMY_PRODUCT_MAX_EFFECTS,
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
   SYMMY_PRODUCT_REASON,
@@ -899,7 +898,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
   }
   const items = planned.value.flat();
   if (
-    items.length > SYMMY_PRODUCT_BATCH_MAX_ITEMS ||
+    items.length > SYMMY_BATCH_MAX_PLAN_ITEMS ||
     items.some(({ effects }) => effects.length > SYMMY_PRODUCT_MAX_EFFECTS)
   ) {
     return yield* new SymmyProductPlanLimitError({ reason: SYMMY_PRODUCT_PLAN_LIMIT_REASON });

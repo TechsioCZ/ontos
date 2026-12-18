@@ -1,13 +1,11 @@
 import { CreatePriceGroupPayloadSchema } from '@app/price-group-catalog/actions/create-price-group';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 const group = CreatePriceGroupPayloadSchema.fields;
 const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
-
-/** The most plan items one request may hold: every price list and every price is one item. */
-const SYMMY_PRICE_LIST_BATCH_MAX_ITEMS = 16;
 
 /** Symmy's own key for a price list. It becomes the source record id and is not the owner's business code. */
 export const SymmyPriceListCodeSchema = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._-]{1,80}$/u)).pipe(
@@ -45,15 +43,15 @@ export const SymmyPriceListRowSchema = Schema.Struct({
 });
 export type SymmyPriceListRow = typeof SymmyPriceListRowSchema.Type;
 
-/** The lists and their prices together are at most one plan: sixteen items. */
+/** The lists and their prices together are at most one plan: every list and every price is one item. */
 const symmyPriceListBatchItemCount = (rows: readonly Pick<SymmyPriceListRow, 'prices'>[]): number =>
   rows.length + rows.reduce((total, { prices }) => total + (prices?.length ?? 0), 0);
 
 export const SymmyPriceListRowsSchema = Schema.NonEmptyArray(SymmyPriceListRowSchema).check(
   Schema.makeFilter(
     (rows) =>
-      symmyPriceListBatchItemCount(rows) <= SYMMY_PRICE_LIST_BATCH_MAX_ITEMS ||
-      `A request holds at most ${SYMMY_PRICE_LIST_BATCH_MAX_ITEMS} price lists and prices together`,
+      symmyPriceListBatchItemCount(rows) <= SYMMY_BATCH_MAX_PLAN_ITEMS ||
+      `A request holds at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} price lists and prices together`,
   ),
 );
 export type SymmyPriceListRows = typeof SymmyPriceListRowsSchema.Type;

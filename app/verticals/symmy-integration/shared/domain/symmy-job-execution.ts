@@ -4,6 +4,7 @@ import { SetProductUnitTargetDivisibilityPayloadSchema } from '@app/catalog/api/
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
+  SYMMY_BATCH_MAX_PLAN_ITEMS,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
   SymmyOwnerEffectRefSchema,
@@ -183,7 +184,7 @@ const executionPlanItem = Schema.Struct(executionPlanItemFields).check(itemState
 
 const executionPlanDefinition = Schema.Struct({
   inventoryBackendId: Schema.optionalKey(SymmyInventorySourceSchema.fields.issuer.fields.backendId),
-  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(16)),
+  items: Schema.NonEmptyArray(executionPlanItem).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: Schema.optionalKey(
     DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,
   ),
@@ -208,7 +209,7 @@ export const SymmyFixtureExecutionPlanSchema = Schema.Struct({
         Schema.Struct({ ...effectDefinition.fields, intent: Schema.optionalKey(fixtureOwnerIntent) }),
       ).check(Schema.isMaxLength(32)),
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   /** Only the price list routes: the grant refs a price assertion names. Prices are never enrolled themselves. */
   priceSource: Schema.optionalKey(SymmyPriceSourceSchema),
   /** One integration-wide Inventory policy, shared by product completion and stock resolution. */
@@ -298,7 +299,7 @@ export const SymmyPinnedJobPlanSchema = Schema.Struct({
       itemKey: itemKeySchema,
       unsupportedBranches: pinnedUnsupportedBranches,
     }).check(itemStatesWork),
-  ).check(Schema.isMaxLength(16)),
+  ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   pricingSourceSystem: SymmyFixtureExecutionPlanSchema.fields.pricingSourceSystem,
   selector: Schema.optionalKey(selectorSchema),
   sourceMappingVersion: Schema.optionalKey(SymmyOwnerEffectRefSchema.fields.mappingVersion),

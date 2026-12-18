@@ -17,6 +17,7 @@ import {
   SymmyGtinCandidateCodeSchema,
   SymmyProductPlanSizeSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 import { SymmyPriceUnitBasisSchema } from './price-request-fields.ts';
@@ -133,13 +134,13 @@ const asPlanSizeInput = (products: readonly (typeof SymmyProductSchema.Type)[]) 
   );
 
 /**
- * The public body of `POST /products/batch`: one to sixteen products, each with at least one variant.
- * There is no product-level price and no version field. A plan holds sixteen items of at most thirty-two
- * effects, so a request whose products need more than that is refused (400).
+ * The public body of `POST /products/batch`: one or more products, each with at least one variant.
+ * There is no product-level price and no version field. A plan holds `SYMMY_BATCH_MAX_PLAN_ITEMS` items of at
+ * most thirty-two effects, so a request whose products need more than that is refused (400).
  */
 export const SymmyProductsBatchRequestSchema = Schema.Struct({
   products: Schema.NonEmptyArray(SymmyProductSchema).check(
-    Schema.isMaxLength(16),
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
     Schema.makeFilter(
       (products) =>
         Schema.is(SymmyProductPlanSizeSchema)(asPlanSizeInput(products)) || 'A request needs more than one plan holds',

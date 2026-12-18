@@ -1,6 +1,7 @@
 import { PriceGroupRefSchema } from '@app/price-group-catalog-contracts/resources/price-group';
 import { PriceRevisionIdSchema, PriceRevisionNumberSchema } from '@app/pricing-contracts/domain/price-definition';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 import {
@@ -59,11 +60,11 @@ const identityOf = (item: PriceItem): string =>
         item.unitBasis.unitId,
       ].join(':');
 
-/** The public body of `POST /price-lists/prices/batch`: one price list per request, one to sixteen items. */
+/** The public body of `POST /price-lists/prices/batch`: one price list per request, at least one item. */
 export const SymmyPriceListPricesBatchRequestSchema = Schema.Struct({
   priceGroupId: PriceGroupRefSchema.fields.resourceId,
   prices: Schema.NonEmptyArray(Schema.Union([DefinePriceSchema, RevisePriceSchema])).check(
-    Schema.isMaxLength(16),
+    Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
     Schema.makeFilter((items) =>
       new Set(items.map(identityOf)).size === items.length ? undefined : 'Two items write the same price',
     ),

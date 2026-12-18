@@ -10,6 +10,7 @@ import {
   GatewayRateLimitedProblemSchema,
 } from '@app/shared-contracts';
 import {
+  SYMMY_BATCH_MAX_PLAN_ITEMS,
   decodeSymmyItemOutcome,
   SYMMY_FIXTURE_ROUTES,
   SYMMY_REST_PREFIX,
@@ -769,7 +770,9 @@ it.effect('rejects the internal plan, authority overrides and credentials nested
     expect((yield* submit({ products: [{ ...product, variants: [] }] })).status).toBe(400);
     expect((yield* submit({ products: [] })).status).toBe(400);
     expect(
-      (yield* submit({ products: Array.from({ length: 17 }, () => ({ name: 'P', variants: [{}] })) })).status,
+      (yield* submit({
+        products: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => ({ name: 'P', variants: [{}] })),
+      })).status,
     ).toBe(400);
     expect((yield* submit(publicProductsBody, '?contractVersion=INTERNAL_C14')).status).toBe(400);
     const reflected = yield* submit({ products: [{ ...product, name: `Private ${validKey}` }] });
@@ -780,7 +783,7 @@ it.effect('rejects the internal plan, authority overrides and credentials nested
 );
 
 it.effect(
-  'refuses a product that needs more than thirty-two effects or a request that needs more than sixteen items',
+  'refuses a product that needs more than thirty-two effects or a request that needs more items than one plan holds',
   () =>
     Effect.gen(function* planLimits() {
       const server = yield* Effect.acquireRelease(
@@ -797,7 +800,8 @@ it.effect(
         );
       expect((yield* submit({ products: [{ name: 'P', variants: [{ localized: texts(33) }] }] })).status).toBe(400);
       const priced = { name: 'P', variants: [{ prices: [{ amount: '1', currencyCode: 'CZK' }] }] };
-      expect((yield* submit({ products: Array.from({ length: 9 }, () => priced) })).status).toBe(400);
+      const overOnePlan = Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1;
+      expect((yield* submit({ products: Array.from({ length: overOnePlan }, () => priced) })).status).toBe(400);
       expect(server.authAttempts).toEqual([validKey, validKey]);
     }),
 );
@@ -905,7 +909,9 @@ it.effect('rejects the internal plan, groups, metadata and credentials nested in
     ).toBe(400);
     expect((yield* submit({ customers: [] })).status).toBe(400);
     expect((yield* submit({})).status).toBe(400);
-    expect((yield* submit({ customers: Array.from({ length: 17 }, () => person) })).status).toBe(400);
+    expect(
+      (yield* submit({ customers: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => person) })).status,
+    ).toBe(400);
     expect(
       (yield* submit({
         customers: [
@@ -928,7 +934,7 @@ it.effect('rejects the internal plan, groups, metadata and credentials nested in
   }),
 );
 
-it.effect('refuses a customers request whose customers and addresses need more than sixteen plan items', () =>
+it.effect('refuses a customers request whose customers and addresses need more plan items than one plan holds', () =>
   Effect.gen(function* customerPlanLimits() {
     const server = yield* acceptingServer();
     const submit = (payload: Schema.Json) =>
@@ -950,8 +956,11 @@ it.effect('refuses a customers request whose customers and addresses need more t
       kind: 'PERSON',
       lastName: 'Nováková',
     });
-    expect((yield* submit({ customers: [withAddresses(10), withAddresses(4)] })).status).toBe(202);
-    expect((yield* submit({ customers: [withAddresses(10), withAddresses(5)] })).status).toBe(400);
+    // A customer with ten addresses is eleven items; the last customer fills the plan exactly or passes it by one.
+    const full = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) }, () => withAddresses(10));
+    const remaining = SYMMY_BATCH_MAX_PLAN_ITEMS % 11;
+    expect((yield* submit({ customers: [...full, withAddresses(remaining - 1)] })).status).toBe(202);
+    expect((yield* submit({ customers: [...full, withAddresses(remaining)] })).status).toBe(400);
   }),
 );
 
@@ -2404,7 +2413,7 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
       ['an unknown row property', { stock: [{ ...row, sku: 'a' }] }],
       ['an empty stock list', { stock: [] }],
       ['no stock list', {}],
-      ['seventeen rows', { stock: Array.from({ length: 17 }, () => row) }],
+      ['more rows than one plan holds', { stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => row) }],
     ] as const;
     for (const [name, body] of bodies) {
       expect((yield* post(JSON.stringify(body), authorized)).status, name).toBe(400);
@@ -2474,11 +2483,14 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
       ['a contractVersion property', { contractVersion: 'INTERNAL_C14', priceLists: [priceListRow] }],
       ['no price lists', {}],
       ['an empty price list array', { priceLists: [] }],
-      ['seventeen price lists', { priceLists: Array.from({ length: 17 }, () => ({ ...priceListRow, prices: [] })) }],
       [
-        'ten lists of ten prices',
+        'more price lists than one plan holds',
+        { priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => ({ ...priceListRow, prices: [] })) },
+      ],
+      [
+        'lists and prices that together exceed one plan',
         {
-          priceLists: Array.from({ length: 10 }, () => ({
+          priceLists: Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) + 1 }, () => ({
             ...priceListRow,
             prices: Array.from({ length: 10 }, () => priceRow),
           })),
@@ -2593,7 +2605,10 @@ it.effect('serves the public price batch route at its own path with 202 queued a
       ['a sourceAssertion', JSON.parse(batch([{ ...definePriceRow, sourceAssertion: {} }]))],
       ['no prices', { priceGroupId: priceGroupIdOfBatch }],
       ['an empty prices array', JSON.parse(batch([]))],
-      ['seventeen prices', JSON.parse(batch(Array.from({ length: 17 }, () => definePriceRow)))],
+      [
+        'more prices than one plan holds',
+        JSON.parse(batch(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => definePriceRow))),
+      ],
       ['no operation', JSON.parse(batch([withoutOperation]))],
       ['another operation', JSON.parse(batch([{ ...definePriceRow, operation: 'RETIRE' }]))],
       ['a DEFINE without a scope', JSON.parse(batch([withoutScope]))],

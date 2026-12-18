@@ -4,6 +4,7 @@ import {
 } from '@app/inventory/api/source-stock-position-resolution';
 import { SourceExternalKeySchema, SourceProvisioningPolicySchema } from '@app/inventory/source-provisioning';
 import { InventorySourceAssertionProposalSchema } from '@app/inventory/source-assertion';
+import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -23,8 +24,10 @@ export const SymmyStockRowSchema = Schema.Struct({
 });
 export type SymmyStockRow = typeof SymmyStockRowSchema.Type;
 
-/** One request carries at most sixteen rows, which is the item limit of a synchronous plan. */
-export const SymmyStockRowsSchema = Schema.NonEmptyArray(SymmyStockRowSchema).check(Schema.isMaxLength(16));
+/** One request carries at most as many rows as a plan holds items. */
+export const SymmyStockRowsSchema = Schema.NonEmptyArray(SymmyStockRowSchema).check(
+  Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS),
+);
 export type SymmyStockRows = typeof SymmyStockRowsSchema.Type;
 
 /** One integration-wide policy. No item key or Stock Position is enrolled here. */
@@ -61,5 +64,5 @@ export const SymmyStockPositionFactsSchema = Schema.Array(
     request: SourceStockPositionResolutionRequestSchema,
     resolution: SourceStockPositionResolutionResponseSchema,
   }),
-).check(Schema.isMaxLength(16));
+).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS));
 export type SymmyStockPositionFacts = typeof SymmyStockPositionFactsSchema.Type;

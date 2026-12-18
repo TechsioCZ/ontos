@@ -27,7 +27,8 @@ export const executeSymmyJobWorker = defineOutboxWorker(
       moduleKey: 'integration.symmy',
       role: 'worker',
     }),
-    leaseDurationMs: 30_000,
+    // A crashed delivery is reclaimed after this; SYMMY_JOB_DELIVERY_BUDGET_MS ends a live one inside it.
+    leaseDurationMs: 300_000,
     legalEntityScope: 'forbidden',
     // The pinned notification policy permits up to 24 hours, with one minute for clock skew.
     maxDeferralMs: 86_460_000,
