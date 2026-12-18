@@ -139,7 +139,8 @@ const recordAttempt = Effect.fn('CommerceSearch.recordLaneReclamationAttempt')(f
       laneId: outcome.laneId,
     }),
   );
-  if (failure === undefined) {
+  // No record means the lane is no longer a retired lane of a retired slice (its company enrolled again): no failure.
+  if (failure === undefined || Option.isNone(retryAt)) {
     return [];
   }
   yield* Effect.logWarning('commerce-search.lane-reclamation-failed').pipe(
@@ -151,7 +152,7 @@ const recordAttempt = Effect.fn('CommerceSearch.recordLaneReclamationAttempt')(f
       retryInMs,
     }),
   );
-  return Option.toArray(retryAt);
+  return [retryAt.value];
 });
 
 /** One pass over the decoded lanes due now, through the Core stores of the retirement registration. */
