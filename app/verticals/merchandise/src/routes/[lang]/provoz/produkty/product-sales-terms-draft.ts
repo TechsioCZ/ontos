@@ -283,3 +283,6 @@ export const salesTermsPatchOf = (
   }
   return patch;
 };
+
+/** Why a unit the ERP owns (`sourceUnitOwned`) is shown but cannot be edited here. */
+export const erpUnitHelp = 'Jednotku určuje ERP (Abra). Změňte ji v ERP.';
