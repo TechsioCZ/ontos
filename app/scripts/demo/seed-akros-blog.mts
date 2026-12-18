@@ -4,13 +4,15 @@
  *
  *   cd app && ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <staff e-mail>
  *       [--origin https://ontos-stage.web-revolution.cz] [--tenant <tenant id>]
- *       [--withdraw <slug> | --publish <slug>]
+ *       [--withdraw <slug> | --publish <slug> | --edit <slug> [--language cs|sk|en] [--title <new title>]]
  *
- * Without a mode it writes every article of `akros-blog-articles.mts` that has no selection yet: create-content
- * (ARTICLE), then per language (cs, sk, en) create-variant (Tenant scope), save-revision, publish-revision and
- * change-selection for the use `blog-<slug>`. An article whose use already has a selection is left as it is, so a rerun
- * writes nothing. `--withdraw <slug>` withdraws every published language of that article (it leaves the shop);
- * `--publish <slug>` publishes their latest revisions again (it comes back).
+ * Without a mode it writes every language of every article of `akros-blog-articles.mts` that is not selected yet:
+ * create-content (ARTICLE), then per language (cs, sk, en) create-variant (Tenant scope), save-revision,
+ * publish-revision and change-selection for the use `blog-<slug>`. A rerun resumes per language: it reuses the ARTICLE
+ * of the same internal name and whatever variant, revision and publication an interrupted run left, and leaves a
+ * selected language as it is. `--edit <slug>` saves the current texts (or `--title` for one `--language`) as a new
+ * revision of each selected language and publishes it; `--withdraw <slug>` withdraws every published language of that
+ * article (it leaves the shop); `--publish <slug>` publishes their head revisions again (it comes back).
  *
  * Content refuses a browser session (D23-G51), so the person's own short-lived API key, named `akros-blog-seed`, asks
  * the Shell for each assertion of audience `content` naming no company; the key is revoked again before the run ends.
@@ -35,6 +37,12 @@ import {
   ContentManagementDetailResponseSchema,
 } from '../../packages/content-contracts/src/apis/content-management-detail.ts';
 import {
+  ContentManagementListRequestSchema,
+  ContentManagementListResponseSchema,
+} from '../../packages/content-contracts/src/apis/content-management-list.ts';
+import type { ContentManagementListResponse } from '../../packages/content-contracts/src/apis/content-management-list.ts';
+import type { ContentSelectionListResponse } from '../../packages/content-contracts/src/apis/content-selection-list.ts';
+import {
   ContentSelectionListRequestSchema,
   ContentSelectionListResponseSchema,
 } from '../../packages/content-contracts/src/apis/content-selection-list.ts';
@@ -53,7 +61,7 @@ import {
   WithdrawPublicationPayloadSchema,
   WithdrawPublicationResultSchema,
 } from '../../verticals/content/shared/action-contracts.ts';
-import { AKROS_BLOG_ARTICLES, articleDocument, articleUseKey } from './akros-blog-articles.mts';
+import { AKROS_BLOG_ARTICLES, ArticleLanguageSchema, articleDocument, articleUseKey } from './akros-blog-articles.mts';
 import type { ArticleLanguage, BlogArticle } from './akros-blog-articles.mts';
 import { DemoSeedError } from './seed-client.mts';
 
@@ -172,56 +180,111 @@ const openContent = (origin: string, tenantId: string, email: string, password: 
   });
 
 const actionRoute = (slug: string) => `/content/actions/${slug}`;
+const PUBLISH_REVISION = actionRoute('publish-revision');
+const SAVE_REVISION = actionRoute('save-revision');
 
-/** The Tenant-scope determinations of one article's use, one per language at most. */
-const selectionsOf = (call: ContentCall, slug: string) =>
+/** Every Tenant-scope determination of one article's use, whatever it names; one per language at most. */
+const determinationsOf = (call: ContentCall, slug: string) =>
   call(
     '/reads/content-selection-list',
     ContentSelectionListRequestSchema,
     { target: TENANT_SCOPE, useKey: articleUseKey(slug) },
     ContentSelectionListResponseSchema,
-  ).pipe(Effect.map(({ selections }) => selections.filter((selection) => selection.choice === 'VARIANT')));
+  ).pipe(Effect.map(({ selections }) => selections));
 
-const seedArticle = (call: ContentCall, article: BlogArticle) =>
-  Effect.gen(function* seed() {
-    const existing = yield* selectionsOf(call, article.slug);
-    if (existing.length > 0) {
-      yield* Console.log(
-        `${article.slug}: already selected (${existing.map((s) => s.language).join(', ')}), left as it is`,
+/** The determinations of one article's use that name a variant now. */
+const selectionsOf = (call: ContentCall, slug: string) =>
+  determinationsOf(call, slug).pipe(
+    Effect.map((selections) => selections.filter((selection) => selection.choice === 'VARIANT')),
+  );
+
+const detailOf = (call: ContentCall, contentId: string) =>
+  call(
+    '/reads/content-management-detail',
+    ContentManagementDetailRequestSchema,
+    { contentId },
+    ContentManagementDetailResponseSchema,
+  );
+
+/** The ARTICLE an earlier, interrupted run created under this internal name, if there is one. */
+const existingArticle = (call: ContentCall, internalName: string) =>
+  Effect.gen(function* findArticle() {
+    let afterContentId: string | undefined;
+    do {
+      const page: ContentManagementListResponse = yield* call(
+        '/reads/content-management-list',
+        ContentManagementListRequestSchema,
+        afterContentId === undefined ? {} : { afterContentId },
+        ContentManagementListResponseSchema,
       );
-      return;
-    }
-    const { contentId } = yield* call(
-      actionRoute('create-content'),
-      CreateContentPayloadSchema,
-      { internalName: article.internalName, kind: 'ARTICLE' },
-      CreateContentResultSchema,
-    );
-    for (const language of LANGUAGES) {
-      const { variantId } = yield* call(
-        actionRoute('create-variant'),
-        CreateVariantPayloadSchema,
-        { contentId, language, scope: TENANT_SCOPE },
-        CreateVariantResultSchema,
+      const found = page.contents.find(
+        (content) =>
+          content.kind === 'ARTICLE' && content.subject === undefined && content.internalName === internalName,
       );
-      const { revisionId } = yield* call(
-        actionRoute('save-revision'),
-        SaveRevisionPayloadSchema,
-        { contentId, document: articleDocument(article.texts[language]), variantId },
-        SaveRevisionResultSchema,
+      if (found !== undefined) {
+        return Option.some(found.contentId);
+      }
+      afterContentId = page.nextAfterContentId;
+    } while (afterContentId !== undefined);
+    return Option.none();
+  });
+
+/** Creates, or takes over from an interrupted run, the ARTICLE and each missing language's variant, then selects it. */
+const writeLanguages = (
+  call: ContentCall,
+  article: BlogArticle,
+  determinations: readonly ContentSelectionListResponse['selections'][number][],
+  missing: readonly ArticleLanguage[],
+) =>
+  Effect.gen(function* write() {
+    const found = yield* existingArticle(call, article.internalName);
+    const contentId = Option.isSome(found)
+      ? found.value
+      : (yield* call(
+          actionRoute('create-content'),
+          CreateContentPayloadSchema,
+          { internalName: article.internalName, kind: 'ARTICLE' },
+          CreateContentResultSchema,
+        )).contentId;
+    for (const language of missing) {
+      const detail = yield* detailOf(call, contentId);
+      const variant = detail.variants.find(
+        (candidate) => candidate.language === language && candidate.scope.kind === 'TENANT',
       );
-      yield* call(
-        actionRoute('publish-revision'),
-        PublishRevisionPayloadSchema,
-        { contentId, expectedPublicationVersion: 0, revisionId, variantId },
-        PublishRevisionResultSchema,
-      );
+      if (variant === undefined && detail.nextAfterVariantId !== undefined) {
+        yield* fail(`${article.slug} [${language}]: content ${contentId} has more than one page of variants.`);
+      }
+      const variantId =
+        variant?.variantId ??
+        (yield* call(
+          actionRoute('create-variant'),
+          CreateVariantPayloadSchema,
+          { contentId, language, scope: TENANT_SCOPE },
+          CreateVariantResultSchema,
+        )).variantId;
+      const revisionId =
+        variant?.headRevisionId ??
+        (yield* call(
+          SAVE_REVISION,
+          SaveRevisionPayloadSchema,
+          { contentId, document: articleDocument(article.texts[language]), variantId },
+          SaveRevisionResultSchema,
+        )).revisionId;
+      if (variant?.publication.state !== 'PUBLISHED') {
+        yield* call(
+          PUBLISH_REVISION,
+          PublishRevisionPayloadSchema,
+          { contentId, expectedPublicationVersion: variant?.publication.version ?? 0, revisionId, variantId },
+          PublishRevisionResultSchema,
+        );
+      }
+      const determination = determinations.find((candidate) => candidate.language === language);
       yield* call(
         actionRoute('change-selection'),
         ChangeSelectionPayloadSchema,
         {
           choice: 'VARIANT',
-          expectedVersion: 0,
+          expectedVersion: determination?.version ?? 0,
           language,
           target: TENANT_SCOPE,
           use: { useKey: articleUseKey(article.slug) },
@@ -233,29 +296,118 @@ const seedArticle = (call: ContentCall, article: BlogArticle) =>
     }
   });
 
+/**
+ * Writes every language of one article that is not selected yet, resuming wherever an earlier run stopped: it reuses
+ * the ARTICLE of the same internal name, the language's Tenant variant, its head revision and its publication.
+ */
+const seedArticle = (call: ContentCall, article: BlogArticle) =>
+  Effect.gen(function* seed() {
+    const determinations = yield* determinationsOf(call, article.slug);
+    const missing = LANGUAGES.filter(
+      (language) =>
+        !determinations.some(
+          (determination) => determination.language === language && determination.choice === 'VARIANT',
+        ),
+    );
+    if (missing.length === 0) {
+      return yield* Console.log(`${article.slug}: already selected (${LANGUAGES.join(', ')}), left as it is`);
+    }
+    return yield* writeLanguages(call, article, determinations, missing);
+  });
+
+/** The selected variant of every chosen language of one article, read from Content's management detail. */
+const selectedVariants = (call: ContentCall, slug: string, only: Option.Option<ArticleLanguage>) =>
+  Effect.gen(function* selected() {
+    const selections = (yield* selectionsOf(call, slug)).filter(
+      (selection) => Option.isNone(only) || selection.language === only.value,
+    );
+    if (selections.length === 0) {
+      return yield* fail(`${slug}: no chosen language is selected for ${articleUseKey(slug)}.`);
+    }
+    const variants = [];
+    for (const selection of selections) {
+      const { contentId, language, variantId } = selection;
+      if (contentId === undefined || variantId === undefined) {
+        return yield* fail(`${slug} [${language}]: the selection names no variant.`);
+      }
+      const detail = yield* detailOf(call, contentId);
+      const variant = detail.variants.find((candidate) => candidate.variantId === variantId);
+      if (variant === undefined) {
+        return yield* fail(`${slug} [${language}]: variant ${variantId} is not on its first detail page.`);
+      }
+      variants.push({ contentId, language, variant });
+    }
+    return variants;
+  });
+
+/**
+ * Edits one article: saves the texts of `akros-blog-articles.mts` (and `title`, when given, for the one chosen language)
+ * as a new revision over each selected variant's head, then publishes it where the variant is on the shop now. A
+ * withdrawn variant keeps the new revision as its head, so `--publish` brings it back edited.
+ */
+const editArticle = (
+  call: ContentCall,
+  slug: string,
+  only: Option.Option<ArticleLanguage>,
+  title: Option.Option<string>,
+) =>
+  Effect.gen(function* edit() {
+    const article = yield* Effect.fromNullishOr(AKROS_BLOG_ARTICLES.find((candidate) => candidate.slug === slug)).pipe(
+      Effect.mapError(() => fail(`${slug}: no such article in akros-blog-articles.mts.`)),
+    );
+    if (Option.isSome(title) && Option.isNone(only)) {
+      yield* fail('--title edits one language: name it with --language.');
+    }
+    for (const { contentId, language, variant } of yield* selectedVariants(call, slug, only)) {
+      const written = yield* Schema.decodeUnknownEffect(ArticleLanguageSchema)(language).pipe(
+        Effect.mapError(() => fail(`${slug} [${language}]: akros-blog-articles.mts has no text in this language.`)),
+      );
+      const expectedHeadRevisionId = yield* Effect.fromNullishOr(variant.headRevisionId).pipe(
+        Effect.mapError(() => fail(`${slug} [${language}]: the selected variant has no revision to edit.`)),
+      );
+      const text = Option.match(title, {
+        onNone: () => article.texts[written],
+        onSome: (value) => ({ ...article.texts[written], title: value }),
+      });
+      const { revisionId, sequence } = yield* call(
+        SAVE_REVISION,
+        SaveRevisionPayloadSchema,
+        {
+          contentId,
+          document: articleDocument(text),
+          expectedHeadRevisionId,
+          variantId: variant.variantId,
+        },
+        SaveRevisionResultSchema,
+      );
+      if (variant.publication.state !== 'PUBLISHED') {
+        yield* Console.log(`${slug} [${language}]: revision ${sequence} saved; not on the shop, --publish shows it`);
+        continue;
+      }
+      yield* call(
+        PUBLISH_REVISION,
+        PublishRevisionPayloadSchema,
+        {
+          contentId,
+          expectedPublicationVersion: variant.publication.version,
+          revisionId,
+          variantId: variant.variantId,
+        },
+        PublishRevisionResultSchema,
+      );
+      yield* Console.log(`${slug} [${language}]: revision ${sequence} saved and published ("${text.title}")`);
+    }
+  });
+
 /** Withdraws or publishes again every selected language of one article. */
 const changePublication = (call: ContentCall, slug: string, mode: 'publish' | 'withdraw') =>
   Effect.gen(function* change() {
-    const selections = yield* selectionsOf(call, slug);
-    if (selections.length === 0) {
-      return yield* fail(`${slug}: no language is selected for ${articleUseKey(slug)}.`);
-    }
-    for (const selection of selections) {
-      const { contentId, variantId } = selection;
-      if (contentId === undefined || variantId === undefined) {
-        continue;
-      }
-      const detail = yield* call(
-        '/reads/content-management-detail',
-        ContentManagementDetailRequestSchema,
-        { contentId },
-        ContentManagementDetailResponseSchema,
-      );
-      const variant = detail.variants.find((candidate) => candidate.variantId === variantId);
-      if (variant === undefined) {
-        return yield* fail(`${slug} [${selection.language}]: variant ${variantId} is not on its first detail page.`);
-      }
-      const target = { contentId, expectedPublicationVersion: variant.publication.version, variantId };
+    for (const { contentId, language, variant } of yield* selectedVariants(call, slug, Option.none())) {
+      const target = {
+        contentId,
+        expectedPublicationVersion: variant.publication.version,
+        variantId: variant.variantId,
+      };
       if (mode === 'withdraw' && variant.publication.state === 'PUBLISHED') {
         yield* call(
           actionRoute('withdraw-publication'),
@@ -264,26 +416,33 @@ const changePublication = (call: ContentCall, slug: string, mode: 'publish' | 'w
           WithdrawPublicationResultSchema,
         );
       }
-      if (mode === 'publish' && variant.publication.state !== 'PUBLISHED' && variant.headRevisionId !== undefined) {
+      if (
+        mode === 'publish' &&
+        variant.headRevisionId !== undefined &&
+        (variant.publication.state !== 'PUBLISHED' ||
+          variant.headRevisionId !== variant.publication.publishedRevisionId)
+      ) {
         yield* call(
-          actionRoute('publish-revision'),
+          PUBLISH_REVISION,
           PublishRevisionPayloadSchema,
           { ...target, revisionId: variant.headRevisionId },
           PublishRevisionResultSchema,
         );
       }
-      yield* Console.log(`${slug} [${selection.language}]: ${mode === 'withdraw' ? 'withdrawn' : 'published'}`);
+      yield* Console.log(`${slug} [${language}]: ${mode === 'withdraw' ? 'withdrawn' : 'published'}`);
     }
-    return selections.map(({ language }) => language);
   });
 
 const command = Command.make(
   'seed-akros-blog',
   {
+    edit: Flag.String('edit').pipe(Flag.optional),
     email: Flag.String('email'),
+    language: Flag.Literals('language', ArticleLanguageSchema.literals).pipe(Flag.optional),
     origin: Flag.String('origin').pipe(Flag.withDefault(STABLE_STAFF_ORIGIN)),
     publish: Flag.String('publish').pipe(Flag.optional),
     tenant: Flag.String('tenant').pipe(Flag.withDefault(AKROS_TENANT_ID)),
+    title: Flag.String('title').pipe(Flag.optional),
     withdraw: Flag.String('withdraw').pipe(Flag.optional),
   },
   (options) =>
@@ -292,6 +451,9 @@ const command = Command.make(
         const password = yield* Config.Redacted('ONTOS_STAFF_PASSWORD');
         const { origin } = new URL(options.origin);
         const call = yield* openContent(origin, options.tenant, options.email, password);
+        if (Option.isSome(options.edit)) {
+          return yield* editArticle(call, options.edit.value, options.language, options.title);
+        }
         if (Option.isSome(options.withdraw)) {
           return yield* changePublication(call, options.withdraw.value, 'withdraw');
         }

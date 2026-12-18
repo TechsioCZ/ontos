@@ -641,10 +641,20 @@ The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICL
 ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <AKROS staff e-mail>     # publish the articles
 ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --withdraw srouby-pro-venkovni-pouziti
 ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --publish srouby-pro-venkovni-pouziti
+ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --edit srouby-pro-venkovni-pouziti \
+  --language cs --title 'Nerez A2, nebo A4? Jak vybrat šroub ven'                              # edit one article live
 ```
 
-The person needs Content's editor rights in the AKROS Tenant. A rerun leaves an article whose use is already selected
-as it is. The texts are in `akros-blog-articles.mts`.
+The person needs Content's editor rights in the AKROS Tenant. The texts are in `akros-blog-articles.mts`. A rerun
+resumes per language: it reuses the `ARTICLE` of the same internal name and whatever variant, revision and publication
+an interrupted run left, and leaves a selected language as it is. `--edit <slug>` saves the current texts of the file
+(with `--title` for the one `--language`) as a new revision over each selected variant's head and publishes it; a
+withdrawn language keeps the edit as its head until `--publish`.
+
+Release order: `/blog` reads Content and shows the error page while Content is not reachable for the AKROS storefront.
+Before this storefront reaches a stage, Content must be active for the AKROS Tenant, the Storefront API edge must hold
+`ONTOS_GATEWAY_MODULE_API_KEY_CONTENT` and Content's entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, and the `akros-storefront`
+workload must be admitted to `contents.list` and `contents.read`; then run the seed and check `/cs/blog` shows the cards.
 
 ### VAT baseline (`commerce.tax`) on stage
 
