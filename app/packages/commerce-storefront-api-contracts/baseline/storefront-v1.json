@@ -14978,7 +14978,8 @@
           "enum": [
             "AbandonStorefrontSubmission",
             "PlaceStorefrontOrder",
-            "RecordStorefrontPayment"
+            "RecordStorefrontPayment",
+            "StartStorefrontPayment"
           ],
           "required": true,
           "type": "string"
@@ -15373,6 +15374,7 @@
             "NOT_AVAILABLE",
             "NOT_FOUND",
             "NOT_OFFERED_IN_MARKET",
+            "ORDER_ALREADY_PAID",
             "ORDER_NOT_PAYABLE",
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
@@ -15608,6 +15610,7 @@
           "enum": [
             "ABANDONED",
             "PAYMENT_RECORDED",
+            "PAYMENT_STARTED",
             "PLACED",
             "REJECTED",
             "REPLAYED",

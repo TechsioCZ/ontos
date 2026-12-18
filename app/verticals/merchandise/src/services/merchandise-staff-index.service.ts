@@ -124,6 +124,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       SetMarketProductOffers: () => NOTHING,
       SetProductMarketOffer: () => NOTHING,
       SetSymmyLink: (value) => ({ ...NOTHING, productIds: [value.id] }),
+      StartStorefrontPayment: () => NOTHING,
       SyncTaxRates: () => NOTHING,
       UpdateCategory: () => NOTHING,
       UpdateProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),

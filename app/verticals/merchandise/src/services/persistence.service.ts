@@ -48,7 +48,11 @@ import type {
 } from '../../shared/actions/apply-command.ts';
 import { orderErpStateOf } from './order-erp-state.ts';
 import type { OrderErpPaymentChange, OrderErpStateApply } from './order-erp-state.ts';
-import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
+import type {
+  StorefrontIssue,
+  StorefrontIssueCode,
+  StorefrontOrderResult,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
 import type {
@@ -2580,7 +2584,10 @@ const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): Stor
     };
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
-const storefrontResultOf = (order: Order, outcome: 'PLACED' | 'REPLAYED'): StorefrontOrderResult => {
+const storefrontResultOf = (
+  order: Order,
+  outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
+): StorefrontOrderResult => {
   const result = {
     issues: [],
     lines: storefrontLines(order),
@@ -3546,6 +3553,52 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
   return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
 });
 
+const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrderResult => ({
+  issues: [{ code, message }],
+  lines: [],
+  outcome: 'REJECTED',
+});
+
+/**
+ * Opens an order's online payment again for its own shopper only: the guest who holds the order's secret submission id
+ * or the customer whose account the edge proved. It writes nothing; the gateway outcome is recorded by
+ * RecordStorefrontPayment. Any order the caller cannot prove is answered as missing, so no other shopper's order is
+ * revealed.
+ */
+const startStorefrontPayment = (
+  state: MerchandiseState,
+  value: CommandOf<'StartStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+): MerchandiseChange => {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  const proven =
+    order !== undefined &&
+    order.channel === 'STOREFRONT' &&
+    ((value.clientRequestId !== undefined && order.clientRequestId === value.clientRequestId) ||
+      (value.customerAccountId !== undefined && order.customerAccountId === value.customerAccountId));
+  const refused = (code: StorefrontIssueCode, message: string) => ({
+    entityIds: [],
+    state,
+    storefrontOrder: startRefusal(code, message),
+  });
+  if (!proven) {
+    return refused('NOT_FOUND', 'Objednávka nebyla nalezena.');
+  }
+  if (order.payment?.method !== 'ONLINE_GATEWAY') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka se neplatí kartou online.');
+  }
+  if (order.status === 'CANCELLED') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka je stornovaná, platbu nelze přijmout.');
+  }
+  if (order.payment.status === 'PAID') {
+    return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
+  }
+  if (input.demoCardGateway !== true) {
+    return refused('PAYMENT_UNAVAILABLE', 'Platební brána je v tomto prostředí vypnutá.');
+  }
+  return { entityIds: [], state, storefrontOrder: storefrontResultOf(order, 'PAYMENT_STARTED') };
+};
+
 const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
 
 /**
@@ -4160,6 +4213,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'AbandonStorefrontSubmission')) {
     return abandonStorefrontSubmission(state, command);
   }
+  if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
+    return Effect.succeed(startStorefrontPayment(state, command, input));
+  }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
   }
@@ -4546,6 +4602,7 @@ export const workingSetRequestOf = (
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
+      StartStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
       RestoreProduct: (value): WorkingSetRequest => ({ productCategoryMemberships: true, productIds: [value.id] }),
       SetSymmyLink: (value): WorkingSetRequest => ({ productIds: [value.id] }),
@@ -4940,6 +4997,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
+  Predicate.isTagged(command, 'StartStorefrontPayment') ||
   // The integrator reports on an exported order, whatever the catalog revision it last read.
   Predicate.isTagged(command, 'RecordOrderErpImport') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||

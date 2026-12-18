@@ -106,8 +106,10 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'PAYMENT_PRICE_CHANGED',
   /** The chosen payment method is not offered by this deployment (the demo card gateway is switched off). */
   'PAYMENT_UNAVAILABLE',
-  /** A payment outcome for an order that no longer waits for payment (cancelled): nothing is recorded. */
+  /** A payment outcome or a new payment for an order that no longer waits for payment (cancelled): nothing is recorded. */
   'ORDER_NOT_PAYABLE',
+  /** A new online payment of an order whose payment is already paid: no gateway session is opened. */
+  'ORDER_ALREADY_PAID',
   /** The order's gross total (net first) differs from `expectedTotalMinor`. */
   'TOTAL_CHANGED',
   /** The order names a market that has no offer/price list configured (no product is offered there). */
@@ -153,6 +155,20 @@ export const RecordStorefrontPaymentCommandSchema = Schema.TaggedStruct('RecordS
 export type RecordStorefrontPaymentCommand = typeof RecordStorefrontPaymentCommandSchema.Type;
 
 /**
+ * Opens the online payment of one placed order again (after the shopper left, cancelled or failed it at the gateway):
+ * Merchandise answers the order's number, total and market (outcome PAYMENT_STARTED) only to its own shopper, proven by
+ * the order's secret submission id (a guest) or by the customer account the edge proves from the portal session. It
+ * writes nothing. Another shopper's order is NOT_FOUND; a cancelled order or one not paid online is ORDER_NOT_PAYABLE;
+ * a paid one is ORDER_ALREADY_PAID; without the demo card gateway it is PAYMENT_UNAVAILABLE.
+ */
+export const StartStorefrontPaymentCommandSchema = Schema.TaggedStruct('StartStorefrontPayment', {
+  clientRequestId: Schema.optionalKey(ClientRequestIdSchema.check(Schema.isMinLength(8), Schema.isMaxLength(120))),
+  customerAccountId: ApplyPlaceStorefrontOrderCommandSchema.fields.customerAccountId,
+  orderId: OrderIdSchema,
+});
+export type StartStorefrontPaymentCommand = typeof StartStorefrontPaymentCommandSchema.Type;
+
+/**
  * Settles a submission whose answer the storefront lost: under the same company write lock that places orders, it answers
  * the order placed for this `clientRequestId` (outcome REPLAYED) or, when there is none, records the submission as
  * abandoned (outcome ABANDONED), so a later PlaceStorefrontOrder with that id is refused instead of placing a second
@@ -167,6 +183,7 @@ export type AbandonStorefrontSubmissionCommand = typeof AbandonStorefrontSubmiss
 export const StorefrontOrderCommandSchema = Schema.Union([
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  StartStorefrontPaymentCommandSchema,
   AbandonStorefrontSubmissionCommandSchema,
 ]);
 export type StorefrontOrderCommand = typeof StorefrontOrderCommandSchema.Type;
@@ -178,7 +195,15 @@ export const StorefrontOrderResultSchema = Schema.Struct({
   market: Schema.optionalKey(StorefrontMarketSchema),
   orderId: Schema.optionalKey(OrderIdReferenceSchema),
   orderNumber: Schema.optionalKey(Schema.String),
-  outcome: Schema.Literals(['PLACED', 'REPLAYED', 'REJECTED', 'VALID', 'PAYMENT_RECORDED', 'ABANDONED']),
+  outcome: Schema.Literals([
+    'PLACED',
+    'REPLAYED',
+    'REJECTED',
+    'VALID',
+    'PAYMENT_RECORDED',
+    'PAYMENT_STARTED',
+    'ABANDONED',
+  ]),
   payment: Schema.optionalKey(OrderPaymentSchema),
   paymentMinor: Schema.optionalKey(MinorAmountSchema),
   paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),

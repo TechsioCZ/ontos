@@ -12,6 +12,7 @@ import type { RecordsRequest } from '../../shared/apis/records.ts';
 import { merchandiseRecordsPreparation, persistenceService } from '../services/persistence.service.ts';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { isAkrosCompany } from '../../shared/actions/command-guard.ts';
+import { akrosStorefrontKeyMayRead } from '@app/merchandise-storefront-contracts/storefront-records';
 
 type Services = Effect.Success<ReturnType<typeof persistenceService>>;
 
@@ -41,11 +42,7 @@ const moduleKey = 'demo.merchandise';
 
 /** The AKROS service key reads only the public storefront catalog. */
 const akrosServiceKeyGuard = (input: RecordsRequest, scope: OperationalScope) =>
-  scope.authMethod === 'api_key' &&
-  isAkrosCompany(scope.legalEntityId) &&
-  (input.view?.storefront !== true ||
-    input.view.orderClientRequestId !== undefined ||
-    input.view.orderStatus !== undefined)
+  scope.authMethod === 'api_key' && isAkrosCompany(scope.legalEntityId) && !akrosStorefrontKeyMayRead(input.view)
     ? Effect.fail(
         new ReadPermissionDenied({
           code: 'read_permission_denied',

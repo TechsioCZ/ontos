@@ -652,6 +652,7 @@ export const sk: Dictionary = {
       amount: "Suma na zaplatenie",
       cancel: "Zrušiť platbu",
       demo: "DEMO",
+      fail: "Platba zlyhala",
       intro:
         "Toto je testovacia platobná brána. Žiadna skutočná platba ani platobná karta sa nepoužije.",
       note: "Platobné údaje tu nezadávate. Po potvrdení sa výsledok odošle do OntOS a vrátite sa na prehľad objednávky.",
@@ -1285,8 +1286,10 @@ export const sk: Dictionary = {
     },
     payment: {
       invalid: "Neplatná požiadavka na platbu.",
-      notDue: "Túto objednávku už nie je možné zaplatiť online: je zaplatená alebo stornovaná.",
       notFound: "Objednávka nebola nájdená.",
+      notPayable:
+        "Túto objednávku už nie je možné zaplatiť online: je stornovaná alebo sa neplatí kartou.",
+      paid: "Objednávka je už zaplatená. Ďalšia platba nie je potrebná.",
       unavailable: "Platba kartou nie je v tomto obchode dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebol nájdený." },

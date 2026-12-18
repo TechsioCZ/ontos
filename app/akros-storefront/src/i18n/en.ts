@@ -652,6 +652,7 @@ export const en: Dictionary = {
       amount: "Amount to pay",
       cancel: "Cancel payment",
       demo: "DEMO",
+      fail: "Payment failed",
       intro: "This is a test payment gateway. No real payment or card is used.",
       note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
       notPayable: "The order was cancelled and no longer takes a payment. No payment was recorded.",
@@ -1291,8 +1292,9 @@ export const en: Dictionary = {
     },
     payment: {
       invalid: "Invalid payment request.",
-      notDue: "This order can no longer be paid online: it is paid or cancelled.",
       notFound: "The order was not found.",
+      notPayable: "This order can no longer be paid online: it is cancelled or not paid by card.",
+      paid: "This order is already paid. No further payment is needed.",
       unavailable: "Card payment is not available in this shop.",
     },
     productVariants: { invalid: "Invalid product.", notFound: "The product was not found." },
