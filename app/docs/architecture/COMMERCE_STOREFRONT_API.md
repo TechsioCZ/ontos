@@ -1389,9 +1389,11 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `Ontos-Customer-Session` on each such request, bypasses Guest sharing, and asks Customer Context for a fresh
   discovery proof under the customer credential. Search receives that proof and Market, not the session or a
   caller-selected principal, admits the profile again and answers only the Products Assortment discloses for it;
-  Categories and Content stay public. Its `403` for a Retail shopper is `PROFILE_ACCESS_DENIED`. Both exchanges use
-  the same generated request correlation. A session header alone does not select Retail. Failed admission never
-  retries as Guest.
+  Categories and Content stay public, and a question that asks for no Product discloses none. Search types Customer
+  Context's denial of that admission (`SIGNED_IN_SELECTION_DENIED`), which is `PROFILE_ACCESS_DENIED`; its `403`
+  stays the storefront's, `STOREFRONT_NOT_PERMITTED`. Both exchanges use the same generated request correlation. A
+  session header alone does not select Retail. A body that names `retail`, even malformed, is a Retail question: the
+  session is verified before the question is decoded, as on the listing. Failed admission never retries as Guest.
 - **Business buyer** (#1626, #1627). On `B2B` every question carries `b2b: { counterpartyId, marketId }` and
   `Ontos-Customer-Session`; `B2B` has no Guest question and `b2b` is refused on `B2C` (`STOREFRONT_CHANNEL_FORBIDDEN`).
   Like Retail, the request bypasses Guest sharing (no shared Registry answer or storefront search read assertion,

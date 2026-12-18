@@ -4,16 +4,19 @@ import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 import {
+  StorefrontProductSearchDomainPolicyProblemSchema,
   StorefrontProductSearchForbiddenProblemSchema,
   StorefrontProductSearchInvalidProblemSchema,
   StorefrontProductSearchUnavailableProblemSchema,
 } from '@app/commerce-search-contracts/storefront-product-search';
 import {
+  StorefrontSearchSuggestionsDomainPolicyProblemSchema,
   StorefrontSearchSuggestionsForbiddenProblemSchema,
   StorefrontSearchSuggestionsInvalidProblemSchema,
   StorefrontSearchSuggestionsUnavailableProblemSchema,
 } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import {
+  StorefrontSearchDomainPolicyProblemSchema,
   StorefrontSearchForbiddenProblemSchema,
   StorefrontSearchInvalidProblemSchema,
   StorefrontSearchUnavailableProblemSchema,
@@ -580,6 +583,30 @@ const declaredProblem = (routeKey: SearchRouteKey, status: (typeof declaredRefus
     ),
   );
 };
+
+const domainPolicyProblemSchemas = {
+  'search.full': StorefrontSearchDomainPolicyProblemSchema,
+  'search.list': StorefrontProductSearchDomainPolicyProblemSchema,
+  'search.suggestions': StorefrontSearchSuggestionsDomainPolicyProblemSchema,
+} as const;
+
+/**
+ * Search's one typed refusal of a route, as its published contract encodes it: Customer Context denied the selected
+ * Retail profile on Search's own admission. Its 403 stays the storefront's.
+ */
+const selectionDenied = (routeKey: SearchRouteKey): SearchAnswer => ({
+  body: decodeJsonObject(
+    Schema.encodeUnknownSync(domainPolicyProblemSchemas[routeKey])({
+      _tag: `${endpointTags[routeKey]}DomainPolicyProblem`,
+      detail: 'Refused by Commerce Search',
+      reasonCode: 'SIGNED_IN_SELECTION_DENIED',
+      status: 422,
+      title: 'Selection denied',
+      type: 'about:blank',
+    }),
+  ),
+  status: 422,
+});
 
 describe('Commerce Search routes: admission before anything is decoded', () => {
   it.effect.each(searchRouteKeys)('refuses a declared body over the limit before the token is read (%s)', (routeKey) =>
@@ -1852,6 +1879,28 @@ describe('Retail public Product listing', () => {
       expectPrivate(edge, failed);
     }),
   );
+
+  it.effect.each(['unpriced', 'priced'] as const)(
+    "answers only Search's typed denial of the profile as the shopper's; its 403 stays the storefront's (%s)",
+    (listing) =>
+      Effect.gen(function* listingRefusals() {
+        const edge = yield* makeEdge(Effect.void, 8);
+        const body = listing === 'priced' ? pricedBody : retailBody;
+        for (const [answer, expected] of [
+          [selectionDenied('search.list'), [403, 'PROFILE_ACCESS_DENIED']],
+          [{ body: declaredProblem('search.list', 403), status: 403 }, [403, 'STOREFRONT_NOT_PERMITTED']],
+        ] as const) {
+          edge.owners.calls.length = 0;
+          edge.owners.answers.search = answer;
+          const refused = yield* edge.send('search.list', { body, headers: signedHeaders });
+          expect([refused.status, problemCode(refused.text)]).toEqual(expected);
+          // Refused once and never asked again, as the shopper or as a Guest.
+          expect(edge.owners.calls.filter(({ kind }) => kind === 'search')).toHaveLength(1);
+          expect(refused.text).not.toContain(productId);
+          expectPrivate(edge, refused);
+        }
+      }),
+  );
 });
 
 describe('Commerce Search routes: the answer', () => {
@@ -2690,19 +2739,64 @@ describe('Retail shopper on Full Search and suggestions', () => {
         const denied = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
         expect([denied.status, problemCode(denied.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
         expect(kindsOf(calls)).not.toContain('search');
-        // Revoked after Customer Context issued the proof: Search's own admission refuses the shopper, never the
-        // storefront, and the question is not asked again as a Guest.
+        // Revoked after Customer Context issued the proof: Search's own admission refuses the shopper with its typed
+        // denial, and the question is not asked again as a Guest.
         answers.proof = issued;
-        answers.searchFor = () => ({ body: declaredProblem(routeKey, 403), status: 403 });
+        answers.searchFor = () => selectionDenied(routeKey);
         const revoked = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
         expect([revoked.status, problemCode(revoked.text)]).toEqual([403, 'PROFILE_ACCESS_DENIED']);
-        expect(searchBodies(calls)).toEqual([
-          { ...ownerQuestionOf(routeKey, canary), retail: { discoveryProof, marketId: retail.marketId } },
-        ]);
-        for (const refused of [missing, denied, revoked]) {
+        // Search's 403 is a storefront Search refuses, whatever the question selects: never told as the profile's.
+        answers.searchFor = () => ({ body: declaredProblem(routeKey, 403), status: 403 });
+        const storefront = yield* edge.send(routeKey, { body: retailQuestionOf(routeKey), headers: signedHeaders });
+        expect([storefront.status, problemCode(storefront.text)]).toEqual([403, 'STOREFRONT_NOT_PERMITTED']);
+        const asked = { ...ownerQuestionOf(routeKey, canary), retail: { discoveryProof, marketId: retail.marketId } };
+        expect(searchBodies(calls)).toEqual([asked, asked]);
+        for (const refused of [missing, denied, revoked, storefront]) {
           expect(refused.text).not.toContain(productId);
           expectPrivate(edge, refused);
         }
+      }),
+  );
+
+  it.effect(
+    "refuses a malformed Retail selection on every question in the listing's order: the session, then the question",
+    () =>
+      Effect.gen(function* malformedSelection() {
+        const edge = yield* makeEdge();
+        const { calls } = edge.owners;
+        for (const routeKey of searchRouteKeys) {
+          const selections = [
+            null,
+            {},
+            { ...retail, extra: 1 },
+            // Only a listing may ask for the customer's prices.
+            ...(routeKey === 'search.list' ? [] : [{ ...retail, pricing: 'one_unit' }]),
+          ];
+          for (const selection of selections) {
+            const body = { ...questionOf(routeKey, canary), retail: selection };
+            calls.length = 0;
+            const missing = yield* edge.send(routeKey, { body });
+            expect([missing.status, problemCode(missing.text)]).toEqual([401, 'CUSTOMER_SESSION_REQUIRED']);
+            expect(kindsOf(calls)).toEqual(['storefront-registry', 'registry']);
+            calls.length = 0;
+            const signed = yield* edge.send(routeKey, { body, headers: signedHeaders });
+            expect([signed.status, problemCode(signed.text)]).toEqual([400, 'REQUEST_INVALID']);
+            expect(kindsOf(calls)).toEqual(['storefront-registry', 'registry', 'session']);
+            expectPrivate(edge, signed);
+          }
+        }
+      }),
+  );
+
+  it.effect.each(retailRouteKeys)(
+    "answers an unreadable body as a Guest's invalid question, without verifying the session it presents (%s)",
+    (routeKey) =>
+      Effect.gen(function* unreadableBody() {
+        const edge = yield* makeEdge();
+        const answer = yield* edge.send(routeKey, { headers: signedHeaders, rawBody: `{"retail":${canary}` });
+        expect([answer.status, problemCode(answer.text)]).toEqual([400, 'REQUEST_INVALID']);
+        expect(kindsOf(edge.owners.calls)).toEqual(['storefront-registry', 'registry']);
+        expectPrivate(edge, answer);
       }),
   );
 

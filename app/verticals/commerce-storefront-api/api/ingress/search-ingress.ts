@@ -512,7 +512,7 @@ const callSearch = Effect.fnUntraced(function* callSearch<Value, Failure, Requir
   routeKey: SearchRouteKey,
   call: Effect.Effect<Value, Failure, Requirements>,
   window?: RetailReadWindow,
-  audience: 'storefront' | 'customer' = 'storefront',
+  audience: 'storefront' | 'buyer' = 'storefront',
 ) {
   const retryAfter = MutableRef.make<string | null>(null);
   const read = call.pipe(
@@ -705,9 +705,12 @@ const audienceSelection = (
   return channel.channel === 'B2B' ? channel.refuse({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' }) : Effect.undefined;
 };
 
-/** Search admits a signed-in customer's selection again: its refusal is that customer's, never the storefront's. */
+/**
+ * Search's 403 for a business buyer is that buyer's, never the storefront's. A Retail shopper's own refusal is typed by
+ * Search; its 403 stays the storefront's.
+ */
 const audienceOf = (selected: Effect.Success<ReturnType<typeof audienceSelection>>) =>
-  selected === undefined ? ('storefront' as const) : ('customer' as const);
+  selected !== undefined && 'b2b' in selected ? ('buyer' as const) : ('storefront' as const);
 
 type SearchListing = Effect.Success<ReturnType<typeof executeStorefrontProductSearchWithAuthorization>>;
 
@@ -803,7 +806,6 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
           listingRoute,
           executeStorefrontProductSearchWithAuthorization(question, credential, channel.correlationId, options),
           window,
-          'customer',
         ),
       );
       if (listing.state !== 'results') {
