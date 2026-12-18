@@ -1,4 +1,8 @@
 import { ConfigurationUnitRefSchema } from '../../verticals/catalog/shared/resources/configuration-unit.ts';
+import {
+  CreateProductUnitPayloadSchema,
+  CreateProductUnitResultSchema,
+} from '../../verticals/catalog/shared/actions/create-product-unit.ts';
 import { CreateVariantPayloadSchema } from '../../verticals/catalog/shared/actions/create-variant.ts';
 import { DateTime, Effect, Predicate, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -36,6 +40,7 @@ const gtinAction = 'confirm-gtin';
 const confirmAction = 'confirm-variant-combination';
 const localizeAction = 'set-product-localized-facts';
 const typeResource = 'product-type';
+const unitResource = 'product-unit';
 const definitionResource = 'attribute-definition';
 const reason = 'D24 Guest Czech Mug discovery';
 const evidenceRefs = ['fixture:guest-czech-mug:1'];
@@ -44,6 +49,9 @@ const createAction = 'create-product-category';
 const createProductAction = 'create-product';
 const assignSkuAction = 'assign-sku';
 const authorityAction = 'govern-discovery-authority';
+const decideAction = 'decide-product-type-unnecessary';
+const productUnitAction = 'create-product-unit';
+const assignUnit = 'set-product-unit-target-divisibility';
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
 const ownerBaseUrl = (appId: string) => `https://fixture.invalid/${appId}-api`;
@@ -132,7 +140,7 @@ const receipts = [
   [createProductAction, hidden.created],
   ...activation(permitted),
   ...activation(hidden),
-  ['decide-product-type-unnecessary', decision],
+  [decideAction, decision],
   [assignSkuAction, { revision: 1 }],
   ['rename-sku', { revision: 1 }],
   [authorityAction, { changes }],
@@ -779,8 +787,73 @@ describe('Guest Czech result limit', () => {
     ...[99, 105, 106].map((id) => ({ id: fixtureId(id), kind: 'FIELD_GRANT', revision: 1 })),
     binding,
   ];
+  const pieceUnitAt = products.length;
+  const productUnitRequest = Schema.decodeUnknownSync(CreateProductUnitPayloadSchema);
+  const divisibilityRequest = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema);
+  const pieceRule = { revision: 1, rounding: 'UP', step: '1' } as const;
+  const foreignPieceUnit = ref(unitResource, fixtureId(109));
+  type UnitRef = typeof foreignPieceUnit;
+  const purchaseUnit =
+    (
+      fault: {
+        readonly assigned?: true;
+        readonly rule?: number;
+        readonly ruleUnit?: UnitRef;
+        readonly unit?: UnitRef;
+      } = {},
+    ): DynamicReceipt =>
+    (bodies) => {
+      const unit = fault.unit ?? productUnitRequest(bodies[pieceUnitAt]).unitRef;
+      const ruleRevision = { ...pieceRule, revision: fault.rule ?? 1, unit: fault.ruleUnit ?? unit };
+      if (fault.assigned === undefined) {
+        return { ruleRevision, unit };
+      }
+      const { variantRef } = products[0] ?? permitted;
+      const targetDivisibility = {
+        divisible: false,
+        revision: 1,
+        targetId: variantRef.resourceId,
+        targetType: variantRef.resourceType,
+        tenantId,
+        unit,
+      };
+      return { ruleRevision, targetDivisibility, unit };
+    };
+  const echoPieceUnit = purchaseUnit();
+  const divisibility =
+    (
+      fault: {
+        readonly changed?: false;
+        readonly divisible?: true;
+        readonly revision?: number;
+        readonly rule?: number;
+        readonly targetId?: string;
+      } = {},
+    ): DynamicReceipt =>
+    (bodies) => {
+      const { target } = divisibilityRequest(bodies.at(-1));
+      return {
+        changed: fault.changed ?? true,
+        ruleRevision: { ...pieceRule, revision: fault.rule ?? 1, unit: target.unit },
+        targetDivisibility: {
+          ...target,
+          divisible: fault.divisible ?? false,
+          revision: fault.revision ?? 1,
+          targetId: fault.targetId ?? target.targetId,
+        },
+        unit: target.unit,
+      };
+    };
+  const echoDivisibility = divisibility();
+  const untyped = (item: (typeof products)[number]) =>
+    [
+      ...activation(item),
+      [decideAction, { ...decision, productRef: item.productRef }],
+      [assignUnit, echoDivisibility],
+    ] as const;
   const beforeVariant = [
     ...products.map(({ created }) => [createProductAction, created] as const),
+    [productUnitAction, echoPieceUnit] as const,
     [createTypeAction, { productTypeRef, revision: 1 }] as const,
     [assignTypeAction, assigned] as const,
     ['govern-product-attribute-applicability', applicability] as const,
@@ -790,11 +863,12 @@ describe('Guest Czech result limit', () => {
       .flatMap((item) =>
         activation({ ...item, active: { changed: true, product: { ...item.active.product, revision: 3 } } }),
       ),
+    [assignUnit, echoDivisibility] as const,
     [assignSkuAction, { revision: 1 }] as const,
-    ...products.slice(1, 2).flatMap(activation),
+    ...products.slice(1, 2).flatMap(untyped),
     [assignSkuAction, { revision: 1 }] as const,
     [authorityAction, { changes }] as const,
-    ...products.slice(2, 5).flatMap(activation),
+    ...products.slice(2, 5).flatMap(untyped),
     [gtinAction, { revision: 1 }] as const,
     [authorityAction, { changes }] as const,
     ...([
@@ -870,11 +944,17 @@ describe('Guest Czech result limit', () => {
           product: { ...last.active.product, revision: 3, variants: [blueMember(bodies), last.confirmed.variant] },
         }),
       ],
+      [assignUnit, echoDivisibility],
+      [assignUnit, echoDivisibility],
       [assignSkuAction, { revision: 1 }],
       [authorityAction, { changes }],
       [authorityAction, { changes: axisChanges }],
     ] as const),
   ];
+  const actionsAt = (name: string): readonly number[] =>
+    replies.flatMap(([action], at) => (action === name ? [at] : []));
+  const divisibilityAts = actionsAt(assignUnit);
+  const decisionAts = actionsAt(decideAction);
   const lastAction = (name: string): number => replies.findLastIndex(([action]) => action === name);
   const capacityAt = lastAction(definitionAction);
   const unitAt = lastAction(unitAction) - 1;
@@ -883,6 +963,70 @@ describe('Guest Czech result limit', () => {
   const axesAt = lastAction(axesAction);
   const overrideAt = replies.findIndex(([action]) => action === 'set-variant-attribute-override');
   const blueAt = lastAction(confirmAction);
+
+  /** Every limit Variant gets the one indivisible purchase Unit; untyped limit Products get the confirmed decision. */
+  const expectPurchaseAcceptance = (
+    bodies: readonly Schema.Json[],
+    variantRef: ReturnType<typeof proposal>['variantRef'],
+    pieceUnitRef: (typeof CreateProductUnitPayloadSchema.Type)['unitRef'],
+  ) => {
+    expect(bodies[pieceUnitAt]).toStrictEqual({
+      code: 'D24-PCS',
+      evidenceRefs,
+      label: 'Kus',
+      reason,
+      rule: { rounding: 'UP', step: '1' },
+      unitRef: ref(unitResource, pieceUnitRef.resourceId),
+    });
+    const limitMembers = [
+      ...products.slice(0, 5).map((item, index) => ({
+        productRef: item.productRef,
+        productRevision: index === 0 ? 3 : 2,
+        variantRef: item.variantRef,
+      })),
+      ...[last.variantRef, variantRef].map((member) => ({
+        productRef: last.productRef,
+        productRevision: 3,
+        variantRef: member,
+      })),
+    ];
+    expect(divisibilityAts).toHaveLength(limitMembers.length);
+    for (const [index, member] of limitMembers.entries()) {
+      expect(bodies[divisibilityAts[index] ?? -1]).toStrictEqual({
+        divisible: false,
+        evidenceRefs,
+        expectedSources: {
+          product: { resourceRef: member.productRef, revision: member.productRevision },
+          variant: { resourceRef: member.variantRef, revision: 2 },
+        },
+        reason,
+        target: {
+          targetId: member.variantRef.resourceId,
+          targetType: member.variantRef.resourceType,
+          tenantId,
+          unit: pieceUnitRef,
+        },
+      });
+    }
+    expect(decisionAts).toHaveLength(4);
+    for (const [index, item] of products.slice(1, 5).entries()) {
+      const decisionAt = decisionAts[index] ?? -1;
+      expect(replies[decisionAt + 1]?.[0]).toBe(assignUnit);
+      expect(bodies[decisionAt]).toStrictEqual({
+        decisionState: 'CONFIRMED',
+        evidenceRefs,
+        expectedAxisRevision: item.axes.axisRevision,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: item.active.product.revision,
+        expectedValueRevisionTokens: [],
+        expectedVariantRevisionTokens: [`${item.variantRef.resourceId}:${item.confirmed.variantRevision}`],
+        productRef: item.productRef,
+        reason,
+        structuredAttributesRequired: false,
+        variantAxesRequired: false,
+      });
+    }
+  };
 
   it.effect('keeps the private and dual controls and grants only red a SKU on the sixth Product', () =>
     Effect.gen(function* seedLimit() {
@@ -896,6 +1040,7 @@ describe('Guest Czech result limit', () => {
       const { variantRef } = proposal(bodies);
       const { unitRef } = unitRequest(bodies[unitAt]);
       const { unitRef: foreignUnitRef } = unitRequest(bodies[unitAt + 1]);
+      const { unitRef: pieceUnitRef } = productUnitRequest(bodies[pieceUnitAt]);
       const identities = [
         ...definitions,
         red,
@@ -908,8 +1053,10 @@ describe('Guest Czech result limit', () => {
         variantRef,
         unitRef,
         foreignUnitRef,
+        pieceUnitRef,
       ];
       expect(new Set(identities.map((item) => item.resourceId)).size).toBe(identities.length);
+      expectPurchaseAcceptance(bodies, variantRef, pieceUnitRef);
       expect(result).toStrictEqual({
         axis: {
           attributeId: glaze.resourceId,
@@ -928,18 +1075,19 @@ describe('Guest Czech result limit', () => {
         dualVariantId,
         gtinVariantId,
         limitProductIds: products.map((item) => item.productRef.resourceId),
+        pieceUnit: { ruleRevision: { ...pieceRule, unit: pieceUnitRef }, unit: pieceUnitRef },
       });
-      expect(calls[21]?.body).toStrictEqual({
+      expect(calls[25]?.body).toStrictEqual({
         code: 'MODRÁ',
         evidenceRefs,
         expectedRevision: 0,
         reason,
         target: { kind: 'VARIANT', tenantId, variantId: dualVariantId },
       });
-      expect(calls[22]?.body).toStrictEqual(variantGrants(dualVariantId, DateTime.formatIso(yield* DateTime.now)));
+      expect(calls[26]?.body).toStrictEqual(variantGrants(dualVariantId, DateTime.formatIso(yield* DateTime.now)));
       expect(calls.map(({ url }) => url.split('/').at(-1))).toEqual(replies.map(([action]) => action));
       const effectiveAt = DateTime.formatIso(yield* DateTime.now);
-      expect(bodies[38]).toStrictEqual({
+      expect(bodies[48]).toStrictEqual({
         attributionEvidenceRef: 'fixture:guest-czech-mug:1',
         code: '5901234123457',
         effectiveAt,
@@ -947,7 +1095,7 @@ describe('Guest Czech result limit', () => {
         reason,
         target: { kind: 'VARIANT', tenantId, variantId: gtinVariantId },
       });
-      expect(bodies[39]).toStrictEqual(variantGrants(gtinVariantId, effectiveAt, 'GTIN'));
+      expect(bodies[49]).toStrictEqual(variantGrants(gtinVariantId, effectiveAt, 'GTIN'));
       expect(bodies[sizeAt - 3]).toMatchObject({
         controlledValueKind: 'COLOR',
         levels: ['VARIANT'],
@@ -1088,7 +1236,7 @@ describe('Guest Czech result limit', () => {
         reason,
       });
       const basis = { attributeDefinitionRef, evidenceRefs, expectedRevision: null, productRef, reason };
-      expect(calls.slice(6, 10).map(({ body }) => body)).toStrictEqual([
+      expect(calls.slice(7, 11).map(({ body }) => body)).toStrictEqual([
         { name: 'Hrnky s obkladem', reason, rules: [{ attributeDefinitionRef, level: 'PRODUCT', required: false }] },
         {
           expectedProductRevision: 1,
@@ -1104,14 +1252,14 @@ describe('Guest Czech result limit', () => {
           values: [{ kind: 'TEXT', text: 'Privátníobklad' }],
         },
       ]);
-      expect(calls[15]?.body).toStrictEqual({
+      expect(calls[17]?.body).toStrictEqual({
         code: 'ARCHIVEX92741',
         evidenceRefs,
         expectedRevision: 0,
         reason,
         target: { kind: 'VARIANT', tenantId, variantId: fixtureId(1) },
       });
-      expect(calls[15]?.headers.get('authorization')).toBe('Bearer catalog-tenant-16');
+      expect(calls[17]?.headers.get('authorization')).toBe('Bearer catalog-tenant-18');
       const updates = replies.flatMap(([action], at) => (action === updateAction ? [at] : []));
       expect(updates).toHaveLength(products.length);
       for (const [index, { name, productRef: currentRef }] of products.entries()) {
@@ -1226,15 +1374,15 @@ describe('Guest Czech result limit', () => {
     ['wrong binding kind', authorityAt, { changes: axisChanges.with(7, { ...binding, kind: 'FIELD_GRANT' }) }],
     ['repeated binding identity', authorityAt, { changes: axisChanges.with(7, { ...binding, id: lookupGrantId }) }],
     ['later binding revision', authorityAt, { changes: axisChanges.with(7, { ...binding, revision: 2 }) }],
-    ['noninitial English title revision', 13, { changed: true, revision: 2 }],
-    ['foreign type', 6, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
-    ['stale assignment', 7, { ...assigned, revision: 1 }],
-    ['unresolved Product', 7, { ...assigned, unresolvedProductRefs: [productRef] }],
-    ['wrong type', 7, { ...assigned, currentProductTypeRef: ref(typeResource, fixtureId(84)) }],
-    ['Variant applicability', 8, { ...applicability, variantLevel: true }],
-    ['another definition', 8, { ...applicability, attributeDefinitionRef: ref(definitionResource, fixtureId(85)) }],
-    ['removed value', 9, { ...values, state: 'REMOVED' }],
-    ['later value', 9, { ...values, revision: 2 }],
+    ['noninitial English title revision', 14, { changed: true, revision: 2 }],
+    ['foreign type', 7, { productTypeRef: { ...productTypeRef, tenantId: fixtureId(83) }, revision: 1 }],
+    ['stale assignment', 8, { ...assigned, revision: 1 }],
+    ['unresolved Product', 8, { ...assigned, unresolvedProductRefs: [productRef] }],
+    ['wrong type', 8, { ...assigned, currentProductTypeRef: ref(typeResource, fixtureId(84)) }],
+    ['Variant applicability', 9, { ...applicability, variantLevel: true }],
+    ['another definition', 9, { ...applicability, attributeDefinitionRef: ref(definitionResource, fixtureId(85)) }],
+    ['removed value', 10, { ...values, state: 'REMOVED' }],
+    ['later value', 10, { ...values, revision: 2 }],
   ] as const) {
     it.effect(`stops at the first invalid receipt: ${label}`, () =>
       Effect.gen(function* rejectAttribute() {
@@ -1246,21 +1394,52 @@ describe('Guest Czech result limit', () => {
   }
 
   for (const [label, at, action, body] of [
-    ['stale competitor description', 30, localizeAction, { changed: true, revision: 2 }],
-    ['inactive GTIN product', 37, updateAction, { ...products[4]?.active, changed: false }],
-    ['Variant GTIN revision', 38, gtinAction, { revision: 2 }],
-    ['partial GTIN grants', 39, authorityAction, { changes: changes.slice(1) }],
-    ['duplicate GTIN grants', 39, authorityAction, { changes: changes.map(() => changes[0]) }],
-    ['private SKU revision', 15, assignSkuAction, { revision: 2 }],
-    ['dual SKU revision', 21, assignSkuAction, { revision: 2 }],
-    ['partial dual grants', 22, authorityAction, { changes: changes.slice(1) }],
-    ['duplicate dual grants', 22, authorityAction, { changes: changes.map(() => changes[0]) }],
+    ['stale competitor description', 36, localizeAction, { changed: true, revision: 2 }],
+    ['inactive GTIN product', 45, updateAction, { ...products[4]?.active, changed: false }],
+    ['Variant GTIN revision', 48, gtinAction, { revision: 2 }],
+    ['partial GTIN grants', 49, authorityAction, { changes: changes.slice(1) }],
+    ['duplicate GTIN grants', 49, authorityAction, { changes: changes.map(() => changes[0]) }],
+    ['private SKU revision', 17, assignSkuAction, { revision: 2 }],
+    ['dual SKU revision', 25, assignSkuAction, { revision: 2 }],
+    ['partial dual grants', 26, authorityAction, { changes: changes.slice(1) }],
+    ['duplicate dual grants', 26, authorityAction, { changes: changes.map(() => changes[0]) }],
+    ['unchanged untyped decision', decisionAts[0], decideAction, { ...decision, changed: false }],
+    ['revoked untyped decision', decisionAts[1], decideAction, { ...decision, decisionState: 'REVOKED' }],
+    ['later untyped decision', decisionAts[2], decideAction, { ...decision, decisionRevision: 2 }],
+    ['untyped decision for another Product', decisionAts[3], decideAction, { ...decision, productRef }],
   ] as const) {
     it.effect(`stops before activating the next control on ${label}`, () =>
       Effect.gen(function* rejectControlSku() {
-        const { calls, seed } = exerciseSeed(seedLimits, replies, { at, reply: Response.json(body) });
+        const { calls, seed } = exerciseSeed(seedLimits, replies, { at: at ?? -1, reply: Response.json(body) });
         expect((yield* Effect.flip(seed)).message).toBe(`Discovery fixture ${action}: unexpected owner receipt`);
-        expect(calls).toHaveLength(at + 1);
+        expect(calls).toHaveLength((at ?? -1) + 1);
+      }),
+    );
+  }
+
+  for (const [label, at, action, receipt] of [
+    ['a foreign purchase Unit', pieceUnitAt, productUnitAction, purchaseUnit({ unit: foreignPieceUnit })],
+    ['a purchase rule for another Unit', pieceUnitAt, productUnitAction, purchaseUnit({ ruleUnit: foreignPieceUnit })],
+    ['a later purchase rule', pieceUnitAt, productUnitAction, purchaseUnit({ rule: 2 })],
+    ['an already assigned purchase Unit', pieceUnitAt, productUnitAction, purchaseUnit({ assigned: true })],
+    ['an unchanged private divisibility', divisibilityAts[0], assignUnit, divisibility({ changed: false })],
+    ['a divisible dual Variant', divisibilityAts[1], assignUnit, divisibility({ divisible: true })],
+    [
+      'a divisibility for another Variant',
+      divisibilityAts[2],
+      assignUnit,
+      divisibility({ targetId: hidden.variantRef.resourceId }),
+    ],
+    ['a later GTIN Variant divisibility', divisibilityAts[4], assignUnit, divisibility({ revision: 2 })],
+    ['a later red rule revision', divisibilityAts[5], assignUnit, divisibility({ rule: 2 })],
+    ['an unchanged blue divisibility', divisibilityAts[6], assignUnit, divisibility({ changed: false })],
+  ] as const) {
+    it.effect(`stops at the purchase Unit step on ${label}`, () =>
+      Effect.gen(function* rejectPurchaseUnit() {
+        const index = at ?? -1;
+        const { calls, seed } = exerciseSeed(seedLimits, [...replies.slice(0, index), [action, receipt]]);
+        expect((yield* Effect.flip(seed)).message).toBe(`Discovery fixture ${action}: unexpected owner receipt`);
+        expect(calls).toHaveLength(index + 1);
       }),
     );
   }
@@ -1285,7 +1464,6 @@ describe('Guest Czech result limit', () => {
 });
 
 const createDefinition = 'create-package-definition';
-const assignUnit = 'set-product-unit-target-divisibility';
 const packageRequest = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json));
 const unitAssignmentReceipt = (unit: Schema.Json | undefined, fault?: string) =>
   Response.json({
@@ -1300,10 +1478,16 @@ const unitAssignmentReceipt = (unit: Schema.Json | undefined, fault?: string) =>
             targetId: (fault === 'wrong variant' ? hidden : permitted).variantRef.resourceId,
             targetType: permitted.variantRef.resourceType,
             tenantId,
-            unit: fault === 'wrong unit' ? ref('product-unit', hidden.variantRef.resourceId) : unit,
+            unit: fault === 'wrong unit' ? ref(unitResource, hidden.variantRef.resourceId) : unit,
           },
     unit,
   });
+/** The limit seeding creates the Tenant's one purchase Unit; the package seeding reuses it. */
+const packageUnitRef = ref(unitResource, fixtureId(110));
+const packageUnit = Schema.decodeUnknownSync(CreateProductUnitResultSchema)({
+  ruleRevision: { revision: 1, rounding: 'UP', step: '1', unit: packageUnitRef },
+  unit: packageUnitRef,
+});
 const exercisePackage = (fault?: string) => {
   const calls: { action: string; body: typeof packageRequest.Type }[] = [];
   const send: typeof fetch = async (input, init) => {
@@ -1311,20 +1495,11 @@ const exercisePackage = (fault?: string) => {
     const action = request.url.slice(request.url.lastIndexOf('/') + 1);
     const body = Schema.decodeUnknownSync(packageRequest)(await request.text());
     calls.push({ action, body });
-    if (action === 'create-product-unit') {
-      const unit = body['unitRef'];
-      const other = ref('product-unit', hidden.variantRef.resourceId);
-      return Response.json({
-        ruleRevision: { revision: 1, rounding: 'UP', step: '1', unit: fault === 'rule' ? other : unit },
-        unit: fault === 'unit' ? other : unit,
-      });
-    }
     if (action === assignUnit) {
-      const unit = calls[0]?.body['unitRef'];
-      return unitAssignmentReceipt(unit, fault);
+      return unitAssignmentReceipt(packageUnitRef, fault);
     }
     if (action === createDefinition || action === 'activate-package-definition') {
-      const definitionRef = calls[2]?.body['definitionRef'];
+      const definitionRef = calls[1]?.body['definitionRef'];
       const other = ref('package-definition', hidden.variantRef.resourceId);
       const stage = action === createDefinition ? 'draft' : 'active';
       return Response.json({
@@ -1348,6 +1523,7 @@ const exercisePackage = (fault?: string) => {
       tenantId,
     },
     permittedSources,
+    packageUnit,
   ).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
   return { calls, seed };
 };
@@ -1359,7 +1535,6 @@ describe('Guest package GTIN', () => {
       const { contentRevision, packageDefinitionId } = yield* seed;
       expect(contentRevision).toBe(2);
       expect(calls.map(({ action }) => action)).toEqual([
-        'create-product-unit',
         assignUnit,
         createDefinition,
         'activate-package-definition',
@@ -1367,7 +1542,7 @@ describe('Guest package GTIN', () => {
         authorityAction,
       ]);
       const definitionRef = ref('package-definition', packageDefinitionId);
-      expect(calls[1]?.body).toStrictEqual({
+      expect(calls[0]?.body).toStrictEqual({
         divisible: false,
         evidenceRefs,
         expectedSources: permittedSources,
@@ -1376,20 +1551,20 @@ describe('Guest package GTIN', () => {
           targetId: permitted.variantRef.resourceId,
           targetType: permitted.variantRef.resourceType,
           tenantId,
-          unit: calls[0]?.body['unitRef'],
+          unit: packageUnitRef,
         },
       });
-      expect(calls[2]?.body).toMatchObject({
+      expect(calls[1]?.body).toMatchObject({
         content: {
           form: { productRef: permitted.productRef, variantRef: permitted.variantRef },
-          unitRef: calls[0]?.body['unitRef'],
+          unitRef: packageUnitRef,
         },
         definitionRef,
       });
-      expect(calls[3]?.body['expectedCurrent']).toStrictEqual({ resourceRef: definitionRef, revision: 1 });
+      expect(calls[2]?.body['expectedCurrent']).toStrictEqual({ resourceRef: definitionRef, revision: 1 });
       expect(discoveryPackageGtin).toBe('4006381333931');
-      expect(calls[4]?.body).toMatchObject({ code: discoveryPackageGtin, expectedRevision: 0 });
-      expect(calls[4]?.body['target']).toStrictEqual({ kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
+      expect(calls[3]?.body).toMatchObject({ code: discoveryPackageGtin, expectedRevision: 0 });
+      expect(calls[3]?.body['target']).toStrictEqual({ kind: 'PACKAGE_LEVEL', packageDefinitionId, tenantId });
       const grant = (field: string, use: string) => ({
         decision: {
           revision: 1,
@@ -1407,7 +1582,7 @@ describe('Guest package GTIN', () => {
         expectedRevision: 0,
         kind: 'FIELD_GRANT',
       });
-      expect(calls[5]?.body['changes']).toMatchObject([
+      expect(calls[4]?.body['changes']).toMatchObject([
         grant('GTIN', 'LOOKUP'),
         grant('GTIN', 'MATCH'),
         grant('GTIN', 'DISPLAY'),
@@ -1416,22 +1591,20 @@ describe('Guest package GTIN', () => {
     }),
   );
   for (const [fault, count] of [
-    ['unit', 1],
-    ['rule', 1],
-    ['unchanged', 2],
-    ['wrong rule', 2],
-    ['missing assignment', 2],
-    ['divisible', 2],
-    ['assignment revision', 2],
-    ['wrong variant', 2],
-    ['wrong unit', 2],
-    ['draft', 3],
-    ['draft content', 3],
-    ['active', 4],
-    ['active content', 4],
-    ['stale', 4],
-    ['gtin', 5],
-    ['partial', 6],
+    ['unchanged', 1],
+    ['wrong rule', 1],
+    ['missing assignment', 1],
+    ['divisible', 1],
+    ['assignment revision', 1],
+    ['wrong variant', 1],
+    ['wrong unit', 1],
+    ['draft', 2],
+    ['draft content', 2],
+    ['active', 3],
+    ['active content', 3],
+    ['stale', 3],
+    ['gtin', 4],
+    ['partial', 5],
   ] as const) {
     it.effect(`rejects a mismatched ${fault} receipt`, () =>
       Effect.gen(function* rejectPackage() {
