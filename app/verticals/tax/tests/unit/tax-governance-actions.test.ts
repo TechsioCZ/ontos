@@ -76,9 +76,11 @@ type DeclarationTestServices = SellerVatRegimeDeclarations & {
 };
 const declarationServices = (overrides: Partial<DeclarationTestServices>): DeclarationTestServices => ({
   atInstant: unused,
+  atInstantUntilNextChange: unused,
   declare: unused,
   history: Effect.die('unused tax governance service method'),
   importDeclarations: unused,
+  knownAt: unused,
   readFixtureWorkload: () => Effect.succeed(false),
   ...overrides,
 });

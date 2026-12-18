@@ -1,6 +1,7 @@
+import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Match, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { packageContentRevisions, packageDefinitions, packageOptionRoleRevisions } from '../../src/database/schema.ts';
 import type { productUnits, productVariants, products } from '../../src/database/schema.ts';
@@ -120,8 +121,8 @@ const mockTransaction = (
   update: (table: Table) => updateFor(table, writes, current),
 });
 
-describe('Package Option persistence', () => {
-  it.effect('fails closed without trusted role and open-selection authorities before a write', () =>
+it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
+  suite.effect('fails closed without trusted role and open-selection authorities before a write', () =>
     Effect.gen(function* noAuthority() {
       const writes: Write[] = [];
       // @ts-expect-error Only exercised Drizzle chains are mocked.
@@ -132,7 +133,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('records a separate immutable role revision only after trusted role and impact proof', () =>
+  suite.effect('records a separate immutable role revision only after trusted role and impact proof', () =>
     Effect.gen(function* activate() {
       const writes: Write[] = [];
       const service = packageOptionPersistenceForScope(
@@ -165,7 +166,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('keeps scheduled content out of the Current role until its effective time', () =>
+  suite.effect('keeps scheduled content out of the Current role until its effective time', () =>
     Effect.gen(function* scheduled() {
       const writes: Write[] = [];
       const observed: number[] = [];
@@ -199,7 +200,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('blocks Option activation until the due successor is explicitly promoted', () =>
+  suite.effect('blocks Option activation until the due successor is explicitly promoted', () =>
     Effect.gen(function* effectiveSuccessor() {
       const writes: Write[] = [];
       const observed: number[] = [];
@@ -241,7 +242,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('fails closed on a broken content chain before role evidence or writes', () =>
+  suite.effect('fails closed on a broken content chain before role evidence or writes', () =>
     Effect.gen(function* brokenChain() {
       const writes: Write[] = [];
       let consulted = false;
@@ -265,7 +266,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('blocks Option retirement until due content is explicitly promoted', () =>
+  suite.effect('blocks Option retirement until due content is explicitly promoted', () =>
     Effect.gen(function* retireSuccessor() {
       const writes: Write[] = [];
       const active = { ...definition, currentOptionRevision: 1, optionState: 'ACTIVE' };
@@ -288,7 +289,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('rejects quantity-only evidence and open-selection impact without changing the role', () =>
+  suite.effect('rejects quantity-only evidence and open-selection impact without changing the role', () =>
     Effect.gen(function* reject() {
       const writes: Write[] = [];
       const quantityOnly = packageOptionPersistenceForScope(
@@ -321,7 +322,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('retirement appends history and never substitutes loose quantity', () =>
+  suite.effect('retirement appends history and never substitutes loose quantity', () =>
     Effect.gen(function* retire() {
       const writes: Write[] = [];
       const active = { ...definition, currentOptionRevision: 1, optionState: 'ACTIVE' };
@@ -345,7 +346,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('reactivation appends a new role revision after fresh validation', () =>
+  suite.effect('reactivation appends a new role revision after fresh validation', () =>
     Effect.gen(function* reactivate() {
       const writes: Write[] = [];
       const retired = { ...definition, currentOptionRevision: 2, optionState: 'RETIRED' };
@@ -376,7 +377,7 @@ describe('Package Option persistence', () => {
     }),
   );
 
-  it.effect('rejects a stale role revision before consulting external evidence', () =>
+  suite.effect('rejects a stale role revision before consulting external evidence', () =>
     Effect.gen(function* stale() {
       const writes: Write[] = [];
       const service = packageOptionPersistenceForScope(

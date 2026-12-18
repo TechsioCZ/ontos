@@ -12,7 +12,7 @@ import {
   ResolveCommerceMarketPolicyConflictProblemSchema,
   ResolveCommerceMarketPolicyProblemSchema,
   ResolveCommerceMarketUnavailableProblemSchema,
-} from '../shared/apis/resolve-commerce-market.ts';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { resolveCommerceMarketRead } from '../src/api/resolve-commerce-market.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

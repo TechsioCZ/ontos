@@ -18,6 +18,7 @@ import { publishedDependencies } from '../domain/public-projection.ts';
 import { resolveUse } from '../domain/resolution.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
 import {
+  PUBLICATION_WORKLOAD,
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
@@ -58,9 +59,10 @@ interface Asked extends AdmittedContext {
 
 type Row = Effect.Success<ReturnType<PublishedContentQueries['setRows']>>[number];
 
+/** The exact set: its target and filter, and the publication it was read for, so no other reader continues it. */
 const predicateRefOf = (
   { language, useKey }: PublishedContentSetRequest,
-  { storefrontApplicationId, target }: AdmittedContext,
+  { publication, storefrontApplicationId, target }: AdmittedContext,
 ) =>
   [
     'commerce.content.published:v1',
@@ -70,6 +72,7 @@ const predicateRefOf = (
     target.kind === 'STOREFRONT' ? `${target.storefrontAppId}@${storefrontApplicationId ?? ''}` : '',
     language ?? '*',
     useKey ?? '*',
+    ...(publication === undefined ? [] : [publication.channel, publication.storefrontApplicationId]),
   ].join('|');
 
 const resolvedRow =
@@ -224,8 +227,11 @@ const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function
   input: PublishedContentSetRequest,
   context: ReadRunContext<PublishedContentQueries, typeof publishedContentSetCalls, NoAccessQuestions>,
 ) {
-  const admitted = yield* admittedCollectionContext(input.context, context, (request) =>
-    context.call('storefrontCurrent', request),
+  const admitted = yield* admittedCollectionContext(
+    input.context,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    { publication: input.publication },
   );
   const predicateRef = predicateRefOf(input, admitted);
   // A cursor continues only the context and filter it names. The proof of the last page still rests on the caller
@@ -257,6 +263,10 @@ export const publishedContentSetRead = defineRead(
       selectors: [],
     },
     accessKind: 'list',
+    accessWorkload: {
+      reason: 'Channel Publication builds public feeds and sitemaps from published Content and follows its changes',
+      workloads: [PUBLICATION_WORKLOAD],
+    },
     calls: publishedContentSetCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: publishedContentSetEntrypoint,

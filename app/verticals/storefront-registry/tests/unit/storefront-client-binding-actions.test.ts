@@ -50,6 +50,7 @@ const unavailableServices: StorefrontAdministrationService = {
   releaseHost: unexpected,
   revise: unexpected,
   revokeClient: unexpected,
+  setDispatchTime: unexpected,
   transferHost: unexpected,
 };
 

@@ -134,6 +134,7 @@ const ownerCapabilityPrefixes = {
   pricing: 'commerce.pricing.',
   privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
+  tax: 'commerce.tax.',
 } as const;
 
 /**

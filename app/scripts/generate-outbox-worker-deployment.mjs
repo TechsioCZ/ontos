@@ -7,6 +7,7 @@ import {
   GATEWAY_MODULE_API_KEY_VARIABLE,
   ownerRuntimeConfiguration,
   requestServiceHoldsModuleCredential,
+  WORKER_OPERATOR_VALUES,
 } from './ops/owner-runtime-configuration.mts';
 import {
   migratorSecretReference,
@@ -110,17 +111,44 @@ const withWorkerDatabaseIdentity = (ownerId, workerId, service) =>
 const environmentKeyOf = (line) => line.slice(8).split(':')[0] ?? '';
 
 /**
- * A `worker-only` owner's module credential, which its request service does not receive, and the internal API
- * bases only its worker calls. The Outbox Worker is the only deployment that makes its delegated calls, so the
- * worker alone receives them, in key order.
+ * What only the owner's Outbox Worker receives: its per-environment values and worker-only credentials, and for a
+ * `worker-only` owner the module credential its request service does not hold and the internal API bases only its
+ * worker calls.
+ * @param {string} ownerId Topology identifier of the owner.
+ * @param {ReadonlyMap<string, { readonly id: string, readonly port: number }>} units Topology units by identifier.
+ * @returns {readonly (readonly [string, string])[]} Variable names and values.
+ */
+const workerOnlyAdditions = (ownerId, units) => {
+  const configuration = ownerRuntimeConfiguration(ownerId);
+  const values = [
+    ...(WORKER_OPERATOR_VALUES.find(({ unitId }) => unitId === ownerId)?.variables ?? []),
+    ...(configuration?.workerCredentialVariables ?? []),
+  ].map(
+    /** @returns {readonly [string, string]} The variable and the reference that supplies it. */
+    (variable) => [variable, `\${${migratorSecretReference(variable)}}`],
+  );
+  if (configuration === undefined || requestServiceHoldsModuleCredential(configuration)) {
+    return values;
+  }
+  const reference = migratorSecretReference(configuration.moduleCredentialVariable);
+  return [
+    [GATEWAY_MODULE_API_KEY_VARIABLE, `\${${reference}}`],
+    ...apiDependencyEnvironment(ownerId, units),
+    ...values,
+  ];
+};
+
+/**
+ * Adds the worker's own variables to the run environment it took from its owner, in key order. The Outbox Worker is the
+ * only deployment that reads them, so the worker alone receives them.
  * @param {string} ownerId Topology identifier of the owner.
  * @param {string} service Generated worker service section.
  * @param {ReadonlyMap<string, { readonly id: string, readonly port: number }>} units Topology units by identifier.
  */
 const withWorkerOnlyEnvironment = (ownerId, service, units) =>
   Effect.gen(function* withWorkerOnlyEnvironmentEffect() {
-    const configuration = ownerRuntimeConfiguration(ownerId);
-    if (configuration === undefined || requestServiceHoldsModuleCredential(configuration)) {
+    const added = workerOnlyAdditions(ownerId, units);
+    if (added.length === 0) {
       return service;
     }
     const runStart = service.indexOf('\n    run:\n');
@@ -131,8 +159,6 @@ const withWorkerOnlyEnvironment = (ownerId, service, units) =>
     }
     /** @type {string[]} */
     const entries = block.groups['lines'].split('\n').filter((line) => line.length > 0);
-    const reference = migratorSecretReference(configuration.moduleCredentialVariable);
-    const added = [[GATEWAY_MODULE_API_KEY_VARIABLE, `\${${reference}}`], ...apiDependencyEnvironment(ownerId, units)];
     for (const [key, value] of added) {
       const index = entries.findIndex((line) => environmentKeyOf(line) > key);
       entries.splice(index === -1 ? entries.length : index, 0, `        ${key}: ${value}`);
@@ -292,9 +318,9 @@ const runEnvironment = (service) => {
  * @param {readonly string[]} services Generated dedicated worker services, in topology order.
  * @param {readonly string[]} serviceIds Their setups.
  * @param {string} rootPackageName Workspace root package name.
- * @param {readonly string[]} moduleCredentialVariables The per-unit module credentials of the hosted owners.
+ * @param {readonly string[]} hostedOwnerIds The hosted owners, by unit identifier.
  */
-const renderHostService = (services, serviceIds, rootPackageName, moduleCredentialVariables) =>
+const renderHostService = (services, serviceIds, rootPackageName, hostedOwnerIds) =>
   Effect.gen(function* renderHostServiceEffect() {
     /** @type {Map<string, string>} */
     const environment = new Map([
@@ -303,6 +329,10 @@ const renderHostService = (services, serviceIds, rootPackageName, moduleCredenti
       ['ULTRAMODERN_ZEROPS_SERVICE', OUTBOX_WORKER_HOST.id],
     ]);
     // Each hosted owner's module credential, under its own name.
+    const moduleCredentialVariables = hostedOwnerIds.flatMap((ownerId) => {
+      const variable = ownerRuntimeConfiguration(ownerId)?.moduleCredentialVariable;
+      return variable === undefined ? [] : [variable];
+    });
     for (const variable of moduleCredentialVariables) {
       environment.set(variable, `\${${migratorSecretReference(variable)}}`);
     }
@@ -462,11 +492,12 @@ const generateOutboxWorkerDeploymentEffect = (root, source) =>
       );
     }
     // The `dedicated` Outbox Worker mode deploys each owner's own worker; the `host` mode deploys the host instead.
-    const moduleCredentialVariables = host.owners.flatMap(({ ownerId }) => {
-      const variable = ownerRuntimeConfiguration(ownerId)?.moduleCredentialVariable;
-      return variable === undefined ? [] : [variable];
-    });
-    const hostService = yield* renderHostService(services, serviceIds, rootPackage.name, moduleCredentialVariables);
+    const hostService = yield* renderHostService(
+      services,
+      serviceIds,
+      rootPackage.name,
+      host.owners.map(({ ownerId }) => ownerId),
+    );
     result = `${result.trimEnd()}\n\n  # <generated-outbox-worker-deployments>\n${[...services, hostService].join('\n\n')}\n  # </generated-outbox-worker-deployments>\n`;
     return {
       deployment: result,

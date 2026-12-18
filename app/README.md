@@ -29,6 +29,11 @@ Read this guide, then only the rows that govern the task.
 | Content readiness of other owners, per operation      | [Content readiness matrix](docs/architecture/CONTENT_READINESS.md)                                                  |
 | Content gaps, owners, decisions and approvals         | [Content gap register](docs/architecture/CONTENT_GAPS.md)                                                           |
 | Content consumers D24 to D28                          | [Content handoff](docs/architecture/CONTENT_HANDOFF.md)                                                             |
+| Channel Publication documents and public serving      | [Channel Publication](docs/architecture/CHANNEL_PUBLICATION.md)                                                     |
+| Channel Publication open items and owner contracts    | [Channel Publication gap register](docs/architecture/CHANNEL_PUBLICATION_GAPS.md)                                   |
+| Channel Publication operator operations               | [Channel Publication backend handoff](docs/architecture/CHANNEL_PUBLICATION_HANDOFF.md)                             |
+| Channel Publication launch and migration facts        | [Channel Publication migration handoff](docs/architecture/CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md)                 |
+| Channel Publication after a database restore          | [Channel Publication restore runbook](../docs/runbooks/channel-publication-restore.md)                              |
 | Frontend work, including Figma                        | [Frontend Architecture](docs/frontend/FRONTEND.md)                                                                  |
 | ARES provider lookup and Party application            | [ARES reference](docs/integrations/ares.md) and [Party Registry](docs/architecture/PARTY_REGISTRY.md)               |
 | Resend capability limits and unresolved sends         | [Resend](docs/integrations/resend.md)                                                                               |

@@ -12,6 +12,7 @@
 import { Schema } from 'effect';
 
 import { AssetCurrentRequestSchema, AssetCurrentResponseSchema } from '../media/current-contract.ts';
+import { AssetPublicUseRequestSchema, AssetPublicUseResponseSchema } from '../media/public-use-contract.ts';
 import { LegalEntityRefSchema } from '../resources/legal-entity.ts';
 import { CoreOperationRouteSchema, ModuleOperationRouteSchema } from './index.ts';
 import type { CallSchema, OperationProvider, OperationRef } from './index.ts';
@@ -167,6 +168,12 @@ export const coreOperations = Object.freeze({
     provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
     request: AssetCurrentRequestSchema,
     response: AssetCurrentResponseSchema,
+  }),
+  /** Which of a consumer's Media Assets the Tenant has published for anyone (D27): one entry per requested ref. */
+  assetPublicUse: coreOperation({
+    provider: { entrypointKey: 'core.media.api.asset-public-use', moduleId: 'core.media', schemaVersion: '1' },
+    request: AssetPublicUseRequestSchema,
+    response: AssetPublicUseResponseSchema,
   }),
   legalEntityDetail: coreOperation({
     provider: { entrypointKey: 'core.identity.api.legal-entity-detail', moduleId: 'core.identity', schemaVersion: '1' },

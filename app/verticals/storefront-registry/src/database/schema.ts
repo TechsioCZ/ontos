@@ -24,6 +24,7 @@ export const STOREFRONT_REGISTRY_TABLE_INVENTORY = [
   'storefront_application_revisions',
   'storefront_client_binding_revisions',
   'storefront_client_bindings',
+  'storefront_dispatch_times',
   'storefront_host_reservations',
   'storefront_host_revisions',
   'storefront_reader_revisions',
@@ -90,6 +91,10 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
       .$type<readonly string[]>()
       .default(sql`'[]'::jsonb`)
       .notNull(),
+    publicPublicationChannels: jsonb('public_publication_channels')
+      .$type<readonly ('B2B' | 'B2C')[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
   },
   (table) => [
     unique('storefront_registry_revisions_scope_id_uk').on(table.tenantId, table.storefrontApplicationRevisionId),
@@ -129,6 +134,10 @@ export const storefrontApplicationRevisions = storefrontRegistrySchema.table.wit
     check(
       'storefront_registry_revisions_origins_ck',
       sql`jsonb_typeof(${table.allowedOrigins}) = 'array' and jsonb_array_length(${table.allowedOrigins}) <= 20`,
+    ),
+    check(
+      'storefront_registry_revisions_publication_ck',
+      sql`jsonb_typeof(${table.publicPublicationChannels}) = 'array' and ${table.allowedChannels} @> ${table.publicPublicationChannels}`,
     ),
     ...tenantRlsPolicies('storefront_registry_revisions_tenant', table.tenantId),
   ],
@@ -360,6 +369,37 @@ export const storefrontReaderRevisions = storefrontRegistrySchema.table.withRLS(
   ],
 );
 
+/**
+ * How many days an application needs to dispatch, as the Tenant states it (D27): the storefront's own row has no
+ * Variant, a Variant that differs has its own. A withdrawn statement has no row.
+ */
+export const storefrontDispatchTimes = storefrontRegistrySchema.table.withRLS(
+  'storefront_dispatch_times',
+  {
+    storefrontDispatchTimeId: uuid('storefront_dispatch_time_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    storefrontApplicationId: uuid('storefront_application_id').notNull(),
+    variantId: uuid('variant_id'),
+    dispatchDays: integer('dispatch_days').notNull(),
+    reason: text('reason').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    unique('storefront_registry_dispatch_times_subject_uk')
+      .on(table.tenantId, table.storefrontApplicationId, table.variantId)
+      .nullsNotDistinct(),
+    foreignKey({
+      columns: [table.tenantId, table.storefrontApplicationId],
+      foreignColumns: [storefrontApplications.tenantId, storefrontApplications.storefrontApplicationId],
+      name: 'storefront_registry_dispatch_times_application_fk',
+    }).onDelete('restrict'),
+    check('storefront_registry_dispatch_times_days_ck', sql`${table.dispatchDays} between 0 and 365`),
+    ...tenantRlsPolicies('storefront_registry_dispatch_times_tenant', table.tenantId),
+  ],
+);
+
 export const STOREFRONT_REGISTRY_TABLES = [
   gatewayAssertionRedemptions,
   storefrontAddressRevisions,
@@ -367,6 +407,7 @@ export const STOREFRONT_REGISTRY_TABLES = [
   storefrontApplications,
   storefrontClientBindingRevisions,
   storefrontClientBindings,
+  storefrontDispatchTimes,
   storefrontHostReservations,
   storefrontHostRevisions,
   storefrontReaderRevisions,

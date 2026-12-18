@@ -25,6 +25,7 @@ import type {
   AvailabilityInventoryReads,
   AvailabilityInventorySnapshot,
   AvailabilityPreviousCompleteness,
+  AvailabilitySharingContext,
 } from './availability-inventory-evidence.service.ts';
 
 type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
@@ -64,6 +65,46 @@ const setProofOf = ({ set }: AvailabilityInventorySnapshot): AvailabilityEvaluat
   set === undefined
     ? { _tag: 'UNPROVEN' }
     : { _tag: 'COMPLETE', evidence: set.completeness, predicateRef: set.completeness.scope.predicateRef };
+
+/**
+ * Inventory's sharing rule is evaluated for the Commerce-verified context only. A context Inventory cannot express
+ * (another Channel, or no verified storefront) is passed on as unverifiable, so no Position counts as shared.
+ */
+const sharingContext = (subject: AvailabilitySubject, customerConfigurationId: string): AvailabilitySharingContext => {
+  const { contextVerification, dimensions } = subject.purchasingContext;
+  const { currentness, verificationRef, verifiedScope } = contextVerification.evidence;
+  const { channelId, legalEntityId, marketId, tenantId } = verifiedScope;
+  const storefrontApp = dimensions?.storefrontRef;
+  if ((channelId !== 'B2C' && channelId !== 'B2B') || storefrontApp === undefined) {
+    return {
+      _tag: 'UNVERIFIABLE' as const,
+      customerConfigurationId,
+      reason: 'OWNER_EVIDENCE_MISSING' as const,
+      tenantId,
+    };
+  }
+  return {
+    channel: channelId,
+    commerceMarketRef: {
+      moduleId: 'commerce.market-catalog' as const,
+      resourceId: marketId,
+      resourceType: 'commerce.market-catalog.market' as const,
+      tenantId,
+    },
+    customerConfigurationId,
+    evidenceRef: verificationRef,
+    observedAt: currentness.observedAt,
+    sellingLegalEntityRef: {
+      moduleId: 'core.identity' as const,
+      resourceId: legalEntityId,
+      resourceType: 'core.identity.legal-entity' as const,
+      tenantId,
+    },
+    status: 'CURRENT_OWNER_VERIFIED' as const,
+    storefrontRef: { appId: storefrontApp, tenantId },
+    tenantId,
+  };
+};
 
 const evaluationInput = (
   snapshot: AvailabilityInventorySnapshot,
@@ -165,6 +206,7 @@ export const availabilityConsumerOwnerService = ({
       customerConfigurationId: customerConfigurationId.value,
       demandOccurrenceId: `availability:${scope.correlationId}`.slice(0, 300),
       exactSelectionMeaning,
+      sharingContext: sharingContext(subject, customerConfigurationId.value),
       subject,
     };
     return yield* availabilityInventoryEvidenceService(

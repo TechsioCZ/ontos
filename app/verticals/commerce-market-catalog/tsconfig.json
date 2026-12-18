@@ -25,6 +25,9 @@
   ],
   "references": [
     {
+      "path": "../../packages/commerce-market-catalog-contracts"
+    },
+    {
       "path": "../../packages/shared-contracts"
     },
     {

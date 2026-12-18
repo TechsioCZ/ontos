@@ -354,9 +354,7 @@ const describeWorkerFailure = <E extends { readonly _tag: string }>(cause: Cause
   return [...new Set(names)].join(', ');
 };
 
-export const startOutboxWorkerHost = <LayerError extends { readonly _tag: string }>(
-  input: RunOutboxWorkerHostInput<LayerError>,
-): void => {
+export const startOutboxWorkerHost = (input: RunOutboxWorkerHostInput<{ readonly _tag: string }>): void => {
   Effect.runCallback(
     runOutboxWorkerHost(input).pipe(
       Effect.withLogger(Logger.defaultLogger),

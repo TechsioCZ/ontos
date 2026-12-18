@@ -13,6 +13,7 @@ export const ASSORTMENT_CANONICAL_REFERENCES = {
   category: { moduleId: catalogModule, resourceType: 'commerce.catalog.product-category' },
   channel: { moduleId: 'commerce.channel', resourceType: 'commerce.channel.channel' },
   market: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
+  packageOption: { moduleId: catalogModule, resourceType: 'commerce.catalog.package-definition' },
   product: { moduleId: catalogModule, resourceType: 'commerce.catalog.product' },
   storefront: {
     moduleId: 'commerce.storefront-registry',

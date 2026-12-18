@@ -2,7 +2,7 @@ import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Layer, Redacted, Schema, Stream } from 'effect';
+import { Cause, Effect, Exit, Layer, Redacted, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -230,6 +230,57 @@ it.layer(services, { excludeTestServices: true })('Storefront Registry client bi
           });
           // The scheduled revision is still the one a later write must name.
           expect(yield* revise(3, 1)).toEqual({ actualRevision: 2, outcome: 'revision_conflict' });
+        }),
+      ),
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('publishes only the channels a revision states, and nothing once a revision is silent', () =>
+    fixture().pipe(
+      Effect.flatMap(({ runtime }) =>
+        Effect.gen(function* publicationStatement() {
+          const register = (index: number, publicPublicationChannels: readonly string[]) =>
+            call(runtime, tenantId, 'register_storefront_application', {
+              ...context(index),
+              allowedChannels: ['B2C'],
+              allowedOrigins: [],
+              effectiveInterval: { effectiveFrom: '2026-12-01T00:00:00.000Z' },
+              lifecycle: 'ACTIVE',
+              publicPublicationChannels,
+              reason: 'Approve the storefront application.',
+              storefrontAppId: 'shop-cz',
+            });
+          expect(Exit.isFailure(yield* register(1, ['B2B']).pipe(Effect.exit))).toBe(true);
+          const registered = yield* register(2, ['B2C']);
+          const resourceId = yield* Schema.decodeUnknownEffect(Schema.String)(registered['storefrontApplicationId']);
+          const current = call(runtime, tenantId, 'read_current_storefront_application', {
+            effectiveAt: '2026-12-10T10:00:00.000Z',
+            storefrontAppId: 'shop-cz',
+          });
+          expect(yield* current).toMatchObject({ current: { publicPublicationChannels: ['B2C'], revision: 1 } });
+          expect(
+            yield* call(runtime, tenantId, 'revise_storefront_application', {
+              ...context(3),
+              allowedChannels: ['B2C'],
+              allowedOrigins: [],
+              effectiveInterval: { effectiveFrom: '2026-12-02T00:00:00.000Z' },
+              expectedRevision: 1,
+              lifecycle: 'ACTIVE',
+              reason: 'Stop publishing to anyone.',
+              storefrontApplicationRef: {
+                moduleId: 'commerce.storefront-registry',
+                resourceId,
+                resourceType: 'commerce.storefront-registry.storefront-application',
+                tenantId,
+              },
+            }),
+          ).toMatchObject({ outcome: 'revised' });
+          expect(yield* current).toMatchObject({ current: { publicPublicationChannels: [], revision: 2 } });
+          const listed = yield* call(runtime, tenantId, 'read_storefront_applications', {
+            at: '2026-12-10T10:00:00.000Z',
+          });
+          expect(listed['applications']).toEqual([expect.not.objectContaining({ publicPublicationChannels: [] })]);
         }),
       ),
       Effect.scoped,

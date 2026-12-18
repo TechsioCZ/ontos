@@ -11,10 +11,12 @@ import { changeSystemWorkloadEnrollmentAction } from './change-system-workload-e
 import { changeTenantModuleStateAction } from './change-tenant-module-state.action.ts';
 import { confirmAssetAction } from './confirm-asset.action.ts';
 import { createNonHumanPrincipalAction } from './create-non-human-principal.action.ts';
+import { grantPublicUseAction } from './grant-public-use.action.ts';
 import { recordAssetIntegrityFailureAction } from './record-asset-integrity-failure.action.ts';
 import { recordSupportImpersonationAction } from './record-support-impersonation.action.ts';
 import { renameDisplayFilenameAction } from './rename-display-filename.action.ts';
 import { reservePrincipalBindingAction } from './reserve-principal-binding.action.ts';
+import { revokePublicUseAction } from './revoke-public-use.action.ts';
 import { saveTenantThemeAction } from './save-tenant-theme.action.ts';
 import { setManagedApiKeyBindingStatusAction } from './set-managed-api-key-binding-status.action.ts';
 import { setSelfApiKeyBindingStatusAction } from './set-self-api-key-binding-status.action.ts';
@@ -36,10 +38,12 @@ export const coreActionCatalog: readonly CoreActionDescriptor[] = Object.freeze(
   changeTenantModuleStateAction.descriptor,
   confirmAssetAction.descriptor,
   createNonHumanPrincipalAction.descriptor,
+  grantPublicUseAction.descriptor,
   recordAssetIntegrityFailureAction.descriptor,
   recordSupportImpersonationAction.descriptor,
   renameDisplayFilenameAction.descriptor,
   reservePrincipalBindingAction.descriptor,
+  revokePublicUseAction.descriptor,
   saveTenantThemeAction.descriptor,
   setManagedApiKeyBindingStatusAction.descriptor,
   setSelfApiKeyBindingStatusAction.descriptor,

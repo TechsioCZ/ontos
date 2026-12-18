@@ -11,6 +11,7 @@ import { InventoryBackendConfigurationPersistenceUnavailable } from '../../share
 import { inventoryBackendConfigurationPersistenceForScope } from '../persistence/inventory-backend-configuration-repository.ts';
 import type { InventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';
 import { makeInventoryBackendConfigurationService } from '../services/inventory-backend-configuration.service.ts';
+import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 export type InventoryBackendConfigurationCurrentDomainError = InventoryBackendConfigurationPersistenceUnavailable;
 const MODULE_KEY = 'commerce.inventory';
@@ -29,7 +30,7 @@ export const inventoryBackendConfigurationCurrentRead = defineRead(
       callers: ['availability'],
       reason: 'Availability reads the selected Inventory Backend for the subject it decides availability for',
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
     accessDeclaration: {
       key: 'commerce.inventory.backend-configuration.read',
@@ -42,6 +43,10 @@ export const inventoryBackendConfigurationCurrentRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
+      workloads: ['commerce.channel-publication.owner-reads'],
+    },
     domainErrorSchema: InventoryBackendConfigurationPersistenceUnavailable,
     entrypoint: inventoryBackendConfigurationCurrentEntrypoint,
     evidencePolicy: {
@@ -61,18 +66,20 @@ export const inventoryBackendConfigurationCurrentRead = defineRead(
       input: InventoryBackendConfigurationCurrentRequest,
       context: ReadLoadContext<InventoryBackendConfigurationService>,
     ) =>
-      context.services.findCurrent(input.customerConfigurationId).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new ReadHandlerNotFound({
-                  code: 'read_handler_not_found',
-                  reason: 'No Inventory Backend is selected for this Customer Configuration',
-                }),
-              ),
-            onSome: (configuration) => Effect.succeed({ evidence: { resultCount: 1 }, result: { configuration } }),
-          }),
+      onlyThroughAvailability(context.scope, () =>
+        context.services.findCurrent(input.customerConfigurationId).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new ReadHandlerNotFound({
+                    code: 'read_handler_not_found',
+                    reason: 'No Inventory Backend is selected for this Customer Configuration',
+                  }),
+                ),
+              onSome: (configuration) => Effect.succeed({ evidence: { resultCount: 1 }, result: { configuration } }),
+            }),
+          ),
         ),
       ),
   },

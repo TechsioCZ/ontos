@@ -19,6 +19,7 @@ import { EndApplicabilityBindingActionApi } from './apis/end-applicability-bindi
 import { EndClosedAssortmentBoundaryActionApi } from './apis/end-closed-assortment-boundary-action.ts';
 import { ImportSymmyRuleActionApi } from './apis/import-symmy-rule-action.ts';
 import { IssueAssortmentCommitmentConfirmationActionApi } from './apis/issue-assortment-commitment-confirmation-action.ts';
+import { PublicationDisclosureApi } from '@app/assortment-contracts/publication-disclosure';
 import { PurchaseApi } from './apis/purchase.ts';
 import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicability-binding-action.ts';
 import { ReplaceClosedAssortmentBoundaryActionApi } from './apis/replace-closed-assortment-boundary-action.ts';
@@ -68,6 +69,7 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(EndClosedAssortmentBoundaryActionApi)
   .addHttpApi(ImportSymmyRuleActionApi)
   .addHttpApi(IssueAssortmentCommitmentConfirmationActionApi)
+  .addHttpApi(PublicationDisclosureApi)
   .addHttpApi(PurchaseApi)
   .addHttpApi(ReplaceApplicabilityBindingActionApi)
   .addHttpApi(ReplaceClosedAssortmentBoundaryActionApi)

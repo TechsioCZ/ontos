@@ -11,6 +11,7 @@ import {
   packageReadProblems,
 } from './generated-governed-http-boundary.mts';
 import { channelIngressViolations, hasChannelIngress } from './channel-ingress-boundary.mts';
+import { handWrittenRouteViolations, publicMediaViolations } from './public-document-boundary.mts';
 import { privateOwnerImportViolation } from './ultramodern-api-boundary-rules.mts';
 
 class ApiBoundaryCheckFailed extends Schema.TaggedError<ApiBoundaryCheckFailed>()('ApiBoundaryCheckFailed', {
@@ -246,6 +247,11 @@ const checkApiBoundaries = Effect.gen(function* checkApiBoundariesEffect() {
           fail(`${verticalPath}: ${violation}`);
         }
       }
+      if (!channelEdge) {
+        for (const violation of handWrittenRouteViolations(sourceByFile, verticalPath)) {
+          fail(violation);
+        }
+      }
       if (
         !channelEdge &&
         ((/\bHttpApiEndpoint\./u.test(sharedApiContent) &&
@@ -261,6 +267,9 @@ const checkApiBoundaries = Effect.gen(function* checkApiBoundariesEffect() {
     const topologyOwners = new Map(
       (topology.verticals ?? []).map((vertical) => [vertical.path ?? `verticals/${vertical.id}`, vertical.id] as const),
     );
+    for (const violation of publicMediaViolations(sourceByFile)) {
+      fail(violation);
+    }
     for (const problem of packageReadProblems(sourceByFile, topologyOwners)) {
       fail(problem);
     }

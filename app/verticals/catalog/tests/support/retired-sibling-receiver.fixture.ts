@@ -104,8 +104,18 @@ export const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelectio
       }
     | undefined,
   noDirectRetiredSet: boolean,
-  /** `unitlessAlternate` leaves the second Variant without a unit, as one whose unit nobody has set yet. */
-  options: { readonly unitlessAlternate?: boolean } = {},
+  /**
+   * `unitlessAlternate` leaves the second Variant without a unit, as one whose unit nobody has set yet. `pack` states
+   * another content of the Package Option than the sealed pair.
+   */
+  options: {
+    readonly pack?: {
+      readonly amount: string;
+      readonly definedBy: 'MANUFACTURER' | 'MERCHANT';
+      readonly identicalItemCount: number;
+    };
+    readonly unitlessAlternate?: boolean;
+  } = {},
 ) {
   const reason = 'Document observed native fixture product and its permitted configuration';
   const evidenceRefs: readonly [string, ...string[]] = ['fixture:1252:observed-matte-sample'];
@@ -508,7 +518,13 @@ export const produceCatalogSelection = Effect.fn('RetiredSibling.produceSelectio
   });
   const contentBasis = packageContentBasisForTransaction(transaction, scope);
   const packagePayload = yield* Schema.decodeUnknownEffect(CreatePackageDefinitionPayloadSchema)({
-    content: { amount: '2', effectiveAt: effectiveAt.toISOString(), form: { productRef, variantRef }, unitRef },
+    content: {
+      amount: '2',
+      effectiveAt: effectiveAt.toISOString(),
+      form: { productRef, variantRef },
+      unitRef,
+      ...options.pack,
+    },
     definitionRef: {
       moduleId: catalogModuleKey,
       resourceId: yield* nextId,

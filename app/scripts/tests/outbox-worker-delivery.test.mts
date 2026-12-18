@@ -55,6 +55,7 @@ const REVIEWED_HOST_OWNER_IDS = [
   'inventory',
   'privacy',
   'symmy-integration',
+  'channel-publication',
 ];
 const OWNER_MARKER_SOURCE = 'shared/ultramodern-build.ts';
 const ENV_COMMAND = '/usr/bin/env';

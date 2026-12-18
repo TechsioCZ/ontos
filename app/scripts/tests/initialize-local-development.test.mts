@@ -168,6 +168,7 @@ it.effect('derives the fixed local commerce launch modules through generated own
     ).toEqual([
       'assortment.core',
       'catalog.core',
+      'channel-publication.core',
       'commerce-customer-context.core',
       'commerce-market-catalog.core',
       'commerce-search.core',

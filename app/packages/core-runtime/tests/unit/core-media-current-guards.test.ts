@@ -104,7 +104,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
       expect(Schema.is(AssetCurrentResponseSchema)({ entries: [] })).toBe(true);
     });
 
-    it('adds no Action beyond the audited five, so there is no publication or Current-switch Action', () => {
+    it('adds no Current-switch Action: the only publication is the D27 public use of one image, which Current never reads', () => {
       expect(
         coreActionCatalog
           .filter(({ owningModuleKey }) => owningModuleKey === 'core.media')
@@ -113,8 +113,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })(
       ).toEqual([
         'core.media.change-document-link',
         'core.media.confirm-asset',
+        'core.media.grant-public-use',
         'core.media.record-asset-integrity-failure',
         'core.media.rename-display-filename',
+        'core.media.revoke-public-use',
         'core.media.upload-asset',
       ]);
     });

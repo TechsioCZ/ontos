@@ -6,14 +6,32 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
   StorefrontVisibilityMarketIdSchema,
+  StorefrontVisibilityPackageOptionIdSchema,
   StorefrontVisibilityProductIdSchema,
+  StorefrontVisibilityVariantIdSchema,
   storefrontVisibilityContextFields,
   storefrontVisibilityMarketOutcomes,
 } from '../domain/storefront-visibility.ts';
 
 export const StorefrontProductVisibilityRequestSchema = Schema.Struct({
+  /**
+   * Asks about the application's public B2B Channel instead of anonymous B2C browsing. It is answered only where the
+   * Storefront Registry states that Channel public, from the rules bound SHARED for the company (ADR-0038, proposed
+   * amendment). Nothing about a buyer takes part.
+   */
+  channel: Schema.optionalKey(Schema.Literal('B2B')),
   marketId: Schema.optionalKey(StorefrontVisibilityMarketIdSchema),
   productId: StorefrontVisibilityProductIdSchema,
+  /**
+   * Also asks whether anyone may buy this Variant, or one whole pack of it, from the PURCHASE rules bound SHARED for the
+   * company. Answered only with `channel`.
+   */
+  purchase: Schema.optionalKey(
+    Schema.Struct({
+      packageOptionId: Schema.optionalKey(StorefrontVisibilityPackageOptionIdSchema),
+      variantId: StorefrontVisibilityVariantIdSchema,
+    }),
+  ),
 });
 export type StorefrontProductVisibilityRequest = typeof StorefrontProductVisibilityRequestSchema.Type;
 
@@ -23,7 +41,14 @@ export type StorefrontProductVisibilityRequest = typeof StorefrontProductVisibil
  * be verified fails as a whole and is not this answer.
  */
 export const StorefrontProductVisibilityResponseSchema = Schema.Union([
-  Schema.Struct({ ...storefrontVisibilityContextFields, outcome: Schema.Literal('DISCLOSABLE') }),
+  Schema.Struct({
+    ...storefrontVisibilityContextFields,
+    /** The Channel asked about: `B2B` only where the request asked for the public B2B Channel. */
+    channel: Schema.Literals(['B2C', 'B2B']),
+    outcome: Schema.Literal('DISCLOSABLE'),
+    /** Present only where the request asked about a purchase. */
+    purchase: Schema.optionalKey(Schema.Literals(['ELIGIBLE', 'INDETERMINATE', 'NOT_ELIGIBLE'])),
+  }),
   Schema.Struct({ outcome: Schema.Literal('NOT_DISCLOSABLE') }),
   ...storefrontVisibilityMarketOutcomes,
 ]);

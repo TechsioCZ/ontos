@@ -22,6 +22,7 @@ import {
   assessmentsAhead,
   CUSTOMER_PRODUCT_ASSESSMENT_BUDGET,
   customerProductReadiness,
+  withinPackageOptionMaximum,
   withinVariantMaximum,
 } from '../../src/persistence/customer-product-reads.ts';
 import type { CustomerProductReads } from '../../src/persistence/customer-product-reads.ts';
@@ -80,6 +81,7 @@ const catalog = (options: {
       ),
     variantFacts: (_productId, _variantIds, locale) =>
       Effect.succeed(locale === 'cs' ? new Map([[smallVariant, { name: 'Malá' }]]) : new Map()),
+    variantPackageOptions: () => Effect.succeed(new Map()),
     variantUnits: () => Effect.succeed(new Map([[smallVariant, { label: 'ks', unitId: unit }]])),
   };
   return { examined, services };
@@ -336,6 +338,7 @@ const readinessAhead = (outcomes: readonly Outcome[]) => {
 };
 
 const isUnavailable = Schema.is(CatalogPersistenceUnavailable);
+const packs = (variantId: string, count: number) => Array.from({ length: count }, () => ({ variantId }));
 const isBudgetSpent = Schema.is(CustomerProductAssessmentBudgetSpent);
 
 const incompleteVariants = (count: number) => Array.from({ length: count }, () => 'INCOMPLETE' as const);
@@ -513,6 +516,14 @@ describe('customer Product readiness', () => {
       const failure = yield* withinVariantMaximum(CUSTOMER_PRODUCT_VARIANT_MAXIMUM + 1, read).pipe(Effect.flip);
       expect(isUnavailable(failure)).toBe(true);
       expect(reads).toBe(1);
+    }),
+  );
+
+  it.effect('refuses a Variant with more active Package Options than the contract lists, and counts each alone', () =>
+    Effect.gen(function* packMaximum() {
+      yield* withinPackageOptionMaximum([...packs('a', 100), ...packs('b', 100)]);
+      const failure = yield* withinPackageOptionMaximum(packs('a', 101)).pipe(Effect.flip);
+      expect(isUnavailable(failure)).toBe(true);
     }),
   );
 });

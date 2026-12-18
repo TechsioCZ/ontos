@@ -20,7 +20,7 @@ import { MarketHistoryApi } from './apis/market-history.ts';
 import { MarketRetirementEffectRecoveryApi } from './apis/market-retirement-effect-recovery.ts';
 import { PricingCurrentMarketEvidenceApi } from './apis/pricing-current-market-evidence.ts';
 import { RemoveStorefrontAssociationActionApi } from './apis/remove-storefront-association-action.ts';
-import { ResolveCommerceMarketApi } from './apis/resolve-commerce-market.ts';
+import { ResolveCommerceMarketApi } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { RetireMarketActionApi } from './apis/retire-market-action.ts';
 import { ReviseMarketDefinitionActionApi } from './apis/revise-market-definition-action.ts';
 import { ReviseStorefrontAssociationActionApi } from './apis/revise-storefront-association-action.ts';

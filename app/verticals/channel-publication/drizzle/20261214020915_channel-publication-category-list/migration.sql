@@ -1,0 +1,1 @@
+ALTER TABLE "channel_publication"."configuration_entry" DROP CONSTRAINT "configuration_entry_kind_ck", ADD CONSTRAINT "configuration_entry_kind_ck" CHECK ("kind" in ('CATEGORY_MAPPING', 'OFFER_OVERRIDE', 'EXCLUSION', 'PRODUCT_CONFIGURATION_SELECTION', 'CATEGORY_LIST'));

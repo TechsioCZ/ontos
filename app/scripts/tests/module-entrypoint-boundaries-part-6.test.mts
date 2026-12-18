@@ -113,7 +113,7 @@ for (const [name, rewrite, extraFiles, imported, allowed] of [
 for (const [name, source, allowed] of [
   [
     'actual public owner types',
-    "import type { EligibleMarketTuplesRequest, EligibleMarketTuplesResponse, ResolveCommerceMarketRequest, ResolveCommerceMarketResponse } from '@app/commerce-market-catalog/api/client';\n",
+    "import type { EligibleMarketTuplesRequest, EligibleMarketTuplesResponse } from '@app/commerce-market-catalog/api/client';\n",
     true,
   ],
   [

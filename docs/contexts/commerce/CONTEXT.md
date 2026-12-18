@@ -1029,6 +1029,11 @@ Within a **Cart**, the rule applies to the total of Catalog-prepared quantities 
 whose equivalence and quantity basis **Catalog** confirms, preserving each independent
 **Purchase Demand Occurrence**.
 
+**Public Minimum Quantity** — The smallest Quantity of one exact offer that anyone may buy in one
+selling scope, stated by Customer Commerce Policy from the SHARED Commerce Quantity Rules alone,
+with the Catalog Unit's step and divisibility. A Customer Quantity Rule Assignment never answers
+it. Missing, inconsistent or unverifiable rules mean no permitted Quantity; one is never assumed.
+
 ## Editorial Content
 
 **Content** — Tenant-scoped editorial material such as a page, article, banner, buying guide or

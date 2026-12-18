@@ -6,7 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { ChangePositionSchema } from '../domain/content.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
-import { RequestContextSchema } from '../domain/scope.ts';
+import { ContentPublicationSchema, RequestContextSchema } from '../domain/scope.ts';
 import { ContentUseSchema } from '../domain/use.ts';
 import { PublishedContentSchema } from '../public/published-projection.ts';
 import { ContentVariantRefSchema } from '../resources/content-variant.ts';
@@ -30,6 +30,7 @@ export const PublishedContentRequestSchema = Schema.Struct({
    */
   expectedContentRef: Schema.optionalKey(ContentRefSchema),
   language: ContentLanguageSchema,
+  publication: Schema.optionalKey(ContentPublicationSchema),
   use: ContentUseSchema,
 });
 export type PublishedContentRequest = typeof PublishedContentRequestSchema.Type;

@@ -94,6 +94,7 @@ const context = (services: CurrentStorefrontApplicationPersistence, scope: Opera
     buildAdmitted: false,
     clientAdmitted: false,
     clientBinding: { load: () => Effect.die('Only the live Guest relay loads a storefront client binding') },
+    publicationAdmitted: false,
   },
 });
 const currentContext = activeOption.pipe(persistence, context);

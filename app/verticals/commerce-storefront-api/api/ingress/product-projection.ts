@@ -9,8 +9,8 @@ import type { AvailabilityConsumerResponse } from '@app/availability-contracts/c
 import { Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
-import { mapAvailabilityDecision } from './owner-outcome-mapping.ts';
-import type { PricedPurchase } from './product-price.ts';
+import { isInformationalShortage, mapAvailabilityDecision } from './owner-outcome-mapping.ts';
+import type { PricedPurchase, PurchasedPack } from './product-price.ts';
 import type {
   StorefrontProduct,
   StorefrontProductAvailability,
@@ -47,6 +47,7 @@ export const projectProductList = (
 
 /** The exact purchase one availability question is about. */
 export type ProductAvailabilityQuestion = Pick<StorefrontProductAvailability, 'quantity' | 'unitId' | 'variantId'> & {
+  readonly packageOption?: PurchasedPack | undefined;
   readonly productId: string;
 };
 
@@ -64,20 +65,22 @@ export const projectProductAvailability = (
   question: ProductAvailabilityQuestion,
   answer: Option.Option<AvailabilityConsumerResponse>,
 ): StorefrontProductAvailability => {
-  const { productId, quantity, unitId, variantId } = question;
-  const asked = {
+  const { packageOption, productId, quantity, unitId, variantId } = question;
+  const exact = {
     authority: 'INFORMATIONAL_ONLY' as const,
     quantity,
     reservationProof: 'NOT_PROVIDED' as const,
     unitId,
     variantId,
   };
+  const asked = packageOption === undefined ? exact : { ...exact, packageOptionId: packageOption.packageDefinitionId };
   const decision = answer.pipe(
     Option.map(({ currentDecision }) => currentDecision),
     Option.filter(
       (current) =>
         current.selection.productRef.resourceId === productId &&
         current.selection.variantRef.resourceId === variantId &&
+        current.selection.packageOption?.optionRef.resourceId === packageOption?.packageDefinitionId &&
         current.quantity.amount === quantity &&
         current.quantity.unitRef.resourceId === unitId &&
         current.useBoundary.kind === 'INFORMATIONAL',
@@ -89,7 +92,8 @@ export const projectProductAvailability = (
   }
   const component = mapAvailabilityDecision(decision);
   const outcome = component.status === 'RESOLVED' ? decision.outcome : availabilityOutcomes[component.noticeCode];
-  return { ...asked, evaluatedAt: decision.evaluatedAt, outcome };
+  const stated = { ...asked, evaluatedAt: decision.evaluatedAt, outcome };
+  return isInformationalShortage(decision) ? { ...stated, informationalOutcome: 'UNAVAILABLE' } : stated;
 };
 
 const availabilityNotices = {
@@ -136,6 +140,19 @@ export const projectProductPrice = (
   };
 };
 
+/** A listed pack as the storefront names it; the content revision the owners are asked with stays at the edge. */
+const listedPack = ({
+  name,
+  packageDefinitionId,
+  unitId,
+  unitLabel,
+}: NonNullable<CustomerProductDetailResponse['variants'][number]['packageOptions']>[number]) => {
+  const identified = { packageOptionId: packageDefinitionId };
+  const listed = name === undefined ? identified : { ...identified, name };
+  const unit = unitId === undefined ? listed : { ...listed, unitId };
+  return unitLabel === undefined ? unit : { ...unit, unitLabel };
+};
+
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),
   channel: 'B2C',
@@ -143,11 +160,12 @@ export const projectProductDetail = (view: CustomerProductDetailResponse): Store
     product: STOREFRONT_OWNER_CAPABILITIES.product,
     visibility: STOREFRONT_OWNER_CAPABILITIES.visibility,
   },
-  variants: view.variants.map(({ name, unitId, unitLabel, variantId }) => {
+  variants: view.variants.map(({ name, packageOptions, unitId, unitLabel, variantId }) => {
     const listed = { variantId };
     const named = name === undefined ? listed : { ...listed, name };
     const unit = unitId === undefined ? named : { ...named, unitId };
-    return unitLabel === undefined ? unit : { ...unit, unitLabel };
+    const labelled = unitLabel === undefined ? unit : { ...unit, unitLabel };
+    return packageOptions === undefined ? labelled : { ...labelled, packageOptions: packageOptions.map(listedPack) };
   }),
   visibilityContext: 'PUBLIC',
 });

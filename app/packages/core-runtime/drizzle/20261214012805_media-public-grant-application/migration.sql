@@ -1,0 +1,4 @@
+ALTER TABLE "core"."media_public_grants" ADD COLUMN "storefront_application_id" uuid;--> statement-breakpoint
+DROP INDEX "core"."core_media_public_grants_current_uk";--> statement-breakpoint
+CREATE UNIQUE INDEX "core_media_public_grants_current_uk" ON "core"."media_public_grants" ("tenant_id","media_asset_id") WHERE "revoked_at" is null and "storefront_application_id" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "core_media_public_grants_current_application_uk" ON "core"."media_public_grants" ("tenant_id","media_asset_id","storefront_application_id") WHERE "revoked_at" is null and "storefront_application_id" is not null;

@@ -1,0 +1,5 @@
+ALTER TABLE "channel_publication"."revision_artifact" ADD COLUMN "representation" text DEFAULT 'IDENTITY' NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "revision_artifact_part_name_uk" ON "channel_publication"."revision_artifact" ("tenant_id","target_id","name") WHERE not "is_primary";--> statement-breakpoint
+ALTER TABLE "channel_publication"."artifact_chunk" ADD CONSTRAINT "artifact_chunk_size_ck" CHECK (octet_length("bytes") between 1 and 1048576);--> statement-breakpoint
+ALTER TABLE "channel_publication"."revision_artifact" ADD CONSTRAINT "revision_artifact_representation_ck" CHECK ("representation" = 'IDENTITY');--> statement-breakpoint
+ALTER TABLE "channel_publication"."revision_artifact" ADD CONSTRAINT "revision_artifact_name_chars_ck" CHECK ("name" ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$');

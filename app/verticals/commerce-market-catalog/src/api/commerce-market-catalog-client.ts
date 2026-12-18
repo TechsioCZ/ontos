@@ -17,7 +17,6 @@ import { executeCurrentMarketCatalog } from './current-market-catalog-client.ts'
 import { executeEligibleMarketTuples } from './eligible-market-tuples-client.ts';
 import { executeMarketHistory } from './market-history-client.ts';
 import { executePricingCurrentMarketEvidence } from './pricing-current-market-evidence-client.ts';
-import { executeResolveCommerceMarket } from './resolve-commerce-market-client.ts';
 
 // oxlint-disable-next-line effect-native/no-scattered-browser-effect-run -- This generated public compatibility surface remains until the vertical adds a centralized browser runtime.
 export { Effect, runEffectRequest } from '@modern-js/bff-effect/effect-client';
@@ -125,23 +124,6 @@ export type {
   PricingMarketSourceSetAuthority,
 } from '../../shared/apis/pricing-current-market-evidence.ts';
 export {
-  ResolveCommerceMarketApi,
-  ResolveCommerceMarketAuthenticationProblemSchema,
-  ResolveCommerceMarketForbiddenProblemSchema,
-  ResolveCommerceMarketInternalProblemSchema,
-  ResolveCommerceMarketInvalidProblemSchema,
-  ResolveCommerceMarketNotFoundProblemSchema,
-  ResolveCommerceMarketPolicyConflictProblemSchema,
-  ResolveCommerceMarketPolicyProblemSchema,
-  ResolveCommerceMarketRequestSchema,
-  ResolveCommerceMarketResponseSchema,
-  ResolveCommerceMarketUnavailableProblemSchema,
-} from '../../shared/apis/resolve-commerce-market.ts';
-export type {
-  ResolveCommerceMarketRequest,
-  ResolveCommerceMarketResponse,
-} from '../../shared/apis/resolve-commerce-market.ts';
-export {
   VerifyMarketEligibilityV1Api,
   VerifyMarketEligibilityV1RequestSchema,
   VerifyMarketEligibilityV1ResponseSchema,
@@ -167,11 +149,6 @@ export {
   executePricingCurrentMarketEvidenceWithAuthorization,
 } from './pricing-current-market-evidence-client.ts';
 export type { PricingCurrentMarketEvidenceClientOptions } from './pricing-current-market-evidence-client.ts';
-export {
-  executeResolveCommerceMarket,
-  executeResolveCommerceMarketWithAuthorization,
-} from './resolve-commerce-market-client.ts';
-export type { ResolveCommerceMarketClientOptions } from './resolve-commerce-market-client.ts';
 export {
   executeVerifyMarketEligibilityV1,
   executeVerifyMarketEligibilityV1WithAuthorization,
@@ -231,7 +208,6 @@ export interface CommerceMarketCatalogOperationsClient {
   readonly executeEligibleMarketTuples: typeof executeEligibleMarketTuples;
   readonly executeMarketHistory: typeof executeMarketHistory;
   readonly executePricingCurrentMarketEvidence: typeof executePricingCurrentMarketEvidence;
-  readonly executeResolveCommerceMarket: typeof executeResolveCommerceMarket;
   readonly getCommerceMarketCatalogReadiness: typeof getCommerceMarketCatalogReadiness;
 }
 
@@ -240,6 +216,5 @@ export const commerceMarketCatalogClient = {
   executeEligibleMarketTuples,
   executeMarketHistory,
   executePricingCurrentMarketEvidence,
-  executeResolveCommerceMarket,
   getCommerceMarketCatalogReadiness,
 } satisfies CommerceMarketCatalogOperationsClient;

@@ -58,6 +58,7 @@
     "./install/stage-accounts-file": "./src/install/stage-accounts-file.ts",
     "./install/stage-context-bootstrap": "./src/install/stage-context-bootstrap.ts",
     "./media/edge": "./src/media/edge.ts",
+    "./media/public-use-contract": "./src/media/public-use-contract.ts",
     "./media/document-link-contract": "./src/media/document-link-contract.ts",
     "./media/linked-owner": "./src/media/linked-owner.ts",
     "./media/rename-contract": "./src/media/rename-contract.ts",

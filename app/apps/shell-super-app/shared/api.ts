@@ -37,6 +37,7 @@ import { SymmyRegionsSuccessSchema } from '../api/symmy/regions-public-contract.
 import { SymmyStockBatchResponseSchema } from '../api/symmy/stock-batch-public-contract.ts';
 import { SymmyStockBatchRequestSchema } from '../api/symmy/stock-batch-request-contract.ts';
 import { ShellAuthenticationApi as ShellBrowserApi } from './browser-api.ts';
+import { PublicMediaGroup } from './public-media-api.ts';
 
 // Every request, response and error shape below is a Schema.* value declared in `../api/symmy/*contract.ts`;
 // this module only wires those schemas to the Symmy routes.
@@ -201,11 +202,19 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
 
   // @ontos-core-action change-document-link
   .add(ShellBrowserApi.groups.coreActionChangeDocumentLink)
+
+  // @ontos-core-action grant-public-use
+  .add(ShellBrowserApi.groups.coreActionGrantPublicUse)
+
+  // @ontos-core-action revoke-public-use
+  .add(ShellBrowserApi.groups.coreActionRevokePublicUse)
   // @ontos-codesmith-core-action-server-api-groups:end
   .add(ShellBrowserApi.groups.coreMediaDownload)
   .add(ShellBrowserApi.groups.coreMediaDocumentDownload)
   .add(ShellBrowserApi.groups.coreHostedOperations)
   .add(ShellBrowserApi.groups.coreMediaUpload)
+  // Published images (D27): the one anonymous Core Media route, checked by the public media boundary.
+  .add(PublicMediaGroup)
   .add(GatewayContextApiGroup)
   .add(ShellBrowserApi.groups.externalIdentity)
   .add(ShellBrowserApi.groups.accessAdminRoles)
