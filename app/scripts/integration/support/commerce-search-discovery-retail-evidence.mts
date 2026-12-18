@@ -57,8 +57,12 @@ const productCount =
   discoveryRankingCorpus.products.length +
   discoveryMaximumCorpus.products.length +
   4;
-const searchCount = 3;
-const rowCount = searchCount * 2 * productCount;
+/**
+ * The shopper's signed reads before this check, in order: the title and exact-SKU listings, the subject listing, Full
+ * Search and suggestions. Each answers Products, so each discloses the whole lane at matching and again at release.
+ */
+const signedReadCount = 5;
+const rowCount = signedReadCount * 2 * productCount;
 const decode = Schema.decodeUnknownOption(Schema.Array(Disclosure).check(Schema.isBetweenLength(rowCount, rowCount)), {
   onExcessProperty: 'error',
 });
@@ -209,7 +213,7 @@ export const hasDiscoveryRetailDisclosure = (input: Fixture, rows: readonly obje
   }
   const requests = Map.groupBy(decisions, (row) => row.issuance);
   const admissions = new Set(decisions.map((row) => admissionOf(input, row)));
-  if (requests.size !== searchCount || admissions.size !== 1 || admissions.has(null)) {
+  if (requests.size !== signedReadCount || admissions.size !== 1 || admissions.has(null)) {
     return false;
   }
   for (const request of requests.values()) {
@@ -246,7 +250,7 @@ export const verifyDiscoveryRetailDisclosure = Effect.fn('Discovery.verifyRetail
   );
   if (!hasDiscoveryRetailDisclosure(input, rows)) {
     yield* Effect.fail(
-      new Error('D24 Retail: expected identified Product decisions and release rechecks for all three searches'),
+      new Error('D24 Retail: expected identified Product decisions and release rechecks for all five signed reads'),
     );
   }
 });
