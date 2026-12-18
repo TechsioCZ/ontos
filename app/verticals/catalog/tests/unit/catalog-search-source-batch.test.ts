@@ -550,10 +550,10 @@ const factFamilies = [
   'classifications.fence',
   'classifications.direct',
   'codes',
-  'members',
-  'values',
   'values.conversions',
+  'members',
   'values.unitSymbols',
+  'values',
 ];
 /** The families each page statement carries, in the order it binds their names. */
 const pageStatementFamilies = {
