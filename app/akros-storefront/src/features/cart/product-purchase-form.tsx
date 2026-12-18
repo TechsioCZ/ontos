@@ -609,13 +609,6 @@ const VariantRow = ({
             {cs.product.code}: {item.sku}
           </p>
         </div>
-        <StockLocations
-          dictionary={cs}
-          locale={money.locale}
-          locations={item.stockLocations}
-          mode="row"
-          unit={item.unit}
-        />
       </td>
       <td aria-label={item.sku}>
         <span className="sf-variant-table__sku">
@@ -625,21 +618,39 @@ const VariantRow = ({
       </td>
       <td data-align="center">{item.unit}</td>
       <td>
-        <strong
-          className="sf-variant-table__availability sf-variant-table__stock"
-          data-available={isAvailable}
-          title={
-            item.availabilityUnknown === true ? cs.product.variantAvailabilityUnknown : undefined
-          }
-        >
-          {variantAvailabilityLabel(cs, item)}
-        </strong>
+        <div className="sf-variant-table__stock-cell">
+          <strong
+            className="sf-variant-table__availability sf-variant-table__stock"
+            data-available={isAvailable}
+            title={
+              item.availabilityUnknown === true ? cs.product.variantAvailabilityUnknown : undefined
+            }
+          >
+            {variantAvailabilityLabel(cs, item)}
+          </strong>
+          <StockLocations
+            dictionary={cs}
+            locale={money.locale}
+            locations={item.stockLocations}
+            mode="row"
+            unit={item.unit}
+          />
+        </div>
       </td>
       <td>
         <div className="sf-variant-table__price">
           <div className="sf-variant-table__list-only sf-variant-table__list-stock">
-            <span className="sf-variant-table__availability" data-available={isAvailable}>
-              {variantAvailabilityLabel(cs, item)}
+            <span className="sf-variant-table__stock-cell">
+              <span className="sf-variant-table__availability" data-available={isAvailable}>
+                {variantAvailabilityLabel(cs, item)}
+              </span>
+              <StockLocations
+                dictionary={cs}
+                locale={money.locale}
+                locations={item.stockLocations}
+                mode="row"
+                unit={item.unit}
+              />
             </span>
           </div>
           {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
@@ -878,7 +889,7 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "8%",
+                    width: "13%",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">

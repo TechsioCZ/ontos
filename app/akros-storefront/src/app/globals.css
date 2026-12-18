@@ -793,9 +793,14 @@ body {
   color: var(--sf-variant-table-stock-fg);
 }
 
+.sf-variant-table__stock-cell {
+  display: grid;
+  gap: var(--dimension-4);
+  justify-items: start;
+}
+
 .sf-variant-table__stock-summary {
   display: inline-block;
-  margin-top: var(--dimension-4);
   padding: 0;
   border: 0;
   background: none;
@@ -807,6 +812,7 @@ body {
   text-align: left;
   text-decoration: underline dotted;
   text-underline-offset: 2px;
+  white-space: nowrap;
   cursor: help;
 }
 
