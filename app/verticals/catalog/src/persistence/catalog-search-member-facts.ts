@@ -36,6 +36,7 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import {
   allowedValueKeyHash,
   effectiveItemToAttributeValue,
@@ -276,14 +277,8 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
  * whole under the family name they were read by. A page therefore reads its member facts in one
  * round trip instead of seven, and every family is still read exactly as its own statement read it.
  */
-export const catalogSearchMemberPageStatement = (page: CatalogSearchMemberPage) => {
-  const statements = catalogSearchMemberStatements(page);
-  const pairs = Object.entries(statements).flatMap(([family, statement]) => [
-    sql`${family}`,
-    sql`coalesce((select jsonb_agg(to_jsonb(member_family)) from (${statement}) as member_family), '[]'::jsonb)`,
-  ]);
-  return sql`select jsonb_build_object(${sql.join(pairs, sql.raw(', '))}) as families`;
-};
+export const catalogSearchMemberPageStatement = (page: CatalogSearchMemberPage) =>
+  catalogSearchFamilyStatement(catalogSearchMemberStatements(page));
 
 interface ProductKey {
   readonly productId: string;

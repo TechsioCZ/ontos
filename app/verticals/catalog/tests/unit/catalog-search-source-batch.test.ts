@@ -113,10 +113,15 @@ interface Statement {
   readonly params: readonly unknown[];
   readonly sql: string;
 }
+/** How a broken envelope differs: its first family absent, an extra family, its first family not rows, or no object. */
+const EnvelopeChangeSchema = Schema.Literals(['extra', 'malformed', 'missing', 'none', 'unchanged']);
+type EnvelopeChange = typeof EnvelopeChangeSchema.Type;
 interface Script {
   readonly bases?: readonly OwnerRow[];
   readonly brand?: { readonly assignmentRevision: number; readonly evidence: string; readonly revision: number };
   readonly closure?: Readonly<Record<string, readonly ClosureEntry[]>>;
+  /** Breaks the envelope one page statement answers, as a broken owner answer would. */
+  readonly envelope?: { readonly change: EnvelopeChange; readonly family: string };
   readonly failOn?: string;
   readonly families?: Readonly<Record<string, readonly object[]>>;
   readonly inventory?: readonly ProductFixture[];
@@ -132,20 +137,6 @@ const scopedRows = (sql: string) => {
   return sql.includes('current_user') ? [{ role }] : [];
 };
 const failure = () => new SqlError({ reason: new UnknownError({ cause: injectedFault }) });
-/** The families of the one page statement that reads every code fact of a page. */
-const codeFamilies = ['gtins', 'skus'] as const;
-/** The families of the one page statement that reads every member fact of a page. */
-const memberFamilies = ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'] as const;
-/** The families of the one page statement that reads every value fact of a page. */
-const valueFamilies = [
-  'rules',
-  'sets',
-  'units',
-  'variants',
-  'conversions',
-  'unitSymbols',
-  'standardConversions',
-] as const;
 const familyTag = /\/\* catalog-search-source (?<family>[\w.]+) \*\//u;
 const familyOf = (sql: string) => familyTag.exec(sql)?.groups?.['family'];
 const textParams = (params: readonly unknown[]) => params.filter((param) => Schema.is(Schema.String)(param));
@@ -153,6 +144,37 @@ const idParam = (params: readonly unknown[]) =>
   Schema.decodeUnknownSync(Schema.Array(Schema.String))(params.find((param) => Array.isArray(param)) ?? []);
 const boundAt = (params: readonly unknown[], position: string | undefined) =>
   position === undefined ? undefined : params[Number(position) - 1];
+
+/** Where one family of a page statement starts: its name bound as text, then its own rows. */
+const envelopeKey = /\$(?<position>\d+)::text, coalesce\(\(select jsonb_agg\(to_jsonb\(family_rows\)\) from \(/gu;
+const envelopeFamilies = /coalesce\(\(select jsonb_agg\(to_jsonb\(family_rows\)\) from \(/gu;
+/** One family of a page statement: its bound name, its own sub-statement and the parameters it binds. */
+interface FamilySegment {
+  readonly name: unknown;
+  readonly params: readonly unknown[];
+  readonly shared: string;
+  readonly sql: string;
+}
+/**
+ * The families of one page statement, each cut at its own bound name. `shared` is the statement text
+ * before the first family (the `with` clause its families share); `params` are exactly the parameters
+ * the family's own sub-statement references.
+ */
+const familySegments = ({ params, sql }: Statement): readonly FamilySegment[] => {
+  const keys = [...sql.matchAll(envelopeKey)];
+  const shared = sql.slice(0, keys[0]?.index ?? 0);
+  return keys.map((key, index) => {
+    const own = sql.slice(key.index + key[0].length, keys[index + 1]?.index ?? sql.length);
+    return {
+      name: boundAt(params, key.groups?.['position']),
+      params: [...own.matchAll(/\$(?<position>\d+)/gu)].map((reference) =>
+        boundAt(params, reference.groups?.['position']),
+      ),
+      shared,
+      sql: own,
+    };
+  });
+};
 
 const headRow = (fixture: ProductFixture) => ({
   brandClaim: null,
@@ -354,7 +376,7 @@ const sourceFixture = (script: Script = {}) => {
         : [],
     );
   };
-  const familyRows = (family: string, params: readonly unknown[], text: string): readonly object[] => {
+  const familyRows = (family: string, params: readonly unknown[], text: string): readonly unknown[] => {
     if (family === 'heads') {
       return idParam(params).flatMap<object>((id) => {
         const fixture = byId.get(id);
@@ -385,26 +407,34 @@ const sourceFixture = (script: Script = {}) => {
     if (classification !== undefined) {
       return classification;
     }
-    if (family === 'codes') {
-      // The one page statement of the code facts answers every family under its own name.
-      return [Object.fromEntries(codeFamilies.map((name) => [name, familyRows(`codes.${name}`, params, text)]))];
-    }
-    if (family === 'members') {
-      // The one page statement of the member facts answers every family under its own name.
-      return [Object.fromEntries(memberFamilies.map((name) => [name, familyRows(`members.${name}`, params, text)]))];
-    }
-    if (family === 'values') {
-      // The one page statement of the value facts answers every family under its own name.
-      return [Object.fromEntries(valueFamilies.map((name) => [name, familyRows(`values.${name}`, params, text)]))];
-    }
-    if (family === 'profile.authority') {
-      // The one statement of the page's authority answers its two families under their own names.
-      return [
-        {
-          grants: profileFamilyRows('profile.grants', params, text),
-          labels: profileFamilyRows('profile.labels', params, text),
-        },
-      ];
+    const segments = familySegments({ params, sql: text });
+    if (segments.length > 0) {
+      // A page statement answers each family it names from that family's own sub-statement; the
+      // authority families also read the `with` clause both of them share.
+      const answered = Object.fromEntries(
+        segments.map((segment) => {
+          const name = Schema.decodeUnknownSync(Schema.String)(segment.name);
+          return [
+            name,
+            family === 'profile.authority'
+              ? profileFamilyRows(
+                  name === 'grants' ? 'profile.grants' : 'profile.labels',
+                  params,
+                  segment.shared + segment.sql,
+                )
+              : familyRows(`${family}.${name}`, params, segment.sql),
+          ];
+        }),
+      );
+      const [first] = Object.keys(answered);
+      return Match.value(script.envelope?.family === family ? script.envelope.change : 'unchanged').pipe(
+        Match.when('extra', () => [{ ...answered, extra: [] }]),
+        Match.when('malformed', () => [{ ...answered, [first ?? 'none']: {} }]),
+        Match.when('missing', () => [Object.fromEntries(Object.entries(answered).filter(([name]) => name !== first))]),
+        Match.when('none', () => [null]),
+        Match.when('unchanged', () => [answered]),
+        Match.exhaustive,
+      );
     }
     const rows = script.families?.[family] ?? [];
     if (rows.length === 0) {
@@ -504,6 +534,17 @@ const kindOf = (statement: Statement): string => {
   return statement.sql.includes('search_source_basis') ? 'basis' : 'instant';
 };
 const kinds = (script: ReturnType<typeof sourceFixture>) => script.owned.map(kindOf);
+/**
+ * Every family one statement reads, each with the parameters its own (sub-)statement binds: a page
+ * statement yields each family it carries as `<statement>.<family>`.
+ */
+const familyStatements = (statement: Statement) => {
+  const kind = kindOf(statement);
+  const segments = familySegments(statement);
+  return segments.length === 0
+    ? [{ family: kind, params: statement.params }]
+    : segments.map(({ name, params }) => ({ family: `${kind}.${String(name)}`, params }));
+};
 const factFamilies = [
   'profile.authority',
   'classifications.fence',
@@ -512,6 +553,13 @@ const factFamilies = [
   'members',
   'values',
 ];
+/** The families each page statement carries, in the order it binds their names. */
+const pageStatementFamilies = {
+  codes: ['gtins', 'skus'],
+  members: ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'],
+  'profile.authority': ['grants', 'labels'],
+  values: ['rules', 'sets', 'units', 'variants', 'conversions', 'unitSymbols', 'standardConversions'],
+};
 const wireBytes = (response: CatalogSearchSourceResponse) =>
   new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceResponseSchema))(response))
     .length;
@@ -1001,10 +1049,20 @@ describe('catalog search source batch reader', () => {
         [tenantId, instant, tenantId],
         [tenantId, instant, tenantId],
       ]);
-      const asOf = ['members', 'values'];
-      const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));
-      expect(timed.map(kindOf).toSorted()).toEqual(asOf.toSorted());
-      expect(timed.every((statement) => textParams(statement.params).includes(instant))).toBe(true);
+      // Each family that reads at the instant binds it in its own sub-statement of its page statement.
+      const asOf = [
+        'members.axes',
+        'members.packages',
+        'members.values',
+        'values.conversions',
+        'values.rules',
+        'values.sets',
+        'values.unitSymbols',
+        'values.units',
+      ];
+      const timed = rest.flatMap(familyStatements).filter(({ family }) => asOf.includes(family));
+      expect(timed.map(({ family }) => family).toSorted()).toEqual(asOf.toSorted());
+      expect(timed.every(({ params }) => textParams(params).includes(instant))).toBe(true);
       // No statement of the read binds any other instant than the captured one.
       const instants = script.owned.flatMap((statement) =>
         textParams(statement.params).filter((param) => /^\d{4}-\d{2}-\d{2}T/u.test(param)),
@@ -1023,10 +1081,45 @@ describe('catalog search source batch reader', () => {
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
       // 11 statements per page however many Products it carries: the authority, code, member and
-      // value families of a page are each read by one statement that carries all of them, so a fill of
-      // 3,334 pages issues 36,674 statements.
+      // value families of a page are each read by one statement that carries all of them.
       expect(one.owned).toHaveLength(11);
       expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
+    }),
+  );
+
+  it.effect('binds the name of every family a page statement carries as text, each family once', () =>
+    Effect.gen(function* boundNames() {
+      const script = sourceFixture({ inventory: [titled(1)] });
+      expect(pageOf(yield* read(root(), script)).rows.map(rowKind)).toEqual(['candidate']);
+      const pageStatements = script.owned.filter((statement) => familySegments(statement).length > 0);
+      expect(
+        Object.fromEntries(
+          pageStatements.map((statement) => [kindOf(statement), familySegments(statement).map(({ name }) => name)]),
+        ),
+      ).toEqual(pageStatementFamilies);
+      // jsonb_build_object takes VARIADIC "any": an untyped name would fail the statement (42P18), so
+      // every family's rows follow a name bound as `$n::text`.
+      expect(pageStatements.map((statement) => statement.sql.match(envelopeFamilies)?.length)).toEqual(
+        pageStatements.map((statement) => familySegments(statement).length),
+      );
+    }),
+  );
+
+  it.effect('refuses a page statement whose envelope misses, adds or malforms a family as UNAVAILABLE', () =>
+    Effect.gen(function* brokenEnvelope() {
+      const changes: readonly NonNullable<Script['envelope']>[] = [
+        { change: 'unchanged', family: 'codes' },
+        { change: 'missing', family: 'codes' },
+        { change: 'extra', family: 'members' },
+        { change: 'malformed', family: 'values' },
+        { change: 'none', family: 'profile.authority' },
+      ];
+      const answers = yield* Effect.forEach(
+        changes,
+        (envelope) => read(root(), sourceFixture({ envelope, inventory: [titled(1)] })),
+        { concurrency: 1 },
+      );
+      expect(answers.map(responseKind)).toEqual(['page', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
     }),
   );
 

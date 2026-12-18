@@ -65,6 +65,7 @@ import {
   productVariants,
   standardSymbolConversions,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import { DiscoveryFieldGrantedSchema, resolveDiscoveryFieldUse } from './discovery-field-authority.ts';
 import type { DiscoveryPublicProfile } from './discovery-field-authority.ts';
 import type { CurrentVariantAxisValue } from './variant-axis-persistence.ts';
@@ -228,14 +229,8 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
  * by. A page therefore reads its value facts in one round trip instead of seven, and every family is
  * still read exactly as its own statement read it.
  */
-export const catalogSearchValuePageStatement = (page: ValuePage) => {
-  const statements = catalogSearchValueStatements(page);
-  const pairs = Object.entries(statements).flatMap(([family, statement]) => [
-    sql`${family}`,
-    sql`coalesce((select jsonb_agg(to_jsonb(value_family)) from (${statement}) as value_family), '[]'::jsonb)`,
-  ]);
-  return sql`select jsonb_build_object(${sql.join(pairs, sql.raw(', '))}) as families`;
-};
+export const catalogSearchValuePageStatement = (page: ValuePage) =>
+  catalogSearchFamilyStatement(catalogSearchValueStatements(page));
 
 interface DefinitionKey {
   readonly attributeDefinitionId: string;

@@ -21,6 +21,7 @@ import {
   productVariants,
   products,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 
 const active = 'ACTIVE';
 const confirmed = 'CONFIRMED';
@@ -89,14 +90,8 @@ export const catalogSearchCodeStatements = ({ productIds, tenantId }: CodePage) 
  * under the family name they were read by. A page therefore reads its GTIN and SKU facts in one
  * round trip instead of two, and each family is still read exactly as its own statement read it.
  */
-export const catalogSearchCodePageStatement = (page: CodePage) => {
-  const statements = catalogSearchCodeStatements(page);
-  const pairs = Object.entries(statements).flatMap(([family, statement]) => [
-    sql`${family}`,
-    sql`coalesce((select jsonb_agg(to_jsonb(code_family)) from (${statement}) as code_family), '[]'::jsonb)`,
-  ]);
-  return sql`select jsonb_build_object(${sql.join(pairs, sql.raw(', '))}) as families`;
-};
+export const catalogSearchCodePageStatement = (page: CodePage) =>
+  catalogSearchFamilyStatement(catalogSearchCodeStatements(page));
 
 export interface CatalogSearchCodeRow {
   readonly code: string;

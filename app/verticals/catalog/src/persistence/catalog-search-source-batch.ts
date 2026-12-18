@@ -89,6 +89,8 @@ import { assembleCatalogSearchCodes, catalogSearchCodePageStatement } from './ca
 import type { CatalogSearchCodeRow, CatalogSearchSkuRow } from './catalog-search-code-facts.ts';
 import { captureCatalogSearchReadInstant, readCatalogSearchBasis } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
+import type { CatalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import {
   assembleCatalogSearchMembers,
   catalogSearchMemberPageStatement,
@@ -210,19 +212,35 @@ const sourceRows = <Row>(executor: CatalogSearchBasisExecutor, family: string, s
     );
 };
 
+const FamilyRowsSchema = Schema.Array(Schema.Unknown);
+
 /**
  * Runs one page statement that carries several families at once and returns each family's rows under
- * its own name. A family the statement did not answer reads as no rows, exactly as its own statement
- * would have answered none.
+ * its own name. The statement must answer exactly one row whose envelope names exactly the families
+ * the statement carries, each as an array of rows: a missing, unknown or malformed family refuses the
+ * page as INCONSISTENT through the envelope decode. The rows inside keep the owner aliases and are typed
+ * as {@link sourceRows} types its rows.
  */
-const sourceFamilies = <Rows>(executor: CatalogSearchBasisExecutor, family: string, statement: SQL) => {
+const sourceFamilies = <Rows extends { readonly [Family in keyof Rows]: readonly unknown[] }>(
+  executor: CatalogSearchBasisExecutor,
+  family: string,
+  { families, statement }: CatalogSearchFamilyStatement<keyof Rows & string>,
+) => {
   const marker = `/* catalog-search-source ${family} */`;
+  const decodeEnvelope = Schema.decodeUnknownEffect(
+    Schema.Struct(Object.fromEntries(families.map((name) => [name, FamilyRowsSchema] as const))),
+    CATALOG_SEARCH_PARSE_OPTIONS,
+  );
   return executor
     .select({ families: sql<Rows>`source_family.families` })
     .from(sql`(${sql.raw(marker)} ${statement}) as source_family`)
     .pipe(
-      Effect.map((rows) => rows[0]?.families),
       Effect.mapError(storage),
+      Effect.flatMap(([answer, ...more]) =>
+        answer === undefined || more.length > 0
+          ? Effect.fail(inconsistent())
+          : decodeEnvelope(answer.families).pipe(Effect.mapError(inconsistent), Effect.as(answer.families)),
+      ),
     );
 };
 
@@ -491,14 +509,22 @@ const selectedLabels = (tenantId: string, heads: string) => sql`
  * therefore walks its Category hierarchy and selects its authority heads once, not once per family,
  * and issues one round trip fewer.
  */
-const authorityStatement = (tenantId: string, locale: string, productIds: readonly string[], at: DateTime.Utc) => sql`
+export const catalogSearchAuthorityPageStatement = (
+  tenantId: string,
+  locale: string,
+  productIds: readonly string[],
+  at: DateTime.Utc,
+) =>
+  catalogSearchFamilyStatement(
+    {
+      grants: selectedGrants(tenantId, at, 'grant_heads'),
+      labels: selectedLabels(tenantId, 'label_heads'),
+    },
+    sql`
   ${pageResources(tenantId, productIds)}
   ${pageAuthority(productIds, grantHeads(tenantId, locale), 'grant_heads')}
-  ${pageAuthority(productIds, labelHeads(tenantId, locale), 'label_heads')}
-  select jsonb_build_object(
-    'grants', coalesce((select jsonb_agg(to_jsonb(grant_family)) from (${selectedGrants(tenantId, at, 'grant_heads')}) as grant_family), '[]'::jsonb),
-    'labels', coalesce((select jsonb_agg(to_jsonb(label_family)) from (${selectedLabels(tenantId, 'label_heads')}) as label_family), '[]'::jsonb)
-  ) as families`;
+  ${pageAuthority(productIds, labelHeads(tenantId, locale), 'label_heads')}`,
+  );
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 const OptionalId = Schema.OptionFromNullOr(DiscoveryResourceIdSchema);
@@ -995,9 +1021,9 @@ const classificationRunner =
 /**
  * The fixed set statements of one page, in one order, all on the one captured read instant `at`:
  * the authority heads, the classification fence (share-locked before its closure, as its reader
- * requires) and closure, then the member, code and value families. The authority and value families
- * are each read by the one page statement that carries all of them, so a page walks its Category
- * hierarchy once and stays one fixed number of round trips.
+ * requires) and closure, then the code, member and value families. The authority, code, member and
+ * value families are each read by the one page statement that carries all of them, so a page walks its
+ * Category hierarchy once and stays one fixed number of round trips.
  */
 const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* readFactRows(
   executor: CatalogSearchBasisExecutor,
@@ -1009,11 +1035,7 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   const authority = yield* sourceFamilies<PageAuthorityFamilies>(
     executor,
     'profile.authority',
-    authorityStatement(tenantId, locale, productIds, at),
-  ).pipe(
-    Effect.flatMap((authorityFamilies) =>
-      authorityFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(authorityFamilies),
-    ),
+    catalogSearchAuthorityPageStatement(tenantId, locale, productIds, at),
   );
   const page = { asOf: at, locale, productIds, tenantId };
   const classificationPage = { productIds, tenantId };
@@ -1039,25 +1061,9 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
         executor,
         'codes',
         catalogSearchCodePageStatement({ productIds, tenantId }),
-      ).pipe(
-        Effect.flatMap((codeFamilies) =>
-          codeFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(codeFamilies),
-        ),
       ),
-      members: sourceFamilies<CatalogSearchMemberRows>(
-        executor,
-        'members',
-        catalogSearchMemberPageStatement(page),
-      ).pipe(
-        Effect.flatMap((memberFamilies) =>
-          memberFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(memberFamilies),
-        ),
-      ),
-      values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)).pipe(
-        Effect.flatMap((valueFamilies) =>
-          valueFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(valueFamilies),
-        ),
-      ),
+      members: sourceFamilies<CatalogSearchMemberRows>(executor, 'members', catalogSearchMemberPageStatement(page)),
+      values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)),
     },
     sequential,
   );
