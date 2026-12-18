@@ -24,7 +24,6 @@ import {
   canonicalCoreSearchDecimal,
   CORE_SEARCH_LEXICAL_TIER_MECHANISMS,
   coreSearchStableDigest,
-  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from './contracts.ts';
 import type {
@@ -459,19 +458,83 @@ interface LeafGraph {
   readonly leaves: readonly TsQueryNode[];
 }
 
+/**
+ * One identity per distinct query node, built from the identities of its parts: a lexeme by its
+ * text, prefix and weight restriction, an exclusion or a junction by the identities of its
+ * operands. Two nodes get the same identity exactly when every one of those fields agrees, which
+ * is the equality the leaves need; the whole expression is never serialised to compare it.
+ */
+const nodeIdentity = (): ((node: TsQueryNode) => number) => {
+  const TRUE_IDENTITY = 0;
+  const FALSE_IDENTITY = 1;
+  let next = 2;
+  const identities = new Map<TsQueryNode, number>();
+  /** Text to `prefix and weights` to identity: neither part of a lexeme key can collide. */
+  const lexemes = new Map<string, Map<string, number>>();
+  const excepts = new Map<string, number>();
+  const junctions = new Map<string, Map<string, number>>();
+  const lexemeIdentity = (node: TsQueryLexemeNode): number => {
+    const byModifiers = lexemes.get(node.text) ?? new Map<string, number>();
+    const modifiers = `${node.prefix ? 'prefix:' : ''}${node.weights ?? ''}`;
+    const existing = byModifiers.get(modifiers);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const identity = next;
+    next += 1;
+    byModifiers.set(modifiers, identity);
+    lexemes.set(node.text, byModifiers);
+    return identity;
+  };
+  const identityOf = (node: TsQueryNode): number => {
+    const cached = identities.get(node);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let identity: number;
+    if (node.kind === KIND_LEXEME) {
+      identity = lexemeIdentity(node);
+    } else if (node.kind === KIND_EXCEPT) {
+      const key = [lexemeIdentity(node.item), ...node.excluded.map(lexemeIdentity)].join(',');
+      const existing = excepts.get(key);
+      identity = existing ?? next;
+      if (existing === undefined) {
+        next += 1;
+        excepts.set(key, identity);
+      }
+    } else if (node.kind === KIND_AND || node.kind === KIND_OR || node.kind === KIND_PHRASE) {
+      const byOperands = junctions.get(node.kind) ?? new Map<string, number>();
+      const key = node.items.map(identityOf).join(',');
+      const existing = byOperands.get(key);
+      identity = existing ?? next;
+      if (existing === undefined) {
+        next += 1;
+        byOperands.set(key, identity);
+        junctions.set(node.kind, byOperands);
+      }
+    } else {
+      identity = node.kind === KIND_TRUE ? TRUE_IDENTITY : FALSE_IDENTITY;
+    }
+    identities.set(node, identity);
+    return identity;
+  };
+  return identityOf;
+};
+
 /** One expression per edge and level; equal expressions share one leaf. */
 const internLeaves = (
   prepared: readonly LexicalEdge[],
   probes: readonly EdgeProbes[],
   levels: readonly LexicalTierMechanism[],
 ): LeafGraph => {
-  const known = new Map<string, number>();
+  const identityOf = nodeIdentity();
+  const known = new Map<number, number>();
   const leaves: TsQueryNode[] = [];
   const intern = (node: TsQueryNode): number => {
-    const key = coreSearchStableJson(node);
-    const index = known.get(key) ?? leaves.length;
+    const identity = identityOf(node);
+    const index = known.get(identity) ?? leaves.length;
     if (index === leaves.length) {
-      known.set(key, index);
+      known.set(identity, index);
       leaves.push(node);
     }
     return index;

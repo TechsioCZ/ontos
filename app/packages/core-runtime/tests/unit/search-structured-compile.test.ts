@@ -25,6 +25,7 @@ import {
 import {
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredProfileSchema,
+  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '../../src/search/structured/contracts.ts';
 import type {
@@ -1230,5 +1231,18 @@ it.effect('preserves literal replacement characters and well-formed surrogate pa
       codes: { compatibility: 'strict', prefix: false, probes: ['TR-\uFFFD', 'TR-\u{1F600}'] },
     });
     expect(probes.codes?.probes).toEqual(['TR-\uFFFD', 'TR-\u{1F600}']);
+  }),
+);
+
+it.effect('shares one leaf for every expression that is equal in every part', () =>
+  Effect.gen(function* internEqualExpressions() {
+    // Both slots carry the same attested word, so both edges have the same expression at each of
+    // the four lexical levels: eight level expressions become two leaves, not one per edge and level.
+    const compiled = yield* compile({ lexical: lexicalOf('televizor televizor', { morphology: true, typo: true }) });
+    const expected = [0, 1, 1, 1];
+    expect(compiled.edges.map(({ leaves }) => leaves)).toEqual([expected, expected]);
+    expect(compiled.leaves).toHaveLength(2);
+    // Interning compares every part of an expression: no two leaves are equal.
+    expect(new Set(compiled.leaves.map((leaf) => coreSearchStableJson(leaf))).size).toBe(2);
   }),
 );
