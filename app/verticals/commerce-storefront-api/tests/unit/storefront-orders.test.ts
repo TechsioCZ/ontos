@@ -34,6 +34,18 @@ const place = (
   path: '/orders',
 });
 
+/** Opening a payment of order-1 again, with the shopper's proof. */
+const startPayment = (
+  proof: { readonly clientRequestId?: string; readonly customerAccountId?: string },
+  headers: Readonly<Record<string, string | null>> = {},
+): Sent => ({
+  body: { command: { _tag: 'StartStorefrontPayment', orderId: 'order-1', ...proof }, expectedRevision: 0 },
+  channel: 'B2C',
+  headers: { 'idempotency-key': 'sf-pay-start-1', origin: STOREFRONT_ORIGIN, ...headers },
+  method: 'POST',
+  path: '/orders',
+});
+
 const owners: Owners = ({ pathname }) => {
   if (pathname === ACTION_PATH) {
     return json(200, { entityIds: ['order-1'], staffOnly: 'never answered', storefrontOrder: placed });
@@ -96,6 +108,68 @@ describe('Storefront orders (demo)', () => {
       expect(decodeJson(answer.text)).toStrictEqual(recorded);
       expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
       expect(wire.calls[0]?.body).toStrictEqual({ command: paymentCommand, expectedRevision: 3 });
+    }),
+  );
+
+  it.live('opens a payment again only for the guest proof or the account the portal session proves', () =>
+    Effect.gen(function* paymentStarted() {
+      const started = {
+        issues: [],
+        lines: [],
+        orderId: 'order-1',
+        orderNumber: '2026-0001',
+        outcome: 'PAYMENT_STARTED',
+        paymentStatus: 'CANCELLED',
+        totalMinor: 12_062,
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) => {
+        if (pathname === ACTION_PATH) {
+          return json(200, { entityIds: [], storefrontOrder: started });
+        }
+        return pathname === ACCOUNT_PATH ? json(200, { account, state: 'authenticated' }) : undefined;
+      });
+      const guest = yield* wire.send(startPayment({ clientRequestId: 'sf-order-12345678' }));
+      expect(guest.status).toBe(200);
+      expect(decodeJson(guest.text)).toStrictEqual(started);
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
+      const customer = yield* wire.send(
+        startPayment({ customerAccountId: account.id }, { 'ontos-customer-session': SESSION }),
+      );
+      expect(customer.status).toBe(200);
+      const anotherAccount = yield* wire.send(
+        startPayment({ customerAccountId: 'customer-account-2' }, { 'ontos-customer-session': SESSION }),
+      );
+      expect(decodeJson(anotherAccount.text)).toMatchObject({ code: 'CUSTOMER_SESSION_INVALID' });
+      expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([
+        ACTION_PATH,
+        ACCOUNT_PATH,
+        ACTION_PATH,
+        ACCOUNT_PATH,
+      ]);
+    }),
+  );
+
+  it.live('never confirms an opened payment for which the Action wrote a record', () =>
+    Effect.gen(function* unprovenStart() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname === ACTION_PATH
+          ? json(200, {
+              entityIds: ['order-1'],
+              storefrontOrder: { issues: [], lines: [], orderId: 'order-1', outcome: 'PAYMENT_STARTED' },
+            })
+          : undefined,
+      );
+      const answer = yield* wire.send({
+        body: {
+          command: { _tag: 'StartStorefrontPayment', clientRequestId: 'sf-order-12345678', orderId: 'order-1' },
+          expectedRevision: 0,
+        },
+        channel: 'B2C',
+        headers: { 'idempotency-key': 'sf-pay-start-2', origin: STOREFRONT_ORIGIN },
+        method: 'POST',
+        path: '/orders',
+      });
+      expect(answer.status).toBe(503);
     }),
   );
 

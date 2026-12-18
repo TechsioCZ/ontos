@@ -7,7 +7,7 @@ import type {
   OrderMarket,
   StorefrontMarket,
 } from '@app/merchandise-storefront-contracts/market-offers';
-import { convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { marketGrossMinor, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
   ProductRecord,
@@ -21,31 +21,16 @@ import { netForQuantity } from '../../shared/domain/unit-price.ts';
 
 type PriceTiers = NonNullable<ProductRecord['priceTiers']>;
 
-/**
- * Net first in a market: the CZK net unit price is converted and rounded to the market's `roundingMinor`; that market
- * net is what an order is charged, and the gross shown next to it is that net plus VAT at the product's rate.
- */
-const marketNet = (netCzkMinor: number, pricing: MarketPricing) => convertGrossMinor(netCzkMinor, pricing);
-
 /** A tier that shows no price in CZK (a zero gross) shows none in the market either; its net is still converted. */
 const tiersIn = (tiers: PriceTiers, pricing: MarketPricing, vatRate: number): PriceTiers =>
   tiers.map((tier) => {
-    const net = marketNet(tier.priceExcludingVatMinor, pricing);
+    const net = marketNetMinor(tier.priceExcludingVatMinor, pricing, vatRate);
     return {
       ...tier,
       priceExcludingVatMinor: net,
       priceMinor: tier.priceMinor <= 0 ? tier.priceMinor : grossUnitPriceMinor(net, vatRate),
     };
   });
-
-/**
- * The market gross of a CZK gross that is a net plus VAT at `vatRate` (a variant's, read without that variant): the net
- * it contains, converted, plus VAT. A zero gross (no price) stays.
- */
-const marketGrossOfCzkGross = (grossCzkMinor: number, pricing: MarketPricing, vatRate: number) =>
-  grossCzkMinor <= 0
-    ? grossCzkMinor
-    : grossUnitPriceMinor(marketNet(netOfGrossMinor(grossCzkMinor, vatRate), pricing), vatRate);
 
 /**
  * The market gross a record shows: the market net its first orderable quantity is charged, plus VAT. A record that
@@ -59,33 +44,48 @@ const shownMarketGross = (
 ) =>
   unit.grossPriceMinor <= 0
     ? unit.grossPriceMinor
-    : grossUnitPriceMinor(
-        marketNet(netForQuantity(unit.priceTiers, netCzkMinor, firstOrderableQuantity(unit)), pricing),
-        vatRate,
-      );
+    : marketGrossMinor(netForQuantity(unit.priceTiers, netCzkMinor, firstOrderableQuantity(unit)), pricing, vatRate);
+
+/**
+ * A struck-through original price (a CZK gross) in the market, derived like the current price (its net in the market,
+ * plus VAT), and only while it is higher than the price shown now.
+ */
+const originalIn = (
+  originalCzkGross: number | undefined,
+  shownGross: number | undefined,
+  pricing: MarketPricing,
+  vatRate: number,
+): number | undefined => {
+  if (originalCzkGross === undefined || shownGross === undefined || shownGross <= 0) {
+    return undefined;
+  }
+  const original = marketGrossMinor(netOfGrossMinor(originalCzkGross, vatRate), pricing, vatRate);
+  return original > shownGross ? original : undefined;
+};
+
+type WithoutOriginal<Variant extends VariantRecord> = Omit<Variant, 'originalPriceMinor'> & {
+  readonly originalPriceMinor?: number;
+};
 
 const variantIn = <Variant extends VariantRecord>(
   variant: Variant,
   pricing: MarketPricing,
   vatRate: number,
-): Variant => {
-  const net: Variant = { ...variant, priceMinor: marketNet(variant.priceMinor, pricing) };
-  const grossConverted: Variant =
+): WithoutOriginal<Variant> => {
+  const { originalPriceMinor, ...rest } = variant;
+  const net = { ...rest, priceMinor: marketNetMinor(variant.priceMinor, pricing, vatRate) };
+  const grossPriceMinor =
     variant.grossPriceMinor === undefined
-      ? net
-      : {
-          ...net,
-          grossPriceMinor: shownMarketGross(
-            { ...variant, grossPriceMinor: variant.grossPriceMinor },
-            variant.priceMinor,
-            pricing,
-            vatRate,
-          ),
-        };
-  const converted: Variant =
-    variant.originalPriceMinor === undefined
-      ? grossConverted
-      : { ...grossConverted, originalPriceMinor: convertGrossMinor(variant.originalPriceMinor, pricing) };
+      ? undefined
+      : shownMarketGross(
+          { ...variant, grossPriceMinor: variant.grossPriceMinor },
+          variant.priceMinor,
+          pricing,
+          vatRate,
+        );
+  const grossConverted = grossPriceMinor === undefined ? net : { ...net, grossPriceMinor };
+  const original = originalIn(originalPriceMinor, grossPriceMinor, pricing, vatRate);
+  const converted = original === undefined ? grossConverted : { ...grossConverted, originalPriceMinor: original };
   return variant.priceTiers === undefined
     ? converted
     : { ...converted, priceTiers: tiersIn(variant.priceTiers, pricing, vatRate) };
@@ -164,16 +164,16 @@ export const searchVariantOffer = (
 };
 
 /**
- * A product's market gross. A product with real variants shows its variants' lowest gross: the market gross of the
- * variant it came from when the record carries it, else the CZK gross's net converted plus VAT. A product without
- * variants shows the market net its first orderable quantity is charged, plus VAT.
+ * A product's market gross. A product with real variants shows its variants' lowest „from“ price: the lowest net any
+ * orderable variant's first orderable quantity is charged (the summary's, else the variant records'), in the market,
+ * plus VAT. A product without variants shows the market net its first orderable quantity is charged, plus VAT.
  */
 const productMarketGross = (
   record: ProductRecord & { readonly vatRate: number },
   grossCzkMinor: number,
   variantRecords: readonly VariantRecord[] | undefined,
   pricing: MarketPricing,
-): number => {
+): number | undefined => {
   const hasVariants = (record.variantRecords?.length ?? 0) > 0 || (record.variantSummary?.count ?? 0) > 0;
   if (!hasVariants) {
     return shownMarketGross(
@@ -183,59 +183,84 @@ const productMarketGross = (
       record.vatRate,
     );
   }
-  const index = record.variantRecords?.findIndex((variant) => variant.grossPriceMinor === grossCzkMinor) ?? -1;
-  return variantRecords?.[index]?.grossPriceMinor ?? marketGrossOfCzkGross(grossCzkMinor, pricing, record.vatRate);
+  const fromSummary = (record.variantSummary?.minNetPriceMinor ?? Option.none<number>()).pipe(
+    Option.map((net) => marketGrossMinor(net, pricing, record.vatRate)),
+  );
+  if (Option.isSome(fromSummary)) {
+    return fromSummary.value;
+  }
+  const shown = (variantRecords ?? []).flatMap((variant) =>
+    variant.active && variant.grossPriceMinor !== undefined && variant.grossPriceMinor > 0
+      ? [variant.grossPriceMinor]
+      : [],
+  );
+  return shown.length === 0 ? undefined : Math.min(...shown);
 };
 
 /**
- * Every price field of a storefront product in the market currency, net first: net prices and tier nets are converted
- * and rounded to the market's `roundingMinor` (authoritative for the order check), the grosses shown are those nets
- * plus VAT at the product's rate, also for the variant summary's lowest price. A struck-through original price is
- * converted as shown. A product without a rate has no sellable price and keeps none. Price history is never part of a
- * storefront record, and stock value is not a price.
+ * Every price field of a storefront product in the market currency, net first: net prices and tier nets are the market
+ * nets of the CZK nets (`marketNetMinor`, authoritative for the order check), the grosses shown are those nets plus VAT
+ * at the product's rate, also for the variant summary's „from“ price. A struck-through original price is derived the
+ * same way and kept only while it is higher than the price shown. A product without a rate has no sellable price and
+ * keeps none. Price history is never part of a storefront record, and stock value is not a price.
  */
 export const productInMarketCurrency = (record: ProductRecord, pricing: MarketPricing): ProductRecord => {
   const { vatRate } = record;
   if (vatRate === undefined) {
-    // No rate: nothing of it is sellable, so it shows no gross and no tiers in any market.
-    const { grossPriceMinor: _gross, priceTiers: _tiers, ...unpriced } = record;
-    const netOnly: ProductRecord = { ...unpriced, currentPriceMinor: marketNet(record.currentPriceMinor, pricing) };
+    // No rate: nothing of it is sellable, so it shows no gross, no tiers and no original price in any market.
+    const { grossPriceMinor: _gross, originalPriceMinor: _original, priceTiers: _tiers, ...unpriced } = record;
+    const netOnly: ProductRecord = {
+      ...unpriced,
+      currentPriceMinor: marketNetMinor(record.currentPriceMinor, pricing, 0),
+    };
     if (record.variantRecords === undefined) {
       return netOnly;
     }
     return {
       ...netOnly,
-      variantRecords: record.variantRecords.map(({ grossPriceMinor: _variantGross, priceTiers: _v, ...variant }) => ({
-        ...variant,
-        priceMinor: marketNet(variant.priceMinor, pricing),
-      })),
+      variantRecords: record.variantRecords.map(
+        ({ grossPriceMinor: _variantGross, originalPriceMinor: _o, priceTiers: _v, ...variant }) => ({
+          ...variant,
+          priceMinor: marketNetMinor(variant.priceMinor, pricing, 0),
+        }),
+      ),
     };
   }
-  let converted: ProductRecord = { ...record, currentPriceMinor: marketNet(record.currentPriceMinor, pricing) };
+  const { grossPriceMinor: _czkGross, originalPriceMinor, ...rest } = record;
+  let converted: ProductRecord = {
+    ...rest,
+    currentPriceMinor: marketNetMinor(record.currentPriceMinor, pricing, vatRate),
+  };
   const variantRecords = record.variantRecords?.map((variant) => variantIn(variant, pricing, vatRate));
-  if (record.grossPriceMinor !== undefined) {
-    converted = {
-      ...converted,
-      grossPriceMinor: productMarketGross({ ...record, vatRate }, record.grossPriceMinor, variantRecords, pricing),
-    };
+  const gross =
+    record.grossPriceMinor === undefined
+      ? undefined
+      : productMarketGross({ ...record, vatRate }, record.grossPriceMinor, variantRecords, pricing);
+  if (gross !== undefined) {
+    converted = { ...converted, grossPriceMinor: gross };
   }
   if (record.priceTiers !== undefined) {
     converted = { ...converted, priceTiers: tiersIn(record.priceTiers, pricing, vatRate) };
   }
-  if (record.originalPriceMinor !== undefined) {
-    converted = { ...converted, originalPriceMinor: convertGrossMinor(record.originalPriceMinor, pricing) };
+  const original = originalIn(originalPriceMinor, gross, pricing, vatRate);
+  if (original !== undefined) {
+    converted = { ...converted, originalPriceMinor: original };
   }
   if (variantRecords !== undefined) {
     converted = { ...converted, variantRecords };
   }
   if (record.variantSummary !== undefined) {
+    const { minNetPriceMinor } = record.variantSummary;
     converted = {
       ...converted,
       variantSummary: {
         ...record.variantSummary,
-        // The lowest CZK gross is a variant's net plus VAT at this rate: the market shows that net converted, plus VAT.
-        minGrossPriceMinor: record.variantSummary.minGrossPriceMinor.pipe(
-          Option.map((minor) => marketGrossOfCzkGross(minor, pricing, vatRate)),
+        // The „from“ price: the lowest net at a first orderable quantity, in the market, plus VAT.
+        minGrossPriceMinor: (minNetPriceMinor ?? Option.none()).pipe(
+          Option.map((net) => marketGrossMinor(net, pricing, vatRate)),
+        ),
+        minNetPriceMinor: (minNetPriceMinor ?? Option.none()).pipe(
+          Option.map((net) => marketNetMinor(net, pricing, vatRate)),
         ),
       },
     };

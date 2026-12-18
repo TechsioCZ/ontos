@@ -1,5 +1,8 @@
 import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
-import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import {
+  OrderCutSnapshotSchema,
+  OrderErpDocumentKindSchema,
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import "server-only";
@@ -10,6 +13,41 @@ import { orderStatuses } from "./order-model";
 import type { CustomerOrder } from "./order-model";
 
 const orderText = Schema.String.check(Schema.isMinLength(1));
+const instant = Schema.String.check(
+  Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
+);
+/** The ERP's documents and parcels of the order: only what the customer may see, never the ERP's ids or state. */
+const customerOrderErpState = Schema.Struct({
+  documents: Schema.optional(
+    Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          dueAt: Schema.optional(instant),
+          issuedAt: Schema.optional(instant),
+          kind: OrderErpDocumentKindSchema,
+          number: orderText,
+          paidMinor: Schema.optional(Schema.Int),
+          totalMinor: Schema.optional(Schema.Int),
+          variableSymbol: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  ),
+  observedAt: instant,
+  shipments: Schema.optional(
+    Schema.mutable(
+      Schema.Array(
+        Schema.Struct({
+          carrier: Schema.optional(Schema.String),
+          packageState: Schema.optional(Schema.String),
+          shippedAt: Schema.optional(instant),
+          trackingNumber: Schema.optional(Schema.String),
+          trackingUrl: Schema.optional(Schema.String.check(Schema.isPattern(/^https:\/\/\S+$/u))),
+        }),
+      ),
+    ),
+  ),
+});
 const customerOrder = Schema.Struct({
   contact: Schema.optional(
     Schema.Struct({
@@ -18,7 +56,7 @@ const customerOrder = Schema.Struct({
       phone: Schema.optional(Schema.String),
     }),
   ),
-  createdAt: Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value)))),
+  createdAt: instant,
   customerAccountId: Schema.String,
   deliveryAddress: Schema.optional(
     Schema.Struct({
@@ -28,6 +66,7 @@ const customerOrder = Schema.Struct({
       street: Schema.String,
     }),
   ),
+  erpState: Schema.optional(customerOrderErpState),
   history: Schema.optional(
     Schema.mutable(
       Schema.Array(

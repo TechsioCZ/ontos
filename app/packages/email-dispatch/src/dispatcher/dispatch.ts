@@ -22,6 +22,7 @@ import {
   planStorefrontInquiryEmail,
 } from './plan.ts';
 import { isUndeliverableRecipient, undeliverableDomainsFor } from './recipients.ts';
+import { orderEmailLanguage } from './order-email-copy.ts';
 import { inDeliveryScope } from './scope.ts';
 import type { DeliveryScope } from './scope.ts';
 import { agendaSenderFor, senderFor } from './senders.ts';
@@ -32,6 +33,7 @@ import {
   parseDeliveryId,
   readAgendaRecipients,
   readAkrosOrders,
+  readMarketPrimaryLocale,
   readPendingDeliveries,
   readRentReminders,
   readStorefrontInquiryTasks,
@@ -184,17 +186,20 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
       : (yield* readAkrosOrders(scope, work.subjects['akros-order'])).map((order) => ({ order, ...orderPlan }));
   const orderEmails = yield* Effect.forEach(
     orders,
-    ({ order, ...plan }) =>
-      senderFor(scope, storefrontName, environment, transport.kind).pipe(
-        Effect.map((from) =>
-          planAkrosOrderEmails(order, {
-            ...plan,
-            legalEntityId: scope.legalEntityId,
-            storefrontName,
-            tenantId: scope.tenantId,
-          }).map((email) => ({ ...email, from })),
-        ),
-      ),
+    Effect.fn('EmailDispatch.planOrder')(function* planOrder({ order, ...plan }) {
+      // Every e-mail of an order is in its Market's language; an order without a Market was placed in Czech.
+      const language = orderEmailLanguage(
+        order.market === undefined ? null : yield* readMarketPrimaryLocale(scope, order.market),
+      );
+      const from = yield* senderFor(scope, storefrontName, environment, transport.kind);
+      return planAkrosOrderEmails(order, {
+        ...plan,
+        language,
+        legalEntityId: scope.legalEntityId,
+        storefrontName,
+        tenantId: scope.tenantId,
+      }).map((email) => ({ ...email, from }));
+    }),
     { concurrency: 1 },
   );
   const reminders = yield* readRentReminders(scope, work.subjects['rent-reminder']);

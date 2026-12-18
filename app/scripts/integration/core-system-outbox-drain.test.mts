@@ -32,7 +32,7 @@ import {
 } from '../../packages/core-runtime/src/db/schema.ts';
 import {
   ApplicationCompositionAuthorityError,
-  carriedOverCoreSystemWorkerKeys,
+  releaseCarryOverSets,
 } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   classifyDrainWork,
@@ -52,7 +52,10 @@ import {
   LegacyCompletionPublication,
   LegacyCompletionTransactionIdSchema,
 } from '../../packages/core-runtime/src/modules/legacy-completion-publication.ts';
-import { corePrincipalLifecycleSubscription } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
+import {
+  CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+  corePrincipalLifecycleSubscription,
+} from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 import {
   corePeopleSearchOutboxWorkers,
   coreSystemOutboxWorkers,
@@ -589,14 +592,21 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
   suite.effect('the operator pre-flight reports carry-over, and blocks on a module with no consumer', () =>
     Effect.gen(function* reportsPreflight() {
       const f = yield* fixture();
-      const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      const sets = yield* f.runtime.transaction((transaction) =>
+        releaseCarryOverSets(transaction, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+      );
       expect(sets.carriedOverWorkerKeys).toContain(corePrincipalLifecycleSubscription.workerKey);
 
       const budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs;
       const rows = yield* listDrainWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       // Two core-system subscriptions consume `principal-lifecycle-changed.v1`: the authorization reconcile and
       // the People search projection. Both are Core's own untouched work, so both carry over.
@@ -614,7 +624,12 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
+          workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(0);
 
@@ -626,7 +641,12 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const blocked = yield* listDrainWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       const blockedRow = blocked.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY);
       if (blockedRow === undefined) {
@@ -638,7 +658,12 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
+          workerKeyDenial: sets.workerKeyDenial,
         }),
       ).toHaveLength(1);
 
@@ -652,7 +677,12 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const aged = yield* listUndrainableOutboxWork(f.runtime, {
         budgetMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       expect(aged.find(({ workerKey }) => workerKey === ABSENT_WORKER_KEY)?.reason).toBe('no-eligible-consumer');
       return yield* Effect.void;
@@ -806,11 +836,18 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         tenantId: f.tenantId,
         workerKey: corePrincipalLifecycleSubscription.workerKey,
       });
-      const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      const sets = yield* f.runtime.transaction((transaction) =>
+        releaseCarryOverSets(transaction, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+      );
       const rows = yield* listDrainWork(f.runtime, {
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       const redriven = rows.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey);
       if (redriven === undefined) {
@@ -829,7 +866,12 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const undrainable = yield* listUndrainableOutboxWork(f.runtime, {
         budgetMs: APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs,
         carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+        completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
         coreSystemConsumers: sets.liveCoreSystemConsumers,
+        idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+        liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        retiringRevision: sets.retiringRevision,
+        workerKeyDenial: sets.workerKeyDenial,
       });
       expect(undrainable.map(({ workerKey }) => workerKey)).toContain(corePrincipalLifecycleSubscription.workerKey);
       expect(undrainable.map(({ reason }) => reason)).toContain('unclaimed-longer-than-budget');
@@ -926,14 +968,25 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
   suite.effect('stops a running drain at once when its owner defers a delivery past the deadline', () =>
     Effect.gen(function* stopsOnDeferredDelivery() {
       const f = yield* fixture();
+      // The retiring authority approved a different descriptor under this key; tried core work never carries over
+      // in any case (Core publishes no delivery terms), so the running drain stops on the deferral at once.
+      yield* f.admin.executor.execute(
+        sql`update ${applicationCompositionAuthority}
+            set subscriptions_json = (
+              select jsonb_agg(case when entry->>'workerKey' = ${corePrincipalLifecycleSubscription.workerKey}
+                then jsonb_set(entry, '{topic}', '"core.identity.principal-lifecycle-changed.v2"')
+                else entry end)
+              from jsonb_array_elements(subscriptions_json::jsonb) as entry
+            )::json
+            where ${applicationCompositionAuthority.authorityKey} = 'active'`,
+        'objects',
+      );
       yield* holdLifecycleDelivery(f);
       yield* f.admin.executor.update(applicationCompositionAuthority).set({ validUntil: MINUTE_BOUND_LEASE });
       const deliveryId = yield* lifecycleDeliveryId(f);
       // Exactly what the Outbox runtime writes when a handler defers on the delivery's second attempt (its first one
       // failed): the attempt settled with the deferral message, the delivery pending again with the one charged
-      // attempt, and due at the owner's wake time, two hours away. An untouched first-attempt deferral of this
-      // core-system row would carry over to the next release instead (pending, no attempts, no claim) — and no core
-      // worker defers; a payment or Symmy delivery, which do, never carries over.
+      // attempt, and due at the owner's wake time, two hours away.
       const defer = f.admin.executor.transaction((transaction) =>
         Effect.gen(function* settleAsDeferred() {
           yield* transaction.insert(outboxAttempts).values({
@@ -1055,22 +1108,37 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
     Effect.gen(function* reportsScheduledAndExpiredClaims() {
       const f = yield* fixture();
       const budgetMs = APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs;
-      const reasonFor = Effect.gen(function* reasonForLifecycleRow() {
-        const sets = yield* f.runtime.transaction((transaction) => carriedOverCoreSystemWorkerKeys(transaction));
+      // The next release ships the lifecycle worker under a new topic version: its descriptor changed.
+      const changed = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS.map((subscription) =>
+        subscription.workerKey === corePrincipalLifecycleSubscription.workerKey
+          ? { ...subscription, topic: 'core.identity.principal-lifecycle-changed.v2' }
+          : subscription,
+      );
+      const reasonFor = Effect.fn(function* reasonForLifecycleRow(
+        successor: typeof CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS = CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ) {
+        const sets = yield* f.runtime.transaction((transaction) => releaseCarryOverSets(transaction, successor));
         const undrainable = yield* listUndrainableOutboxWork(f.runtime, {
           budgetMs,
           carriedOverWorkerKeys: sets.carriedOverWorkerKeys,
+          completionCarryingSubscriptions: sets.completionCarryingSubscriptions,
           coreSystemConsumers: sets.liveCoreSystemConsumers,
+          idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
+          liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          retiringRevision: sets.retiringRevision,
+          workerKeyDenial: sets.workerKeyDenial,
         });
         return undrainable.find(({ workerKey }) => workerKey === corePrincipalLifecycleSubscription.workerKey)?.reason;
       });
-      // Attempted once, so it no longer carries over, and its next attempt is a day away.
+      // Attempted once and backing off for a day. Core's own keys publish no delivery terms, so tried core work never
+      // crosses a release: it is refused under an identical descriptor and under a changed one alike.
       yield* f.admin.executor.execute(
         sql`update ${outboxDeliveries} set attempts_count = 1, available_at = clock_timestamp() + interval '1 day'
             where ${outboxDeliveries.workerKey} = ${corePrincipalLifecycleSubscription.workerKey}`,
         'objects',
       );
-      expect(yield* reasonFor).toBe('scheduled-beyond-budget');
+      expect(yield* reasonFor()).toBe('scheduled-beyond-budget');
+      expect(yield* reasonFor(changed)).toBe('scheduled-beyond-budget');
       // Claimed by a host that vanished: its lease expired two hours ago and no live host has taken it back.
       yield* f.admin.executor.execute(
         sql`update ${outboxDeliveries}
@@ -1079,7 +1147,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
             where ${outboxDeliveries.workerKey} = ${corePrincipalLifecycleSubscription.workerKey}`,
         'objects',
       );
-      expect(yield* reasonFor).toBe('unclaimed-longer-than-budget');
+      expect(yield* reasonFor()).toBe('unclaimed-longer-than-budget');
       return yield* Effect.void;
     }),
   );
@@ -1189,6 +1257,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           }),
         ),
         Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
       ).pipe(Effect.provide(f.layer), expectRefused);
       expect(reasonOf(failure)).toContain('the schema migration failed');
       // Sealed stays sealed: no abandonment was recorded and none can be.

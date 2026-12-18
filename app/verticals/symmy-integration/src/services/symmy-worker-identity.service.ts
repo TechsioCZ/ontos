@@ -6,6 +6,17 @@ import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
 import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 
 export const symmyJobWorkerKey = 'integration.symmy.execute-symmy-job';
+/**
+ * How a job delivery retries an unavailable owner: about 24.6 hours of backoff, so owner recovery stays available
+ * through an outage. Its last attempt ends every step it still could not send as unavailable, so a job never stays
+ * running once its delivery would go dead.
+ */
+export const symmyJobRetryPolicy = {
+  initialBackoffMs: 1000,
+  maxAttempts: 60,
+  maxBackoffMs: 1_800_000,
+  multiplier: 2,
+} as const;
 export const symmyExecutionRegistration = registerSystemWorkload({ jobKey: symmyJobWorkerKey });
 export interface SymmyWorkerIdentityService {
   readonly resolve: (input: {

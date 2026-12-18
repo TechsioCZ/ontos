@@ -303,6 +303,30 @@ export const parsePricingExactDecimal: (
 
 export const formatPricingExactDecimal = (value: PricingExactDecimal): string => value;
 
+const plainNonNegativeDecimalPattern = /^(?<whole>\d+)(?:\.(?<fraction>\d+))?$/u;
+
+/**
+ * The exact number of hundredths of a non-negative decimal amount in a currency's major unit (`17.09` → 1709,
+ * `0.36` → 36, `7.30` → 730), for a store that keeps two-decimal minor units (CZK haléře). Undefined when the text is
+ * not a plain decimal, the count is not a safe integer, or the amount has more than two significant fraction digits
+ * (`0.364`, `1.005`): such an amount is never rounded.
+ */
+export const exactHundredthsOf = (amount: string): number | undefined => {
+  const groups = plainNonNegativeDecimalPattern.exec(amount.trim())?.groups;
+  if (groups === undefined) {
+    return undefined;
+  }
+  const fraction = groups['fraction'] ?? '';
+  const coefficient = BigInt(`${groups['whole'] ?? '0'}${fraction}`);
+  // Hundredths are exact when the digits past the second decimal are all zero (`7.300` is 730, `0.364` is not).
+  const excess = 10n ** BigInt(Math.max(fraction.length - 2, 0));
+  if (coefficient % excess !== 0n) {
+    return undefined;
+  }
+  const hundredths = (coefficient / excess) * 10n ** BigInt(Math.max(2 - fraction.length, 0));
+  return hundredths <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(hundredths) : undefined;
+};
+
 const alignedCoefficient = (parts: DecimalParts, scale: number): bigint =>
   parts.coefficient * 10n ** BigInt(scale - parts.scale);
 

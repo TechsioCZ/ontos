@@ -278,6 +278,44 @@ const LegalBasisDecisionSchema = Schema.Struct({
   reason: Ref,
 });
 
+/**
+ * Whether an active authorization lets this caller admit a source record (and the child records of the same subject)
+ * as a Privacy subject of the route: the route lists the caller's exact identity, names the consumer as a recipient,
+ * grants it the intake (for a membership, on the profile's kind) and covers every record. The subject admission Action
+ * decides by it; a deployment's boot self-check asks it of the route's authorization.
+ */
+export const sourceIntakeAdmissionAllows = (
+  authorization: SourceProcessingAuthorization,
+  caller: {
+    readonly authMethod: string;
+    readonly legalEntityId?: string | undefined;
+    readonly principalId: string;
+    readonly tenantId: string;
+  },
+  intake: {
+    readonly childSources: readonly Omit<PrivacySourceRecordIdentity, 'recordId'>[];
+    readonly consumerModuleId: string;
+    readonly membershipProfileKind?: string | undefined;
+    readonly operation: string;
+    readonly source: Omit<PrivacySourceRecordIdentity, 'recordId'>;
+  },
+): boolean =>
+  authorization.lifecycle === 'ACTIVE' &&
+  authorization.authorizationRef.tenantId === caller.tenantId &&
+  authorization.legalEntityId === caller.legalEntityId &&
+  authorization.scopeTemplate.recipientRefs.includes(intake.consumerModuleId) &&
+  authorization.principals.some(
+    (principal) => principal.authMethod === caller.authMethod && principal.principalId === caller.principalId,
+  ) &&
+  authorization.grants.some(
+    (grant) =>
+      grant.consumerModuleId === intake.consumerModuleId &&
+      grant.operation === intake.operation &&
+      (intake.membershipProfileKind === undefined ||
+        grant.targetKinds.some((kind) => kind === intake.membershipProfileKind)),
+  ) &&
+  [intake.source, ...intake.childSources].every((source) => sourceIsOnRoute(authorization.source, source));
+
 export const CreateSourceProcessingAuthorizationPayloadSchema = Schema.Struct({
   applicabilityDecisionId: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyDecisionId'))),
   authorizationId: SourceProcessingAuthorizationRefSchema.fields.resourceId,

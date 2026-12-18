@@ -56,7 +56,6 @@ const TYPECHECK_COMMAND = 'pnpm typecheck';
 const PREPROPOSAL_PREFIX = 'whole:preproposal-';
 const PRECOMMIT_COMMAND = 'run pre-commit --files-from-stdin --no-auto-install';
 const CLEAN_TREE_COMMAND = 'git diff --exit-code HEAD';
-const CHANGED_PATHS_FILE = 'changed-paths';
 const LINT_ACTION = './.github/actions/lint-app';
 const LINT_SELECTION = fileURLToPath(new URL('../ci/lint-shard-files.sh', import.meta.url));
 const LINT_RUN = readFileSync(new URL('../ci/lint-files.sh', import.meta.url), 'utf-8');
@@ -70,6 +69,8 @@ const SERVICE_INTEGRATION_JOB = 'service-integration';
 const BROWSER_INTEGRATION_JOB = 'browser-integration';
 const OWNER_INTEGRATION_JOB = 'owner-integration';
 const NODE_TOPOLOGY_PROOF_JOB = 'node-topology-proof';
+/** Builds the STABLE units of a releasable proof (zerops-stage.yml takes them from the proving run). */
+const STAGE_UNITS_JOB = 'stage-units';
 const WORKSPACE_GATE_JOB = 'workspace-gate';
 const WEIGHTED_SHARD_SCRIPT = 'scripts/ci/rstest-weighted-shard.sh';
 const INTEGRATION_SCHEDULER = '../ci/run-integration-suites.sh';
@@ -141,6 +142,15 @@ const readGateWorkflow = () => {
     expect(matrix['include']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.${key}) }}`);
     jobs[job] = { ...entry, strategy: { ...strategy, matrix: { ...matrix, include: rows } } };
   }
+  // A releasable proof builds the STABLE units in its shards; any other plan builds none.
+  const stageUnits = record(jobs[STAGE_UNITS_JOB]);
+  const stageStrategy = record(stageUnits['strategy']);
+  const stageMatrix = record(stageStrategy['matrix']);
+  expect(stageMatrix['shard']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}`);
+  jobs[STAGE_UNITS_JOB] = {
+    ...stageUnits,
+    strategy: { ...stageStrategy, matrix: { ...stageMatrix, shard: [0, 1, 2, 3, 4, 5, 6] } },
+  };
   // Lint always runs the same three whole-tree slices, independent of the package plan.
   const lint = record(jobs['format-and-lint']);
   expect(record(record(lint['strategy'])['matrix'])['shard']).toEqual([1, 2, 3]);
@@ -243,11 +253,32 @@ const NATIVE_ARTIFACTS_STEP_ID = 'native-artifacts';
 const START_INTEGRATION_SERVICES_STEP = 'Start fresh PostgreSQL and SpiceDB services';
 /** A backend row unpacks every unit of the topology: its derived Composition reads every unit. */
 const INTEGRATION_UNPACK_COMMAND = `${UNPACK_NATIVE_ARTIFACTS_SCRIPT} "$RUNNER_TEMP/native-composition-units" .output`;
+/**
+ * A same-run artifact download: each of three attempts bounded and started from an empty directory, the last one's
+ * status the step's. One stalled for 1784 s until the job timeout (run 50169067525); a healthy one takes 55-105 s.
+ */
+const boundedDownload = (selection: string, directory: string, label: string) =>
+  [
+    'for attempt in 1 2 3; do',
+    `  rm -rf "${directory}"`,
+    '  status=0',
+    `  timeout 240 gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" ${selection} --dir "${directory}" || status=$?`,
+    '  if [ "$status" = 0 ]; then break; fi',
+    '  if [ "$attempt" = 3 ]; then exit "$status"; fi',
+    `  echo "::warning::the ${label} download attempt $attempt ended with status $status; retrying"`,
+    'done',
+  ].join('\n');
 const BACKEND_ARTIFACT_DOWNLOAD_COMMAND = [
-  `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern '${NODE_BUILD_ARTIFACT_PATTERN}' --dir "$RUNNER_TEMP/native-composition-units"`,
+  boundedDownload(
+    `--pattern '${NODE_BUILD_ARTIFACT_PATTERN}'`,
+    '$RUNNER_TEMP/native-composition-units',
+    'Node artifact',
+  ),
   INTEGRATION_UNPACK_COMMAND,
   '',
 ].join('\n');
+/** The unpack half of a download step, without the download. */
+const afterDownload = (run: string | undefined) => run?.slice(run.indexOf('\ndone\n') + '\ndone\n'.length);
 const GITHUB_TOKEN_EXPRESSION = expression('github.token');
 const BACKEND_ARTIFACT_ENV = { GH_TOKEN: GITHUB_TOKEN_EXPRESSION };
 const GATE_REPOSITORY = 'TechsioCZ/ontos';
@@ -271,6 +302,7 @@ const PLANNED_ROW_JOBS = [
   [BROWSER_INTEGRATION_JOB, 'integrationBrowser'],
   [OWNER_INTEGRATION_JOB, 'integrationOwners'],
   [NODE_TOPOLOGY_PROOF_JOB, 'integrationTopology'],
+  [STAGE_UNITS_JOB, 'stageUnits'],
 ] as const;
 /** The ci-plan outputs the gate aggregator reads. */
 interface PlanOutputs {
@@ -279,6 +311,7 @@ interface PlanOutputs {
   integrationOwners?: string | undefined;
   integrationTopology?: string | undefined;
   mode: string;
+  stageUnits?: string | undefined;
 }
 /** Every job the required check reads, in the order it needs them. */
 const GATE_JOBS = [
@@ -287,6 +320,7 @@ const GATE_JOBS = [
   OWNER_INTEGRATION_JOB,
   NODE_ARTIFACT_BUILD_JOB,
   NODE_TOPOLOGY_PROOF_JOB,
+  STAGE_UNITS_JOB,
 ] as const;
 /** Gate jobs that read this run's built outputs: they wait for the build shards and nothing else. */
 const ARTIFACT_CONSUMER_JOBS: ReadonlySet<string> = new Set([WORKSPACE_UNIT_ARTIFACTS_JOB]);
@@ -544,6 +578,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
       integrationOwners: rows,
       integrationTopology: rows,
       mode,
+      stageUnits: rows,
     };
     return {
       [CI_PLAN_JOB]: { outputs, result: 'success' },
@@ -734,12 +769,14 @@ const matrixJobs = (matrix: Readonly<Record<string, readonly unknown[]>>) => {
   return sizes.length === 0 ? include.length : sizes.reduce((product, size) => product * size, 1);
 };
 
-it('starts no more jobs after planning than the 20 shared runners hold', () => {
+it('starts no more jobs after planning than the shared runners hold', () => {
   const { jobs } = Schema.decodeUnknownSync(Schema.Struct({ jobs: Schema.Record(Schema.String, FirstWaveJobSchema) }))(
     readGateWorkflow(),
   );
-  // On a full run they all start together. In run 44467964945 there were 24: three build shards and the browser
-  // checks waited 88 to 145 s for a runner, and the owner rows, which need every shard, started that much later.
+  // On a full run they all start together. In run 44467964945 (November, 20 runners) there were 24: three build shards
+  // and the browser checks waited 88 to 145 s for a runner, and the owner rows started that much later. Since then the
+  // account has run 24-26 jobs at once with no job waiting over 4 s for a runner (50155855700, 50178623173; only
+  // workspace-gate's max-parallel queue waits), so the first wave includes the seven STABLE unit shards: 27 jobs.
   const firstWave = Object.values(jobs)
     .filter(({ needs }) => needs?.length === 1 && needs[0] === CI_PLAN_JOB)
     .reduce(
@@ -748,7 +785,7 @@ it('starts no more jobs after planning than the 20 shared runners hold', () => {
         (strategy === undefined ? 1 : Math.min(strategy['max-parallel'] ?? Infinity, matrixJobs(strategy.matrix))),
       0,
     );
-  expect(firstWave).toBeLessThanOrEqual(20);
+  expect(firstWave).toBeLessThanOrEqual(27);
 });
 
 it('writes the app host entry of every served unit it builds, after its build, as the app host build does', () => {
@@ -1430,6 +1467,9 @@ it('overlaps independent integration preparations and joins their failures befor
       writeFileSync(executable, `#!/bin/sh\necho "${command} preparation output" >&2\nexit "$PREP_${command}"\n`);
       chmodSync(executable, 0o755);
     }
+    // The download's bound only runs the command it bounds here.
+    writeFileSync(path.join(directory, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n');
+    chmodSync(path.join(directory, 'timeout'), 0o755);
     // Run the real background shell bodies with failing external commands: neither a failed download,
     // image pull nor unpack may become a successful step for the native wait to join.
     for (const [id, gh, docker, unpack, status, output] of [
@@ -1506,7 +1546,11 @@ it('publishes the verified database from its own producer and restores it only i
   // The download names this run's id, so it reads only this workflow run's archive.
   expect(consumer.steps[restore]?.run).toBe(
     [
-      `gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ${INTEGRATION_DATABASE_ARTIFACT} --dir "$INTEGRATION_DATABASE_ARCHIVE"`,
+      boundedDownload(
+        `--name ${INTEGRATION_DATABASE_ARTIFACT}`,
+        '$INTEGRATION_DATABASE_ARCHIVE',
+        'integration database',
+      ),
       RESTORE_INTEGRATION_WORKERS,
       '',
     ].join('\n'),
@@ -1843,7 +1887,7 @@ it('prints all failing hook chunks and later fixes without changing the index', 
   expect(regressions).toContain('Global-name/tag collisions fail closed before any job executes.');
 });
 
-it('runs whole-tree lint without a comparison artifact and keeps proof rows global-only', () => {
+it('runs whole-tree lint without a comparison artifact and refuses any other shard', () => {
   const lint = readGateCommandJobs()[FORMAT_AND_LINT_JOB];
   expect(lint.strategy.matrix.shard).toEqual([1, 2, 3]);
   expect(lint['continue-on-error']).toBeUndefined();
@@ -1862,35 +1906,14 @@ it('runs whole-tree lint without a comparison artifact and keeps proof rows glob
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-lint-proof-'));
   try {
     execFileSync(NATIVE_GIT, ['init', '--quiet', directory]);
-    expect(execFileSync('/bin/bash', [LINT_SELECTION, 'proof'], { cwd: directory, encoding: 'utf-8' })).toBe('');
-    expect(() => execFileSync('/bin/bash', [LINT_SELECTION, 'unknown'], { cwd: directory, stdio: 'pipe' })).toThrow();
-    expect(() => execFileSync('/bin/bash', [LINT_SELECTION], { cwd: directory, stdio: 'pipe' })).toThrow();
-  } finally {
-    rmSync(directory, { force: true, recursive: true });
-  }
-});
-
-it('selects exactly the tracked surviving Markdown paths for the docs row with literal NUL-separated names', () => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-lint-docs-'));
-  const deleted = 'deleted.md';
-  const files = ['README.md', "app/docs/quote's and\nnewline.md", 'app/packages/one/README.md'];
-  try {
-    execFileSync(NATIVE_GIT, ['init', '--quiet', directory]);
-    for (const file of [...files, deleted]) {
-      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
-      writeFileSync(path.join(directory, file), '# Documentation\n');
+    // The stage-only docs and proof rows went with stage lint.
+    for (const shard of ['proof', 'docs', 'unknown']) {
+      expect(
+        () => execFileSync('/bin/bash', [LINT_SELECTION, shard], { cwd: directory, stdio: 'pipe' }),
+        shard,
+      ).toThrow();
     }
-    execFileSync(NATIVE_GIT, ['add', '.'], { cwd: directory });
-    rmSync(path.join(directory, deleted));
-    writeFileSync(path.join(directory, 'untracked.md'), '# Untracked\n');
-    const list = path.join(directory, 'paths');
-    writeFileSync(list, `${[...files, deleted, 'untracked.md'].join('\0')}\0`);
-    expect(execFileSync('/bin/bash', [LINT_SELECTION, 'docs', list], { cwd: directory, encoding: 'utf-8' })).toBe(
-      `${files.join('\0')}\0`,
-    );
-    writeFileSync(list, 'deleted.md\0');
-    expect(execFileSync('/bin/bash', [LINT_SELECTION, 'docs', list], { cwd: directory, encoding: 'utf-8' })).toBe('');
-    expect(() => execFileSync('/bin/bash', [LINT_SELECTION, 'docs'], { cwd: directory, stdio: 'pipe' })).toThrow();
+    expect(() => execFileSync('/bin/bash', [LINT_SELECTION], { cwd: directory, stdio: 'pipe' })).toThrow();
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -2099,7 +2122,7 @@ it('refuses root native integration when the same-run build archives are missing
       readFileSync(new URL('../unpack-unit-build-outputs.sh', import.meta.url), 'utf-8'),
     );
     expect(() =>
-      execFileSync('/bin/bash', ['-eo', 'pipefail', '-c', unpack?.run?.split('\n').slice(1).join('\n') ?? 'exit 0'], {
+      execFileSync('/bin/bash', ['-eo', 'pipefail', '-c', afterDownload(unpack?.run) ?? 'exit 0'], {
         cwd: directory,
         env: { PATH: STEP_PATH, RUNNER_TEMP: directory, SUITE: 'integration' },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -2117,13 +2140,14 @@ it('bounds the first wave without removing any planned row', () => {
   const source = jobs[WORKSPACE_GATE_JOB]?.strategy;
   expect(source?.['max-parallel']).toBe(5);
   expect(source === undefined ? 0 : matrixJobs(source.matrix)).toBe(MATRICES.source.length);
-  // Negative control: without the checked-in scheduler cap, the unchanged demo plan takes 21 runners.
+  // Negative control: without the checked-in scheduler cap, the unchanged releasable demo plan takes 28 runners.
   const first = Object.values(jobs).filter(({ needs }) => needs?.length === 1 && needs[0] === CI_PLAN_JOB);
   const uncapped = first.reduce(
     (count, { strategy }) => count + (strategy === undefined ? 1 : matrixJobs(strategy.matrix)),
     0,
   );
-  expect(uncapped).toBe(21);
+  expect(uncapped).toBe(28);
+  // The shared runners' bound: see 'starts no more jobs after planning than the shared runners hold'.
   expect(
     first.reduce(
       (count, { strategy }) =>
@@ -2131,7 +2155,7 @@ it('bounds the first wave without removing any planned row', () => {
         (strategy === undefined ? 1 : Math.min(matrixJobs(strategy.matrix), strategy['max-parallel'] ?? Infinity)),
       0,
     ),
-  ).toBeLessThanOrEqual(20);
+  ).toBeLessThanOrEqual(27);
   expect(
     readGateCommandJobs()[WORKSPACE_UNIT_JOB].strategy.matrix.include.length +
       readGateCommandJobs()[WORKSPACE_UNIT_ARTIFACTS_JOB].strategy.matrix.include.length,
@@ -2831,7 +2855,7 @@ it('refuses root native integration when the same-run build archives are missing
   const integration = readIntegrationJobs()[OWNER_INTEGRATION_JOB];
   const download = integration.steps.find(({ name }) => name === BACKEND_ARTIFACT_DOWNLOAD_STEP);
   // The unpack half of the download step, without the download.
-  const unpack = { run: download?.run?.split('\n').slice(1).join('\n') };
+  const unpack = { run: afterDownload(download?.run) };
   expect(unpack.run?.trim()).toBe(INTEGRATION_UNPACK_COMMAND);
   const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-native-artifact-step-'));
   try {
@@ -3218,7 +3242,7 @@ it('proves the pinned formatter and linter configuration inputs on unchanged fil
   expect(output).toContain('change unchanged-file results; .ignore does not');
 });
 
-it('selects stage docs only for verified Markdown-only pushes and proof only for exact verified dispatches', () => {
+it('lints only in the gates, whole-tree shards that take no changed-path artifact', () => {
   const plan = readJobsOf(GATES_WORKFLOW)[CI_PLAN_JOB];
   expect(plan?.outputs?.['lint-shards']).toBeUndefined();
   expect(
@@ -3227,98 +3251,13 @@ it('selects stage docs only for verified Markdown-only pushes and proof only for
         uses?.startsWith(UPLOAD_ARTIFACT_ACTION) === true && inputs?.['name'] === 'ci-changed-paths',
     ),
   ).toBe(false);
-  const choose = readFileSync(new URL('../ci/choose-stage-lint-shards.sh', import.meta.url), 'utf-8');
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-stage-lint-choice-'));
-  const head = 'a'.repeat(40);
-  const comparison = { ancestor: true, base: head, changedPaths: [], truncated: false };
-  const shardsFor = (snapshot: string | undefined, event = 'workflow_dispatch', sha = head) => {
-    const output = path.join(directory, 'output');
-    const history = path.join(directory, 'history.json');
-    writeFileSync(output, '');
-    rmSync(history, { force: true });
-    if (snapshot !== undefined) {
-      writeFileSync(history, snapshot);
-    }
-    execFileSync('/bin/bash', ['-eo', 'pipefail', '-c', choose], {
-      env: {
-        CHANGED_PATHS: path.join(directory, CHANGED_PATHS_FILE),
-        COMPARISON_SNAPSHOT: history,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_OUTPUT: output,
-        GITHUB_SHA: sha,
-        PATH: STEP_PATH,
-      },
-      stdio: 'pipe',
-    });
-    return readFileSync(output, 'utf-8').trim();
-  };
-  try {
-    const verified = JSON.stringify({ comparison });
-    expect(shardsFor(verified)).toBe('shards=["proof"]');
-    expect(shardsFor(verified, 'push')).toBe(WHOLE_TREE_LINT_SHARDS);
-    expect(shardsFor(verified, 'pull_request')).toBe(WHOLE_TREE_LINT_SHARDS);
-    expect(shardsFor(verified, 'workflow_dispatch', '')).toBe(WHOLE_TREE_LINT_SHARDS);
-    for (const unknown of [
-      null,
-      { ...comparison, ancestor: false },
-      { ...comparison, truncated: true },
-      { ...comparison, base: 'b'.repeat(40) },
-      { ...comparison, base: '' },
-      { ...comparison, changedPaths: ['app/docs/parser.md'] },
-      { ...comparison, changedPaths: ['app/packages/shared-contracts/package.json'] },
-      { ...comparison, changedPaths: null },
-      {},
-    ]) {
-      expect(shardsFor(JSON.stringify({ comparison: unknown })), JSON.stringify(unknown)).toBe(WHOLE_TREE_LINT_SHARDS);
-    }
-    for (const malformed of [undefined, '', 'not JSON', '{}']) {
-      expect(shardsFor(malformed)).toBe(WHOLE_TREE_LINT_SHARDS);
-    }
-    const markdown = [
-      'README.md',
-      'app/docs/a.md',
-      'app/packages/example/README.md',
-      "notes/with 'quotes' and\nnewlines.md",
-    ];
-    const docsSnapshot = { ...comparison, base: 'b'.repeat(40), changedPaths: markdown };
-    expect(shardsFor(JSON.stringify({ comparison: docsSnapshot }), 'push')).toBe('shards=["docs"]');
-    expect(readFileSync(path.join(directory, CHANGED_PATHS_FILE), 'utf-8')).toBe(`${markdown.join('\0')}\0`);
-    expect(shardsFor(JSON.stringify({ comparison: docsSnapshot }))).toBe(WHOLE_TREE_LINT_SHARDS);
-    expect(shardsFor(JSON.stringify({ comparison: docsSnapshot }), 'push', '')).toBe(WHOLE_TREE_LINT_SHARDS);
-    for (const paths of [
-      [],
-      ['README.MD'],
-      ['guide.mdx'],
-      ['README.md', 'code.ts'],
-      ['docs/no-suffix'],
-      [null],
-      ['a.md', 'old.txt'],
-      ['a.md\0b.md'],
-    ]) {
-      expect(shardsFor(JSON.stringify({ comparison: { ...docsSnapshot, changedPaths: paths } }), 'push')).toBe(
-        WHOLE_TREE_LINT_SHARDS,
-      );
-    }
-    for (const invalid of [
-      { ...docsSnapshot, ancestor: false },
-      { ...docsSnapshot, truncated: true },
-      { ...docsSnapshot, base: '' },
-      { ...docsSnapshot, base: head },
-      { ...docsSnapshot, base: `${'b'.repeat(40)}\n` },
-      { ...docsSnapshot, changedPaths: null },
-    ]) {
-      expect(shardsFor(JSON.stringify({ comparison: invalid }), 'push')).toBe(WHOLE_TREE_LINT_SHARDS);
-    }
-    for (const malformed of [undefined, '', 'not JSON', '{}']) {
-      expect(shardsFor(malformed, 'push')).toBe(WHOLE_TREE_LINT_SHARDS);
-    }
-    // Gates never take the stage-only docs exception or its comparison artifact.
-    const lint = readJobsOf(GATES_WORKFLOW)[FORMAT_AND_LINT_JOB]?.steps ?? [];
-    expect(lint.some(({ uses }) => uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true)).toBe(false);
-    expect(lint.find(({ uses }) => uses === LINT_ACTION)?.with).toEqual({ shard: expression(MATRIX_SHARD) });
-  } finally {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  const lint = readJobsOf(GATES_WORKFLOW)[FORMAT_AND_LINT_JOB]?.steps ?? [];
+  expect(lint.some(({ uses }) => uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true)).toBe(false);
+  expect(lint.find(({ uses }) => uses === LINT_ACTION)?.with).toEqual({ shard: expression(MATRIX_SHARD) });
+  // The STABLE release lints nothing: the candidate run it requires linted the exact commit.
+  const stage = readFileSync(new URL(`../../../.github/workflows/${STAGE_WORKFLOW}`, import.meta.url), 'utf-8');
+  expect(stage).not.toContain(LINT_ACTION);
+  expect(existsSync(new URL('../ci/choose-stage-lint-shards.sh', import.meta.url))).toBe(false);
 });
 
 it('runs the lint rules and the whole-tree repository policy once in every plan, beside the lint', () => {
@@ -3402,48 +3341,31 @@ it('keys browser apt archives by OS and pinned Playwright, and preserves bounded
   expect(scheduler.indexOf('capture-integration-hang.sh')).toBeLessThan(scheduler.indexOf('kill -TERM'));
 });
 
-it('shares the lint action between gates and stage and downloads paths only for the docs row', () => {
-  const sourceRepository = fileURLToPath(new URL('../../../', import.meta.url));
-  for (const [workflowName, lintJob, planJob, matrix] of [
-    [GATES_WORKFLOW, FORMAT_AND_LINT_JOB, CI_PLAN_JOB, [1, 2, 3]],
-    [STAGE_WORKFLOW, 'lint', 'lint-plan', expression('fromJSON(needs.lint-plan.outputs.shards)')],
-  ] as const) {
-    const workflow = Schema.decodeUnknownSync(
-      Schema.Struct({
-        jobs: Schema.Record(
-          Schema.String,
-          Schema.Struct({
-            steps: Schema.Array(
-              Schema.Struct({
-                if: Schema.optionalKey(Schema.String),
-                run: Schema.optionalKey(Schema.String),
-                uses: Schema.optionalKey(Schema.String),
-                with: Schema.optionalKey(Schema.Struct({ shard: Schema.optionalKey(Schema.String) })),
-              }),
-            ),
-            strategy: Schema.optionalKey(
-              Schema.Struct({ matrix: Schema.Struct({ shard: Schema.optionalKey(Schema.Unknown) }) }),
-            ),
-          }),
-        ),
-      }),
-    )(parse(readFileSync(path.join(sourceRepository, '.github/workflows', workflowName), 'utf-8')));
-    expect(workflow.jobs[lintJob]?.strategy?.matrix.shard).toEqual(matrix);
-    const calls = workflow.jobs[lintJob]?.steps.filter((step) => step.uses === LINT_ACTION);
-    expect(calls).toHaveLength(1);
-    expect(calls?.[0]?.if).toBeUndefined();
-    expect(calls?.[0]?.with?.shard).toBe(expression(MATRIX_SHARD));
-    expect(
-      workflow.jobs[planJob]?.steps.some((step) => step.run === 'bash app/scripts/ci/choose-stage-lint-shards.sh'),
-    ).toBe(workflowName === STAGE_WORKFLOW);
-    const download = workflow.jobs[lintJob]?.steps.filter(
-      (step) => step.uses?.startsWith(DOWNLOAD_ARTIFACT_ACTION) === true,
-    );
-    expect(download).toHaveLength(workflowName === STAGE_WORKFLOW ? 1 : 0);
-    if (workflowName === STAGE_WORKFLOW) {
-      expect(download?.[0]?.if).toBe("matrix.shard == 'docs'");
-    }
-  }
+it('calls the lint action once per whole-tree gates shard', () => {
+  const workflow = Schema.decodeUnknownSync(
+    Schema.Struct({
+      jobs: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          steps: Schema.Array(
+            Schema.Struct({
+              if: Schema.optionalKey(Schema.String),
+              uses: Schema.optionalKey(Schema.String),
+              with: Schema.optionalKey(Schema.Struct({ shard: Schema.optionalKey(Schema.String) })),
+            }),
+          ),
+          strategy: Schema.optionalKey(
+            Schema.Struct({ matrix: Schema.Struct({ shard: Schema.optionalKey(Schema.Unknown) }) }),
+          ),
+        }),
+      ),
+    }),
+  )(parse(readFileSync(new URL(`../../../.github/workflows/${GATES_WORKFLOW}`, import.meta.url), 'utf-8')));
+  expect(workflow.jobs[FORMAT_AND_LINT_JOB]?.strategy?.matrix.shard).toEqual([1, 2, 3]);
+  const calls = workflow.jobs[FORMAT_AND_LINT_JOB]?.steps.filter((step) => step.uses === LINT_ACTION);
+  expect(calls).toHaveLength(1);
+  expect(calls?.[0]?.if).toBeUndefined();
+  expect(calls?.[0]?.with?.shard).toBe(expression(MATRIX_SHARD));
 });
 
 it.effect('executes the composite lint action itself and reports findings for every selectable shard', () =>
@@ -3518,9 +3440,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
         path.join(sourceRepository, 'app/node_modules/.bin/lefthook'),
         path.join(directory, 'app/node_modules/.bin/lefthook'),
       );
-      const changedPaths = path.join(directory, CHANGED_PATHS_FILE);
-      writeFileSync(changedPaths, 'app/docs/README.md\0deleted.md\0');
-      for (const shard of ['1', '2', '3', 'docs', 'proof']) {
+      for (const shard of ['1', '2', '3']) {
         let output = '';
         let status = 0;
         for (const step of action.runs.steps) {
@@ -3529,9 +3449,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
           const environment = Object.fromEntries(
             Object.entries(step.env ?? {}).map(([key, value]) => [
               key,
-              value
-                .replaceAll(expression('inputs.shard'), shard)
-                .replaceAll(expression('inputs.changed-paths'), changedPaths),
+              value.replaceAll(expression('inputs.shard'), shard),
             ]),
           );
           const result = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', step.run], {
@@ -3547,16 +3465,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
         }
         expect(status, `shard ${shard}: ${output}`).toBe(1);
         expect(output.match(/GLOBAL_FINDING/gu)).toHaveLength(1);
-        if (shard === 'proof') {
-          expect(output).not.toContain('FILE_FINDING');
-        } else {
-          expect(output, `shard ${shard}: ${output}`).toContain('FILE_FINDING');
-          if (shard === 'docs') {
-            expect(output).toContain('docs/README.md');
-            expect(output).not.toContain('fixture.ts');
-            expect(output).not.toContain('deleted.md');
-          }
-        }
+        expect(output, `shard ${shard}: ${output}`).toContain('FILE_FINDING');
       }
     } finally {
       rmSync(directory, { force: true, recursive: true });

@@ -1,15 +1,24 @@
 // @rstest-environment happy-dom
 import { afterEach, expect, it } from 'effect-rstest';
 import { text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
-import { formatDateTime } from '@app/admin-ui';
+import { formatDateTime, formatMoney } from '@app/admin-ui';
 import { pinTestDocument } from '@app/shared-contracts/testing/http-double';
-import { Effect, Schema } from 'effect';
+import { DateTime, Duration, Effect, Schema } from 'effect';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import { createElement } from 'react';
 import { OrderSchema } from '../../shared/apis/records.ts';
 import type { Order } from '../../shared/apis/records.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
+import { orderAmountsOf } from '../../shared/domain/order-totals.ts';
 import { OrderDetailDialog } from '../../src/routes/[lang]/prodej/objednavky/order-detail-dialog.tsx';
 import { OrderErpImportBadge } from '../../src/routes/[lang]/prodej/objednavky/order-erp-import-badge.tsx';
+import {
+  erpWaitAge,
+  erpWaitAgeText,
+  orderErpImportFilters,
+  orderErpOverdue,
+  orderWaitsForErp,
+} from '../../src/routes/[lang]/prodej/objednavky/order-erp-import.ts';
 import { NO_COMPANY_VAT } from '../../src/routes/[lang]/provoz/produkty/product-tax-classification.ts';
 import type { CustomerDirectory } from '../../src/routes/[lang]/prodej/objednavky/customers-directory.ts';
 
@@ -55,18 +64,45 @@ const badgeText = (order: Order, erpReporting: boolean) =>
     return text();
   });
 
+const placedAt = DateTime.makeUnsafe(placed);
+const after = (duration: Duration.Input) => DateTime.addDuration(placedAt, duration);
+
+it('a waiting order ages from when it was placed and is overdue only past the shared limit', () => {
+  expect(erpWaitAgeText(erpWaitAge(waiting, after('45 minutes')))).toBe('45 min');
+  expect(erpWaitAgeText(erpWaitAge(waiting, after('135 minutes')))).toBe('2 h 15 min');
+  expect(erpWaitAgeText(erpWaitAge(waiting, after('76 hours')))).toBe('3 d 4 h');
+  expect(erpWaitAgeText(erpWaitAge(waiting, DateTime.subtractDuration(placedAt, '1 minute')))).toBe('0 min');
+  expect(orderErpOverdue(waiting, true, after(ERP_IMPORT_OVERDUE_AFTER))).toBe(false);
+  expect(orderErpOverdue(waiting, true, after(Duration.sum(ERP_IMPORT_OVERDUE_AFTER, Duration.minutes(1))))).toBe(true);
+  expect(orderErpOverdue(waiting, false, after('3 days'))).toBe(false);
+  expect(orderErpOverdue(rejected, true, after('3 days'))).toBe(false);
+  expect(orderErpOverdue(imported, true, after('3 days'))).toBe(false);
+  expect(orderWaitsForErp(cancelled, true)).toBe(false);
+  expect(orderErpOverdue(cancelled, true, after('3 days'))).toBe(false);
+});
+
+it('the ERP filter offers every records view value with a Czech label', () => {
+  expect(orderErpImportFilters).toEqual(['WAITING', 'OVERDUE', 'REJECTED', 'IMPORTED']);
+  expect(
+    orderErpImportFilters.map((value) => czech(`merchandise.pages.orders.filters.erpImportValues.${value}`)),
+  ).toEqual(['Čeká na ERP', 'Čeká déle než 30 min', 'Odmítnuto ERP', 'V ERP']);
+});
+
+const waitingBadge = czech('merchandise.pages.orders.erpImport.waiting');
+
 it.live(
   'the order list shows the ERP state only once the company reports imports, and never for a cancelled order',
   () =>
     Effect.gen(function* list() {
       yield* pinTestDocument;
-      expect(yield* badgeText(waiting, false)).not.toContain(czech('merchandise.pages.orders.erpImport.waiting'));
-      expect(yield* badgeText(waiting, true)).toContain(czech('merchandise.pages.orders.erpImport.waiting'));
+      expect(yield* badgeText(waiting, false)).not.toContain(waitingBadge);
+      // Placed long ago: the badge names the wait with its age.
+      expect(yield* badgeText(waiting, true)).toContain(`${waitingBadge} · `);
       expect(yield* badgeText(imported, true)).toContain(
         czech('merchandise.pages.orders.erpImport.imported', { documentNumber: 'OPP-47/2025' }),
       );
       expect(yield* badgeText(rejected, true)).toContain(czech('merchandise.pages.orders.erpImport.rejected'));
-      expect(yield* badgeText(cancelled, true)).not.toContain(czech('merchandise.pages.orders.erpImport.waiting'));
+      expect(yield* badgeText(cancelled, true)).not.toContain(waitingBadge);
     }),
 );
 
@@ -109,7 +145,75 @@ it.live('the order detail names the ERP document, or the refusal with its reason
         reportedAt: formatDateTime(firstRefused),
       }),
     );
-    expect(yield* detailText(waiting, true)).toContain(czech('merchandise.pages.orders.erpImport.waitingDetail'));
+    // Placed in March: the wait is past the limit, so the detail says since when and that it is overdue.
+    expect(yield* detailText(waiting, true)).toContain(
+      czech('merchandise.pages.orders.erpImport.overdueDetail', {
+        age: '',
+        waitingSince: formatDateTime(placed),
+      }).split(' (')[0],
+    );
     expect(yield* detailText(waiting, false)).not.toContain(czech('merchandise.pages.orders.detail.erpImport'));
+  }),
+);
+
+const reported = orderOf({
+  erpImport: { _tag: 'Imported', documentNumber: 'OPP-47/2025', reportedAt: firstRefused },
+  erpState: {
+    abraStatus: 'Expedováno',
+    documents: [{ kind: 'INVOICE', number: 'FV-12/2026', paidMinor: 456, totalMinor: 456 }],
+    erpDocumentId: '1A00000101',
+    observedAt: '2026-03-03T08:00:00Z',
+    shipments: [{ carrier: 'PPL', trackingNumber: '40512345678', trackingUrl: 'https://www.ppl.cz/vyhledat?x=1' }],
+    status: 'SHIPPED',
+  },
+  status: 'SHIPPED',
+});
+
+it.live('the order detail shows what the ERP reported: its state, documents and parcels', () =>
+  Effect.gen(function* detail() {
+    yield* pinTestDocument;
+    const shown = yield* detailText(reported, true);
+    expect(shown).toContain(
+      czech('merchandise.pages.orders.detail.erpStateValue', {
+        observedAt: formatDateTime('2026-03-03T08:00:00Z'),
+        status: 'Expedováno',
+      }),
+    );
+    expect(shown).toContain(`${czech('merchandise.pages.orders.detail.erpDocumentKind.INVOICE')} FV-12/2026`);
+    expect(shown).toContain('40512345678');
+    expect(shown).toContain(czech('merchandise.pages.orders.detail.shipmentTrack'));
+  }),
+);
+
+it.live('a net-first order recaps goods and shipping nets and the VAT of each rate, as the ERP document does', () =>
+  Effect.gen(function* recap() {
+    yield* pinTestDocument;
+    const priced = {
+      lines: [
+        { quantity: 2003, unitPriceMinor: 100, vatRate: 21 },
+        { quantity: 105, unitPriceMinor: 200, vatRate: 21 },
+      ],
+      shipping: { priceMinor: 12_900, vatRate: 21 },
+    };
+    const amounts = orderAmountsOf(priced);
+    const order = orderOf({
+      lines: [
+        { productId: 'p1', productName: 'Vrut', quantity: 2003, sku: 'VRUT-1', unitPriceMinor: 100, vatRate: 21 },
+        { productId: 'p2', productName: 'Hmoždinka', quantity: 105, sku: 'HMOZ-1', unitPriceMinor: 200, vatRate: 21 },
+      ],
+      pricesIncludeVat: false,
+      shipping: { label: 'PPL', method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+      totalMinor: amounts.totalMinor,
+      totalVatMinor: amounts.vatMinor,
+    });
+    const shown = yield* detailText(order, false);
+    expect(shown).toContain(czech('merchandise.pages.orders.detail.goodsNet'));
+    expect(shown).toContain(formatMoney(221_300, 'CZK'));
+    expect(shown).toContain(czech('merchandise.pages.orders.detail.shippingNet'));
+    expect(shown).toContain(formatMoney(10_661, 'CZK'));
+    expect(shown).toContain(czech('merchandise.pages.orders.detail.vatRateBase', { rate: 21 }));
+    expect(shown).toContain(czech('merchandise.pages.orders.detail.vatRateAmount', { rate: 21 }));
+    expect(shown).toContain(formatMoney(amounts.vatMinor, 'CZK'));
+    expect(shown).toContain(formatMoney(amounts.totalMinor, 'CZK'));
   }),
 );

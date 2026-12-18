@@ -12,6 +12,8 @@ import {
   formatMarketMoney,
   isMarketException,
   isOfferedInMarket,
+  marketGrossMinor,
+  marketNetMinor,
   normalizeExchangeRate,
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketPricing, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
@@ -66,6 +68,62 @@ it('converts gross CZK into market minor units, rounded half-up to the rounding 
   expect(convertGrossMinor(129_000, { exchangeRate: '0.92', roundingMinor: 100 })).toBe(118_700);
   // exact decimal math, no binary floating point drift: 0.041 has no exact double
   expect(convertGrossMinor(100_000, { exchangeRate: '0.041', roundingMinor: 1 })).toBe(4100);
+});
+
+it('roundingMinor is the step of the unit price with VAT: the market net is the net whose gross lands on it', () => {
+  const sroubShopEur = { exchangeRate: '0.04', roundingMinor: 10 };
+  const akrosEur = { exchangeRate: '0.04', roundingMinor: 1 };
+  const czkMarket = { exchangeRate: '1', roundingMinor: 1 };
+  // ŠroubShop EUR, 21 %: a 1,20 Kč net is 0,0581 € with VAT, below half a step: it sells at one step (net 0,08 € +
+  // VAT 0,02 € = 0,10 €), never at 0,00 €.
+  expect(marketNetMinor(120, sroubShopEur, 21)).toBe(8);
+  expect(marketGrossMinor(120, sroubShopEur, 21)).toBe(10);
+  // 100 Kč net = 4,84 € with VAT → 4,80 €, charged as the net 3,97 € (3,97 + 0,83 VAT = 4,80 €).
+  expect(marketNetMinor(10_000, sroubShopEur, 21)).toBe(397);
+  expect(marketGrossMinor(10_000, sroubShopEur, 21)).toBe(480);
+  // AKROS EUR on whole cents: 100 Kč net = 4,00 € net, 4,84 € with VAT; 1,20 Kč net = 0,05 € net, 0,06 € with VAT.
+  expect([marketNetMinor(10_000, akrosEur, 21), marketGrossMinor(10_000, akrosEur, 21)]).toEqual([400, 484]);
+  expect([marketNetMinor(120, akrosEur, 21), marketGrossMinor(120, akrosEur, 21)]).toEqual([5, 6]);
+  // CZK at rate 1 and step 1 is the identity: 1,14 Kč net stays, its gross is 1,38 Kč.
+  for (const net of [1, 114, 25_804, 88_304, 123_457]) {
+    expect(marketNetMinor(net, czkMarket, 21)).toBe(net);
+    expect(marketGrossMinor(net, czkMarket, 21)).toBe(grossUnitPriceMinor(net, 21));
+  }
+  // No price stays no price.
+  expect(marketNetMinor(0, sroubShopEur, 21)).toBe(0);
+  // Every positive net sells at a positive price on the step wherever a whole-cent net reaches it.
+  for (let net = 1; net <= 5000; net += 7) {
+    const gross = marketGrossMinor(net, sroubShopEur, 21);
+    expect(gross).toBeGreaterThanOrEqual(10);
+    expect(gross).toBe(grossUnitPriceMinor(marketNetMinor(net, sroubShopEur, 21), 21));
+  }
+});
+
+it('a struck-through original price is derived like the current one and shown only while higher', () => {
+  const sroubShop: MarketPricing = { currency: 'EUR', exchangeRate: '0.04', roundingMinor: 10 };
+  const cheap = Schema.decodeUnknownSync(VariantRecordSchema)({
+    active: true,
+    attributes: '',
+    availability: 'IN_STOCK',
+    grossPriceMinor: 145,
+    id: 'cheap',
+    name: 'Podložka',
+    // 1,45 Kč with VAT; „was“ 1,50 Kč with VAT, both of them one 0,10 € step in the market.
+    originalPriceMinor: 150,
+    priceHistory: [],
+    priceMinor: 120,
+    sku: 'PODLOZKA',
+    stockOnHand: 1000,
+  });
+  const offer = searchVariantOffer({ ...cheap, grossPriceMinor: 145 }, Option.some(sroubShop), 21);
+  expect([offer.priceMinor, offer.grossPriceMinor, offer.originalPriceMinor]).toEqual([8, 10, undefined]);
+  const discounted = searchVariantOffer(
+    { ...cheap, grossPriceMinor: 145, originalPriceMinor: 12_100 },
+    Option.some(sroubShop),
+    21,
+  );
+  // 121 Kč with VAT = 100 Kč net → 4,80 € with VAT, derived like the current price.
+  expect(discounted.originalPriceMinor).toBe(480);
 });
 
 it('normalizes and validates the exchange rate as a positive decimal string', () => {
@@ -345,7 +403,7 @@ const guestOrder = (overrides: Partial<Extract<CommandInput, { _tag: 'PlaceStore
     clientRequestId: 'client-request-market-1',
     contact: { email: 'tereza@example.cz', name: 'Tereza Ukázková' },
     deliveryAddress: { city: 'Bratislava', postalCode: '811 01', street: 'Ukážková 12' },
-    lines: [{ expectedUnitPriceMinor: 1030, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
+    lines: [{ expectedUnitPriceMinor: 1036, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
     marketId: MARKET_ID,
     partyId: 'test-customer-party',
     shippingMethod: 'ZASILKOVNA',
@@ -372,10 +430,11 @@ it.effect('converts every storefront price of a product into the market currency
       vatRate: 12,
     };
     const converted = productInMarketCurrency(record, orderMarket);
-    // Net first: 258,04 Kč net × 0.04 = 10,3216 € → 10,30 € on the 10-cent rounding, plus 12 % VAT = 11,54 €.
-    expect(converted.grossPriceMinor).toBe(1154);
-    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1154, 3954]);
-    expect(converted.variantRecords?.map((variant) => variant.priceMinor)).toEqual([1030, 3530]);
+    // Net first on the 10-cent step of the price with VAT: 258,04 Kč net × 0.04 × 1.12 = 11,56 € → 11,60 €, charged as
+    // the net 10,36 € (10,36 + 12 % = 11,60 €).
+    expect(converted.grossPriceMinor).toBe(1160);
+    expect(converted.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([1160, 3960]);
+    expect(converted.variantRecords?.map((variant) => variant.priceMinor)).toEqual([1036, 3536]);
     expect(productShownGross(record)).toEqual(Option.some(28_900));
     const { grossPriceMinor: _gross, ...variantsOnly } = record;
     // 250 g is the lowest active variant price
@@ -449,15 +508,15 @@ it('converts singleton nets exactly once, net first, and selects the display net
   const offer = searchVariantOffer(searchLeaf, Option.some(pricing), 21);
   expect(offer).toMatchObject({
     currency: 'EUR',
-    displayPriceExcludingVatMinor: 30,
-    grossPriceMinor: 36,
+    displayPriceExcludingVatMinor: 25,
+    grossPriceMinor: 30,
     priceMinor: 50,
   });
-  // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 CZK -> 25 -> 30 EUR cents on the
-  // market's 10-cent rounding; the gross shown is that net plus 21 % (36), never a converted CZK gross (121 -> 60).
+  // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 CZK -> 25 EUR cents, plus 21 % =
+  // 30,25 -> the 10-cent step 30, which the net 25 gives exactly (25 + 5 VAT); never a converted CZK gross (121 -> 60).
   expect(searchVariantOffer(searchLeaf, Option.none(), 21).displayPriceExcludingVatMinor).toBe(100);
-  expect(offer.grossPriceMinor).toBe(grossUnitPriceMinor(convertGrossMinor(50, pricing), 21));
-  expect(offer.priceMinor).toBe(convertGrossMinor(searchLeaf.priceMinor, pricing));
+  expect(offer.grossPriceMinor).toBe(grossUnitPriceMinor(marketNetMinor(50, pricing, 21), 21));
+  expect(offer.priceMinor).toBe(marketNetMinor(searchLeaf.priceMinor, pricing, 21));
 });
 
 it('keeps zero-priced leaves identifiable without inventing a sellable price or display net', () => {
@@ -486,14 +545,15 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
     expect(result?.outcome).toBe('PLACED');
     // shipping 79 Kč × 0.04 = 3.16 € → 3.20 €
     expect(result?.shippingPriceMinor).toBe(320);
-    // Net first in EUR: 2 × 10,30 € at 12 % (VAT 2,47) = 23,07 €, plus the shipping's fixed 3,20 € gross = 26,27 €.
-    expect(result?.totalMinor).toBe(2627);
+    // Net first in EUR: 2 × 10,36 € at 12 % (VAT 2,4864 → 2,49) = 23,21 €; the 3,20 € tariff contains 2,64 € net
+    // (3,20 / 1,21), whose 21 % VAT is 0,5544 → 0,55: 23,21 + 2,64 + 0,55 = 26,40 €.
+    expect(result?.totalMinor).toBe(2640);
     expect(result?.market).toEqual({ configured: true, currency: 'EUR', marketCode: 'AKROS-SK', marketId: MARKET_ID });
     const [order] = placed.state.orders;
     expect(order?.market).toEqual(orderMarket);
-    expect(order?.lines[0]?.unitPriceMinor).toBe(1030);
+    expect(order?.lines[0]?.unitPriceMinor).toBe(1036);
     expect(order?.pricesIncludeVat).toBe(false);
-    expect(order === undefined ? '' : describeLines(order)).toContain('10,30 € bez DPH');
+    expect(order === undefined ? '' : describeLines(order)).toContain('10,36 € bez DPH');
     const replay = yield* apply(placed.state, guestOrder(), 'inv-market-2', offeredContext);
     expect(replay.storefrontOrder?.outcome).toBe('REPLAYED');
     expect(replay.storefrontOrder?.market?.currency).toBe('EUR');
@@ -501,7 +561,7 @@ it.effect('PlaceStorefrontOrder reprices, totals and stores the order in the mar
 );
 
 // The storefront half of this agreement (product page, cart line, recap) is akros-storefront's
-// tests/unit/market-price-agreement.test.ts, which reads the record this test pins (net 10,30 €, gross 11,54 €).
+// tests/unit/market-price-agreement.test.ts, which reads the record this test pins (net 10,36 €, gross 11,60 €).
 it.effect('a card without its variants and a tier without a price convert net first too', () =>
   Effect.gen(function* marketCardAndZeroTier() {
     const state = yield* seeded;
@@ -515,13 +575,14 @@ it.effect('a card without its variants and a tier without a price convert net fi
       count: 2,
       firstOrderableQuantity: Option.some(1),
       minGrossPriceMinor: Option.some(28_900),
+      minNetPriceMinor: Option.some(25_804),
       stockOnHand: 10,
       units: ['ks'],
     };
-    // A card names its lowest variant only by its CZK gross (289 Kč = 258,04 + 12 %): the same 11,54 € as the variant.
+    // A card prices its lowest variant from the summary's net at the first orderable quantity: the variant's 11,60 €.
     const converted = productInMarketCurrency({ ...card, variantSummary: summary }, orderMarket);
-    expect(converted.grossPriceMinor).toBe(1154);
-    expect(converted.variantSummary?.minGrossPriceMinor).toEqual(Option.some(1154));
+    expect(converted.grossPriceMinor).toBe(1160);
+    expect(converted.variantSummary?.minGrossPriceMinor).toEqual(Option.some(1160));
     // A tier without a price (zero gross) stays without one; its net is converted.
     const { variantRecords: _v, variantSummary: _s, ...plain } = record;
     const tiered = productInMarketCurrency(
@@ -535,8 +596,8 @@ it.effect('a card without its variants and a tier without a price convert net fi
       orderMarket,
     );
     expect(tiered.priceTiers).toEqual([
-      { minimumQuantity: 1, priceExcludingVatMinor: 1030, priceMinor: 1154 },
-      { minimumQuantity: 10, priceExcludingVatMinor: 800, priceMinor: 0 },
+      { minimumQuantity: 1, priceExcludingVatMinor: 1036, priceMinor: 1160 },
+      { minimumQuantity: 10, priceExcludingVatMinor: 804, priceMinor: 0 },
     ]);
   }),
 );
@@ -551,11 +612,11 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
     };
     // What the product page and the cart line show: the market net and the gross derived from it.
     const shown = requireFixture(productInMarketCurrency(record, orderMarket).variantRecords?.[0]);
-    expect([shown.priceMinor, shown.grossPriceMinor]).toEqual([1030, 1154]);
+    expect([shown.priceMinor, shown.grossPriceMinor]).toEqual([1036, 1160]);
     expect(shown.grossPriceMinor).toBe(grossUnitPriceMinor(shown.priceMinor, 12));
     for (const quantity of [1, 2, 7]) {
       const shipping = 320;
-      // The recap's total: the shown net, net first through the shared rule, plus the shipping's fixed gross.
+      // The recap's total: the shown net and the shipping net, net first through the shared rule.
       const recapTotal = orderAmountsOf({
         lines: [{ quantity, unitPriceMinor: shown.priceMinor, vatRate: 12 }],
         shipping: { priceMinor: shipping, vatRate: 21 },
@@ -576,9 +637,9 @@ it.effect('an EUR shopper is charged exactly the gross the market shows: product
       expect(order?.lines[0]?.unitPriceMinor).toBe(shown.priceMinor);
       expect([order?.totalMinor, placed.storefrontOrder?.totalMinor]).toEqual([recapTotal, recapTotal]);
       if (quantity === 1) {
-        // One piece costs exactly the gross the product page showed.
+        // One piece costs exactly the gross the product page showed; the 3,20 € tariff is 2,64 € net + 0,55 € VAT.
         expect(placed.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(shown.grossPriceMinor);
-        expect(recapTotal - shipping).toBe(shown.grossPriceMinor);
+        expect(recapTotal).toBe(1160 + 264 + 55);
       }
     }
   }),
@@ -653,8 +714,8 @@ it.effect('PlaceStorefrontOrder reports CZK expectations as a changed market pri
       offeredContext,
     );
     expect(rejected.storefrontOrder?.outcome).toBe('REJECTED');
-    expect(rejected.storefrontOrder?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 1030 });
-    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('10,30 €');
+    expect(rejected.storefrontOrder?.issues[0]).toMatchObject({ code: 'PRICE_CHANGED', currentUnitPriceMinor: 1036 });
+    expect(rejected.storefrontOrder?.issues[0]?.message).toContain('10,36 €');
     expect(rejected.state.orders).toHaveLength(0);
   }),
 );

@@ -12,6 +12,7 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise/contracts/import-source-catalog';
 import { CatalogPagePricesApi, CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
+import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
 import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-job-status';
@@ -74,9 +75,12 @@ type UpsertCommand = Extract<
 export const symmySourceCode = (sourceRecordId: string): string =>
   sourceRecordId.slice(sourceRecordId.lastIndexOf(':') + 1).trim();
 
-/** Pricing's current base net price (minor units) and Inventory's current on-hand of one Catalog Variant, when known. */
+/**
+ * Pricing's current base net price (minor units) and Inventory's current on-hand of one Catalog Variant, when known. A
+ * null price is one the shop cannot sell exactly (more than two decimals): the upsert takes the product off sale.
+ */
 export interface SymmyVariantFigures {
-  readonly priceNetMinor?: number;
+  readonly priceNetMinor?: number | null;
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
@@ -135,8 +139,23 @@ const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => 
   return undefined;
 };
 
+const isCzech = (locale: string) => /^cs(?:-|$)/iu.test(locale);
 const czechName = (localizedNames: SourceProduct['localizedNames'] | undefined) =>
-  localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name;
+  localizedNames?.find(({ locale }) => isCzech(locale))?.name;
+
+/**
+ * The shop description the ERP owns. A current Czech locale decides it: its text, or '' (cleared) when it holds no
+ * description. Without one, Catalog's creation description; without that, undefined, so the shop row keeps its own text
+ * (a shop product linked by SKU keeps a description staff wrote).
+ */
+const sourceDescriptionOf = (item: SourceProduct): string | undefined => {
+  const czech = item.localizedDescriptions.find(({ locale }) => isCzech(locale));
+  if (czech !== undefined) {
+    return (czech.description ?? '').trim().slice(0, 20_000);
+  }
+  const created = item.product.description?.trim() ?? '';
+  return created === '' ? undefined : created.slice(0, 20_000);
+};
 
 /** The shop languages besides Czech, as the source-catalog import names them. */
 type TranslatedLocale = keyof NonNullable<UpsertCommand['localized']>;
@@ -203,6 +222,7 @@ const variantFieldsOf = (
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
  * A Variant without a known price sends none: the upsert keeps the stored price (and a never-priced row unpublished).
+ * A Variant whose price the shop cannot hold exactly sends null: the upsert takes the product off sale.
  */
 export const symmyUpsertSourceProductCommand = (
   item: SourceProduct,
@@ -239,7 +259,7 @@ export const symmyUpsertSourceProductCommand = (
   if (erpCode === '' || name === '' || variants.length === 0) {
     return undefined;
   }
-  const description = item.product.description?.trim();
+  const description = sourceDescriptionOf(item);
   const localized = otherLanguageNames(item.localizedNames, (productName) => ({ name: productName }), 200);
   const unnamed: UpsertCommand = {
     _tag: 'UpsertSourceProduct',
@@ -253,9 +273,7 @@ export const symmyUpsertSourceProductCommand = (
     variants,
   };
   const command: UpsertCommand = localized === undefined ? unnamed : { ...unnamed, localized };
-  return description === undefined || description === ''
-    ? command
-    : { ...command, description: description.slice(0, 20_000) };
+  return description === undefined ? command : { ...command, description };
 };
 
 const newRequestIdentifier = (admission: SymmyIngressAdmission) =>
@@ -337,16 +355,6 @@ const selectRoute = Effect.fn('SymmyMerchandiseCopy.selectRoute')(function* sele
   return selected.route;
 });
 
-/** Decimal text of a PRE_TAX amount in the currency's major unit (`7.33`) to minor units (733), or undefined. */
-const minorOf = (amount: string): number | undefined => {
-  const match = /^(?<whole>\d+)(?:\.(?<fraction>\d+))?$/u.exec(amount.trim());
-  if (match === null) {
-    return undefined;
-  }
-  const minor = Math.round(Number(`${match.groups?.['whole'] ?? '0'}.${match.groups?.['fraction'] ?? '0'}`) * 100);
-  return Number.isSafeInteger(minor) && minor >= 0 ? minor : undefined;
-};
-
 /**
  * The company's one standing base price key, or undefined (then no price is sent and stored prices stay). This read
  * and the two below are proved with the products route (adminProducts) the caller selected.
@@ -368,6 +376,21 @@ const readPriceKey = Effect.fn('SymmyMerchandiseCopy.priceKey')(function* priceK
   const { scopes } = yield* client.externalPriceSourceScopes.execute({ payload: {} });
   return scopes.length === 1 ? (scopes[0] ?? null) : null;
 });
+
+/**
+ * The net price in haléře of each Variant Pricing priced in the currency, by Catalog Variant id: exact, never rounded.
+ * A price with more than two decimals (`0.364`) is null, a price the shop cannot sell (PRICE_PRECISION); a Variant
+ * without a price in the currency is absent.
+ */
+export const symmyNetPricesOf = (
+  found: readonly { readonly amount: string; readonly currencyCode: string; readonly variantId: string }[],
+  currencyCode: string,
+): ReadonlyMap<string, number | null> =>
+  new Map(
+    found.flatMap((price) =>
+      price.currencyCode === currencyCode ? [[price.variantId, exactHundredthsOf(price.amount) ?? null] as const] : [],
+    ),
+  );
 
 /** Pricing's current no-group net price of each Variant of one page, by Catalog Variant id (absent: no price). */
 const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pricePage(
@@ -408,19 +431,12 @@ const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pric
     yield* Console.error(`${LOG} catalog-page-prices answered ${answer._tag}`);
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const prices = new Map<string, number>();
-  for (const price of answer.prices) {
-    if (
-      Predicate.isTagged(price, 'PRICE_FOUND') &&
-      price.priceRevision.monetaryAmount.currencyCode === key.currencyCode
-    ) {
-      const minor = minorOf(price.priceRevision.monetaryAmount.amount);
-      if (minor !== undefined) {
-        prices.set(price.catalogSelection.variantRef.resourceId, minor);
-      }
-    }
-  }
-  return prices;
+  const found = answer.prices.flatMap((price) =>
+    Predicate.isTagged(price, 'PRICE_FOUND')
+      ? [{ ...price.priceRevision.monetaryAmount, variantId: price.catalogSelection.variantRef.resourceId }]
+      : [],
+  );
+  return symmyNetPricesOf(found, key.currencyCode);
 });
 
 /** Each position has its own observation clock. A read, job poll or Catalog edit advances none of them. */
@@ -519,7 +535,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       const [prices, onHand] = yield* Effect.all(
         [
           key === null
-            ? Effect.succeed(new Map<string, number>())
+            ? Effect.succeed(new Map<string, number | null>())
             : readPricePage(admission, legalEntityId, key, page).pipe(
                 Effect.catch((error) =>
                   describeRefusal(error).pipe(
@@ -812,8 +828,10 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
       // never creates a row without a price (never a row at 0 Kč), but an existing row keeps taking its stock figure.
       const withoutPrice =
         command !== undefined && command.variants.some((variant) => variant.priceNetMinor === undefined);
-      if (command === undefined || withoutPrice) {
-        unpriced.push(code);
+      // A price with more than two decimals is sent as null: the upsert takes the row off sale, never at a rounded price.
+      const imprecise = command?.variants.some((variant) => variant.priceNetMinor === null) === true;
+      if (command === undefined || withoutPrice || imprecise) {
+        unpriced.push(imprecise ? `${code}:PRICE_PRECISION` : code);
       }
       const result =
         command === undefined

@@ -1,11 +1,13 @@
 // @vitest-environment node
-import { Schema } from "effect";
+import { Match, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as completeMockPayment } from "@/app/api/ontos/payments/mock/complete/route";
 import { verifyMockPaymentToken } from "@/ontos/mock-payment";
+import { readOrderStatus } from "@/ontos/order-status";
 import { testMarket } from "../support/market-fixture";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
-import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 import { storefrontApiDouble } from "../support/storefront-api";
 
 const clientRequestId = "sf-12345678-1234-4234-8234-123456789abc";
@@ -59,6 +61,10 @@ const storedOrder = (
   }
   return order;
 };
+let network: Awaited<ReturnType<typeof serveHttp>>;
+let held: StoredOrder;
+/** Every request the storefront sent to the Shell. */
+let requests: Request[];
 const decodeStarted = Schema.decodeUnknownSync(
   Schema.Struct({ paymentRedirectUrl: Schema.String }),
 );
@@ -83,13 +89,99 @@ const decodeRead = Schema.decodeUnknownSync(
           Schema.Struct({ marketId: Schema.optionalKey(Schema.String) }),
         ),
         storefrontCustomerOrders: Schema.optionalKey(Schema.Unknown),
+        storefrontOrderStatus: Schema.optionalKey(
+          Schema.Struct({ clientRequestId: Schema.String, orderId: Schema.String }),
+        ),
       }),
     ),
   }),
 );
+/** The storefront order Action's commands this double answers, as Merchandise does. */
+const OrderCommandSchema = Schema.Struct({
+  command: Schema.Union([
+    Schema.Struct({
+      _tag: Schema.Literal("StartStorefrontPayment"),
+      clientRequestId: Schema.optionalKey(Schema.String),
+      customerAccountId: Schema.optionalKey(Schema.String),
+      orderId: Schema.String,
+    }),
+    Schema.Struct({
+      _tag: Schema.Literal("RecordStorefrontPayment"),
+      orderId: Schema.String,
+      outcome: Schema.Literals(["PAID", "FAILED", "CANCELLED"]),
+      providerRef: Schema.String,
+    }),
+  ]),
+});
+const decodeOrderCommand = Schema.decodeUnknownSync(OrderCommandSchema);
+const refused = (code: string) => ({
+  entityIds: [],
+  storefrontOrder: { issues: [{ code, message: code }], lines: [], outcome: "REJECTED" },
+});
 
-let network: Awaited<ReturnType<typeof serveHttp>>;
-let held: StoredOrder;
+/**
+ * Merchandise's storefront order Action on the held order: a new payment opens only for the order's own shopper while
+ * it is unpaid, by card and not cancelled; a gateway outcome is recorded on it.
+ */
+type OrderCommand = (typeof OrderCommandSchema.Type)["command"];
+const recordPayment = (command: Extract<OrderCommand, { _tag: "RecordStorefrontPayment" }>) => {
+  if (command.orderId !== held.id || held.payment === undefined) {
+    return Response.json({ code: "merchandise_not_found" }, { status: 404 });
+  }
+  if (held.status === "CANCELLED") {
+    return Response.json(refused("ORDER_NOT_PAYABLE"));
+  }
+  held = { ...held, payment: { ...held.payment, status: command.outcome } };
+  return Response.json({
+    entityIds: [held.id],
+    storefrontOrder: {
+      issues: [],
+      lines: [],
+      orderId: held.id,
+      orderNumber: held.number,
+      outcome: "PAYMENT_RECORDED",
+      paymentStatus: command.outcome,
+    },
+  });
+};
+const startPayment = (command: Extract<OrderCommand, { _tag: "StartStorefrontPayment" }>) => {
+  const proven =
+    command.orderId === held.id &&
+    ((command.clientRequestId !== undefined && command.clientRequestId === held.clientRequestId) ||
+      (command.customerAccountId !== undefined &&
+        command.customerAccountId === held.customerAccountId));
+  if (!proven) {
+    return Response.json(refused("NOT_FOUND"));
+  }
+  if (held.payment?.method !== "ONLINE_GATEWAY" || held.status === "CANCELLED") {
+    return Response.json(refused("ORDER_NOT_PAYABLE"));
+  }
+  if (held.payment.status === "PAID") {
+    return Response.json(refused("ORDER_ALREADY_PAID"));
+  }
+  return Response.json({
+    entityIds: [],
+    storefrontOrder: {
+      issues: [],
+      lines: [],
+      market: { configured: true, ...held.market },
+      orderId: held.id,
+      orderNumber: held.number,
+      outcome: "PAYMENT_STARTED",
+      payment: held.payment,
+      paymentStatus: held.payment.status,
+      status: held.status,
+      totalMinor: held.totalMinor,
+      totalVatMinor: held.totalVatMinor,
+    },
+  });
+};
+const orderAction = (command: OrderCommand) =>
+  Match.value(command).pipe(
+    Match.tag("RecordStorefrontPayment", recordPayment),
+    Match.tag("StartStorefrontPayment", startPayment),
+    Match.exhaustive,
+  );
 
 const ask = async (body: Schema.JsonObject, cookie?: string) => {
   const headers = new Headers({
@@ -118,6 +210,7 @@ const sessionOf = async (response: Response) => {
 
 beforeEach(async () => {
   vi.resetModules();
+  requests = [];
   held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
   const { POST } = await import("@/app/api/ontos/payments/mock/start/route");
   const shell = storefrontApiDouble(
@@ -156,13 +249,30 @@ beforeEach(async () => {
           ],
         });
       }
+      if (owner.path === "/merchandise/actions/place-storefront-order") {
+        return orderAction(decodeOrderCommand(owner.query).command);
+      }
       const { view = {} } = decodeRead(owner.query ?? {});
       if (view.orderClientRequestId !== undefined) {
-        const orders = view.orderClientRequestId === held.clientRequestId ? [held] : [];
-        return Response.json({ orders, products: [], revision: 7 });
+        // Never reached: Merchandise refuses this storefront's key a guest receipt (the relay double states it).
+        throw new Error("A guest receipt must not reach Merchandise from the AKROS storefront");
       }
-      if (view.storefrontCustomerOrders !== undefined) {
-        return Response.json({ orders: [held], totalOrders: 1 });
+      if (view.storefrontOrderStatus !== undefined) {
+        const known =
+          view.storefrontOrderStatus.orderId === held.id &&
+          view.storefrontOrderStatus.clientRequestId === held.clientRequestId;
+        return Response.json({
+          orderStatus: known
+            ? {
+                id: held.id,
+                number: held.number,
+                payment: { label: "Platba kartou (demo)", ...held.payment },
+                status: held.status,
+                updatedAt: held.updatedAt,
+              }
+            : null,
+          products: [],
+        });
       }
       const marketId = view.storefrontCatalog?.marketId;
       const records: CatalogRecords = {
@@ -190,12 +300,14 @@ beforeEach(async () => {
         await context.close();
       }
     }
+    requests.push(request.clone());
     return await shell(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 
 afterEach(async () => {
@@ -206,8 +318,76 @@ afterEach(async () => {
   }
 });
 
+/** The gateway's form: the shopper presses pay, cancel or "payment failed" in the session the start opened. */
+const pressAtGateway = async (url: string, outcome: "PAID" | "FAILED" | "CANCELLED") => {
+  const token = new URL(url, network.origin).searchParams.get("token") ?? "";
+  const form = new FormData();
+  form.set("token", token);
+  form.set("outcome", outcome);
+  const response = await completeMockPayment(
+    new Request(`${network.origin}/api/ontos/payments/mock/complete`, {
+      body: form,
+      method: "POST",
+    }),
+  );
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toBe(
+    `/cs/potvrzeni-objednavky?order=${encodeURIComponent(orderId)}`,
+  );
+};
+const redirectOf = async (response: Response) => {
+  expect(response.status).toBe(200);
+  return decodeStarted(await response.json()).paymentRedirectUrl;
+};
+/** What the confirmation page shows of the order's payment, read by the order's proof as the shop reads it. */
+const shownPayment = async () => {
+  const status = await readOrderStatus({ clientRequestId, orderId });
+  return status?.payment?.status;
+};
+
 describe("opening the demo gateway again for a placed order", () => {
-  it.each(["PENDING", "FAILED"])(
+  it.each([
+    ["CANCELLED", "start -> cancel -> retry -> pay"],
+    ["FAILED", "start -> payment failed -> retry -> pay"],
+  ] as const)(
+    "a guest pays after the gateway answered %s (%s), through the storefront's own access",
+    async (firstOutcome, _path) => {
+      const first = await redirectOf(await ask({ clientRequestId, orderId }));
+      await pressAtGateway(first, firstOutcome);
+      expect(await shownPayment()).toBe(firstOutcome);
+      const retry = await redirectOf(await ask({ clientRequestId, orderId }));
+      expect(retry).not.toBe(first);
+      await pressAtGateway(retry, "PAID");
+      expect(await shownPayment()).toBe("PAID");
+      // A paid order opens no payment again, and says why.
+      const again = await ask({ clientRequestId, orderId });
+      expect(again.status).toBe(409);
+      expect(await again.json()).toEqual({
+        message: "Objednávka je už zaplacená. Další platba není potřeba.",
+      });
+      // Every start went through Merchandise's storefront order Action; no guest receipt was ever read.
+      const calls = await relayedCalls(requests);
+      expect(
+        calls.filter((call) => call.path === "/merchandise/actions/place-storefront-order"),
+      ).toHaveLength(5);
+      expect(JSON.stringify(calls.map((call) => call.body))).not.toContain("orderClientRequestId");
+    },
+  );
+
+  it("a signed-in customer pays their own order again after a cancelled attempt", async () => {
+    held = storedOrder({ method: "ONLINE_GATEWAY", status: "CANCELLED" });
+    const retry = await redirectOf(await ask({ orderId }, portalSession));
+    expect(await sessionOf(Response.json({ paymentRedirectUrl: retry }))).toMatchObject({
+      orderId,
+      totalMinor: 12_062,
+    });
+    await pressAtGateway(retry, "PAID");
+    expect(held.payment?.status).toBe("PAID");
+    const again = await ask({ orderId }, portalSession);
+    expect(again.status).toBe(409);
+  });
+
+  it.each(["PENDING", "UNPAID", "FAILED", "CANCELLED"])(
     "signs a fresh session for a guest's unpaid card order (payment %s)",
     async (paymentStatus) => {
       held = storedOrder({ method: "ONLINE_GATEWAY", status: paymentStatus });
@@ -223,18 +403,37 @@ describe("opening the demo gateway again for a placed order", () => {
     },
   );
 
-  it("signs a fresh session for a signed-in customer's own unpaid card order", async () => {
-    const response = await ask({ orderId }, portalSession);
-    expect(response.status).toBe(200);
-    expect(await sessionOf(response)).toMatchObject({ orderId, totalMinor: 12_062 });
+  it("opens nothing where the demo gateway is switched off, not even for an unpaid card order", async () => {
+    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "");
+    held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
+    const response = await ask({ clientRequestId, orderId });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      message: "Platba kartou není v tomto obchodě dostupná.",
+    });
+  });
+
+  it("answers a paid order 409 with its own message, for a guest and a customer alike", async () => {
+    held = storedOrder({ method: "ONLINE_GATEWAY", status: "PAID" });
+    const responses = [
+      await ask({ clientRequestId, orderId }),
+      await ask({ orderId }, portalSession),
+    ];
+    expect(responses.map((response) => response.status)).toEqual([409, 409]);
+    expect(await Promise.all(responses.map(async (response) => await response.json()))).toEqual([
+      { message: "Objednávka je už zaplacená. Další platba není potřeba." },
+      { message: "Objednávka je už zaplacená. Další platba není potřeba." },
+    ]);
   });
 
   it.each([
-    ["a paid order", storedOrder({ method: "ONLINE_GATEWAY", status: "PAID" })],
-    ["a cancelled payment", storedOrder({ method: "ONLINE_GATEWAY", status: "CANCELLED" })],
     [
       "a cancelled order",
       storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" }, "CANCELLED"),
+    ],
+    [
+      "a cancelled order whose card payment was cancelled",
+      storedOrder({ method: "ONLINE_GATEWAY", status: "CANCELLED" }, "CANCELLED"),
     ],
     ["a cash on delivery order", storedOrder({ method: "CASH_ON_DELIVERY", status: "UNPAID" })],
     ["an order without a payment", storedOrder(null)],
@@ -242,7 +441,9 @@ describe("opening the demo gateway again for a placed order", () => {
     held = order;
     const guest = await ask({ clientRequestId, orderId });
     expect(guest.status).toBe(409);
-    expect(await guest.json()).not.toHaveProperty("paymentRedirectUrl");
+    expect(await guest.json()).toEqual({
+      message: "Tuto objednávku už nelze zaplatit online: je stornovaná nebo se neplatí kartou.",
+    });
     const customer = await ask({ orderId }, portalSession);
     expect(customer.status).toBe(409);
   });
@@ -266,7 +467,7 @@ describe("opening the demo gateway again for a placed order", () => {
     }
   });
 
-  it("refuses an order the shopper cannot prove", async () => {
+  it("refuses another shopper's order and an order the shopper cannot prove", async () => {
     const otherSubmission = await ask({
       clientRequestId: "sf-87654321-1234-4234-8234-123456789abc",
       orderId,
@@ -277,9 +478,27 @@ describe("opening the demo gateway again for a placed order", () => {
       orderId: "0f0e0d0c-0b0a-4909-8807-060504030201",
     });
     expect(otherOrder.status).toBe(404);
+    held = { ...held, customerAccountId: "portal-customer-2" };
+    const anotherCustomers = await ask({ orderId }, portalSession);
+    expect(anotherCustomers.status).toBe(404);
     const anonymous = await ask({ orderId });
     expect(anonymous.status).toBe(404);
     const malformed = await ask({ clientRequestId: "guessed", orderId });
     expect(malformed.status).toBe(400);
+  });
+
+  it("a deployed storefront's key cannot read a guest receipt at all", async () => {
+    const { storefrontRead } = await import("@/ontos/gateway");
+    await expect(
+      storefrontRead("/merchandise/records", {
+        view: {
+          includeCategories: false,
+          limit: 0,
+          orderClientRequestId: clientRequestId,
+          ordersLimit: 1,
+          storefront: true,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "STOREFRONT_NOT_PERMITTED", status: 403 });
   });
 });

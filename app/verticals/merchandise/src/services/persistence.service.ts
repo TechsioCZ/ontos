@@ -41,9 +41,18 @@ import {
 import type {
   MerchandiseCommandPayload,
   MerchandiseCommand,
+  OrderErpStateOutcome,
+  OrderErpStateReport,
+  SourceLocalizedNames,
   SourceUpsertResult,
 } from '../../shared/actions/apply-command.ts';
-import type { StorefrontIssue, StorefrontOrderResult } from '@app/merchandise-storefront-contracts/storefront-order';
+import { orderErpStateOf } from './order-erp-state.ts';
+import type { OrderErpPaymentChange, OrderErpStateApply } from './order-erp-state.ts';
+import type {
+  StorefrontIssue,
+  StorefrontIssueCode,
+  StorefrontOrderResult,
+} from '@app/merchandise-storefront-contracts/storefront-order';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
 import type {
@@ -69,6 +78,7 @@ import {
   StockMovementIdSchema,
   VariantIdSchema,
   grossUnitPriceMinor,
+  orderCurrency,
   sameSku,
   shippingMethodFor,
   shippingMethods,
@@ -88,6 +98,7 @@ import type {
   Product,
   ProductVariant,
   StockMovement,
+  StorefrontPaymentMethod,
   ProfileCutting,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
@@ -197,8 +208,16 @@ import {
   slugText,
   withLocalizedSlugs,
 } from './localized-slugs.ts';
-import { displayNameOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
-import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
+import {
+  displayNameOf,
+  formerSlugsAfter,
+  TRANSLATED_LOCALES,
+} from '@app/merchandise-storefront-contracts/localized-names';
+import type {
+  LocalizedName,
+  LocalizedNames,
+  TranslatedLocale,
+} from '@app/merchandise-storefront-contracts/localized-names';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
 import {
   isMediaImageReference,
@@ -211,6 +230,7 @@ import {
   currencyOf,
   formatMarketMoney,
   isOfferedInMarket,
+  marketNetMinor,
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketCurrency, MarketId, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import { applyMarketCommand, isMarketCommand } from './market-commands.ts';
@@ -274,6 +294,8 @@ const pickupBrandOf = (state: MerchandiseState, input: MerchandiseCommandInput) 
 /** Result of applying one command to the state. */
 export interface MerchandiseChange {
   readonly entityIds: readonly EntityId[];
+  /** RecordOrderErpImport `StateReported`: what the ERP report did. */
+  readonly erpState?: OrderErpStateOutcome;
   /** UpsertSourceProduct: what the import did to the row. */
   readonly sourceUpsert?: SourceUpsertResult;
   readonly state: MerchandiseState;
@@ -313,6 +335,8 @@ export interface MerchandiseCommandInput {
   readonly canConfirmWholeBars?: boolean;
   readonly cutPilotEnabled?: boolean;
   readonly cutToLengthEnabled?: boolean;
+  /** The deployment offers the demo card gateway (`ONTOS_DEMO_CARD_GATEWAY`); off when absent. */
+  readonly demoCardGateway?: boolean;
   /** PlaceStorefrontOrder with `marketId`: the market's price list and offer, resolved by persistence. */
   readonly market?: OrderMarketContext;
   readonly now: DateTime.Utc;
@@ -660,10 +684,63 @@ const localizedProductNames = Effect.fn('Merchandise.localizedProductNames')(fun
   return withLocalizedSlugs(next, product.localized, slugsTakenBy(products, product.id), product.slug ?? '');
 });
 
-/** `product` with these other-language names, or with none when the write names none. */
+/**
+ * `product` with these other-language names, or with none when the write names none. A slug a language stops showing
+ * joins its former slugs, so its old URL still leads here.
+ */
 const withLocalizedNames = (product: Product, localized: LocalizedNames): Product => {
-  const { localized: _previous, ...rest } = product;
-  return TRANSLATED_LOCALES.some((locale) => localized[locale] !== undefined) ? { ...rest, localized } : rest;
+  const { formerSlugs: _former, localized: _previous, ...rest } = product;
+  const shown = TRANSLATED_LOCALES.some((locale) => localized[locale] !== undefined) ? localized : undefined;
+  const named = shown === undefined ? rest : { ...rest, localized: shown };
+  const formerSlugs = formerSlugsAfter(product.localized, shown, product.formerSlugs);
+  return formerSlugs === undefined ? named : { ...named, formerSlugs };
+};
+
+/**
+ * Names per language after a source write (`UpsertSourceProduct`): a language it names takes that name, one it sends as
+ * `null` is cleared, and one it leaves out keeps its stored name (absent is not empty).
+ */
+const sourceNamesAfter = <Entry>(
+  stored: Partial<Record<TranslatedLocale, Entry>> | undefined,
+  sent: Partial<Record<TranslatedLocale, Entry | null>> | undefined,
+): Partial<Record<TranslatedLocale, Entry>> =>
+  Object.fromEntries(
+    TRANSLATED_LOCALES.flatMap((locale) => {
+      const entry = sent !== undefined && locale in sent ? sent[locale] : stored?.[locale];
+      return entry === undefined || entry === null ? [] : [[locale, entry] as const];
+    }),
+  );
+
+/** The languages whose product name the ERP owns after a source write: the ones it names, minus the ones it clears. */
+const sourceLocalesAfter = (
+  stored: readonly TranslatedLocale[] | undefined,
+  sent: SourceLocalizedNames | undefined,
+): TranslatedLocale[] =>
+  TRANSLATED_LOCALES.filter((locale) =>
+    sent !== undefined && locale in sent ? sent[locale] !== null : (stored ?? []).includes(locale),
+  );
+
+/** `product` with the ERP owning the name in `locales` (none: the field is dropped). */
+const withSourceLocales = (product: Product, locales: readonly TranslatedLocale[]): Product => {
+  const { sourceLocales: _previous, ...rest } = product;
+  return locales.length === 0 ? rest : { ...rest, sourceLocales: locales };
+};
+
+const SOURCE_OWNED_NAME_REASON = 'Název v tomto jazyce spravuje ERP (Symmy); změňte ho tam.';
+
+/**
+ * Refuses a staff edit of a name (or its slug) the ERP owns on a Symmy product (`sourceLocales`): those change only in
+ * the ERP. The other languages stay the staff's to fill.
+ */
+const refuseSourceOwnedNames = (product: Product, localized: LocalizedNames | undefined) => {
+  const changed =
+    localized !== undefined &&
+    (product.sourceLocales ?? []).some((locale) => {
+      const stored = product.localized?.[locale];
+      const next = localized[locale];
+      return stored?.name !== next?.name || (next?.slug !== undefined && next.slug !== stored?.slug);
+    });
+  return changed ? Effect.fail(conflict(SOURCE_OWNED_NAME_REASON)) : Effect.void;
 };
 
 /** `product` with the other-language names an edit sets (its Czech slug as `patch` leaves it), else unchanged. */
@@ -947,6 +1024,7 @@ const sourceOwnedKey = (product: Product) =>
     product.published,
     product.name,
     product.localized,
+    product.sourceLocales,
     product.category,
     product.description,
     product.unit,
@@ -979,7 +1057,15 @@ const sourceOwnedKey = (product: Product) =>
 const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product => {
   const dropped = (catalogVariantId: string | undefined) =>
     catalogVariantId !== undefined && (drop === undefined || drop.has(catalogVariantId));
-  const { catalogProductId, catalogVariantId, erpCode, importedVia, variants: storedVariants, ...rest } = product;
+  const {
+    catalogProductId,
+    catalogVariantId,
+    erpCode,
+    importedVia,
+    sourceLocales,
+    variants: storedVariants,
+    ...rest
+  } = product;
   const variants = storedVariants?.map((variant): ProductVariant => {
     if (!dropped(variant.catalogVariantId)) {
       return variant;
@@ -990,7 +1076,9 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
   const keptVariant = dropped(catalogVariantId) ? undefined : catalogVariantId;
   const stillLinked =
     keptVariant !== undefined || (variants ?? []).some((variant) => variant.catalogVariantId !== undefined);
-  const marked = stillLinked && importedVia !== undefined ? { ...rest, importedVia } : rest;
+  // Unlinked, every name is the staff's to edit.
+  const owned = stillLinked && sourceLocales !== undefined ? { ...rest, sourceLocales } : rest;
+  const marked = stillLinked && importedVia !== undefined ? { ...owned, importedVia } : owned;
   const coded = stillLinked && erpCode !== undefined ? { ...marked, erpCode } : marked;
   const sourced = stillLinked && catalogProductId !== undefined ? { ...coded, catalogProductId } : coded;
   const withVariant = keptVariant === undefined ? sourced : { ...sourced, catalogVariantId: keptVariant };
@@ -1123,8 +1211,9 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
 
 /**
  * One Symmy product as an ordinary product row (see ApplyUpsertSourceProductCommandSchema). Symmy owns the name, code,
- * lifecycle, unit, price and stock; a description or picture is filled only while the row has none, so staff
- * enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
+ * lifecycle, unit, price, stock and, when it sends one, the description: a sent text replaces the row's, an empty one
+ * clears it, and a left-out description keeps the row's. A picture is filled only while the row has none, so staff
+ * gallery enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
  */
 const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourceVariantsOf(
   state: MerchandiseState,
@@ -1149,9 +1238,10 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
         sku: variant.sku,
       };
       const fields = variant.unit === undefined ? sourceFields : { ...sourceFields, unit: variant.unit };
-      // The source owns the variant's names: a language it no longer names is dropped.
-      const { localized: _storedNames, ...kept } = before ?? { attributes: '' };
-      const named = variant.localized === undefined ? fields : { ...fields, localized: variant.localized };
+      // The source owns the variant's labels in the languages it sends (null clears one); the others stay as stored.
+      const { localized: storedNames, ...kept } = before ?? { attributes: '' };
+      const names = sourceNamesAfter(storedNames, variant.localized);
+      const named = Object.keys(names).length === 0 ? fields : { ...fields, localized: names };
       const base: ProductVariant = { ...kept, ...named };
       const sourced: ProductVariant = priceMinor === undefined ? base : { ...base, priceMinor };
       return sourced;
@@ -1210,6 +1300,18 @@ const sourceProductStart = Effect.fn('Merchandise.sourceProductStart')(function*
   return { created, repricedSingle, single };
 });
 
+/** The ERP's description: a sent text replaces the row's, an empty one clears it, a left-out one keeps it. */
+const sourceDescribed = (product: Product, description: string | undefined): Product => {
+  if (description === undefined) {
+    return product;
+  }
+  if (description === '') {
+    const { description: _cleared, ...undescribed } = product;
+    return undescribed;
+  }
+  return { ...product, description };
+};
+
 const sourceProductPresentation = (
   repricedSingle: Product,
   value: CommandOf<'UpsertSourceProduct'>,
@@ -1255,10 +1357,7 @@ const sourceProductPresentation = (
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };
   const categorized = value.categoryName === undefined ? withSource : { ...withSource, category: value.categoryName };
-  const described =
-    value.description !== undefined && (repricedSingle.description ?? '') === ''
-      ? { ...categorized, description: value.description }
-      : categorized;
+  const described = sourceDescribed(categorized, value.description);
   const illustrated =
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
       ? { ...described, images: [value.imageUrl], imageSrc: value.imageUrl }
@@ -1267,13 +1366,19 @@ const sourceProductPresentation = (
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
+type SourceObservations = NonNullable<SourceVariantInput['stockObservations']>;
+
 interface SourceStockTarget {
   readonly source: SourceVariantInput;
   readonly variantId?: NonNullable<StockMovement['variantId']>;
 }
 
-// A delayed count can advance the checkpoint and still predate a linked shop order.
-const predatesLinkedOrder = (state: MerchandiseState, product: Product, { source, variantId }: SourceStockTarget) => {
+// A delayed count can advance the checkpoint and still predate a linked shop order: that order's movement.
+const linkedOrderAfter = (
+  state: MerchandiseState,
+  product: Product,
+  { source, variantId }: SourceStockTarget,
+): StockMovement | undefined => {
   const wasLinked =
     variantId === undefined
       ? product.catalogVariantId === source.catalogVariantId
@@ -1281,17 +1386,64 @@ const predatesLinkedOrder = (state: MerchandiseState, product: Product, { source
           (variant) => variant.id === variantId && variant.catalogVariantId === source.catalogVariantId,
         ) === true;
   const times = Object.values(source.stockObservations ?? {});
-  return (
-    wasLinked &&
-    times.length > 0 &&
-    state.movements.some(
-      (movement) =>
-        movement.productId === product.id &&
-        movement.variantId === variantId &&
-        movement.reason === 'ORDER' &&
-        times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
-    )
+  if (!wasLinked || times.length === 0) {
+    return undefined;
+  }
+  return state.movements.find(
+    (movement) =>
+      movement.productId === product.id &&
+      movement.variantId === variantId &&
+      movement.reason === 'ORDER' &&
+      times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
   );
+};
+
+/** Why an ERP stock figure is not applied to the shop, with what identifies the skip in the logs. */
+interface SourceStockSkip {
+  readonly details: Readonly<Record<string, string>>;
+  readonly message: string;
+}
+
+/** An ERP stock figure the shop does not apply; logged so a figure that never shows can be traced. */
+const logSkippedSourceStock = (
+  { details, message }: SourceStockSkip,
+  product: Product,
+  { source, variantId }: SourceStockTarget,
+  onHand: number,
+) =>
+  Effect.logWarning(message).pipe(
+    Effect.annotateLogs({
+      ...details,
+      catalogVariantId: source.catalogVariantId,
+      erpCode: product.erpCode ?? '',
+      observations: Object.entries(source.stockObservations ?? {})
+        .map(([position, at]) => `${position}=${DateTime.formatIso(at)}`)
+        .join(','),
+      onHand,
+      productId: product.id,
+      variantId: variantId ?? '',
+    }),
+  );
+
+/** A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity. */
+const staleSourceObservation = (
+  previous: SourceObservations | undefined,
+  observations: SourceObservations | undefined,
+): SourceStockSkip | undefined => {
+  const positions = Object.entries(observations ?? {});
+  if (previous !== undefined && positions.length === 0) {
+    return { details: {}, message: 'Symmy stock figure skipped: undated after a dated checkpoint' };
+  }
+  for (const [position, at] of positions) {
+    const checkpoint = previous?.[position];
+    if (checkpoint !== undefined && DateTime.isLessThan(at, checkpoint)) {
+      return {
+        details: { checkpointAt: DateTime.formatIso(checkpoint), position },
+        message: 'Symmy stock figure skipped: observed before the stored checkpoint',
+      };
+    }
+  }
+  return undefined;
 };
 
 /** Consume each absolute Inventory observation once, even when it already matches the ledger. */
@@ -1317,23 +1469,26 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       if (sameBalance && Equal.equals(previous.observations, observations)) {
         return [];
       }
-      // A delayed or undated balance must not replace a position's newer checkpoint, even at a different quantity.
-      const positions = Object.entries(observations ?? {});
-      if (previous?.observations !== undefined && positions.length === 0) {
-        return [];
-      }
-      if (
-        positions.some(([id, at]) => {
-          const before = previous?.observations?.[id];
-          return before !== undefined && DateTime.isLessThan(at, before);
-        })
-      ) {
+      const stale = staleSourceObservation(previous?.observations, observations);
+      if (stale !== undefined) {
+        yield* logSkippedSourceStock(stale, product, target, onHand);
         return [];
       }
       const balance = { catalogVariantId, onHand, ...stockVariantFields(variantId) };
       balances.set(variantId, observations === undefined ? balance : { ...balance, observations });
       // A newer timestamp alone is not a receipt: ERP may not have imported the sale yet.
-      if (sameBalance || predatesLinkedOrder(state, product, target)) {
+      if (sameBalance) {
+        return [];
+      }
+      const laterOrder = linkedOrderAfter(state, product, target);
+      if (laterOrder !== undefined) {
+        const details = {
+          orderMovementAt: DateTime.formatIso(laterOrder.at),
+          orderMovementId: laterOrder.id,
+          orderReference: laterOrder.reference ?? '',
+        };
+        const message = 'Symmy stock figure skipped: observed before a later shop order';
+        yield* logSkippedSourceStock({ details, message }, product, target, onHand);
         return [];
       }
       const current =
@@ -1495,7 +1650,10 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   const multiPrices = (variants ?? []).flatMap((variant) =>
     variant.priceMinor === undefined || variant.priceMinor <= 0 ? [] : [variant.priceMinor],
   );
-  const priced = single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0;
+  // A Variant the ERP prices beyond what the shop holds exactly (`priceNetMinor: null`) keeps the whole row off sale.
+  const priced =
+    !value.variants.some((variant) => variant.priceNetMinor === null) &&
+    (single === undefined ? multiPrices.length > 0 : repricedSingle.currentPriceMinor > 0);
   // Never a row at 0 Kč: a Symmy product without a price is not created; a row that exists still takes its stock.
   if (created && !priced) {
     yield* Console.log(`[merchandise-source-upsert] ${value.sourceRecordId} not created: no price`);
@@ -1518,10 +1676,17 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
       : [{ source: single }];
   const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
   const presented = sourceProductPresentation(stocked, value, input, single, variants, priced);
-  // The source owns the product's names in every language: a language it no longer names is dropped.
-  const withSource = withLocalizedNames(
-    presented,
-    yield* localizedProductNames(state.products, presented, value.localized ?? {}),
+  // The ERP owns the name of every language it sends (null clears it); a language it leaves out keeps its stored name.
+  const withSource = withSourceLocales(
+    withLocalizedNames(
+      presented,
+      yield* localizedProductNames(
+        state.products,
+        presented,
+        sourceNamesAfter<LocalizedName>(existing?.localized, value.localized),
+      ),
+    ),
+    sourceLocalesAfter(existing?.sourceLocales, value.localized),
   );
   if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
     return {
@@ -1600,6 +1765,7 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const variants =
     patchVariants === undefined ? product.variants : yield* reconciledVariants(state, product, patchVariants, input);
   const { localized: patchLocalized, ...plainPatch } = patch;
+  yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
   const patched = { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product;
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
@@ -2346,6 +2512,10 @@ const returnOrderStock = (state: MerchandiseState, order: Order, input: Merchand
   );
 };
 
+/** The AKROS test-cutting order only proves the write; nothing but a cancel moves it. */
+const isCutPilotOrder = (order: Order) =>
+  order.lines.some((line) => line.cut !== undefined && line.sku === AKROS_CUT_PILOT.sku);
+
 /** Cancelling returns the order's outstanding stock debit. */
 const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* changeOrderStatus(
   state: MerchandiseState,
@@ -2359,10 +2529,7 @@ const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* c
   if (existing.demoCleanup !== undefined) {
     return yield* conflict('Odstraněnou DEMO objednávku nelze dále zpracovávat');
   }
-  if (
-    existing.lines.some((line) => line.cut !== undefined && line.sku === AKROS_CUT_PILOT.sku) &&
-    value.status !== 'CANCELLED'
-  ) {
+  if (isCutPilotOrder(existing) && value.status !== 'CANCELLED') {
     return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
   }
   const allowed: readonly OrderStatus[] = orderTransitions[existing.status];
@@ -2417,7 +2584,10 @@ const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): Stor
     };
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
-const storefrontResultOf = (order: Order, outcome: 'PLACED' | 'REPLAYED'): StorefrontOrderResult => {
+const storefrontResultOf = (
+  order: Order,
+  outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
+): StorefrontOrderResult => {
   const result = {
     issues: [],
     lines: storefrontLines(order),
@@ -2757,14 +2927,17 @@ const checkedStorefrontUnit = (
   if ('issue' in sellable) {
     return sellable;
   }
-  // Market orders are priced in the market currency: the net unit price is converted and rounded to the market's
-  // `roundingMinor` (the same conversion the storefront catalog shows), then the order is computed net first.
+  // Market orders are priced in the market currency: the market net of the net unit price (`marketNetMinor`, the same
+  // conversion the storefront catalog shows), then the order is computed net first.
   const resolved =
     market === undefined
       ? sellable
       : {
           ...sellable,
-          unit: { ...sellable.unit, netPriceMinor: convertGrossMinor(sellable.unit.netPriceMinor, market) },
+          unit: {
+            ...sellable.unit,
+            netPriceMinor: marketNetMinor(sellable.unit.netPriceMinor, market, sellable.tax.vatRate),
+          },
         };
   const currency = currencyOf(market);
   const { product, tax, unit } = resolved;
@@ -2861,8 +3034,22 @@ const checkedStorefrontUnit = (
   return { ...resolved, ...cutCheck };
 };
 
-const checkoutPaymentMethods = () =>
-  (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const).map((id) => ({
+/**
+ * The demo card gateway (a hosted mock whose click records PAID) is offered and accepted only where the deployment
+ * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). Elsewhere no card payment exists at all.
+ */
+const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
+  Effect.orElseSucceed(() => ''),
+  Effect.map((value) => value === 'true'),
+);
+
+const offeredPaymentMethods = (demoCardGateway: boolean) =>
+  demoCardGateway
+    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const)
+    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY'] as const);
+
+const checkoutPaymentMethods = (demoCardGateway: boolean) =>
+  offeredPaymentMethods(demoCardGateway).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
     title: storefrontPaymentMethods[id].label,
@@ -3053,8 +3240,12 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
     return yield* conflict('Objednávka nemá online platbu');
   }
+  if (value.outcome === 'PAID' && input.demoCardGateway !== true) {
+    return yield* conflict('Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.');
+  }
   const current = order.payment.status ?? 'UNPAID';
-  if (current === value.outcome) {
+  // The same gateway outcome again is a replay; a new attempt after a cancelled or failed one is recorded as its own.
+  if (current === value.outcome && order.payment.providerRef === value.providerRef) {
     return { entityIds: [yield* entityIdOf(order.id)], state };
   }
   if (current === 'PAID') {
@@ -3109,7 +3300,7 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
 });
 
-type ErpImportResult = CommandOf<'RecordOrderErpImport'>['result'];
+type ErpImportResult = Exclude<CommandOf<'RecordOrderErpImport'>['result'], { readonly _tag: 'StateReported' }>;
 type ImportedReport = typeof OrderErpImportedSchema.Type;
 type RejectedReport = typeof OrderErpRejectedSchema.Type;
 type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseLifecycleConflict>;
@@ -3160,16 +3351,112 @@ const nextOrderErpImport = (
       ),
   });
 
-const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(function* recordErpImport(
+const ERP_ACTOR_LABEL = 'ABRA';
+/** A state report's outcome being assembled. */
+type ErpStateOutcomeDraft = Mutable<OrderErpStateOutcome>;
+/** An order an ERP state report is being applied to. */
+type ErpStatedOrder = Mutable<StoredOrder>;
+
+/** What a state report did, with the order's status and payment after it. */
+const erpStateOutcome = (outcome: OrderErpStateOutcome['outcome'], order: Order): OrderErpStateOutcome => {
+  const result: ErpStateOutcomeDraft = { outcome, status: order.status };
+  if (order.payment !== undefined) {
+    result.paymentStatus = order.payment.status ?? 'UNPAID';
+  }
+  return result;
+};
+
+/** The audit entries of an applied ERP state: who changed the status and the payment, and by how much. */
+const erpStateHistory = (
+  order: Order,
+  status: Option.Option<OrderStatus>,
+  payment: Option.Option<OrderErpPaymentChange>,
+  input: MerchandiseCommandInput,
+): OrderHistoryEntry[] => {
+  const history: OrderHistoryEntry[] = [];
+  if (Option.isSome(status)) {
+    history.push(
+      historyEntry(input, {
+        actorLabel: ERP_ACTOR_LABEL,
+        after: orderStatusLabels[status.value],
+        before: orderStatusLabels[order.status],
+        kind: 'STATUS',
+      }),
+    );
+  }
+  if (Option.isSome(payment)) {
+    const { after, before, payment: paid } = payment.value;
+    const currency = orderCurrency(order);
+    history.push(
+      historyEntry(input, {
+        actorLabel: ERP_ACTOR_LABEL,
+        after: paymentStatusLabel[after],
+        before: paymentStatusLabel[before],
+        kind: 'PAYMENT',
+        reason: `Uhrazeno v ERP ${money(paid.erp?.paidMinor ?? 0, currency)} z ${money(order.totalMinor, currency)} (doklad ${paid.erp?.documentNumber ?? ''})`,
+      }),
+    );
+  }
+  return history;
+};
+
+/** Writes an applied ERP state on the order; an ERP cancel returns the order's stock like a staff cancel. */
+const applyOrderErpState = Effect.fn('Merchandise.applyOrderErpState')(function* applyOrderErpState(
   state: MerchandiseState,
-  value: CommandOf<'RecordOrderErpImport'>,
+  order: StoredOrder,
+  { erpState, payment, status }: OrderErpStateApply,
   input: MerchandiseCommandInput,
 ) {
-  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
-  if (order === undefined) {
-    return yield* notFound(ORDER_MISSING);
+  const updated: ErpStatedOrder = {
+    ...order,
+    erpState,
+    history: [...(order.history ?? []), ...erpStateHistory(order, status, payment, input)],
+    status: Option.getOrElse(status, () => order.status),
+    updatedAt: input.now,
+  };
+  if (Option.isSome(payment)) {
+    updated.payment = payment.value.payment;
   }
-  const change = yield* nextOrderErpImport(Option.fromUndefinedOr(order.erpImport), value.result, input.now);
+  const orders = state.orders.map((entry) => (entry.id === updated.id ? updated : entry));
+  const result = { entityIds: [yield* entityIdOf(order.id)], erpState: erpStateOutcome('applied', updated) };
+  if (updated.status !== 'CANCELLED' || order.status === 'CANCELLED' || !orderMovesStock(state, order)) {
+    return { ...result, state: { ...state, orders } };
+  }
+  const restored = yield* returnOrderStock(state, order, input, `Storno objednávky ${order.number} v ERP`);
+  return { ...result, state: { ...state, movements: [...state.movements, ...restored], orders } };
+});
+
+/**
+ * Applies what the ERP holds for an imported order (`orderErpStateOf`): its status, its paid amount, its shipments and
+ * documents. A real change, so the order's updatedAt moves and status changes notify the customer like staff ones.
+ */
+const recordOrderErpState = Effect.fn('Merchandise.recordOrderErpState')(function* recordOrderErpState(
+  state: MerchandiseState,
+  order: StoredOrder,
+  report: OrderErpStateReport,
+  input: MerchandiseCommandInput,
+) {
+  if (report.status !== undefined && report.status !== 'CANCELLED' && isCutPilotOrder(order)) {
+    return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
+  }
+  const decision = yield* orderErpStateOf(order, report, input.now);
+  const entityIds = [yield* entityIdOf(order.id)];
+  return yield* Match.value(decision).pipe(
+    Match.tag('Stale', () => Effect.succeed({ entityIds, erpState: erpStateOutcome('stale', order), state })),
+    Match.tag('Unchanged', () => Effect.succeed({ entityIds, erpState: erpStateOutcome('unchanged', order), state })),
+    Match.tag('Apply', (applied) => applyOrderErpState(state, order, applied, input)),
+    Match.exhaustive,
+  );
+});
+
+/** The integrator's import report (imported or refused): only the order's ERP import state changes. */
+const recordOrderErpImportReport = Effect.fn('Merchandise.recordOrderErpImportReport')(function* recordImportReport(
+  state: MerchandiseState,
+  order: StoredOrder,
+  result: ErpImportResult,
+  input: MerchandiseCommandInput,
+) {
+  const change = yield* nextOrderErpImport(Option.fromUndefinedOr(order.erpImport), result, input.now);
   const entityIds = [yield* entityIdOf(order.id)];
   return Option.match(change, {
     onNone: () => ({ entityIds, state }),
@@ -3184,6 +3471,22 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   });
 });
 
+/** The ERP integrator's report on an exported order: its import, or once imported, the state the ERP holds. */
+const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(function* recordErpImport(
+  state: MerchandiseState,
+  value: CommandOf<'RecordOrderErpImport'>,
+  input: MerchandiseCommandInput,
+) {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  if (order === undefined) {
+    return yield* notFound(ORDER_MISSING);
+  }
+  return yield* Match.value(value.result).pipe(
+    Match.tag('StateReported', (report) => recordOrderErpState(state, order, report, input)),
+    Match.orElse((result) => recordOrderErpImportReport(state, order, result, input)),
+  );
+});
+
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
   payment === undefined ? order : { ...order, payment };
 
@@ -3191,8 +3494,16 @@ const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined)
 const checkedStorefrontPayment = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   market: OrderMarket | undefined,
+  input: MerchandiseCommandInput,
   issues: StorefrontIssue[],
 ): OrderPayment | undefined => {
+  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods(input.demoCardGateway === true);
+  if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
+    issues.push({
+      code: 'PAYMENT_UNAVAILABLE',
+      message: 'Zvolený způsob platby není k dispozici. Vyberte prosím jiný.',
+    });
+  }
   const payment = storefrontPaymentOf(value.paymentMethod);
   const paymentIssue = paymentIssueOf(value, payment, market);
   if (paymentIssue !== undefined) {
@@ -3241,6 +3552,52 @@ const replayStorefrontOrder = Effect.fn('Merchandise.replayStorefrontOrder')(fun
   const entity = yield* entityIdOf(replay.id);
   return { entityIds: [entity], state, storefrontOrder: storefrontResultOf(replay, 'REPLAYED') };
 });
+
+const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrderResult => ({
+  issues: [{ code, message }],
+  lines: [],
+  outcome: 'REJECTED',
+});
+
+/**
+ * Opens an order's online payment again for its own shopper only: the guest who holds the order's secret submission id
+ * or the customer whose account the edge proved. It writes nothing; the gateway outcome is recorded by
+ * RecordStorefrontPayment. Any order the caller cannot prove is answered as missing, so no other shopper's order is
+ * revealed.
+ */
+const startStorefrontPayment = (
+  state: MerchandiseState,
+  value: CommandOf<'StartStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+): MerchandiseChange => {
+  const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
+  const proven =
+    order !== undefined &&
+    order.channel === 'STOREFRONT' &&
+    ((value.clientRequestId !== undefined && order.clientRequestId === value.clientRequestId) ||
+      (value.customerAccountId !== undefined && order.customerAccountId === value.customerAccountId));
+  const refused = (code: StorefrontIssueCode, message: string) => ({
+    entityIds: [],
+    state,
+    storefrontOrder: startRefusal(code, message),
+  });
+  if (!proven) {
+    return refused('NOT_FOUND', 'Objednávka nebyla nalezena.');
+  }
+  if (order.payment?.method !== 'ONLINE_GATEWAY') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka se neplatí kartou online.');
+  }
+  if (order.status === 'CANCELLED') {
+    return refused('ORDER_NOT_PAYABLE', 'Objednávka je stornovaná, platbu nelze přijmout.');
+  }
+  if (order.payment.status === 'PAID') {
+    return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
+  }
+  if (input.demoCardGateway !== true) {
+    return refused('PAYMENT_UNAVAILABLE', 'Platební brána je v tomto prostředí vypnutá.');
+  }
+  return { entityIds: [], state, storefrontOrder: storefrontResultOf(order, 'PAYMENT_STARTED') };
+};
 
 const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
 
@@ -3357,7 +3714,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     { concurrency: 1, discard: true },
   );
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = checkedStorefrontPayment(value, market, issues);
+  const payment = checkedStorefrontPayment(value, market, input, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -3563,7 +3920,8 @@ const addedOrderLine = Effect.fn('Merchandise.addedOrderLine')(function* addedOr
   }
   const czkPrice = netForQuantity(priced.priceTiers, baseNet, request.quantity);
   // A market order keeps its own price list (snapshot on the order) for lines added later; the net is converted.
-  const currentPrice = existing.market === undefined ? czkPrice : convertGrossMinor(czkPrice, existing.market);
+  const currentPrice =
+    existing.market === undefined ? czkPrice : marketNetMinor(czkPrice, existing.market, tax.vatRate);
   // The price the editor showed must still be the price: the line is never stored at another one unseen.
   if (
     request.unitPriceMinor === undefined &&
@@ -3733,6 +4091,10 @@ const editedOrderDetails = (
 export const LEGACY_GROSS_ORDER_AMOUNTS_REASON =
   'Objednávka je uložena s cenami s DPH podle dřívějšího pravidla; její položky, doprava a platba se už nemění.';
 
+/** Why an order the ERP imported cannot be edited in OntOS. */
+export const erpImportedOrderEditReason = (documentNumber: string) =>
+  `Objednávka je v ERP jako doklad ${documentNumber}; změňte ji v Abře.`;
+
 /**
  * The edited order with its amounts: computed net first when its lines, shipping or payment changed, else its stored
  * totals. An order stored by the gross-first rule (before 2026-12-17) keeps its stored totals as facts: they are never
@@ -3765,6 +4127,10 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     existing.status === 'SHIPPED'
   ) {
     return yield* conflict('Only open orders before the carrier hand-over can be edited');
+  }
+  // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
+  if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
+    return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
   }
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
@@ -3846,6 +4212,9 @@ const commandChange = (
   }
   if (Predicate.isTagged(command, 'AbandonStorefrontSubmission')) {
     return abandonStorefrontSubmission(state, command);
+  }
+  if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
+    return Effect.succeed(startStorefrontPayment(state, command, input));
   }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
@@ -4233,6 +4602,7 @@ export const workingSetRequestOf = (
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
+      StartStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
       RestoreProduct: (value): WorkingSetRequest => ({ productCategoryMemberships: true, productIds: [value.id] }),
       SetSymmyLink: (value): WorkingSetRequest => ({ productIds: [value.id] }),
@@ -4627,6 +4997,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
   Predicate.isTagged(command, 'RecordStorefrontPayment') ||
   Predicate.isTagged(command, 'AbandonStorefrontSubmission') ||
+  Predicate.isTagged(command, 'StartStorefrontPayment') ||
   // The integrator reports on an exported order, whatever the catalog revision it last read.
   Predicate.isTagged(command, 'RecordOrderErpImport') ||
   Predicate.isTagged(command, 'SyncTaxRates') ||
@@ -4879,7 +5250,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : undefined;
       const storefrontBrand = storefrontBrandOf(legalEntityId);
       const cutting = yield* cutConfiguration(command);
-      const baseInput = { actor, ...cutting, now, resourceId, tax } satisfies MerchandiseCommandInput;
+      const demoCardGateway = yield* demoCardGatewayEnabled;
+      const baseInput = { actor, ...cutting, demoCardGateway, now, resourceId, tax } satisfies MerchandiseCommandInput;
       const marketInput = market === undefined ? baseInput : { ...baseInput, market };
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
@@ -4887,6 +5259,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const revision = yield* persist(working, change.state, now, tax, synced);
       if (change.sourceUpsert !== undefined) {
         return { entityIds: [...change.entityIds], revision, sourceUpsert: change.sourceUpsert };
+      }
+      if (change.erpState !== undefined) {
+        return { entityIds: [...change.entityIds], erpState: change.erpState, revision };
       }
       const version = productVersionAfter(change.state, command);
       return change.storefrontOrder === undefined
@@ -5038,7 +5413,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(),
+                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing),
               },
             }

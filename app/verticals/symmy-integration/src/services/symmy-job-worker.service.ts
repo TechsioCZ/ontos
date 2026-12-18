@@ -21,7 +21,7 @@ import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect
 import { SymmyJobExecutionPersistence } from './symmy-job-execution-persistence.service.ts';
 import { symmyJobWorkerBlocked, symmyJobWorkerInvalid, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
-import { SymmyWorkerIdentity, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
+import { SymmyWorkerIdentity, symmyJobRetryPolicy, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
 import { SymmyJobNotification } from './symmy-job-notification.service.ts';
 import { SymmyJobCompletionNotificationSchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobNotificationStore } from './symmy-job-notification-store.ts';
@@ -462,10 +462,22 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
   }
   const unsent =
     allowUnsentClassification &&
-    (error.code === 'symmy_job_worker_unavailable' || effect.intent !== undefined) &&
+    (error.code === 'symmy_job_worker_unavailable' ||
+      error.code === 'symmy_job_worker_refused' ||
+      effect.intent !== undefined) &&
     (yield* beforeOwnerAttempt(context, jobId, effect, version));
   if (unsent && error.code === 'symmy_job_worker_invalid') {
     return { owner: effect.ref.operation.moduleId, reason: 'missing_context', status: 'unsupported' };
+  }
+  // The owner was never called and refused the call for authority: the step ends denied, its dependents unsupported.
+  if (unsent && error.code === 'symmy_job_worker_refused') {
+    return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'denied' };
+  }
+  // The delivery's last attempt: a step ends unavailable (settled by the caller) instead of waiting for a retry that
+  // will not come, whether it was never sent or sent without an answer the owner confirmed.
+  if (context.attemptNumber >= symmyJobRetryPolicy.maxAttempts) {
+    yield* Effect.logWarning({ boundary: 'symmy-job-worker', refusal: 'retries_exhausted' });
+    return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'unavailable' };
   }
   const availability = unsent ? 'unavailable' : 'indeterminate';
   const persistence = yield* SymmyJobExecutionPersistence;
@@ -523,6 +535,12 @@ const futureInitialPrice = (saved: SymmyExecutionJob['effects'][number]): number
     Match.orElse(() => null),
   );
 };
+
+/** What a step settles as: an outcome the owner never confirmed ends unavailable, as no retry will recover it. */
+const settledOnLastAttempt = (effect: SymmyPinnedEffect, outcome: SymmyExecutionOutcome): SymmyExecutionOutcome =>
+  outcome.status === 'indeterminate'
+    ? { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'unavailable' }
+    : outcome;
 
 const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* process(
   context: OutboxWorkerHandlerContext,
@@ -586,11 +604,16 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
             claimToken,
             claim.version,
             error,
-            !recovering || (previousUnavailable && error.code === 'symmy_job_worker_unavailable'),
+            !recovering ||
+              (previousUnavailable &&
+                (error.code === 'symmy_job_worker_unavailable' || error.code === 'symmy_job_worker_refused')),
           ),
         ),
       );
-  if (outcome.status === 'unavailable' || outcome.status === 'indeterminate') {
+  // On the delivery's last attempt an unavailable or unconfirmed step settles as unavailable: no retry would come for it,
+  // and the job reaches its final phase (completed_partial or completed_none) instead of staying running for good.
+  const lastAttempt = context.attemptNumber >= symmyJobRetryPolicy.maxAttempts;
+  if ((outcome.status === 'indeterminate' || outcome.status === 'unavailable') && !lastAttempt) {
     const { status } = outcome;
     yield* inScope(context, (scope) =>
       persistence
@@ -599,10 +622,11 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
     );
     return yield* symmyJobWorkerUnavailable();
   }
+  const final = settledOnLastAttempt(effect, outcome);
   const settled = yield* inScope(context, (scope) =>
     persistence
       .storeFor(scope.routineInvoker, scope.tenantId)
-      .settle(job.jobId, effect.ref.effectId, claimToken, claim.version, outcome),
+      .settle(job.jobId, effect.ref.effectId, claimToken, claim.version, final),
   );
   if (!settled) {
     return yield* symmyJobWorkerUnavailable();

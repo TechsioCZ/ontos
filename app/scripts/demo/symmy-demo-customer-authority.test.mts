@@ -40,6 +40,7 @@ import {
   symmyDemoCustomerRetentionRefs,
   symmyDemoMembershipRouteId,
   symmyDemoCustomerWriteKey,
+  SYMMY_DEMO_MEMBERSHIP_NAMESPACE,
   SYMMY_DEMO_MEMBERSHIP_POLICY_ID,
   selectSymmyDemoSourceWriter,
   symmyDemoReceiverCandidates,
@@ -411,7 +412,7 @@ it.effect('rejects foreign company, unmarked or falsely identified service write
 it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/address/ICO operations', () =>
   Effect.gen(function* test() {
     const routes = yield* buildSymmyDemoCustomerRoutes(identities.integrationPrincipalId, [group]);
-    const { symmyRouteInventoryOf, symmyRouteRequestRefusals } = yield* Effect.promise(
+    const { symmyPlannedRouteRow, symmyRouteInventoryOf, symmyRouteRequestRefusals } = yield* Effect.promise(
       () => import('../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts'),
     );
     expect(routes).toHaveLength(3);
@@ -448,6 +449,12 @@ it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/add
     expect(membership?.configuration.selector?.source.sourceRecordId).toBe(group.recordId);
     expect(membership?.configuration.selector?.target?.resourceId).toBe(group.groupId);
     expect(membership?.routeCode).toBe(group.code);
+    // Symmy's public body names customers by ERP id: only an ERP membership route of the reserved namespace admits it.
+    expect(membership === undefined ? [] : symmyPlannedRouteRow(membership).fixtureIds).toEqual(['ERP_MEMBERSHIP_V1']);
+    expect(membership?.configuration.items.map(({ source }) => [source.entityKind, source.sourceNamespace])).toEqual([
+      ['CUSTOMER_GROUP_MEMBERSHIP', SYMMY_DEMO_MEMBERSHIP_NAMESPACE],
+    ]);
+    expect(membership?.configuration.selector?.source.sourceNamespace).toBe('akros-erp');
   }),
 );
 
@@ -574,11 +581,13 @@ it('replays deterministic selected routes without deriving a native group identi
 });
 
 it('merges only exact tenant-local Party source bindings and never fabricates Privacy authority', () => {
-  const first = symmyDemoCustomerEnvironment(identities);
+  const decisionKey = 'decision-key';
+  const first = symmyDemoCustomerEnvironment(identities, decisionKey);
   const entries = Schema.decodeUnknownSync(PartyBindingsEnvironmentSchema)(first.ONTOS_PARTY_CLIENT_SOURCE_BINDINGS);
   expect(entries).toHaveLength(4);
-  expect(symmyDemoCustomerEnvironment(identities, entries)).toEqual(first);
+  expect(symmyDemoCustomerEnvironment(identities, decisionKey, entries)).toEqual(first);
   expect(Object.keys(first)).toEqual([
+    'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY',
     'ONTOS_PARTY_CLIENT_SOURCE_BINDINGS',
     'ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED',
   ]);
@@ -621,8 +630,11 @@ it.effect('authorizes the actual switched Privacy receiver, not merely upstream 
     expect(policy.callers).toHaveLength(4);
     expect(policy.groupRouteId).toBe(SYMMY_DEMO_GROUPS_SOURCE_ROUTE);
     expect(policy.groupRouteId).not.toBe(SYMMY_DEMO_GROUPS_ROUTE);
-    expect(policy.policyId).toBe('akros-symmy-source-sync-v2');
-    expect(policy.revision).toBe('v2');
+    expect(policy.policyId).toBe('akros-symmy-source-sync-v3');
+    expect(policy.revision).toBe('v3');
+    // Owner decision 2026-12-17: authorized with no end date, the decision recorded as its reason.
+    expect(policy.validUntil).toBeNull();
+    expect(policy.reason).toContain('Owner decision 2026-12-17');
   }),
 );
 
@@ -706,6 +718,9 @@ const previousReleaseDatabase = (statements: string[]) => {
     }
     if (statement.includes('inner join "core"."tenants"')) {
       return Effect.succeed([{ kind: 'system', principalStatus: 'active', tenantStatus: 'active' }]);
+    }
+    if (statement.includes('trust.scope_mac')) {
+      return Effect.succeed([{ key: 'scripted-decision-key' }]);
     }
     return Effect.succeed([]);
   });

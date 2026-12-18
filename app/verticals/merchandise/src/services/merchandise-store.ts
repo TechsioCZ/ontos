@@ -545,6 +545,7 @@ export const categoryRowOf = Effect.fn('MerchandiseStore.categoryRowOf')(functio
   return {
     ...scope,
     description: category.description,
+    formerSlugs: category.formerSlugs ?? null,
     hasChildren: category.hasChildren,
     heading: category.heading,
     history: category.history === undefined ? null : yield* encodeCategoryHistory(category.history),
@@ -577,7 +578,8 @@ export const decodeCategoryRow = (row: typeof categories.$inferSelect) => {
   };
   const published = row.published === null ? document : { ...document, published: row.published };
   const named = row.localized === null ? published : { ...published, localized: row.localized };
-  return decodeCategory(row.history === null ? named : { ...named, history: row.history });
+  const former = row.formerSlugs === null ? named : { ...named, formerSlugs: row.formerSlugs };
+  return decodeCategory(row.history === null ? former : { ...former, history: row.history });
 };
 
 type MovementRow = typeof stockMovements.$inferInsert;
@@ -1555,12 +1557,26 @@ const loadAncestorCategories = Effect.fn('MerchandiseStore.loadAncestorCategorie
   return result.loaded;
 });
 
-/** A product whose slug in any language (Czech, or one in `document.localized`) is like `pattern` (lower case). */
+/** Former slugs (`FormerSlugsSchema`, or null) of which one is like `pattern`. */
+const formerSlugLike = (former: SQL | AnyPgColumn, pattern: string): SQL =>
+  sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${former}) = 'object' then ${former}
+      else '{}'::jsonb end) former_language,
+    jsonb_array_elements_text(case when jsonb_typeof(former_language.value) = 'array' then former_language.value
+      else '[]'::jsonb end) former_slug
+    where lower(former_slug) like ${pattern})`;
+
+const productFormerSlugs = sql`${products.document}->'formerSlugs'`;
+
+/**
+ * A product whose slug in any language (Czech, one in `document.localized`, or a former one in
+ * `document.formerSlugs`) is like `pattern` (lower case).
+ */
 const slugMatches = (pattern: string): SQL =>
   sql`(lower(${products.slug}) like ${pattern} or exists (select 1 from jsonb_each(
     case when jsonb_typeof(${products.document}->'localized') = 'object' then ${products.document}->'localized'
       else '{}'::jsonb end) localized_name
-    where lower(localized_name.value->>'slug') like ${pattern}))`;
+    where lower(localized_name.value->>'slug') like ${pattern})
+    or ${formerSlugLike(productFormerSlugs, pattern)})`;
 
 const productKeyFilters = (keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
@@ -1601,15 +1617,16 @@ const categoryIdsForWorkingSet = (request: WorkingSetRequest, loadedProducts: re
 
 const localizedCategoryNames = sql`jsonb_each(case when jsonb_typeof(${categories.localized}) = 'object'
   then ${categories.localized} else '{}'::jsonb end) localized_name`;
-/** A category whose slug in any language (Czech, or one in `localized`) is `slug`. */
+/** A category whose slug in any language (Czech, one in `localized`, or a former one) is `slug`. */
 const categorySlugIs = (slug: string): SQL =>
   sql`(${categories.slug} = ${slug} or exists (select 1 from ${localizedCategoryNames}
-    where localized_name.value->>'slug' = ${slug}))`;
-/** A category whose slug in any language starts with `prefix`. */
+    where localized_name.value->>'slug' = ${slug})
+    or ${formerSlugLike(categories.formerSlugs, likeEscape(slug.toLowerCase()))})`;
+/** A category whose slug in any language (former ones included) starts with `prefix`. */
 const categorySlugStartsWith = (prefix: string): SQL => {
   const pattern = `${likeEscape(prefix.toLowerCase())}%`;
   return sql`(${categories.slug} like ${pattern} or exists (select 1 from ${localizedCategoryNames}
-    where localized_name.value->>'slug' like ${pattern}))`;
+    where localized_name.value->>'slug' like ${pattern}) or ${formerSlugLike(categories.formerSlugs, pattern)})`;
 };
 
 /** The categories a working set loads: those `request` names plus any scoped holder of the slug being created. */

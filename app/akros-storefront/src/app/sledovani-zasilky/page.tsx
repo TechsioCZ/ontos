@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import StoreLink from "@/components/store-link";
 import { AccountShell } from "@/components/account-shell";
 import { AccountHeading, AccountPanel } from "@/features/account/account-content";
+import { OrderShipments } from "@/features/account/order-erp-follow-up";
 import { requireCustomerAccount } from "@/ontos/account";
 import { getDictionary } from "@/ontos/active-market";
 import { readCustomerOrders } from "@/ontos/customer-orders";
@@ -77,6 +78,15 @@ const TrackingPage = async ({ searchParams }: { searchParams: Promise<{ order?: 
           </StoreLink>
         )}
       </AccountHeading>
+      {order !== undefined && (order.erpState?.shipments?.length ?? 0) > 0 && (
+        <div className="mb-(--dimension-32)">
+          <OrderShipments
+            copy={dictionary.account.orderDetail}
+            locale={copy.dateLocale}
+            order={order}
+          />
+        </div>
+      )}
       {order !== undefined && (
         <AccountPanel title={copy.historyHeading}>
           <p className="mb-6">{copy.historyNote}</p>

@@ -236,11 +236,44 @@
               "undeliverable_recipient": "Adresa zákazníka je testovací nebo nedoručitelná, e-mail se neposílá."
             }
           },
-          "erpImport": "Import do ERP"
+          "erpImport": "Import do ERP",
+          "erpState": "Stav v ERP",
+          "erpStateValue": "{{status}} (nahlášeno {{observedAt}})",
+          "erpStateNoStatus": "Nahlášeno {{observedAt}}",
+          "erpDocuments": "Doklady v ERP",
+          "erpDocumentKind": {
+            "DEPOSIT_INVOICE": "Zálohová faktura",
+            "INVOICE": "Faktura",
+            "CREDIT_NOTE": "Dobropis",
+            "DELIVERY_NOTE": "Dodací list"
+          },
+          "erpDocumentIssued": "vystaveno {{issuedAt}}",
+          "erpDocumentDue": "splatnost {{dueAt}}",
+          "erpDocumentTotal": "částka {{total}}",
+          "erpDocumentPaid": "uhrazeno {{paid}}",
+          "erpDocumentVariableSymbol": "VS {{variableSymbol}}",
+          "shipments": "Zásilky",
+          "shipmentShipped": "odesláno {{shippedAt}}",
+          "shipmentTrack": "Sledovat zásilku",
+          "paymentErp": "Uhrazeno podle ERP: {{paid}} (doklad {{documentNumber}}, nahlášeno {{reportedAt}})",
+          "goodsNet": "Zboží bez DPH",
+          "shippingNet": "Doprava bez DPH",
+          "shippingTariff": "tarif {{gross}} s DPH",
+          "paymentFee": "Poplatek za platbu (bez DPH)",
+          "vatRateBase": "Základ DPH {{rate}} %",
+          "vatRateAmount": "DPH {{rate}} %"
         },
         "filters": {
           "allStatuses": "Všechny stavy",
-          "status": "Stav"
+          "status": "Stav",
+          "erpImport": "Import do ERP",
+          "allErpImports": "Vše",
+          "erpImportValues": {
+            "WAITING": "Čeká na ERP",
+            "OVERDUE": "Čeká déle než 30 min",
+            "REJECTED": "Odmítnuto ERP",
+            "IMPORTED": "V ERP"
+          }
         },
         "source": {
           "manual": "Ručně",
@@ -302,7 +335,10 @@
           "rejected": "Odmítnuto ERP",
           "rejectedDetail": "ERP objednávku odmítá od {{rejectedSince}}: {{reason}}",
           "waiting": "Čeká na ERP",
-          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala"
+          "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala. Čeká od {{waitingSince}} ({{age}}).",
+          "waitingFor": "Čeká na ERP · {{age}}",
+          "overdueDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala, a čeká už déle než 30 minut: od {{waitingSince}} ({{age}}).",
+          "editLocked": "Objednávka je v ERP jako doklad {{documentNumber}}; změňte ji v Abře."
         }
       },
       "productDetail": {

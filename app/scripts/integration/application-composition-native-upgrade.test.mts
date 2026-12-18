@@ -18,6 +18,7 @@ import { makeIsolatedNativeDatabaseFixture } from '../../packages/core-runtime/s
 import { makeApplicationCompositionSnapshotFixture } from '../../packages/core-runtime/src/testing/module-contract.ts';
 import { runApplicationCompositionMigration } from '../application-composition-authority-publication.mts';
 import { MIGRATION_EQUIVALENCES } from '../migration-equivalence.mts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -39,7 +40,8 @@ const fixture = Effect.gen(function* baseCoreFixture() {
   const path = yield* Path.Path;
   const directory = yield* filesystem.makeTempDirectoryScoped({ prefix: 'composition-base-schema-' });
   // These are the only Core migrations added by this PR. All remaining folders are the
-  // origin/main Core schema, including the later trusted-scope migrations already present there.
+  // origin/main Core schema, including the later trusted-scope migrations already present there, except the later
+  // completion debt carry-over, which replaces the completion trigger and so presumes it.
   // A fresh database takes the main lineage of each reviewed equivalent pair, as Core's convergent migrator does.
   const demoLineage = new Set<string>(
     MIGRATION_EQUIVALENCES.filter(({ history }) => history === 'core').map(({ demo }) => demo),
@@ -48,6 +50,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     if (
       name === completionMigration ||
       name === resolutionMigration ||
+      name === '20261217230000_outbox-completion-carry-over' ||
       name === '20261019193926_retained-owner-change-history' ||
       demoLineage.has(name)
     ) {
@@ -152,6 +155,7 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
             yield* f.isolated.migrateCoreSchema();
           }),
           Effect.void,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
         ).pipe(Effect.provide(f.layer));
         expect((yield* f.database.executor.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
         expect(f.observations).toHaveLength(2);
@@ -186,7 +190,9 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
         select outbox_message_id,'fixture.consumer','fixture.worker','done' from messages`,
         'objects',
       );
-      yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(Effect.provide(f.layer));
+      yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
+        Effect.provide(f.layer),
+      );
       expect(f.observations).toHaveLength(2);
       for (const observation of f.observations) {
         expect(observation.messages).toHaveLength(10_001);

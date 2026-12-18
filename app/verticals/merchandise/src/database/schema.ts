@@ -192,6 +192,8 @@ export const categories = merchandiseSchema.table.withRLS(
     description: text('description').notNull(),
     hasChildren: boolean('has_children').notNull(),
     heading: text('heading').notNull(),
+    /** The other-language slugs it answered to before (`FormerSlugsSchema`); null when none. */
+    formerSlugs: jsonb('former_slugs'),
     history: jsonb('history'),
     id: text('id').notNull(),
     imageAlt: text('image_alt').notNull(),

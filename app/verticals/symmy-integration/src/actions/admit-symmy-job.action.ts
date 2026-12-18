@@ -3,7 +3,7 @@
 // @ontos-action-slug admit-symmy-job
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
 
 import {
   AdmitSymmyJobPayloadSchema,
@@ -15,46 +15,57 @@ import { symmyAdmissionServices } from '../auth/symmy-admission-operation-factor
 import type { SymmyAdmissionOperationServices } from '../auth/symmy-admission-operation-factory.ts';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '../../shared/domain/symmy-product-batch.ts';
 import { requireSymmyCustomerIntakePrivacy } from '../services/symmy-customer-intake-privacy.ts';
+import type { SymmyJobStoreError } from '../persistence/symmy-job-store.ts';
+import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/integration-symmy-job-admitted-v1.ts';
 import { createAdmitSymmyJobIntegrationSymmyJobAdmittedV1OutboxMessage } from './admit-symmy-job-integration-symmy-job-admitted-v1.outbox-message.ts';
 
 const moduleKey = 'integration.symmy' as const;
+const boundary = 'symmy-job-admission';
 const domainEvents = { 'integration.symmy.job-admitted.v1': OutboxPayloadSchema };
 type Services = SymmyAdmissionOperationServices;
 
-const routeDenied = {
-  code: 'symmy_job_route_denied',
-  reason: 'This integration job is not authorized for the current route.',
+const routeDenied = (refusal: SymmyAdmissionRefusal) =>
+  ({
+    code: 'symmy_job_route_denied',
+    reason: 'This integration job is not authorized for the current route.',
+    refusal,
+  }) as const;
+const unavailable = {
+  code: 'symmy_job_persistence_unavailable',
+  reason: 'The integration job could not be admitted.',
 } as const;
-const rejected = {
-  idempotency_conflict: {
-    code: 'symmy_job_intent_conflict',
-    reason: 'The idempotency key is already bound to a different accepted intent.',
-  },
-  plan_limit_exceeded: {
-    code: 'symmy_job_plan_limit_exceeded',
-    reason: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
-  },
-  route_denied: routeDenied,
-  stock_assertion_denied: routeDenied,
-  unavailable: {
-    code: 'symmy_job_persistence_unavailable',
-    reason: 'The integration job could not be admitted.',
-  },
-} as const;
+const rejectedFor = (error: SymmyJobStoreError) =>
+  Match.value(error.code).pipe(
+    Match.when('idempotency_conflict', () => ({
+      code: 'symmy_job_intent_conflict' as const,
+      reason: 'The idempotency key is already bound to a different accepted intent.',
+    })),
+    Match.when('plan_limit_exceeded', () => ({
+      code: 'symmy_job_plan_limit_exceeded' as const,
+      reason: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
+    })),
+    Match.whenOr('route_denied', 'stock_assertion_denied', () => routeDenied(error.refusal ?? 'request_outside_route')),
+    Match.when('unavailable', () =>
+      error.refusal === undefined ? unavailable : { ...unavailable, refusal: error.refusal },
+    ),
+    Match.exhaustive,
+  );
 
 const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admitSymmyJob(
   payload: AdmitSymmyJobPayload,
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
   if (context.scope.authMethod !== 'api_key') {
-    return yield* new AdmitSymmyJobRejected(rejected.route_denied);
+    yield* Effect.logWarning({ boundary, refusal: 'principal_not_allowed' });
+    return yield* new AdmitSymmyJobRejected(routeDenied('principal_not_allowed'));
   }
   const kind = yield* context.services
     .readPrincipalKind()
-    .pipe(Effect.catchTag('AccessDecisionUnavailable', () => new AdmitSymmyJobRejected(rejected.unavailable)));
+    .pipe(Effect.catchTag('AccessDecisionUnavailable', () => new AdmitSymmyJobRejected(unavailable)));
   if (Option.getOrUndefined(kind) !== 'integration') {
-    return yield* new AdmitSymmyJobRejected(rejected.route_denied);
+    yield* Effect.logWarning({ boundary, refusal: 'principal_not_allowed' });
+    return yield* new AdmitSymmyJobRejected(routeDenied('principal_not_allowed'));
   }
   const admitted = yield* context.services
     .admit(payload, context.actionInvocationId, (plan) =>
@@ -62,14 +73,14 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
     )
     .pipe(
       // The caller gets the public problem only; the service log names the store's refusal, never the payload.
-      Effect.tapError(({ code }) => Effect.logWarning({ boundary: 'symmy-job-admission', code })),
-      Effect.mapError(({ code }) => new AdmitSymmyJobRejected(rejected[code])),
+      Effect.tapError(({ code, refusal }) => Effect.logWarning({ boundary, code, refusal: refusal ?? 'none' })),
+      Effect.mapError((error) => new AdmitSymmyJobRejected(rejectedFor(error))),
     );
   if (admitted.inserted) {
     // The admitted job is found through staff search from the commit that admits it.
     yield* context.services.indexJob(admitted.jobId).pipe(
       Effect.mapError((cause) =>
-        Object.defineProperty(new AdmitSymmyJobRejected(rejected.unavailable), 'cause', {
+        Object.defineProperty(new AdmitSymmyJobRejected(unavailable), 'cause', {
           enumerable: false,
           value: cause,
         }),
@@ -78,7 +89,7 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
   }
   if (admitted.inserted && admitted.executionReady) {
     const work = yield* Schema.decodeEffect(OutboxPayloadSchema)({ jobId: admitted.jobId }).pipe(
-      Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(rejected.unavailable)),
+      Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(unavailable)),
     );
     const event = yield* context.addDomainEvent({
       eventType: 'integration.symmy.job-admitted.v1',
@@ -103,7 +114,7 @@ const handleAdmitSymmyJob = Effect.fn('SymmyJobAdmission.handle')(function* admi
     });
   }
   return yield* Schema.decodeEffect(AdmitSymmyJobResultSchema)(receipt).pipe(
-    Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(rejected.unavailable)),
+    Effect.catchTag('SchemaError', () => new AdmitSymmyJobRejected(unavailable)),
   );
 });
 

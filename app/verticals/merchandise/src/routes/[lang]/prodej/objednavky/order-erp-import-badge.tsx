@@ -1,12 +1,15 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
-import { Match, Option } from 'effect';
+import { DateTime, Match, Option } from 'effect';
 import type { Order } from '../../../../../shared/apis/records.ts';
-import { orderWaitsForErp } from './order-erp-import.ts';
+import { erpWaitAge, erpWaitAgeText, orderErpOverdue, orderWaitsForErp } from './order-erp-import.ts';
 
 const key = (path: string) => `merchandise.pages.orders.${path}`;
 
-/** The list's ERP column: the document, a refusal, or waiting once the company's integrator reports imports. */
+/**
+ * The list's ERP column: the document, a refusal, or waiting with its age once the company's integrator reports
+ * imports. A wait longer than `ERP_IMPORT_OVERDUE_AFTER` reads as danger.
+ */
 export const OrderErpImportBadge = ({
   erpReporting,
   order,
@@ -15,11 +18,14 @@ export const OrderErpImportBadge = ({
   readonly order: Order;
 }) => {
   const { t } = useModernI18n();
+  // The age is as of this render: it moves when the list renders again (a reload, a filter, a page).
+  const now = DateTime.nowUnsafe();
+  const overdue = orderErpOverdue(order, erpReporting, now);
   return Option.match(Option.fromUndefinedOr(order.erpImport), {
     onNone: () =>
       orderWaitsForErp(order, erpReporting) ? (
-        <Badge appearance="outline" severity="neutral" size="sm">
-          {t(key('erpImport.waiting'))}
+        <Badge appearance={overdue ? 'solid' : 'outline'} severity={overdue ? 'danger' : 'neutral'} size="sm">
+          {t(key('erpImport.waitingFor'), { age: erpWaitAgeText(erpWaitAge(order, now)) })}
         </Badge>
       ) : null,
     onSome: (report) =>

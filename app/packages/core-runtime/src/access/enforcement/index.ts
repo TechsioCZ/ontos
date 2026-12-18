@@ -132,6 +132,8 @@ export {
 export type { SystemWorkloadEnrollmentHolder } from '../workloads/system-workload-enrollment.ts';
 export { readWorkerWorkloadPrincipalEligibility } from '../../outbox/workload-principal-eligibility.ts';
 export { readActiveWorkloadBindingHolders } from '../workloads/binding-holders.ts';
+export { selectWorkloadExecutors, WorkloadExecutorEnrollmentModeSchema } from '../workloads/workload-executors.ts';
+export type { WorkloadExecutorEnrollmentMode } from '../workloads/workload-executors.ts';
 export { WorkloadKeySchema } from '../../authorization/access-declaration.ts';
 export type { WorkloadBindingHolder } from '../workloads/binding-holders.ts';
 

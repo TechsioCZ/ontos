@@ -1,3 +1,4 @@
+import { akrosStorefrontKeyMayRead } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Option, Result, Schema } from "effect";
 import { vi } from "vitest";
 
@@ -207,6 +208,18 @@ const shopperAccount = async (request: Request, ask: Ask) => {
     : Result.succeed(account.account);
 };
 
+const decodeRecordsView = Schema.decodeUnknownOption(
+  Schema.Struct({
+    view: Schema.optionalKey(
+      Schema.Struct({
+        orderClientRequestId: Schema.optionalKey(Schema.Unknown),
+        orderStatus: Schema.optionalKey(Schema.Unknown),
+        storefront: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  }),
+);
+
 const OrderCommandSchema = Schema.Struct({
   command: Schema.Struct({
     customerAccountId: Schema.optionalKey(Schema.String),
@@ -253,18 +266,25 @@ const governedRoutes = new Map<string, GovernedRoute>([
   ],
   [
     `${STOREFRONT_API_PATH}/merchandise/records`,
-    async (request, ask) =>
-      await readAnswer(
+    async (request, ask) => {
+      const body = await jsonOf(request);
+      // This storefront's own key in the AKROS company, as Merchandise admits it before any owner data (records.read.ts):
+      // a guest receipt or staff view is refused, as on a deployed storefront.
+      if (!akrosStorefrontKeyMayRead(Option.getOrUndefined(decodeRecordsView(body))?.view)) {
+        return readProblem(403, notPermitted);
+      }
+      return await readAnswer(
         await ask(
           ownerCallOf(request, {
-            body: await jsonOf(request),
+            body,
             method: "POST",
             owner: "merchandise",
             path: "/reads/records",
           }),
         ),
         notPermitted,
-      ),
+      );
+    },
   ],
   [
     `${STOREFRONT_API_PATH}/merchandise/media`,

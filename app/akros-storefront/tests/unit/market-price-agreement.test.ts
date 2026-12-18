@@ -6,8 +6,8 @@ import { createCheckoutDraft, getCheckoutTotals } from "@/features/checkout/chec
 
 /**
  * The EUR market record merchandise serves for its coffee fixture (verticals/merchandise tests/unit/market-offers.test.ts,
- * "an EUR shopper is charged exactly the gross the market shows"): 258,04 Kč net × 0,04 → 10,30 € net on the 10-cent
- * rounding, shown at 10,30 € + 12 % = 11,54 €. That test pins these numbers and the stored order; this one the shop.
+ * "an EUR shopper is charged exactly the gross the market shows"): 258,04 Kč net × 0,04 × 1,12 = 11,56 € → 11,60 € on the
+ * 10-cent step of the price with VAT, charged as the net 10,36 € (10,36 € + 12 % = 11,60 €). That test pins these numbers and the stored order; this one the shop.
  */
 const eurRecord = {
   active: true,
@@ -21,9 +21,9 @@ const eurRecord = {
     {
       active: true,
       availability: "IN_STOCK",
-      grossPriceMinor: 1154,
+      grossPriceMinor: 1160,
       id: "u1-v1",
-      priceMinor: 1030,
+      priceMinor: 1036,
       sku: "ETH-250",
       stockOnHand: 10,
     },
@@ -41,12 +41,12 @@ describe("an EUR shopper is charged exactly what the shop shows", () => {
     });
     const variant = product?.detail.variants[0];
     // The product page shows the gross derived from the market net.
-    expect(variant?.priceMinor).toBe(1154);
+    expect(variant?.priceMinor).toBe(1160);
     // The cart line takes the net of the tier the shown gross belongs to, as the purchase form does.
     const net = variant?.priceTiers.find(
       (tier) => tier.priceMinor === variant.priceMinor,
     )?.priceExcludingVatMinor;
-    expect(net).toBe(1030);
+    expect(net).toBe(1036);
     const line = (quantity: number): CartLine => ({
       imageAlt: "",
       imageSrc: "",
@@ -64,13 +64,13 @@ describe("an EUR shopper is charged exactly what the shop shows", () => {
       vatRate: 12,
     });
     // One piece in the cart costs exactly the price the product page showed.
-    expect(getLineTotal(line(1))).toBe(1154);
-    // The recap's goods, net first: 2 × 10,30 € = 20,60 € + 12 % (2,47 €) = 23,07 €. With the 3,20 € shipping that is
-    // the 26,27 € merchandise stores for this order ("PlaceStorefrontOrder reprices, totals and stores the order in
+    expect(getLineTotal(line(1))).toBe(1160);
+    // The recap's goods, net first: 2 × 10,36 € = 20,72 € + 12 % (2,49 €) = 23,21 €. With the 3,20 € shipping that is
+    // the 26,41 € merchandise stores for this order ("PlaceStorefrontOrder reprices, totals and stores the order in
     // the market currency").
     const cart = { lines: [line(2)], version: 3 as const };
-    expect(getCartSubtotal(cart)).toBe(2307);
-    expect(getCheckoutTotals(cart, createCheckoutDraft(), []).subtotal).toBe(2307);
-    expect((getCartSubtotal(cart) ?? 0) + 320).toBe(2627);
+    expect(getCartSubtotal(cart)).toBe(2321);
+    expect(getCheckoutTotals(cart, createCheckoutDraft(), []).subtotal).toBe(2321);
+    expect((getCartSubtotal(cart) ?? 0) + 320).toBe(2641);
   });
 });

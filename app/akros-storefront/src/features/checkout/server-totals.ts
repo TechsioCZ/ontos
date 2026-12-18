@@ -1,24 +1,63 @@
 "use client";
+import { getCartSubtotal } from "@/features/cart/cart-state";
 import { useCartQuote } from "@/ontos/cart-revalidation";
+import type { Quote } from "@/ontos/cart-quote";
 import { useDictionary } from "@/ontos/market-context";
 import type { CheckoutTotals } from "@/features/checkout/checkout-state";
 
 /**
- * Net, VAT and the grand total are the owner's dry-run totals from the cart quote; the browser only adds up
- * displayed gross prices and never computes tax.
+ * - `ready`: the owner confirmed these amounts for the current cart, delivery and payment.
+ * - `updating`: a new quote is being fetched; the amounts are the last ones the owner confirmed (shown, not confirmed).
+ * - `checking`: a quote is being fetched and none was confirmed before.
+ * - `unavailable`: the owner did not confirm the current cart.
  */
-export const useServerTotals = (local: CheckoutTotals) => {
+export type ServerTotalsStatus = "ready" | "updating" | "checking" | "unavailable";
+
+/** The totals of a quote the owner accepted as it is (orderable, no changed price), else none. */
+const acceptedTotals = (quote: Quote | null) =>
+  quote?.canCheckout === true && !quote.priceChanged ? (quote.totals ?? null) : null;
+
+/** Amounts may be shown: confirmed, or the last confirmed ones while the next quote is on its way. */
+export const showsAmounts = (status: ServerTotalsStatus) =>
+  status === "ready" || status === "updating";
+
+/**
+ * Net, VAT and the grand total are the owner's dry-run totals from the cart quote; the browser only adds up
+ * displayed gross prices and never computes tax. While a changed cart, delivery or payment is re-quoted, the last
+ * confirmed amounts stay shown as `updating` (never dashes); only `ready` confirms the current scope.
+ */
+export interface ServerTotals {
+  /** Why the amounts are not (yet) confirmed; empty when they are. */
+  note: string;
+  status: ServerTotalsStatus;
+  totals: CheckoutTotals;
+}
+
+export const useServerTotals = (local: CheckoutTotals): ServerTotals => {
   const cs = useDictionary();
   const quote = useCartQuote();
   if (quote?.enabled !== true) {
     return { note: "", status: "ready", totals: local };
   }
-  const server =
-    quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged
-      ? quote.quote.totals
-      : null;
+  const server = quote.status === "ready" ? acceptedTotals(quote.quote) : null;
   const pending = { ...local, net: null, vat: null };
   if (!server) {
+    const last = quote.status === "checking" ? quote.lastQuote : null;
+    const lastTotals = acceptedTotals(last);
+    if (last !== null && lastTotals !== null) {
+      return {
+        note: cs.checkout.totalsNote.updating,
+        status: "updating",
+        totals: {
+          net: lastTotals.netMinor,
+          payment: lastTotals.paymentMinor ?? local.payment,
+          shipping: lastTotals.shippingMinor,
+          subtotal: getCartSubtotal(last.cart),
+          total: lastTotals.totalMinor,
+          vat: lastTotals.totalVatMinor,
+        },
+      };
+    }
     return {
       note:
         quote.status === "checking"

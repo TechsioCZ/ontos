@@ -15,12 +15,26 @@ const catalogRef = (type: string, suffix: string) => ({
   tenantId,
 });
 type Fields = Readonly<Record<string, Json>>;
-const map = (products: readonly Json[]) =>
-  mapSymmyProductsBatchRequest(Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({ products }));
-const product = (extra: Fields = {}, variants: readonly Json[] = [{}]) => ({
+type ProductFixture = Fields & { readonly variants: readonly Fields[] };
+/** Names every product and variant that names no identifier of its own by its position, as the body must. */
+const identified = (body: ProductFixture, index: number): ProductFixture => ({
+  identifier: { type: 'erpId', value: `P-${index}` },
+  ...body,
+  variants: body.variants.map((variant, position) => ({
+    identifier: { type: 'variantId', value: `P-${index}-V-${position}` },
+    ...variant,
+  })),
+});
+const map = (products: readonly ProductFixture[]) =>
+  mapSymmyProductsBatchRequest(
+    Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({
+      products: products.map((body, index) => identified(body, index)),
+    }),
+  );
+const product = (extra: Fields = {}, variants: readonly Fields[] = [{}]): ProductFixture => ({
   name: 'Chair',
-  variants,
   ...extra,
+  variants,
 });
 
 describe('Symmy products batch public mapping', () => {

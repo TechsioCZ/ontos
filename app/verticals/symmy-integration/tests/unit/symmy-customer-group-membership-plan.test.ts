@@ -500,11 +500,12 @@ describe('Symmy group membership plan from the public customers', () => {
   );
 });
 
-const currentCustomer = (recordId: string, icoAuthority: 'ORGANIZATION' | 'PERSONAL' = 'PERSONAL') =>
+/** A source-sync item (every AKROS environment) carries no ICO classification, only its processing mode. */
+const currentCustomer = (recordId: string, kind: 'ORGANIZATION' | 'PERSONAL' | 'SOURCE_SYNC' = 'PERSONAL') =>
   Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema.members[1])({
     _tag: 'CURRENT',
     item: {
-      icoAuthority,
+      ...(kind === 'SOURCE_SYNC' ? { sourceProcessingMode: kind } : { icoAuthority: kind }),
       partyRef: { moduleId: 'party.registry', resourceId: lower, resourceType: 'party.registry.party', tenantId },
       partySourceReference: {
         occurrenceId: 'party-occurrence',
@@ -614,7 +615,7 @@ describe('Current customer membership authority independent of delivery history'
       }),
     );
   }
-  for (const kind of ['ORGANIZATION', 'PERSONAL'] as const) {
+  for (const kind of ['ORGANIZATION', 'PERSONAL', 'SOURCE_SYNC'] as const) {
     it.effect(`uses authoritative ${kind} evidence for a mixed batch after history purge`, () =>
       Effect.gen(function* currentMixed() {
         const facts = yield* readSymmyGroupMembershipFacts({
@@ -653,15 +654,16 @@ describe('Current customer membership authority independent of delivery history'
           }),
         )(intent);
         expect(membership.payload.profile.profileKind).toBe('COUNTERPARTY');
-        if (kind === 'ORGANIZATION') {
+        // A source-sync counterparty is an organisation too: it is never planned as a personal membership.
+        if (kind === 'PERSONAL') {
+          expect(membership.payload.reason).toBeDefined();
+          expect(membership.payload.processingKind).not.toBe('ORG_BUSINESS_REFERENCE');
+        } else {
           expect(membership.payload).toMatchObject({
             processingKind: 'ORG_BUSINESS_REFERENCE',
             reasonCode: 'SOURCE_MEMBERSHIP_ASSERTED',
           });
           expect('reason' in membership.payload).toBe(false);
-        } else {
-          expect(membership.payload.reason).toBeDefined();
-          expect(membership.payload.processingKind).not.toBe('ORG_BUSINESS_REFERENCE');
         }
         expect(book.reserved).toHaveLength(1);
       }),

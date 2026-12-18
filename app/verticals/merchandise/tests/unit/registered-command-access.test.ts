@@ -379,3 +379,60 @@ it.effect('a non-storefront key follows its own grants instead of the storefront
     expect(gate.askedDecisions.length).toBeGreaterThan(1);
   }),
 );
+
+/** The deployed AKROS storefront as the owner sees it: its own API key, in the AKROS company. */
+const akrosStorefrontKey = {
+  ...principal,
+  authContextRef: 'better-auth-api-key:akros-storefront',
+  authMethod: 'api_key' as const,
+};
+const startPayment = {
+  _tag: 'StartStorefrontPayment' as const,
+  clientRequestId: 'sf-12345678-1234-4234-8234-123456789abc',
+  orderId: 'order-1',
+};
+
+it.effect('the AKROS storefront key opens a payment through the storefront order Action, not the guest receipt', () =>
+  Effect.gen(function* storefrontStartsPayment() {
+    const key = Schema.decodeUnknownSync(Schema.String)(placeStorefrontOrderAction.descriptor.accessDeclaration?.key);
+    const gate = makeTestBoundAccessGate({
+      answers: { [key]: { outcome: 'ALLOWED' } },
+      defaultAnswer: { outcome: 'DENIED' },
+    });
+    const applied: string[] = [];
+    const harness = yield* makeActionTestHarness({
+      accessDecision: gate.bound,
+      ownerRegistration: merchandiseRegistration,
+      services: [
+        bindActionTestServices(placeStorefrontOrderAction, {
+          apply: (command) =>
+            Effect.sync(() => {
+              applied.push(command._tag);
+              return { entityIds: [], revision: 1 };
+            }),
+          productImage: () => Effect.die('Opening a payment must not read media'),
+          records: () => Effect.die('Opening a payment must not read the records'),
+          ...noStaffWrites,
+        }),
+      ],
+    });
+    yield* harness.runtime.runAction({
+      payload: { command: startPayment, expectedRevision: 0 },
+      principal: akrosStorefrontKey,
+      registration: placeStorefrontOrderAction,
+      transport: { correlationId: 'start-payment', idempotencyKey: 'sf-pay-start-1' },
+    });
+    expect(applied).toEqual(['StartStorefrontPayment']);
+    // A staff session never opens a shopper's payment: the command is the storefront relay's own.
+    const staff = yield* harness.runtime
+      .runAction({
+        payload: { command: startPayment, expectedRevision: 0 },
+        principal,
+        registration: placeStorefrontOrderAction,
+        transport: { correlationId: 'start-payment-staff', idempotencyKey: 'sf-pay-start-2' },
+      })
+      .pipe(Effect.flip);
+    expect(Predicate.isTagged(staff, 'MerchandisePermissionDenied')).toBe(true);
+    expect(applied).toEqual(['StartStorefrontPayment']);
+  }).pipe(Effect.provide(unusedRuntimeDependencies)),
+);

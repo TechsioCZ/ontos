@@ -68,11 +68,49 @@ export const localizeHref = (href: string, locale: string | undefined): string =
     : `/${locale}${localizePath(href, locale)}`;
 };
 
-/** The same page (internal Czech route path, from `stripLocale`) in another market, in that market's own words. */
-export const sameRouteIn = (storePath: string, locale: string): string =>
-  localizeHref(storePath, locale);
+/**
+ * The same page (internal Czech route path, from `stripLocale`) with the same query (search text, filters, sort,
+ * pagination) in another market, in that market's own words. Query parameter names are not translated.
+ */
+export const sameRouteIn = (storePath: string, query: string, locale: string): string => {
+  const search = new URLSearchParams(query).toString();
+  return localizeHref(search === "" ? storePath : `${storePath}?${search}`, locale);
+};
 
 const SAME_SITE_BASE = "https://storefront.invalid";
+
+/** Decoded once, or undefined for malformed escapes: what a browser or an upstream proxy might read the path as. */
+const decodedPath = (path: string): string | undefined => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The only target the storefront redirects a page request to: a same-origin absolute path that begins with exactly one
+ * `/` and the market `locale` (`/en`, `/en/…`, `/en?…`), with no empty segment (`//`) and no backslash, raw or
+ * percent-encoded anywhere in its path. Anything else (`//evil.com`, `/\evil.com`, `/en/%2F%2Fevil.com`) is not a
+ * redirect target; the request is answered as an unknown page instead.
+ */
+export const isMarketRedirectPath = (href: string, locale: string): boolean => {
+  // Printable ASCII only (a Location header carries nothing else), starting with one `/` and not a second or a `\`.
+  if (!isLocaleSegment(locale) || !/^\/[^/\\][!-~]*$/u.test(href)) {
+    return false;
+  }
+  const url = URL.parse(href, SAME_SITE_BASE);
+  const path = href.split(/[?#]/u)[0] ?? "";
+  const decoded = decodedPath(path);
+  return (
+    url !== null &&
+    url.origin === SAME_SITE_BASE &&
+    decoded !== undefined &&
+    !/\/\/|\\/u.test(decoded) &&
+    (path === `/${locale}` || path.startsWith(`/${locale}/`)) &&
+    url.pathname === path
+  );
+};
 
 /**
  * A market's payment page in that market's own words (`/en/payment/mock?token=…`, `/cs/platba/mock?token=…`): the only

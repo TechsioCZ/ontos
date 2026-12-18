@@ -33,6 +33,7 @@ import {
 } from '../../src/database/schema.ts';
 import {
   categoryTree,
+  orderPage,
   productMovements,
   staffProducts,
   storefrontProducts,
@@ -1493,3 +1494,48 @@ it.live('archive and category delete stay inside their own company', () =>
     ),
   ),
 );
+
+// ------------------------------------------------------------------------------------------------ ERP import filter
+
+type ErpImportFilter = NonNullable<typeof RecordsViewSchema.Type.orderErpImport>;
+
+/** The ids (in list order) and total of the staff order list filtered by the ERP import state. */
+const erpFilteredOrders = (fixture: MerchandiseFixture, orderErpImport: ErpImportFilter) =>
+  orderPage(fixture.db, fixture.scope, decodeView({ orderErpImport })).pipe(
+    Effect.map(({ orders: page, total }) => ({ ids: page.map((entry) => entry.id), total })),
+  );
+
+const [baseOrder] = catalogInput.orders;
+const erpFilterOrder = (
+  id: string,
+  number: string,
+  createdAt: string,
+  fields: Partial<typeof OrderSchema.Encoded> = {},
+) => ({ ...baseOrder, clientRequestId: `erp-filter-${id}`, createdAt, id, number, ...fields });
+
+it.live('the staff order list filters by what the ERP integrator reported, the longest waiting first', () => {
+  const state = decodeState({
+    ...catalogInput,
+    orders: [
+      erpFilterOrder('w-old', 'OBJ-2026-0101', '2026-10-19T08:00:00.000Z'),
+      erpFilterOrder('w-older', 'OBJ-2026-0102', '2026-10-18T08:00:00.000Z'),
+      // Placed after any clock this test runs at: waiting, never overdue.
+      erpFilterOrder('w-new', 'OBJ-2026-0103', '2999-01-01T00:00:00.000Z'),
+      erpFilterOrder('cancelled', 'OBJ-2026-0104', '2026-10-17T08:00:00.000Z', { status: 'CANCELLED' }),
+      erpFilterOrder('imported', 'OBJ-2026-0105', '2026-10-19T09:00:00.000Z', {
+        erpImport: { _tag: 'Imported', documentNumber: 'OPP-47/2025', reportedAt: at },
+      }),
+      erpFilterOrder('rejected', 'OBJ-2026-0106', '2026-10-19T09:30:00.000Z', {
+        erpImport: { _tag: 'Rejected', reason: 'Chybí IČO', rejectedSince: at },
+      }),
+    ],
+  });
+  return withMerchandise(withStoredGross(state), (fixture) =>
+    Effect.gen(function* erpImportFilter() {
+      expect(yield* erpFilteredOrders(fixture, 'WAITING')).toEqual({ ids: ['w-older', 'w-old', 'w-new'], total: 3 });
+      expect(yield* erpFilteredOrders(fixture, 'OVERDUE')).toEqual({ ids: ['w-older', 'w-old'], total: 2 });
+      expect(yield* erpFilteredOrders(fixture, 'REJECTED')).toEqual({ ids: ['rejected'], total: 1 });
+      expect(yield* erpFilteredOrders(fixture, 'IMPORTED')).toEqual({ ids: ['imported'], total: 1 });
+    }),
+  );
+});

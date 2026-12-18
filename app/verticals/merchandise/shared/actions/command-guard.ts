@@ -55,9 +55,10 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
 ]);
 /**
  * Commands only the storefront relay sends (its BFF through the edge, a non-human principal): settling a storefront
- * submission fences an id a shopper's browser holds, so no staff session may send it.
+ * submission fences an id a shopper's browser holds, and opening a payment answers an order to the shopper who proves
+ * it, so no staff session may send them.
  */
-const storefrontRelayCommands: ReadonlySet<string> = new Set(['AbandonStorefrontSubmission']);
+const storefrontRelayCommands: ReadonlySet<string> = new Set(['AbandonStorefrontSubmission', 'StartStorefrontPayment']);
 
 /** Commands only the source-catalog import Action runs; they write server-owned provenance, so no person sends them. */
 const forbidsCommand = (commandTag: string): boolean => nonHumanForbiddenCommands.has(commandTag);

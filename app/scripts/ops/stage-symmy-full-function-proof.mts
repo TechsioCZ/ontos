@@ -62,7 +62,11 @@ import {
 } from '../../verticals/commerce-customer-context/shared/apis/customer-group-detail.ts';
 import { RecordsRequestSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import { SymmyDemoOrderSchema } from '../../apps/shell-super-app/api/symmy/demo-orders-contract.ts';
-import { orderAmountsOf, orderLineNetMinor } from '../../packages/shared-contracts/src/order-line-amounts.ts';
+import {
+  orderAmountsOf,
+  orderLineNetMinor,
+  shippingNetMinor,
+} from '../../packages/shared-contracts/src/order-line-amounts.ts';
 
 const proofBoundaries = {
   addressReadback: 'address-readback',
@@ -1715,13 +1719,15 @@ const OrderSchema = Schema.Struct({
 });
 type ExportedOrder = typeof OrderSchema.Type;
 /**
- * The export states its amounts consistently: net plus VAT is the gross, per line and per order. A `NET_FIRST` order
- * is also reproduced by the net-first rule from its net unit prices, VAT rates, shipping and fee, and its VAT summary
- * adds up to it; an order stored by an earlier rule carries its stored totals only.
+ * The export states its amounts consistently: net plus VAT is the gross, per line and per order, and the shipping's
+ * net is the net in its tariff. A `NET_FIRST` order is also reproduced by the net-first rule from its net unit prices,
+ * VAT rates, shipping net and fee, and its per-rate VAT summary adds up to it; an order stored by an earlier rule
+ * carries its stored totals only.
  */
 const exportedAmountsHold = (order: ExportedOrder): boolean => {
   const consistent =
     order.totalNetMinor === order.totalMinor - order.totalVatMinor &&
+    (order.shipping === undefined || order.shipping.netMinor === shippingNetMinor(order.shipping)) &&
     order.lines.every((line) => line.totalMinor === line.totalNetMinor + line.totalVatMinor);
   if (!consistent || order.amountRule !== 'NET_FIRST') {
     return consistent && order.vatSummary === undefined;

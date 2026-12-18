@@ -233,6 +233,7 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
   ['party-writer', 'AKROS customer discovery failed phase=party-writer'],
   ['commerce-writer', 'AKROS customer discovery failed phase=commerce-writer'],
   ['party-reader', 'AKROS customer discovery failed phase=party-reader'],
+  ['membership-decision-key', 'AKROS customer discovery failed phase=membership-decision-key'],
 ]);
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
@@ -320,6 +321,8 @@ type OwnerSecrets = typeof OwnerSecretsSchema.Type;
  * own connection URLs, as it did as a separate service.
  */
 const OWNED_KEYS = {
+  // The Commerce receiver's key for its ERP membership decision attestation (symmy-demo-customer-authority.mts).
+  'commerce-customer-context': ['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
   [OUTBOX_HOST_ID]: ['PARTY_REGISTRY_WORKER_DATABASE_URL'],
   'party-registry': ['PARTY_REGISTRY_DATABASE_URL'],
   [SHELL_ID]: ['SHELL_GATEWAY_ISSUER_DATABASE_URL'],
@@ -348,6 +351,7 @@ const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
   'MODERN_SERVER_RENDER_RESOURCES',
   'NODE_ENV',
   'ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL',
+  'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY',
   'ONTOS_GATEWAY_ISSUER',
   'ONTOS_SHELL_GATEWAY_BASE_URL',
   'ONTOS_SHELL_RENDER_API_URL',
@@ -394,7 +398,8 @@ export const processEnvironment = (
     environment: {
       ...Object.fromEntries(hidden.map((key) => [key, undefined])),
       ...Object.fromEntries(own),
-      ...derived,
+      // A host-derived setting an owner holds alone reaches only the processes that serve it.
+      ...Object.fromEntries(Object.entries(derived).filter(([key]) => !removed.has(key))),
     } satisfies ChildEnvironment,
   };
 };
@@ -749,6 +754,7 @@ const runChild = (
 
 /** Demo fixture supervisor commands, in dependency order; none runs inside an owner process. */
 const CUSTOMER_AUTHORITY = 'customer-authority';
+const DEAD_JOB_SETTLEMENT = 'dead-job-settlement';
 export const STAGE_SYMMY_DEMO_BOOTSTRAPS = [
   { args: [], kind: 'inventory-authority', script: 'scripts/demo/symmy-demo-inventory-authority.mts' },
   { args: [], kind: 'source-policies', script: 'scripts/demo/symmy-demo-source-policies.mts' },
@@ -758,6 +764,7 @@ export const STAGE_SYMMY_DEMO_BOOTSTRAPS = [
     script: 'scripts/demo/symmy-demo-customer-authority.mts',
   },
   { args: [], kind: 'exchange-authority', script: 'scripts/demo/symmy-demo-exchange-authority.mts' },
+  { args: [], kind: DEAD_JOB_SETTLEMENT, script: 'scripts/demo/symmy-demo-dead-job-settlement.mts' },
 ] as const;
 
 /** Customer enrollment reads the existing owner configuration, never the owner's unrelated secrets. */
@@ -775,7 +782,7 @@ export const bootstrapStageSymmyDemo = Effect.gen(function* bootstrapStageSymmyD
     Effect.tapError(() => Console.error('[app-host] stage Symmy demo-fixtures bootstrap failed category=config')),
   );
   if (!enabled) {
-    return;
+    return yield* Effect.void;
   }
   const admin = yield* Config.Redacted('DATABASE_ADMIN_URL').pipe(
     Effect.tapError(() => Console.error('[app-host] stage Symmy source-policies bootstrap failed category=config')),
@@ -784,10 +791,13 @@ export const bootstrapStageSymmyDemo = Effect.gen(function* bootstrapStageSymmyD
     DATABASE_ADMIN_URL: Redacted.value(admin),
     ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
   };
+  // Every bootstrap runs on every boot even when an earlier one failed, so one failing authority (customers) never
+  // leaves another (products, prices, stock, orders) unprovisioned. The stage fails at the end naming each failure.
+  const failed: string[] = [];
   for (const { args, kind, script } of STAGE_SYMMY_DEMO_BOOTSTRAPS) {
-    const childSettings = yield* Effect.gen(function* bootstrapSettings() {
+    const outcome = yield* Effect.gen(function* bootstrapSettings() {
       const selected: ChildEnvironment = { ...settings };
-      if (kind === CUSTOMER_AUTHORITY || kind === 'inventory-authority') {
+      if (kind === CUSTOMER_AUTHORITY || kind === 'inventory-authority' || kind === DEAD_JOB_SETTLEMENT) {
         selected['DATABASE_URL'] = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
       }
       if (kind === CUSTOMER_AUTHORITY) {
@@ -799,24 +809,36 @@ export const bootstrapStageSymmyDemo = Effect.gen(function* bootstrapStageSymmyD
         }
       }
       return selected;
-    }).pipe(Effect.tapError(() => Console.error(`[app-host] stage Symmy ${kind} bootstrap failed category=config`)));
-    yield* runChild(
-      'stage-symmy-demo-bootstrap',
-      process.execPath,
-      [script, ...args],
-      workspaceRoot,
-      childSettings,
-      false,
-      'inherit',
-      (result) =>
-        Console.error(
-          `[app-host] stage Symmy ${kind} bootstrap failed category=${result.category}${
-            result.category === 'exit' ? ` exitCode=${String(result.exitCode)}` : ''
-          }`,
-        ),
-    ).pipe(timedBootStage(`host.symmy-demo.${kind}`));
+    }).pipe(
+      Effect.tapError(() => Console.error(`[app-host] stage Symmy ${kind} bootstrap failed category=config`)),
+      Effect.flatMap((childSettings) =>
+        runChild(
+          'stage-symmy-demo-bootstrap',
+          process.execPath,
+          [script, ...args],
+          workspaceRoot,
+          childSettings,
+          false,
+          'inherit',
+          (result) =>
+            Console.error(
+              `[app-host] stage Symmy ${kind} bootstrap failed category=${result.category}${
+                result.category === 'exit' ? ` exitCode=${String(result.exitCode)}` : ''
+              }`,
+            ),
+        ).pipe(timedBootStage(`host.symmy-demo.${kind}`)),
+      ),
+      Effect.result,
+    );
+    if (Result.isFailure(outcome)) {
+      failed.push(kind);
+    }
   }
-  yield* Console.log('[app-host] stage Symmy demo bootstrap complete');
+  if (failed.length > 0) {
+    yield* Console.error(`[app-host] stage Symmy demo bootstraps failed: ${failed.join(', ')}`);
+    return yield* failure(STAGE_BOOTSTRAP_FAILED);
+  }
+  return yield* Console.log('[app-host] stage Symmy demo bootstrap complete');
 }).pipe(
   Effect.mapError(() => failure(STAGE_BOOTSTRAP_FAILED)),
   Effect.tapError(({ reason }) => Console.error(`[app-host] ${reason}`)),

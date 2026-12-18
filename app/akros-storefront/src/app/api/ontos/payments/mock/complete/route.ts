@@ -10,6 +10,7 @@ import {
 } from "@/ontos/mock-payment";
 import { storefrontAction } from "@/ontos/gateway";
 import { localizeHref } from "@/ontos/market-locale";
+import { getConfig } from "@/ontos/config";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,10 @@ const textResponse = (message: string, status: number) =>
   new Response(message, { headers: { "content-type": "text/plain; charset=utf-8" }, status });
 
 export const POST = async (request: Request) => {
+  if (!getConfig().demoCardGateway) {
+    // Without the demo gateway no click is a payment: an old signed session records nothing.
+    return textResponse("Platební brána není dostupná", 404);
+  }
   const form = await request.formData();
   const token = Option.getOrUndefined(tokenDecoder(form.get("token")));
   const outcome = outcomeDecoder(form.get("outcome"));

@@ -235,3 +235,17 @@ export const privacyRegisteredWorkloadCalls = [
     workloadKey: partyRegistrySourceRead,
   },
 ] as const satisfies readonly OntosRegisteredWorkloadCallInput[];
+
+/**
+ * The executors this receiver enrolls per use (`resolveReceiverExecutorEnrollment`): for a listed use the gateway also
+ * admits the platform's canonical company service principal of the workload when no system principal holds it. The
+ * manifest publishes these; a deployment's boot self-check reads the same declaration.
+ */
+export const privacyExecutorEnrollments = [
+  { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'privacy.core.source-processing-check' },
+  { uses: ['assertion', 'recovery'], workloadKey: 'privacy.core.organization-business-check' },
+  { uses: ['assertion', 'recovery'], workloadKey: 'privacy.core.organization-profile-ico-check' },
+] as const satisfies readonly {
+  readonly uses: readonly ('admission' | 'assertion' | 'recovery')[];
+  readonly workloadKey: string;
+}[];

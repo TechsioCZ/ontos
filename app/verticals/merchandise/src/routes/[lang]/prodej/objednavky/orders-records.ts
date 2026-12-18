@@ -42,6 +42,7 @@ import type { DetailRead } from '../../../../runtime/kept-detail.ts';
 import { useSettledPageData } from '../../../../runtime/page-data-hooks.ts';
 import type { SettledPageData } from '../../../../runtime/page-data-hooks.ts';
 import { customerDirectoryData } from './customers-directory.ts';
+import type { OrderErpImportFilter } from './order-erp-import.ts';
 
 const ORDERS_MODULE = 'demo.merchandise';
 
@@ -49,6 +50,8 @@ const ORDERS_MODULE = 'demo.merchandise';
 export interface OrdersQuery {
   /** Customers whose register name matches `search`; their orders match it too. */
   readonly customerPartyIds: readonly string[];
+  /** What the ERP integrator reported; WAITING and OVERDUE list the oldest order first. Null = no ERP filter. */
+  readonly erpImport: OrderErpImportFilter | null;
   readonly limit: number;
   readonly offset: number;
   readonly search: string;
@@ -104,6 +107,9 @@ export const ordersView = (query: OrdersQuery) => {
   }
   if (query.status !== null) {
     view.orderStatus = query.status;
+  }
+  if (query.erpImport !== null) {
+    view.orderErpImport = query.erpImport;
   }
   if (query.taggedIds !== null) {
     view.taggedOrderIds = [...query.taggedIds];
@@ -170,6 +176,7 @@ const ordersPageKey = ({ legalEntityId, query, scope }: OrdersPageInput): string
       String(query.limit),
       String(query.offset),
       query.status ?? '',
+      query.erpImport ?? '',
       search,
       search === '' ? '' : Result.getOrThrow(encodeQueryIds(query.customerPartyIds)),
       query.taggedIds === null ? '*' : Result.getOrThrow(encodeQueryIds(query.taggedIds)),
@@ -213,6 +220,7 @@ export const forgetRememberedOrders = (): void => {
 /** The page the orders list opens with: no filters, newest first. */
 export const firstOrdersPage = (limit: number): OrdersQuery => ({
   customerPartyIds: [],
+  erpImport: null,
   limit,
   offset: 0,
   search: '',
@@ -782,7 +790,7 @@ export const useOrders = (
     () => (countsOn ? orderCountsData.snapshot(countsKey) : pageDataPending),
     () => pageDataPending,
   );
-  const { limit, offset, search, status } = query;
+  const { erpImport, limit, offset, search, status } = query;
   const customerPartyIdsJson = Result.getOrThrow(encodeQueryIds(query.customerPartyIds));
   const taggedIdsJson = query.taggedIds === null ? null : Result.getOrThrow(encodeQueryIds(query.taggedIds));
   // Rebuild the request in the effect; equal query values need no object-identity memo or new ensure.
@@ -791,6 +799,7 @@ export const useOrders = (
       legalEntityId,
       query: {
         customerPartyIds: Result.getOrThrow(decodeQueryIds(customerPartyIdsJson)),
+        erpImport,
         limit,
         offset,
         search,
@@ -799,7 +808,7 @@ export const useOrders = (
       },
       scope,
     });
-  }, [customerPartyIdsJson, legalEntityId, limit, offset, scope, search, status, taggedIdsJson]);
+  }, [customerPartyIdsJson, erpImport, legalEntityId, limit, offset, scope, search, status, taggedIdsJson]);
   // A reader that shows the list keeps its key registered, so a detail read of the same list joins it instead of
   // skipping it (`listedRows`).
   useEffect(() => {

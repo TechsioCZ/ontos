@@ -12,6 +12,7 @@ import { FormInput } from "@/components/form-controls";
 import StoreLink from "@/components/store-link";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { marketRequestHeaders } from "@/ontos/market-locale";
+import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
@@ -80,6 +81,8 @@ export const LoginForm = () => {
         setVerificationRequired(result.code === "verification_required");
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "SESSION_CREATED") {
+        // A sign-in always starts from an empty cart: never another account's lines or prices on a shared device.
+        resetCustomerData();
         form.reset();
         router.push(storeHref("/dokonceni-registrace"));
         router.refresh();

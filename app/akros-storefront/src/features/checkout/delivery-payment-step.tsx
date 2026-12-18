@@ -3,6 +3,7 @@ import Image from "next/image";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
+import { methodName } from "./method-name";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Icon } from "@techsio/ui-kit/atoms/icon";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -150,7 +151,9 @@ export const DeliveryPaymentStep = () => {
                       )}
                     </span>
                     <RadioGroup.ItemContent data-sf-checkout-method-name>
-                      <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
+                      <RadioGroup.ItemText>
+                        {methodName(checkout.methods, "shipping", method.id, method.title)}
+                      </RadioGroup.ItemText>
                     </RadioGroup.ItemContent>
                     <span data-free={price === 0 || undefined} data-sf-checkout-method-price>
                       {price === 0 ? copy.free : formatCheckoutPrice(price, money)}
@@ -192,7 +195,9 @@ export const DeliveryPaymentStep = () => {
                   <RadioGroup.ItemHiddenInput />
                   <RadioGroup.ItemControl />
                   <RadioGroup.ItemContent data-sf-checkout-method-name>
-                    <RadioGroup.ItemText>{method.title}</RadioGroup.ItemText>
+                    <RadioGroup.ItemText>
+                      {methodName(checkout.methods, "payment", method.id, method.title)}
+                    </RadioGroup.ItemText>
                   </RadioGroup.ItemContent>
                   {method.priceMinor > 0 && (
                     <span data-sf-checkout-method-price>

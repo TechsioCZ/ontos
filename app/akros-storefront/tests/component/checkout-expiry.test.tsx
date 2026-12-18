@@ -1,8 +1,9 @@
 import "../support/browser";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import "next/dist/client/app-bootstrap";
 import { Schema } from "effect";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getCurrentAppRouterState } from "next/dist/client/components/app-router-instance";
 import { NextRouter, flightResponse } from "../support/router";
@@ -61,6 +62,8 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 /** What `/api/ontos/cart` answers: the owner confirms the cart at `quotedShipping`, or reports a new goods price. */
 let quoteMode: "confirmed" | "priceChanged" = "confirmed";
 let quotedShipping = 12_900;
+/** While set, `/api/ontos/cart` answers only once it resolves. */
+let quoteHold: Promise<null> | null = null;
 /** The next answers of `/api/ontos/orders`; afterwards an order is placed. */
 let orderReplies: (() => Response | Promise<Response>)[] = [];
 /** What OntOS answers when asked whether a submission was placed. */
@@ -74,6 +77,7 @@ beforeEach(async () => {
   shipping = replies();
   quoteMode = "confirmed";
   quotedShipping = 12_900;
+  quoteHold = null;
   orderReplies = [];
   placementReply = () => Response.json({ state: "not-placed" });
   localStorage.clear();
@@ -124,6 +128,7 @@ beforeEach(async () => {
     if (pathname === "/api/ontos/cart") {
       const { cart }: { cart: { lines: { priceMinor: number }[]; version: 3 } } =
         await request.json();
+      await quoteHold;
       if (quoteMode === "priceChanged") {
         const repriced = {
           ...cart,
@@ -209,7 +214,9 @@ const orderCalls = () =>
 const savedDraft = () => JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
 const stepHeading = (step: keyof typeof steps) =>
   screen.queryByRole("heading", { level: 1, name: cs.checkout.steps[step] });
-const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const paymentMethods = [
+  { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+];
 const methodsPage = (shippingMethods: (typeof ppl)[]) =>
   Response.json({ paymentMethods, shippingMethods });
 const submitButton = () => screen.getByRole("button", { name: cs.checkout.review.submit });
@@ -229,6 +236,14 @@ const continueReasons = () =>
       return element?.textContent ?? "";
     })
     .join(" | ");
+/** Yields real I/O turns (virtual timers stand still) until the continue action is enabled or the turns run out. */
+const untilEnabled = async (turns: number): Promise<void> => {
+  if (turns === 0 || continueButton()?.disabled !== true) {
+    return;
+  }
+  await act(async () => await setImmediate());
+  await untilEnabled(turns - 1);
+};
 const carrier = () => screen.queryByRole("radio", { name: /PPL/u });
 /** Virtual time only; real HTTP keeps running between timer advances. */
 const passExpiry = () => {
@@ -338,10 +353,12 @@ describe("step 2 shipping and payment options", () => {
       await passExpiry();
       await refocus();
       await shipping.call(1).arrived.promise;
-      // The refresh has not answered 10 s after the list arrived: the shown options stay usable.
+      // The refresh has not answered 10 s after the list arrived: the shown options stay usable once the cart, which
+      // the return to the tab checks again too, is confirmed.
       expect(carrier()).not.toBeNull();
       expect(screen.queryByText(methodsCopy.loading)).toBeNull();
       expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
+      await untilEnabled(500);
       expect(continueButton()?.disabled).toBe(false);
       shipping.call(1).reply.resolve(new Response(null, { status: 503 }));
       await network.idle();
@@ -373,7 +390,7 @@ describe("step 2 shipping and payment options", () => {
     await network.idle();
     expect(screen.queryByText(cs.checkout.errors.methodsUnavailable)).toBeNull();
     expect(screen.getByText(methodsCopy.empty)).not.toBeNull();
-    expect(screen.getByRole("radio", { name: /hotovosti/u })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: /Dobírka/u })).not.toBeNull();
     expect(continueButton()?.disabled).toBe(true);
     expect(continueReasons()).toContain(methodsCopy.empty);
   });
@@ -706,6 +723,39 @@ describe("review submission", () => {
       (term) => term.textContent === cs.checkout.summary.vat,
     );
     await waitFor(() => expect(vat?.nextElementSibling?.textContent).toMatch(/^0,21\sKč$/u));
+  });
+
+  it("keeps the last confirmed amounts in the recap while a changed cart is re-quoted, sending nothing until then", async () => {
+    shipping.call(0).reply.resolve(methodsPage([ppl]));
+    await openCheckout("summary", true);
+    await network.idle();
+    const recap = screen.getByRole("region", { name: cs.checkout.steps.summary });
+    const amounts = recap.querySelector("dl");
+    const recapTotal = () =>
+      [...recap.querySelectorAll("dt")].find(
+        (term) => term.textContent === cs.checkout.review.totalWithVat,
+      )?.nextElementSibling?.textContent;
+    await waitFor(() => expect(recapTotal()).toMatch(/^130,21\sKč$/u));
+    expect(submitButton()).toHaveProperty("disabled", false);
+    const held = Promise.withResolvers<null>();
+    quoteHold = held.promise;
+    quotedShipping = 13_900;
+    const user = userEvent.setup();
+    const quantity = screen.getByRole("spinbutton", { name: cs.cart.quantityOf("Šroub") });
+    await user.clear(quantity);
+    await user.type(quantity, "2{Enter}");
+    try {
+      await waitFor(() => expect(amounts?.getAttribute("aria-busy")).toBe("true"));
+      expect(recapTotal()).toMatch(/^130,21\sKč$/u);
+      expect(amounts?.textContent).not.toContain("—");
+      expect(submitButton()).toHaveProperty("disabled", true);
+    } finally {
+      held.resolve(null);
+    }
+    await network.idle();
+    await waitFor(() => expect(recapTotal()).toMatch(/^140,21\sKč$/u));
+    expect(amounts?.getAttribute("aria-busy")).toBe("false");
+    expect(submitButton()).toHaveProperty("disabled", false);
   });
 
   it("lands an online-payment order on its confirmation, which carries the gateway session once", async () => {

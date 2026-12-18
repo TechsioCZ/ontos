@@ -82,12 +82,10 @@ const mapPrice = (price: Price): PriceRow => {
 
 const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVariant(variant: Variant) {
   const mapped: Types.Mutable<VariantRow> = {
+    identifier: variant.identifier,
     localized: (variant.localized ?? []).filter(hasText),
     prices: (variant.prices ?? []).map(mapPrice),
   };
-  if (variant.identifier !== undefined) {
-    mapped.identifier = variant.identifier;
-  }
   // The ERP item number is the Variant's SKU in Catalog.
   if (variant.sku !== undefined) {
     mapped.sku = variant.sku;
@@ -104,6 +102,7 @@ const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVaria
 const mapProduct = Effect.fn('SymmyProductsBatch.mapProduct')(function* mapProduct(product: Product) {
   const [initial, ...further] = product.variants;
   const mapped: Types.Mutable<ProductRow> = {
+    identifier: product.identifier,
     name: product.name,
     unsupported: unsupportedGroups(product),
     variants: [
@@ -116,9 +115,6 @@ const mapProduct = Effect.fn('SymmyProductsBatch.mapProduct')(function* mapProdu
   }
   if (product.description !== undefined) {
     mapped.description = product.description;
-  }
-  if (product.identifier !== undefined) {
-    mapped.identifier = product.identifier;
   }
   if (product.lifecycle !== undefined) {
     mapped.lifecycle = product.lifecycle;

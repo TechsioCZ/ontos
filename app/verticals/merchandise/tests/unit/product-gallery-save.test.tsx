@@ -157,9 +157,11 @@ const settingsSaves = () =>
 
 const mountWith = ({
   canWrite,
+  shown = product,
   stageImage = stage,
 }: {
   readonly canWrite: boolean;
+  readonly shown?: typeof product;
   readonly stageImage?: StageImage;
 }) =>
   mountInRoute(
@@ -171,7 +173,7 @@ const mountWith = ({
       }}
       onReload={constVoid}
       prepare={() => Effect.succeed(upload)}
-      product={product}
+      product={shown}
       revision={7}
       stage={stageImage}
     />,
@@ -181,6 +183,7 @@ const mount = () => mountWith({ canWrite: false });
 const button = (name: string) => Option.getOrThrow(Option.fromNullishOr(buttons(name)[0]));
 const labelled = (name: string) =>
   Option.getOrThrow(Option.fromNullishOr(document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)));
+const field = (id: string) => Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(`#${id}`)));
 const tiles = () => document.querySelectorAll('[data-testid="gallery-image"]').length;
 
 const click = (element: HTMLElement) =>
@@ -328,4 +331,23 @@ it.live(
         { change: { _tag: 'Set', images: [second] }, named: '2026-10-20T09:00:01.000Z' },
       ]);
     }).pipe(Effect.provide(network)),
+);
+
+it.live('a name the ERP owns is read-only with one line why; the languages it does not send stay editable', () =>
+  Effect.gen(function* sourceOwnedNames() {
+    yield* pinTestDocument;
+    yield* mountWith({
+      canWrite: true,
+      shown: {
+        ...product,
+        importedVia: 'symmy',
+        localized: { en: { name: 'Ethiopia', slug: 'ethiopia' } },
+        sourceLocales: ['en'],
+      },
+    });
+    expect([field('eshop-name-en').disabled, field('eshop-slug-en').disabled]).toEqual([true, true]);
+    expect([field('eshop-name-sk').disabled, field('eshop-slug-sk').disabled]).toEqual([false, false]);
+    expect(text()).toContain('Název a adresu v angličtině spravuje ERP (Symmy), změňte je tam.');
+    expect(text()).not.toContain('v slovenštině spravuje ERP');
+  }).pipe(Effect.provide(network)),
 );

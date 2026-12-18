@@ -17,6 +17,7 @@ import {
   QuantitySchema,
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  StartStorefrontPaymentCommandSchema,
   StorefrontOrderResultSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
@@ -35,14 +36,20 @@ import {
   CatalogVariantIdReferenceSchema,
   ProductIdReferenceSchema,
   EntityIdSchema,
+  ErpAbraStatusSchema,
   ErpDocumentNumberSchema,
   ErpImportRejectionReasonSchema,
+  ErpRecordIdSchema,
   ImageRefSchema,
   MinorAmountSchema,
   OpportunityIdSchema,
   OrderAddressSchema,
   OrderContactSchema,
+  OrderErpReportedStatusSchema,
+  OrderErpDocumentsSchema,
+  OrderErpShipmentsSchema,
   OrderIdSchema,
+  OrderPaymentStatusSchema,
   OrderStatusSchema,
   PartyIdSchema,
   ProductIdSchema,
@@ -55,8 +62,9 @@ import {
   WholeBarCountSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
+  LocalizedNameSchema,
   LocalizedNamesSchema,
-  LocalizedVariantNamesSchema,
+  LocalizedVariantNameSchema,
 } from '@app/merchandise-storefront-contracts/localized-names';
 import {
   ExchangeRateSchema,
@@ -427,16 +435,56 @@ const ApplyChangeOrderStatusCommandSchema = Schema.TaggedStruct('ChangeOrderStat
 });
 
 /**
- * The ERP integrator's report on one exported order: imported as an ERP document, or refused with the ERP's reason.
- * Only the order's ERP import state changes; the order itself never does.
+ * What the ERP holds for an order it imported, read by the integrator at `observedAt`. Applied to the order:
+ * - `status` moves the order forward only (jumps allowed, e.g. NEW → SHIPPED); CANCELLED returns its stock and is refused
+ *   once shipped. A status behind the order's is refused.
+ * - `payment` (bank transfer and cash on delivery only, in the order's currency) is the amount the ERP holds as paid:
+ *   it makes the payment PAID once it reaches the order total, never lowers a recorded amount, never pays a cancelled
+ *   order.
+ * - `shipments` and `documents` replace the stored ones when present and are kept when absent.
+ * A report older than the stored one is stale and changes nothing; the same report again changes nothing.
+ */
+export const OrderErpStateReportSchema = Schema.TaggedStruct('StateReported', {
+  abraStatus: Schema.optionalKey(ErpAbraStatusSchema),
+  documents: Schema.optionalKey(OrderErpDocumentsSchema),
+  /** The ERP order document: its id, and its number, which must be the one reported as imported. */
+  erpDocument: Schema.Struct({ id: ErpRecordIdSchema, number: ErpDocumentNumberSchema }),
+  observedAt: Schema.DateTimeUtcFromString,
+  payment: Schema.optionalKey(
+    Schema.Struct({
+      currencyCode: MarketCurrencySchema,
+      /** The ERP document the money was matched to; absent: the order's own ERP document. */
+      documentNumber: Schema.optionalKey(ErpDocumentNumberSchema),
+      paidAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+      paidMinor: MinorAmountSchema,
+    }),
+  ),
+  shipments: Schema.optionalKey(OrderErpShipmentsSchema),
+  status: Schema.optionalKey(OrderErpReportedStatusSchema),
+});
+export type OrderErpStateReport = typeof OrderErpStateReportSchema.Type;
+
+/**
+ * The ERP integrator's report on one exported order: imported as an ERP document, refused with the ERP's reason, or,
+ * once imported, the state the ERP holds for it (`StateReported`). Import reports change only the order's ERP import
+ * state; a state report also applies the ERP's status and payment to the order.
  */
 export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('RecordOrderErpImport', {
   orderId: OrderIdSchema,
   result: Schema.Union([
     Schema.TaggedStruct('Imported', { documentNumber: ErpDocumentNumberSchema }),
     Schema.TaggedStruct('Rejected', { reason: ErpImportRejectionReasonSchema }),
+    OrderErpStateReportSchema,
   ]),
 });
+
+/** What a `StateReported` did: applied, nothing new (`unchanged`), or older than the stored report (`stale`). */
+export const OrderErpStateOutcomeSchema = Schema.Struct({
+  outcome: Schema.Literals(['applied', 'unchanged', 'stale']),
+  paymentStatus: Schema.optionalKey(OrderPaymentStatusSchema),
+  status: OrderStatusSchema,
+});
+export type OrderErpStateOutcome = typeof OrderErpStateOutcomeSchema.Type;
 
 const ApplyLinkOrderCustomerCommandSchema = Schema.TaggedStruct('LinkOrderCustomer', {
   counterpartyRef: CounterpartyRefSchema,
@@ -466,6 +514,18 @@ const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('Config
 });
 
 const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120));
+/** A source write's names per language: a name sets the language, `null` clears it, a language left out stays. */
+const sourceNamesSchema = <Entry extends Schema.Top>(entry: Entry) =>
+  Schema.Struct({
+    // An external codec on purpose: `null` (clear) and a left-out key (keep) mean different things.
+    en: Schema.optionalKey(Schema.Union([entry, Schema.Null])),
+    sk: Schema.optionalKey(Schema.Union([entry, Schema.Null])),
+  });
+export const SourceLocalizedNamesSchema = sourceNamesSchema(Schema.Struct({ name: LocalizedNameSchema.fields.name }));
+export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
+export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
+export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
@@ -475,15 +535,17 @@ const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMax
 export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('UpsertSourceProduct', {
   catalogProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
   categoryName: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  /** The ERP's shop description: a text replaces the row's, `''` clears it, a left-out description keeps the row's. */
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(20_000))),
   erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   imageUrl: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'RETIRED']),
   /**
-   * The product's names in the other shop languages, as main Catalog holds them; replaces the stored set (a language
-   * the source no longer names is dropped). Slugs are derived here, never sent.
+   * The product's names in the other shop languages, as main Catalog holds them. The ERP owns the name of every language
+   * it sends: a name sets it, `null` clears it, and a language left out is not provided, so its stored name (the ERP's
+   * earlier one, or one staff entered) stays. Slugs are derived here, never sent.
    */
-  localized: Schema.optionalKey(LocalizedNamesSchema),
+  localized: Schema.optionalKey(SourceLocalizedNamesSchema),
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
     Schema.brand('SourceRecordId'),
@@ -496,7 +558,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   variants: Schema.Array(
     Schema.Struct({
       catalogVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
-      localized: Schema.optionalKey(LocalizedVariantNamesSchema),
+      /** The variant's labels per language, like the product's names: a label sets, `null` clears, absent keeps. */
+      localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -571,6 +634,8 @@ export const MerchandiseCommandSchema = Schema.Union([
    */
   ApplyPlaceStorefrontOrderCommandSchema,
   RecordStorefrontPaymentCommandSchema,
+  /** Storefront: opens a placed order's online payment again for its own shopper; writes nothing. */
+  StartStorefrontPaymentCommandSchema,
   /** Storefront: settles a submission whose answer was lost (its order, or a fence against a late send). */
   AbandonStorefrontSubmissionCommandSchema,
   ApplyRecordOrderErpImportCommandSchema,
@@ -591,6 +656,8 @@ export type MerchandiseCommandPayloadEncoded = typeof MerchandiseCommandPayloadS
 /** Identifiers of the entities the command created or changed, in command order. */
 export const ApplyCommandResultSchema = Schema.Struct({
   entityIds: Schema.Array(EntityIdSchema),
+  /** RecordOrderErpImport `StateReported`: what the report did and the order's status and payment after it. */
+  erpState: Schema.optionalKey(OrderErpStateOutcomeSchema),
   /** The gallery reference of an image a ChangeProductImages upload stored. */
   image: Schema.optionalKey(ImageRefSchema),
   /** ConfigureMarket: the market's revision after the change. */

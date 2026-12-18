@@ -73,132 +73,74 @@ done
 PATH="$REAL_JQ_PATH" exec jq "$@"
 `;
 
-// Hotfix delivery (0fcf2ae30d, 5b13f3af9b): the planning job holds no delivery group, so a newer push plans and
-// builds while an older one still delivers; deliveries take turns in deliver_app, which no newer run cancels.
-// No job refuses a superseded branch tip. Lint has no cross-run group that can replace a pending shard.
-it.effect('plans and builds every push at once, and lets deliveries alone take turns, none cancelled', () =>
-  Effect.gen(function* deliveriesTakeTurns() {
-    const fs = yield* FileSystem.FileSystem;
-    const Concurrency = Schema.Struct({ 'cancel-in-progress': Schema.Boolean, group: Schema.String });
-    const workflow = yield* fs.readFileString(path.resolve(app, '..', WORKFLOW)).pipe(
-      Effect.flatMap((source) =>
-        Schema.decodeUnknownEffect(
-          Schema.Struct({
-            concurrency: Schema.optionalKey(Concurrency),
-            jobs: Schema.Record(
-              Schema.String,
-              Schema.Struct({
-                concurrency: Schema.optionalKey(Concurrency),
-                steps: Schema.Array(
-                  Schema.Struct({
-                    name: Schema.String,
-                    run: Schema.optionalKey(Schema.String),
-                    uses: Schema.optionalKey(Schema.String),
-                  }),
-                ),
-              }),
-            ),
-          }),
-        )(parse(source)),
+const StageWorkflowSchema = Schema.Struct({
+  concurrency: Schema.optionalKey(Schema.Unknown),
+  jobs: Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      concurrency: Schema.optionalKey(Schema.Struct({ 'cancel-in-progress': Schema.Boolean, group: Schema.String })),
+      if: Schema.optionalKey(Schema.String),
+      needs: Schema.optionalKey(Schema.Array(Schema.String)),
+      steps: Schema.Array(
+        Schema.Struct({
+          id: Schema.optionalKey(Schema.String),
+          if: Schema.optionalKey(Schema.String),
+          name: Schema.String,
+          run: Schema.optionalKey(Schema.String),
+          uses: Schema.optionalKey(Schema.String),
+        }),
       ),
-    );
-    expect(workflow.concurrency).toBeUndefined();
-    expect(workflow.jobs['deliver']?.concurrency).toBeUndefined();
-    expect(workflow.jobs['deliver_app']?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });
-    expect(
-      Object.entries(workflow.jobs)
-        .filter(([, job]) => job.concurrency?.group === 'zerops-stage')
-        .map(([name]) => name),
-    ).toEqual(['deliver_app']);
-    expect(workflow.jobs['build']?.concurrency?.['cancel-in-progress']).toBe(false);
-    expect(workflow.jobs['lint']?.concurrency).toBeUndefined();
-    expect(workflow.jobs['lint-plan']?.concurrency).toBeUndefined();
-    for (const [name, job] of Object.entries(workflow.jobs)) {
-      for (const step of job.steps) {
-        expect(step.run ?? '', `${name}: ${step.name}`).not.toContain('ls-remote');
-      }
-    }
-    // Only deliver_app marks an attempt and delivers.
-    for (const [name, delivers] of [
-      ['deliver', false],
-      ['build', false],
-      ['deliver_app', true],
-    ] as const) {
-      const steps = workflow.jobs[name]?.steps ?? [];
-      expect(
-        steps.some((step) => step.name === MUTATION_MARKER),
-        name,
-      ).toBe(delivers);
-      expect(
-        steps.some((step) => step.uses === './.github/actions/deliver-stage'),
-        name,
-      ).toBe(delivers);
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+    }),
+  ),
+});
+const readStageWorkflow = Effect.gen(function* readStage() {
+  const fs = yield* FileSystem.FileSystem;
+  return Schema.decodeUnknownSync(StageWorkflowSchema)(
+    parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))),
+  );
+});
 
-it.effect('requires exact-commit lint success only for mutation, including no-service plans', () =>
-  Effect.gen(function* lintDeliveryBarrier() {
-    const fs = yield* FileSystem.FileSystem;
-    const workflow = Schema.decodeUnknownSync(
-      Schema.Struct({
-        jobs: Schema.Record(
-          Schema.String,
-          Schema.Struct({
-            if: Schema.optionalKey(Schema.String),
-            needs: Schema.optionalKey(Schema.Array(Schema.String)),
-            steps: Schema.Array(
-              Schema.Struct({
-                name: Schema.String,
-                run: Schema.optionalKey(Schema.String),
-                uses: Schema.optionalKey(Schema.String),
-              }),
-            ),
-          }),
-        ),
-      }),
-    )(parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))));
-    const delivery = workflow.jobs['deliver_app'];
-    expect(delivery?.needs).toEqual(['deliver', 'build', 'lint']);
-    expect(delivery?.if).toContain("needs.lint.result == 'success'");
-    expect(delivery?.if).toContain("needs.deliver.result == 'success'");
-    expect(workflow.jobs['build']?.needs).toEqual(['deliver']);
-    expect(workflow.jobs['deliver']?.needs).toBeUndefined();
-    expect(workflow.jobs['deliver']?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
-    expect(workflow.jobs['lint-plan']?.needs).toBeUndefined();
-    expect(workflow.jobs['lint']?.needs).toEqual(['lint-plan']);
-    expect(workflow.jobs['lint']?.if).toBe("needs.lint-plan.result == 'success'");
-    expect(workflow.jobs['lint-plan']?.if).toContain("startsWith(github.ref, 'refs/heads/candidate/')");
-    expect(workflow.jobs['lint']?.steps.some(({ uses }) => uses === './.github/actions/lint-app')).toBe(true);
-    // No plan output can skip lint: a no-service run still fails if lint fails.
-    expect(workflow.jobs['lint']?.if).not.toContain('outputs.any');
+// One job releases one CI-proven commit. The proof already linted it and built its STABLE units, so no lint, plan or
+// build job runs beside it, and only it takes the zerops-stage turn; no newer release cancels a running one.
+it.effect('releases in one job that alone takes the zerops-stage turn, marks the attempt and delivers', () =>
+  Effect.gen(function* oneReleaseJob() {
+    const workflow = yield* readStageWorkflow;
+    expect(workflow.concurrency).toBeUndefined();
+    expect(Object.keys(workflow.jobs)).toEqual(['deliver']);
+    const { deliver } = workflow.jobs;
+    expect(deliver?.needs).toBeUndefined();
+    expect(deliver?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
+    expect(deliver?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });
+    const steps = deliver?.steps ?? [];
+    for (const step of steps) {
+      expect(step.run ?? '', step.name).not.toContain('ls-remote');
+      expect(step.uses ?? '', step.name).not.toBe('./.github/actions/lint-app');
+      expect(step.run ?? '', step.name).not.toContain('build-shard-units');
+    }
+    expect(steps.some((step) => step.name === MUTATION_MARKER)).toBe(true);
+    expect(steps.some((step) => step.uses === './.github/actions/deliver-stage')).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect('feeds the verified snapshot into stage lint selection and retains its Markdown paths', () =>
-  Effect.gen(function* verifiedComparisonInput() {
-    const fs = yield* FileSystem.FileSystem;
-    const workflow = Schema.decodeUnknownSync(
-      Schema.Struct({
-        jobs: Schema.Struct({
-          'lint-plan': Schema.Struct({
-            steps: Schema.Array(
-              Schema.Struct({
-                env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-                run: Schema.optionalKey(Schema.String),
-              }),
-            ),
-          }),
-        }),
-      }),
-    )(parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))));
-    const selector = workflow.jobs['lint-plan'].steps.find(
-      ({ run: command }) => command === 'bash app/scripts/ci/choose-stage-lint-shards.sh',
-    );
-    expect(selector?.env).toEqual({
-      CHANGED_PATHS: `\${{ runner.temp }}/zerops-delivery/changed-paths`,
-      COMPARISON_SNAPSHOT: `\${{ runner.temp }}/zerops-delivery/history.json`,
-    });
+// The commit is chosen and proven before anything of it runs with stage secrets; the plan is retained before the marker.
+it.effect('chooses a commit on the trunk, requires its full proof, plans, and only then marks a mutation', () =>
+  Effect.gen(function* releaseOrder() {
+    const steps = (yield* readStageWorkflow).jobs['deliver']?.steps ?? [];
+    const index = (predicate: (step: (typeof steps)[number]) => boolean) => steps.findIndex(predicate);
+    const release = index(({ id }) => id === 'release');
+    const checkout = index(({ uses }) => uses?.startsWith('actions/checkout@') === true);
+    const proof = index(({ run: command }) => command === 'bash app/scripts/ci/commit-proof.sh require-full');
+    const plan = index(({ id }) => id === 'plan');
+    const retained = index(({ name }) => name === 'Retain the delivery decision');
+    const marker = index(({ name }) => name === MUTATION_MARKER);
+    expect(release).toBe(0);
+    const order = [release, checkout, proof, plan, retained, marker];
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect(order).toEqual(order.toSorted((left, right) => left - right));
+    // The release commit is validated by this workflow file itself, before any checkout of it.
+    expect(steps[release]?.run).toContain('compare/$GITHUB_SHA...$sha');
+    expect(steps[release]?.run).toContain('identical | behind) ;;');
+    expect(steps[release]?.run).toContain('RELEASE_SHA=$sha');
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -239,9 +181,9 @@ const runHistory = (
           FIXTURES: data,
           GITHUB_REPOSITORY: 'owner/repo',
           GITHUB_RUN_NUMBER: '20',
-          GITHUB_SHA: HEAD,
           PATH: `${bin}:${originalPath}`,
           REAL_JQ_PATH: originalPath,
+          RELEASE_SHA: HEAD,
           RUNNER_TEMP: directory,
         },
       }),
@@ -471,7 +413,7 @@ const planWith = (history: Schema.Json) =>
           GITHUB_OUTPUT: path.join(directory, 'outputs'),
           GITHUB_RUN_ATTEMPT: '1',
           GITHUB_RUN_NUMBER: '20',
-          GITHUB_SHA: head,
+          RELEASE_SHA: head,
         },
         extendEnv: true,
       }),
@@ -487,50 +429,6 @@ const changing = (changedPaths: readonly string[]) => ({
   ...greenBase,
   comparison: { ancestor: true, base: BASE, changedPaths, truncated: false },
 });
-
-it.effect('delivers only service plans with successful lint, planning and successful or skipped builds', () =>
-  Effect.gen(function* deliveryJobConditions() {
-    const fs = yield* FileSystem.FileSystem;
-    const workflow = Schema.decodeUnknownSync(
-      Schema.Struct({ jobs: Schema.Struct({ deliver_app: Schema.Struct({ if: Schema.String }) }) }),
-    )(parse(yield* fs.readFileString(path.resolve(app, '..', WORKFLOW))));
-    // Evaluate the actual YAML condition's boolean/comparison subset with the GitHub context substituted.
-    const withService = {
-      any: 'true',
-      build: 'success',
-      cancelled: false,
-      deliver: 'success',
-      lint: 'success',
-    };
-    for (const { admitted, name, ...values } of [
-      { ...withService, admitted: true, name: 'successful lint and service plan' },
-      { ...withService, admitted: true, build: 'skipped', name: 'reused unit builds' },
-      { ...withService, admitted: false, any: 'false', name: 'no-service plan' },
-      { ...withService, admitted: false, lint: 'failure', name: 'failed lint' },
-      { ...withService, admitted: false, lint: 'cancelled', name: 'cancelled lint' },
-      { ...withService, admitted: false, lint: 'skipped', name: 'skipped lint' },
-      { ...withService, admitted: false, build: 'failure', name: 'failed build' },
-      { ...withService, admitted: false, build: 'cancelled', name: 'cancelled build' },
-      { ...withService, admitted: false, deliver: 'failure', name: 'failed planner' },
-      { ...withService, admitted: false, cancelled: true, name: 'cancelled run' },
-    ]) {
-      const context = {
-        '!cancelled()': values.cancelled ? "'true' == 'false'" : "'false' == 'false'",
-        'needs.build.result': `'${values.build}'`,
-        'needs.deliver.outputs.any': `'${values.any}'`,
-        'needs.deliver.result': `'${values.deliver}'`,
-        'needs.lint.result': `'${values.lint}'`,
-      };
-      const job = workflow.jobs.deliver_app;
-      let condition = (job.if.startsWith('${{') && job.if.endsWith('}}') ? job.if.slice(3, -2) : job.if).trim();
-      for (const [key, value] of Object.entries(context)) {
-        condition = condition.replaceAll(key, value);
-      }
-      const result = yield* collectToolingProcess(ChildProcess.make('bash', ['-c', `[[ ${condition} ]]`]));
-      expect(result.status, `${name}: ${job.if}: ${JSON.stringify(values)}`).toBe(admitted ? 0 : 1);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
 
 it.live('executes the real planner: an unreadable comparison deploys every service', () =>
   Effect.gen(function* unreadableComparison() {

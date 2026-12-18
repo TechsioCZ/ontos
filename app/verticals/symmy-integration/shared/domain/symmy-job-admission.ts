@@ -11,6 +11,7 @@ import { SymmyPriceListRowsSchema } from './symmy-price-list-batch.ts';
 import { SymmyProductPriceGroupFactsSchema, SymmyProductRowsSchema } from './symmy-product-batch.ts';
 
 import { SymmyPolicyFixtureRouteKeySchema } from './symmy-policy-fixture-intents.ts';
+import { SymmyAdmissionRefusalSchema } from './symmy-admission-refusal.ts';
 
 export { SymmyJobIdSchema } from './symmy-job-identities.ts';
 
@@ -185,4 +186,6 @@ export class AdmitSymmyJobRejected extends Schema.TaggedError<AdmitSymmyJobRejec
     'symmy_job_route_denied',
   ]),
   reason: Schema.String,
+  /** The gate that refused a route denial, or the authority an unavailable admission waits for. */
+  refusal: Schema.optionalKey(SymmyAdmissionRefusalSchema),
 }) {}

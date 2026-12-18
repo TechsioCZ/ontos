@@ -10,6 +10,10 @@ import {
   SymmyDemoProductsBatchRequestSchema,
 } from '../../api/symmy/demo-catalog-contract.ts';
 import { SymmyDemoOrderErpImportRequestSchema } from '../../api/symmy/demo-orders-contract.ts';
+import {
+  SymmyDemoOrderErpStateRequestSchema,
+  SymmyDemoOrderErpStateResponseSchema,
+} from '../../api/symmy/demo-order-erp-state-contract.ts';
 import { symmyDocumentedRoutes, symmyOpenApiDocument } from '../../api/symmy/docs.ts';
 import { SymmyGroupCustomersBatchRequestSchema } from '../../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
@@ -63,6 +67,11 @@ describe('Symmy API documentation', () => {
     for (const example of Object.values(symmyDocumentedRoutes.demoOrderErpImport.requestExamples)) {
       expect(accepted(SymmyDemoOrderErpImportRequestSchema, example.value)).toBe(true);
     }
+    const { demoOrderErpState } = symmyDocumentedRoutes;
+    for (const example of Object.values(demoOrderErpState.requestExamples)) {
+      expect(accepted(SymmyDemoOrderErpStateRequestSchema, example.value)).toBe(true);
+    }
+    expect(accepted(SymmyDemoOrderErpStateResponseSchema, demoOrderErpState.responseExample)).toBe(true);
   });
 
   it('describes only the working routes, each behind the API key', () => {
@@ -84,6 +93,7 @@ describe('Symmy API documentation', () => {
         '/api/symmy/v1/orders',
         '/api/symmy/v1/orders/{id}',
         '/api/symmy/v1/orders/{id}/erp-import',
+        '/api/symmy/v1/orders/{id}/erp-state',
         '/api/symmy/v1/categories/batch',
         '/api/symmy/v1/catalog/products/batch',
         '/api/symmy/v1/products/media',
@@ -142,5 +152,22 @@ describe('Symmy API documentation', () => {
     expect(description).not.toContain('twelve prepared');
     expect(description).not.toContain('one-time preparation');
     expect(description).not.toContain('Not available yet');
+  });
+
+  it('tells the connector how an order becomes one ABRA document and how stock rows are ordered', () => {
+    const { description } = symmyOpenApiDocument.info;
+    for (const text of [
+      'ExternalNumber',
+      'Never deduplicate by content',
+      'priceswithvat',
+      'No discounts',
+      '## 8. Outage and recovery',
+    ]) {
+      expect(description).toContain(text);
+    }
+    for (const text of ['businessObservedAt', 'INSUFFICIENT_STOCK', 'free for sale', 'digits only']) {
+      expect(symmyDocumentedRoutes.inventoryStockBatch.description).toContain(text);
+    }
+    expect(symmyDocumentedRoutes.demoOrderErpImport.description).toContain('exported `sku`');
   });
 });

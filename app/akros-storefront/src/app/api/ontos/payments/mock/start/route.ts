@@ -1,13 +1,13 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import "server-only";
-import { readAccount } from "@/ontos/account";
+import { portalCookie, readAccount } from "@/ontos/account";
+import { getConfig } from "@/ontos/config";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
-import { readCustomerOrders } from "@/ontos/customer-orders";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
-import { onlinePaymentRedirectUrl, readGuestPaymentOrder } from "@/ontos/mock-payment";
-import type { OnlinePaymentOrder } from "@/ontos/order-model";
+import { onlinePaymentRedirectUrl, startOnlinePayment } from "@/ontos/mock-payment";
+import type { PaymentStartProof, PaymentStartRefusal } from "@/ontos/mock-payment";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 export const dynamic = "force-dynamic";
@@ -22,13 +22,32 @@ const decodeStart = Schema.decodeUnknownOption(
   }),
 );
 
+/** OntOS's reason for opening no payment, as the shopper reads it. */
+const refusalAnswers = {
+  "not-found": { message: "notFound", status: 404 },
+  "not-payable": { message: "notPayable", status: 409 },
+  paid: { message: "paid", status: 409 },
+  unavailable: { message: "unavailable", status: 404 },
+} as const satisfies Record<
+  PaymentStartRefusal,
+  { message: "notFound" | "notPayable" | "paid" | "unavailable"; status: number }
+>;
+
 /**
  * Opens the demo gateway again for an order whose online payment is still due (pending, failed or cancelled by the
- * shopper): a fresh signed session from the order as OntOS holds it now. A paid or cancelled order gets none (409).
+ * shopper): OntOS's storefront order Action answers the order only to its own shopper (StartStorefrontPayment) and a
+ * fresh signed session is made from it. A paid or cancelled order gets none (409), another shopper's order 404.
  */
 export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers({ "cache-control": "no-store" });
+  if (!getConfig().demoCardGateway) {
+    // Without the demo gateway there is no card payment to open again, whatever an older order says.
+    return Response.json(
+      { message: t.server.payment.unavailable },
+      { headers: responseHeaders, status: 404 },
+    );
+  }
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
     guard(request, t);
@@ -40,42 +59,42 @@ export const POST = async (request: Request) => {
       );
     }
     const market = await getActiveMarket(marketReadsFor(lifetime));
-    let order: OnlinePaymentOrder | null = null;
+    const options = { operation: lifetime };
+    let proof: PaymentStartProof;
     if (input.clientRequestId === undefined) {
-      const account = await readAccount(requestOrigin(request), request.headers.get("cookie"), {
-        operation: lifetime,
+      const cookie = request.headers.get("cookie");
+      const account = await readAccount(requestOrigin(request), cookie, {
+        ...options,
         responseHeaders,
       });
-      const { orders } = account
-        ? await readCustomerOrders(account, input.orderId, 0, { operation: lifetime })
-        : { orders: [] };
-      const owned = orders.find(
-        (entry) => entry.id === input.orderId && entry.market?.marketId === market.marketId,
-      );
-      order = owned ? { ...owned, orderId: owned.id, orderNumber: owned.number } : null;
+      if (account === null) {
+        return Response.json(
+          { message: t.server.payment.notFound },
+          { headers: responseHeaders, status: 404 },
+        );
+      }
+      proof = {
+        customerAccountId: account.id,
+        shopper: { cookie: portalCookie(cookie), origin: requestOrigin(request) },
+      };
     } else {
-      order = await readGuestPaymentOrder(
-        {
-          clientRequestId: input.clientRequestId,
-          marketId: market.marketId,
-          orderId: input.orderId,
-        },
-        { operation: lifetime },
-      );
+      proof = { clientRequestId: input.clientRequestId };
     }
-    if (order === null) {
+    const started = await startOnlinePayment(input.orderId, market.marketId, proof, options);
+    if ("refused" in started) {
+      const answer = refusalAnswers[started.refused];
       return Response.json(
-        { message: t.server.payment.notFound },
-        { headers: responseHeaders, status: 404 },
+        { message: t.server.payment[answer.message] },
+        { headers: responseHeaders, status: answer.status },
       );
     }
-    const paymentRedirectUrl = onlinePaymentRedirectUrl(order, {
+    const paymentRedirectUrl = onlinePaymentRedirectUrl(started.order, {
       currency: market.currency,
       locale: request.headers.get(MARKET_LOCALE_HEADER),
     });
     if (paymentRedirectUrl === undefined) {
       return Response.json(
-        { message: t.server.payment.notDue },
+        { message: t.server.payment.notPayable },
         { headers: responseHeaders, status: 409 },
       );
     }

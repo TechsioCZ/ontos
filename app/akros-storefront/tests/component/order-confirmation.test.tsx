@@ -88,7 +88,7 @@ it("mounts one real receipt panel and polls with only the saved recipient and or
   );
 
   await act(async () => {
-    render(<OrderConfirmation order={savedOrder} />);
+    render(<OrderConfirmation cardGateway order={savedOrder} />);
   });
 
   expect(await screen.findByText(/Odesláno e-mailem/u)).toBeDefined();
@@ -116,7 +116,7 @@ it("tells the customer calmly that the e-mail status will be retried when it can
   emailReply = () => Response.json({ message: "unavailable" }, { status: 503 });
 
   await act(async () => {
-    render(<OrderConfirmation order={savedOrder} />);
+    render(<OrderConfirmation cardGateway order={savedOrder} />);
   });
 
   expect(await screen.findByText(/zkusíme to znovu za chvíli/u)).toBeDefined();
@@ -136,7 +136,7 @@ it.each([undefined, ""])(
     };
 
     await act(async () => {
-      render(<OrderConfirmation order={order} />);
+      render(<OrderConfirmation cardGateway order={order} />);
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(8100);
@@ -159,7 +159,7 @@ it("confirms a guest order from this tab's receipt with live status and e-mail r
     }),
   );
   await act(async () => {
-    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   });
 
   expect(
@@ -200,7 +200,7 @@ it("shows a guest the note the order carries", async () => {
     }),
   );
   await act(async () => {
-    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   });
   const note = screen.getByRole("region", { name: "Poznámka k objednávce" });
   expect(note.textContent).toContain("Zvonit dvakrát.\nVrata jsou ze dvora.");
@@ -219,7 +219,7 @@ it("does not promise a guest e-mail on empty polls and shows a later skipped rec
       orderNumber: "OBJ-2026-0100",
     }),
   );
-  render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   const noReceipt = "Stav odeslání potvrzovacího e-mailu zatím není znám.";
   expect(await screen.findByText(noReceipt)).toBeDefined();
   await act(async () => await vi.advanceTimersByTimeAsync(4000));
@@ -253,7 +253,7 @@ it("says a shop that sends no order e-mails sends none, and stops asking", async
       orderNumber: "OBJ-2026-0100",
     }),
   );
-  render(<GuestOrderConfirmation orderId="guest-order-1" />);
+  render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   expect(
     await screen.findByText("Tento e-shop potvrzovací e-maily k objednávkám neodesílá."),
   ).toBeDefined();
@@ -265,7 +265,7 @@ it("says a shop that sends no order e-mails sends none, and stops asking", async
 });
 
 it("shows a loading placeholder before the browser reads its guest receipt", () => {
-  const markup = renderToString(<GuestOrderConfirmation orderId="guest-order-1" />);
+  const markup = renderToString(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   expect(markup).toBe("<output>Načítám potvrzení…</output>");
   expect(network.requests).toHaveLength(0);
 });
@@ -281,7 +281,7 @@ it("does not confirm a guest order that this tab did not place", async () => {
     }),
   );
   await act(async () => {
-    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   });
   expect(
     screen.getByRole("heading", { name: "Potvrzení objednávky zde není k dispozici" }),
@@ -307,11 +307,13 @@ const storeGuestReceipt = () =>
     }),
   );
 
-it.each(["PENDING", "FAILED"] as const)(
+it.each(["PENDING", "FAILED", "CANCELLED"] as const)(
   "offers a signed-in customer to pay an unpaid card order again (payment %s)",
   async (status) => {
     await act(async () => {
-      render(<OrderConfirmation order={{ ...savedOrder, payment: cardPayment(status) }} />);
+      render(
+        <OrderConfirmation cardGateway order={{ ...savedOrder, payment: cardPayment(status) }} />,
+      );
     });
     expect(screen.getByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
     await act(async () => {
@@ -329,19 +331,57 @@ it.each(["PENDING", "FAILED"] as const)(
   },
 );
 
-it("offers no payment for a card payment that was paid or cancelled", async () => {
+it("offers no payment for a paid card payment, and says it is paid", async () => {
   await act(async () => {
-    render(<OrderConfirmation order={{ ...savedOrder, payment: cardPayment("CANCELLED") }} />);
+    render(
+      <OrderConfirmation cardGateway order={{ ...savedOrder, payment: cardPayment("PAID") }} />,
+    );
   });
   expect(screen.queryByRole("heading", { name: "Platba nebyla dokončena" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Zaplatit" })).toBeNull();
+  expect(screen.getByText(/Zaplaceno/u)).toBeDefined();
+});
+
+it("offers no payment for a cancelled order, even when its card payment was cancelled", async () => {
+  await act(async () => {
+    render(
+      <OrderConfirmation
+        cardGateway
+        order={{ ...savedOrder, payment: cardPayment("CANCELLED"), status: "CANCELLED" }}
+      />,
+    );
+  });
+  expect(screen.queryByRole("button", { name: "Zaplatit" })).toBeNull();
+});
+
+it("offers no card payment where the demo gateway is switched off, even for an unpaid card order", async () => {
+  await act(async () => {
+    render(
+      <OrderConfirmation
+        cardGateway={false}
+        order={{ ...savedOrder, payment: cardPayment("PENDING") }}
+      />,
+    );
+  });
+  expect(screen.queryByRole("button", { name: "Zaplatit" })).toBeNull();
+});
+
+it("tells a guest whose card payment was cancelled on the gateway that it was not completed, and offers to pay", async () => {
+  statusPayment = { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "CANCELLED" };
+  storeGuestReceipt();
+  await act(async () => {
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
+  });
+  expect(await screen.findByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
+  expect(screen.getByText(/Platba zrušena/u)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Zaplatit" })).toBeDefined();
 });
 
 it("tells a guest the failed card payment was not completed and opens the gateway with the receipt's proof", async () => {
   statusPayment = { label: "Platba kartou (demo)", method: "ONLINE_GATEWAY", status: "FAILED" };
   storeGuestReceipt();
   await act(async () => {
-    render(<GuestOrderConfirmation orderId="guest-order-1" />);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" />);
   });
   expect(await screen.findByRole("heading", { name: "Platba nebyla dokončena" })).toBeDefined();
   expect(screen.getByText(/Platba selhala/u)).toBeDefined();

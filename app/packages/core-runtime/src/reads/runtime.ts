@@ -1823,9 +1823,21 @@ const readRuntimeFromDependencies = <
         listing === undefined ? yield* accessDecision.decide(question) : listing.decision;
       // A read is never proposable, so only an ALLOWED decision may read (O45).
       if (decision.outcome !== 'ALLOWED') {
-        return decision.outcome === 'UNAVAILABLE'
-          ? UNAVAILABLE_GATE_AUTHORIZATION
-          : { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
+        if (decision.outcome === 'UNAVAILABLE') {
+          return UNAVAILABLE_GATE_AUTHORIZATION;
+        }
+        // The refusal names the gate's reason codes, as an owner-local refusal names its own: a module call refused
+        // for its workload subject or company is otherwise indistinguishable from a person without the grant.
+        yield* Effect.logWarning('Read refused').pipe(
+          Effect.annotateLogs({
+            reason: 'The access gate denies this Read',
+            reasons: decision.reasons.map(({ code }) => code).join(','),
+            refusalCompany: readScope.legalEntityId ?? 'none',
+            refusedCapability: descriptor.accessDeclaration?.key ?? descriptor.readKey,
+            refusedRead: descriptor.readKey,
+          }),
+        );
+        return { decision: 'denied', deniedFieldPaths: NO_FIELD_PATHS };
       }
       const listAccess = listing?.predicate;
       if (rowScoped && listAccess === undefined) {

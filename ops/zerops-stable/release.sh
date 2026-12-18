@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Release one CI-proven commit to STABLE (.github/workflows/zerops-stage.yml) from the operator's machine.
+#
+#   ops/zerops-stable/release.sh <candidate/branch | 40-hex SHA on demo/sales-crm>
+#
+# 1. The commit is the candidate branch's head, or a SHA already on demo/sales-crm.
+# 2. Its proof is the newest workspace-gates candidate dispatch of exactly that commit. With none (or only a failed or
+#    cancelled one) and a branch given, it dispatches one (force-ci-full, keep, base-ref demo/sales-crm). It waits for
+#    the verdict; a red run gets one rerun of its failed jobs (hangs and stalled downloads), then a red verdict stops.
+# 3. The trunk: a commit already on it releases as it is, even when others pushed after it (the stage workflow's `sha`
+#    input). A commit ahead of it fast-forwards it with a plain push; a rejected push stops. A trunk that moved
+#    elsewhere stops: rebase the candidate on the trunk and run this again (a new commit needs its own proof).
+# 4. It enables the stage workflow, dispatches it for the proven SHA, waits for the run, prints its failed jobs and
+#    steps and its run view (jobs, annotations), and always disables the workflow again, also on failure or ^C.
+# 5. After a green release it prints the active version of the four STABLE services (needs a Zerops token: ZEROPS_TOKEN
+#    or the file ZEROPS_PAT_FILE, default ~/.config/ontos-zerops/pat).
+#
+# The stage workflow itself refuses an unproven or off-trunk commit (commit-proof.sh require-full, the compare check);
+# this script never dispatches for a commit whose proof is not green.
+# Needs gh (authenticated, repo admin for enable/disable), git and jq. Run from any clone of the repository.
+set -euo pipefail
+
+repo="${RELEASE_REPO:-TechsioCZ/ontos}"
+trunk=demo/sales-crm
+gates=ultramodern-workspace-gates.yml
+stage=zerops-stage.yml
+target="${1:?usage: release.sh <candidate/branch | SHA on demo/sales-crm>}"
+
+say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+stop() { say "STOP: $*" >&2; exit 1; }
+# compare <base> <head>: identical, ahead (head contains base), behind (base contains head) or diverged.
+compare() { gh api "repos/$repo/compare/$1...$2" --jq .status; }
+conclusion() { gh api "repos/$repo/actions/runs/$1" --jq '.status + "/" + (.conclusion // "-")'; }
+failures() {
+  gh api --paginate "repos/$repo/actions/runs/$1/jobs?per_page=100" --jq '.jobs[]
+    | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+    | "  job: \(.name) (\(.conclusion))", (.steps[]? | select(.conclusion == "failure") | "    step: \(.name)")'
+}
+# Waits on the run's real state; gh polls the API itself.
+wait_run() { gh run watch "$1" -R "$repo" --interval 15 >/dev/null 2>&1 || true; conclusion "$1"; }
+# The run id of a `gh workflow run`: from the URL it prints, else the one dispatch of that workflow since `since`.
+dispatched_run() {
+  local printed="$1" workflow="$2" since="$3" ids
+  if [[ "$printed" =~ /actions/runs/([0-9]+) ]]; then
+    echo "${BASH_REMATCH[1]}"
+    return
+  fi
+  for _ in $(seq 1 24); do
+    ids="$(gh api "repos/$repo/actions/workflows/$workflow/runs?event=workflow_dispatch&per_page=10" \
+      --jq "[.workflow_runs[] | select(.created_at >= \"$since\") | .id] | map(tostring) | join(\" \")")"
+    if [ -n "$ids" ]; then
+      [[ "$ids" != *' '* ]] || stop "several $workflow dispatches since $since ($ids); cannot tell which is this one"
+      echo "$ids"
+      return
+    fi
+    sleep 5
+  done
+  stop "the $workflow dispatch since $since did not appear"
+}
+
+# 1. The commit.
+branch=''
+if [[ "$target" =~ ^[0-9a-f]{40}$ ]]; then
+  sha="$target"
+else
+  branch="$target"
+  [[ "$branch" == candidate/* ]] || stop "the branch must be a candidate/* branch, not $branch"
+  sha="$(gh api "repos/$repo/branches/$branch" --jq .commit.sha)"
+fi
+say "release commit $sha${branch:+ ($branch)}"
+
+# 2. The proof.
+newest_proof() {
+  gh api "repos/$repo/actions/workflows/$gates/runs?event=workflow_dispatch&head_sha=$sha&per_page=20" \
+    --jq '[.workflow_runs[] | select(.head_branch | startswith("candidate/"))] | sort_by(.created_at) | last | .id // empty'
+}
+run="$(newest_proof)"
+if [ -n "$run" ] && [[ "$(conclusion "$run")" =~ ^completed/(failure|cancelled|timed_out)$ ]]; then
+  say "proof run $run is $(conclusion "$run"); not reused"
+  run=''
+fi
+if [ -z "$run" ]; then
+  [ -n "$branch" ] || stop "no candidate proof of $sha, and only a candidate branch can be proven: push one there"
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printed="$(gh workflow run "$gates" -R "$repo" --ref "$branch" \
+    -f force-ci-full=true -f keep=true -f base-ref="$trunk" 2>&1)"
+  run="$(dispatched_run "$printed" "$gates" "$since")"
+  say "dispatched candidate CI run $run"
+fi
+say "waiting for candidate CI run $run (https://github.com/$repo/actions/runs/$run)"
+verdict="$(wait_run "$run")"
+if [ "$verdict" != completed/success ]; then
+  say "candidate CI $verdict:"
+  failures "$run"
+  say "rerunning its failed jobs once"
+  gh run rerun "$run" -R "$repo" --failed >/dev/null
+  for _ in $(seq 1 60); do
+    [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status)" = completed ] || break
+    sleep 5
+  done
+  verdict="$(wait_run "$run")"
+  [ "$verdict" = completed/success ] || { failures "$run"; stop "candidate CI is $verdict after one rerun"; }
+fi
+[ "$(gh api "repos/$repo/actions/runs/$run" --jq .head_sha)" = "$sha" ] || stop "run $run is not on $sha"
+# The stage workflow's own gate, before the trunk moves: a green but narrowed (affected or scoped) run is no proof.
+GITHUB_REPOSITORY="$repo" RELEASE_SHA="$sha" PROOF_WAIT_SECONDS=0 GITHUB_OUTPUT='' \
+  bash "$(dirname "$0")/../../app/scripts/ci/commit-proof.sh" require-full || stop "no full candidate proof of $sha"
+say "proven by run $run"
+
+# 3. The trunk.
+head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
+position="$(compare "$head" "$sha")"
+case "$position" in
+  identical | behind)
+    # The stage workflow refuses a commit that carries another release workflow than the trunk head.
+    workflow=".github/workflows/$stage"
+    [ "$(gh api "repos/$repo/contents/$workflow?ref=$head" --jq .sha)" = \
+      "$(gh api "repos/$repo/contents/$workflow?ref=$sha" --jq .sha)" ] ||
+      stop "$sha carries another $workflow than $trunk's head $head; release the head or a commit after that change"
+    say "$sha is on $trunk (head $head)"
+    ;;
+  ahead)
+    git fetch -q origin "$sha"
+    git push origin "$sha:refs/heads/$trunk" || stop "the push of $sha to $trunk was rejected"
+    head="$(git ls-remote origin "refs/heads/$trunk" | cut -f1)"
+    [ "$head" = "$sha" ] || stop "$trunk is at $head after the push, not $sha"
+    say "$trunk fast-forwarded to $sha"
+    ;;
+  *) stop "$sha is $position against $trunk ($head): rebase the candidate on it and run this again" ;;
+esac
+
+# 4. The release.
+enabled=''
+disable() {
+  if [ -n "$enabled" ]; then
+    if gh workflow disable "$stage" -R "$repo"; then say "stage workflow disabled"; else say "WARNING: could not disable $stage"; fi
+  fi
+}
+trap disable EXIT
+enabled=1
+gh workflow enable "$stage" -R "$repo"
+since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printed="$(gh workflow run "$stage" -R "$repo" --ref "$trunk" -f sha="$sha" 2>&1)"
+release="$(dispatched_run "$printed" "$stage" "$since")"
+say "waiting for stage run $release (https://github.com/$repo/actions/runs/$release)"
+verdict="$(wait_run "$release")"
+gh run view "$release" -R "$repo" || true
+if [ "$verdict" != completed/success ]; then
+  failures "$release"
+  stop "stage run $release is $verdict"
+fi
+say "stage run $release released $sha"
+
+# 5. What STABLE runs now.
+token="${ZEROPS_TOKEN:-}"
+pat="${ZEROPS_PAT_FILE:-$HOME/.config/ontos-zerops/pat}"
+if [ -z "$token" ] && [ -r "$pat" ]; then token="$(cat "$pat")"; fi
+[ -n "$token" ] || { say "no Zerops token: active versions not read"; exit 0; }
+for service in app:AcUzxMdtSoSjmtPOShXrjg storefront:pY0EenoKTJC58aFi4gHjhg shop:tfB8wJ12QEaW2fCzuIBd2A n1:2WQe4BcQTMeAHtWsqZpCXQ; do
+  curl -fsS -m 20 -H "Authorization: Bearer $token" \
+    "https://api.app-prg1.zerops.io/api/rest/public/service-stack/${service#*:}" |
+    jq -r --arg name "${service%%:*}" '"\($name) \(.status) active: \(.activeAppVersion.name // "-") \(.activeAppVersion.created // "" | .[0:19])"'
+done

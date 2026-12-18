@@ -26,6 +26,7 @@ interface CurrentItem {
     readonly subject: { readonly kind: string };
   };
   readonly source: SourceKey;
+  readonly sourceProcessingMode?: string;
 }
 /** Only the pure wire projection is shared; each process owns its client, error handling and validated contract. */
 export const projectCurrentMembershipCustomer = <Fact>(
@@ -44,16 +45,24 @@ export const projectCurrentMembershipCustomer = <Fact>(
     profile.profileRef.tenantId !== tenantId ||
     partyRef.tenantId !== tenantId ||
     profile.subject.kind !== profile.profileRef.kind ||
-    (profile.profileRef.kind === 'COUNTERPARTY' && item.icoAuthority === undefined)
+    // A source-sync item carries no ICO classification: Privacy's source-sync permit decided it for both kinds.
+    (profile.profileRef.kind === 'COUNTERPARTY' &&
+      item.icoAuthority === undefined &&
+      item.sourceProcessingMode !== 'SOURCE_SYNC')
   ) {
     return { status: 'INVALID' } as const;
   }
   if (profile.state !== 'ACTIVE') {
     return { status: 'INACTIVE' } as const;
   }
+  // An organisation is never a Privacy subject: a source-sync counterparty is an organisation business reference,
+  // like an ICO-proved one, and never goes down the personal subject-admission path.
+  const organization =
+    item.icoAuthority === 'ORGANIZATION' ||
+    (profile.profileRef.kind === 'COUNTERPARTY' && item.sourceProcessingMode === 'SOURCE_SYNC');
   const fact = decodeFact({
     customerSource: source,
-    processingKind: item.icoAuthority === 'ORGANIZATION' ? 'ORG_BUSINESS_REFERENCE' : 'PERSONAL',
+    processingKind: organization ? 'ORG_BUSINESS_REFERENCE' : 'PERSONAL',
     profile: { profileKind: profile.profileRef.kind, profileRef: profile.profileRef },
   });
   return Option.isSome(fact) ? ({ fact: fact.value, status: 'CURRENT' } as const) : ({ status: 'INVALID' } as const);

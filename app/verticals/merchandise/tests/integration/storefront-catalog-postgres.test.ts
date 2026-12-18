@@ -24,7 +24,7 @@ import { PlaceStorefrontOrderPayloadSchema } from '@app/merchandise-storefront-c
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { RecordsViewSchema } from '../../shared/apis/records.ts';
 import { StorefrontCatalogQuerySchema } from '@app/merchandise-storefront-contracts/storefront-records';
-import { MarketIdSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { MarketIdSchema, marketGrossMinor, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 
 import {
   categoryTree,
@@ -526,6 +526,7 @@ it.live('resolves the active category slug within the tree statement without a l
 
 const categoryContentRow = (id: string, parentId: string | null, published = true) => [
   `Description ${id}`,
+  null,
   true,
   `Heading ${id}`,
   null,
@@ -1190,6 +1191,7 @@ it.live('summarizes active sellable variants on every storefront product', () =>
             count: 2,
             firstOrderableQuantity: Option.some(1),
             minGrossPriceMinor: Option.some(121),
+            minNetPriceMinor: Option.some(100),
             stockOnHand: 8,
             units: ['bal', 'ks'],
           },
@@ -1197,6 +1199,7 @@ it.live('summarizes active sellable variants on every storefront product', () =>
             count: 0,
             firstOrderableQuantity: Option.none(),
             minGrossPriceMinor: Option.none(),
+            minNetPriceMinor: Option.none(),
             stockOnHand: 0,
             units: [],
           },
@@ -1375,6 +1378,7 @@ it.live('never reads another company’s rows', () =>
             count: 1,
             firstOrderableQuantity: Option.some(1),
             minGrossPriceMinor: Option.some(121),
+            minNetPriceMinor: Option.some(100),
             stockOnHand: 5,
             units: ['ks'],
           });
@@ -1382,6 +1386,7 @@ it.live('never reads another company’s rows', () =>
             count: 1,
             firstOrderableQuantity: Option.some(4),
             minGrossPriceMinor: Option.some(121),
+            minNetPriceMinor: Option.some(100),
             stockOnHand: 2,
             units: ['ks'],
           });
@@ -1642,6 +1647,7 @@ it.live("sums the stock held and judges every variant against its own first orde
           // `fallback` states no minimum or package of its own, so it sells from 1 piece as checkout does.
           firstOrderableQuantity: Option.some(1),
           minGrossPriceMinor: Option.some(121),
+          minNetPriceMinor: Option.some(100),
           stockOnHand: 279,
           units: ['ks'],
         });
@@ -1775,6 +1781,69 @@ const marketPage = (fixture: MerchandiseFixture, marketId: string, query: Storef
 const marketIds = (fixture: MerchandiseFixture, marketId: string, query: StorefrontCatalogQueryInput = {}) =>
   marketPage(fixture, marketId, query).pipe(Effect.map(staffProductIds));
 
+it.live('a card, a search offer and the product page show one „from“ price at the first orderable quantity', () => {
+  // Variant `bulk` sells from 100 pieces, where its 100-piece break applies (80 Kč net); `loose` sells by the piece at
+  // 90 Kč net. The cheapest price anyone can pay per piece is the break's: 96,80 Kč with VAT, not bulk's base 121 Kč.
+  const bulkTiers = [
+    { minimumQuantity: 1, priceExcludingVatMinor: 10_000, priceMinor: 12_100 },
+    { minimumQuantity: 100, priceExcludingVatMinor: 8000, priceMinor: 9680 },
+  ];
+  const state = decodeState({
+    ...catalogInput,
+    products: catalogInput.products.map((product) =>
+      product.id === 'p1'
+        ? {
+            ...product,
+            variants: [
+              {
+                attributes: '',
+                id: 'bulk',
+                minimumQuantity: 100,
+                name: 'Balení 100 ks',
+                priceMinor: 10_000,
+                priceTiers: bulkTiers,
+                sku: 'P1-BULK',
+              },
+              { attributes: '', id: 'loose', name: 'Po kusech', priceMinor: 9000, sku: 'P1-LOOSE' },
+            ],
+          }
+        : product,
+    ),
+  });
+  const sroubShopEur = { ...halfPriceMarket, exchangeRate: '0.04', marketCode: 'SROUB-SK', roundingMinor: 10 };
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* fromPriceAtFirstOrder() {
+      yield* runMarketCommand(fixture, { ...sroubShopEur, expectedRevision: 0 });
+      // CZK: the card's „from“ is the lowest price at a first orderable quantity, the price bulk's page shows.
+      const {
+        products: [czkCard],
+      } = yield* catalogPage(fixture, { fields: 'card', productIds: ['p1'] });
+      const {
+        products: [czkFull],
+      } = yield* catalogPage(fixture, { fields: 'full', productIds: ['p1'] });
+      expect(czkCard?.variantSummary?.minGrossPriceMinor).toEqual(Option.some(9680));
+      expect(czkCard?.variantSummary?.minNetPriceMinor).toEqual(Option.some(8000));
+      expect(czkCard?.grossPriceMinor).toBe(9680);
+      expect(czkFull?.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual([9680, 10_890]);
+      // ŠroubShop EUR (0.04, 0,10 € step): 80 Kč net × 0.04 × 1.21 = 3,872 € → 3,90 €, charged as the net 3,22 €; the
+      // card, the summary and bulk's page show the same 3,90 €; loose: 90 Kč → 4,356 € → 4,40 €.
+      const {
+        products: [eurCard],
+      } = yield* marketPage(fixture, MARKET_ID, { fields: 'card', productIds: ['p1'] });
+      const {
+        products: [eurFull],
+      } = yield* marketPage(fixture, MARKET_ID, { fields: 'full', productIds: ['p1'] });
+      expect(eurCard?.variantSummary?.minGrossPriceMinor).toEqual(Option.some(390));
+      expect(eurCard?.grossPriceMinor).toBe(390);
+      expect(eurFull?.variantRecords?.map((variant) => [variant.priceMinor, variant.grossPriceMinor])).toEqual([
+        [marketNetMinor(10_000, sroubShopEur, 21), 390],
+        [marketNetMinor(9000, sroubShopEur, 21), 440],
+      ]);
+      expect(marketNetMinor(8000, sroubShopEur, 21)).toBe(322);
+    }),
+  );
+});
+
 it.live('lists only the products a market offers, with every price in the market currency', () =>
   onCatalog((fixture) =>
     Effect.gen(function* marketCatalog() {
@@ -1792,16 +1861,16 @@ it.live('lists only the products a market offers, with every price in the market
       expect(yield* marketIds(fixture, MARKET_ID, { productIds: ['p2', 'p3'] })).toEqual(['p3']);
       expect(yield* marketIds(fixture, MARKET_ID, { featured: true })).toEqual(['p3', 'p1']);
       expect(yield* marketIds(fixture, MARKET_ID, { categorySlug: 'srouby' })).toEqual(['p1', 'p3']);
-      // Prices: the CZK gross × 0.5, half-up; full pages convert variants too.
+      // Prices: the market net of the CZK net (× 0.5, its gross on the 1-cent step); full pages convert variants too.
       const czkPage = yield* catalogPage(fixture, { fields: 'full', productIds: ['p1'] });
       const eurPage = yield* marketPage(fixture, MARKET_ID, { fields: 'full', productIds: ['p1'] });
       const [czkProduct] = czkPage.products;
       const [eurProduct] = eurPage.products;
       expect(eurProduct?.currentPriceMinor).toBe(
-        convertGrossMinor(czkProduct?.currentPriceMinor ?? -1, halfPriceMarket),
+        marketNetMinor(czkProduct?.currentPriceMinor ?? -1, halfPriceMarket, 21),
       );
       expect(eurProduct?.variantRecords?.map((variant) => variant.grossPriceMinor)).toEqual(
-        czkProduct?.variantRecords?.map((variant) => convertGrossMinor(variant.grossPriceMinor ?? -1, halfPriceMarket)),
+        czkProduct?.variantRecords?.map((variant) => marketGrossMinor(variant.priceMinor, halfPriceMarket, 21)),
       );
       expect(eurProduct?.variantSummary?.minGrossPriceMinor).toEqual(Option.some(61));
       // Price bounds are market-currency amounts: 61 (p1) passes, 18 (p3: 36 Kč) does not.
@@ -1996,8 +2065,9 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
       const placed = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: MARKET_ID });
       expect(placed.result?.outcome).toBe('PLACED');
       expect(placed.result?.shippingPriceMinor).toBe(3950);
-      // Goods 2 × 0,50 € net + 21 % = 1,21 €, plus the shipping's fixed 39,50 €.
-      expect(placed.result?.totalMinor).toBe(121 + 3950);
+      // One VAT at 21 % over every net: goods 2 × 0,50 € = 1,00 € plus the net in the 39,50 € tariff (32,64 €) is
+      // 33,64 €; VAT 7,06 € (7,0644 rounded half-up); total 40,70 €, 0,01 € below goods gross + tariff.
+      expect(placed.result?.totalMinor).toBe(4070);
       expect(placed.result?.market).toEqual({
         configured: true,
         currency: 'EUR',
@@ -2234,14 +2304,14 @@ it.live(
       Effect.gen(function* compactMarketOffer() {
         yield* runMarketCommand(fixture, { ...halfPriceMarket, roundingMinor: 10 });
         const page = yield* marketPage(fixture, MARKET_ID, { q: 'LEAF' });
-        // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 Kč -> 25 -> 30 euro cents on
-        // the 10-cent rounding; the gross shown is that net plus 21 % (36), never the converted CZK gross (124 -> 60).
+        // Net first: the first orderable quantity (4) reaches the minimum-2 tier, net 50 Kč -> 25 euro cents, plus 21 %
+        // = 30,25 -> 30 on the 10-cent step, which the net 25 gives exactly; never the converted CZK gross (124 -> 60).
         expect(page.products[0]?.searchMatch).toMatchObject({
           kind: 'single',
           variant: {
             currency: 'EUR',
-            displayPriceExcludingVatMinor: 30,
-            grossPriceMinor: 36,
+            displayPriceExcludingVatMinor: 25,
+            grossPriceMinor: 30,
             id: 'variant-leaf',
             imageSrc: 'media:leaf-image',
             minimumQuantity: 3,
@@ -2257,7 +2327,7 @@ it.live(
           variantIds: ['variant-leaf'],
         });
         expect(full.products[0]?.variantRecords?.[0]).toMatchObject({
-          grossPriceMinor: 36,
+          grossPriceMinor: 30,
           priceMinor: 50,
           stockOnHand: 5,
         });
@@ -2527,13 +2597,13 @@ it.live('historical inline-only compact market offer equals full/cart conversion
       });
       const leaf = approvedInlineLeaf(full, 'legacy-exact');
       // Net first, as in the compact singleton market offer: the shown gross is the converted tier net plus VAT.
-      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([36, 50]);
+      expect([leaf.grossPriceMinor, leaf.priceMinor]).toEqual([30, 50]);
       expect((yield* marketPage(fixture, MARKET_ID, { q: 'INLINE' })).products[0]?.searchMatch).toMatchObject({
         kind: 'single',
         variant: {
           availability: leaf.availability,
           currency: 'EUR',
-          displayPriceExcludingVatMinor: 30,
+          displayPriceExcludingVatMinor: 25,
           grossPriceMinor: leaf.grossPriceMinor,
           id: leaf.id,
           priceMinor: leaf.priceMinor,

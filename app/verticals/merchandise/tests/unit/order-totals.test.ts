@@ -42,3 +42,15 @@ it('adds the payment fee to the gross total without changing output VAT', () => 
   expect(goodsGrossMinor({ lines: [grossLine], pricesIncludeVat: true })).toBe(2420);
   expect(goodsGrossMinor({ lines: [netLine] })).toBe(2420);
 });
+
+it('stores the T05 order with its shipping in the one 21 % VAT base, as the ABRA document computes it', () => {
+  const line = { productId: 'p', productName: 'P', sku: 'S', vatRate: 21 };
+  const lines = [
+    { ...line, quantity: 2003, unitPriceMinor: 100 },
+    { ...line, quantity: 105, unitPriceMinor: 200 },
+  ];
+  // Goods 2 213,00 net. Česká pošta 119 Kč contains 98,35 net: base 2 311,35, VAT 485,3835 → 485,38, total 2 796,73.
+  const shipping = { label: 'Česká pošta', method: 'CESKA_POSTA', priceMinor: 11_900, vatRate: 21 } as const;
+  expect(orderTotals({ lines, shipping })).toEqual({ totalMinor: 279_673, totalVatMinor: 48_538 });
+  expect(goodsGrossMinor({ lines, pricesIncludeVat: false })).toBe(267_773);
+});

@@ -36,7 +36,7 @@ import { constVoid } from 'effect/Function';
 import { createPortal } from 'react-dom';
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { convertGrossMinor, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   orderCurrency,
   ProductIdSchema,
@@ -75,7 +75,7 @@ import { AsyncResult, Atom } from 'effect/reactivity';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
 
-/** A catalog CZK amount in the order's currency: market orders keep their own price list (as the server reprices). */
+/** A CZK shipping gross in the order's currency: market orders keep their own price list (as the server reprices). */
 const inOrderCurrency = (order: Pick<Order, 'market'>, czkMinor: number): number =>
   order.market === undefined ? czkMinor : convertGrossMinor(czkMinor, order.market);
 
@@ -537,8 +537,10 @@ const useOrderEditForm = ({
    * The net an added line of `quantity` is offered at: what the server prices it at in this order (net first, the
    * break the quantity reaches, converted into the order's market currency).
    */
-  const offerOf = (offeredUnit: SellableUnit, quantity: number): number =>
-    inOrderCurrency(order, netForQuantity(offeredUnit.tiers, offeredUnit.netMinor, quantity));
+  const offerOf = (offeredUnit: SellableUnit, quantity: number): number => {
+    const net = netForQuantity(offeredUnit.tiers, offeredUnit.netMinor, quantity);
+    return order.market === undefined ? net : marketNetMinor(net, order.market, offeredUnit.vatRate);
+  };
   /** An added line's offer as its product prices it now; undefined when the product cannot go on the order now. */
   const currentOfferOf = (product: ProductRecord, line: DraftLine) => {
     const current = sellableUnit(

@@ -13,6 +13,8 @@ import { SecureRandom } from 'effect/crypto';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 
 import {
+  symmyAuthorityUnavailableProblem,
+  symmyRouteDeniedProblem,
   symmyFixtureIntentConflictProblem,
   SymmyFixtureJobIdSchema,
   symmyFixtureJobNotFoundProblem,
@@ -54,6 +56,7 @@ import type {
 export { forwardSymmyOwnerRelease } from './owner-release-transport.ts';
 
 const symmyAudience = 'symmy-integration';
+const ingressBoundary = 'symmy-ingress';
 
 export class SymmyGovernedDispatch extends Context.Service<SymmyGovernedDispatch, SymmyIngressDispatch>()(
   '@app/shell-super-app/api/symmy/governed-dispatch/SymmyGovernedDispatch',
@@ -508,12 +511,31 @@ export const makeSymmyGovernedDispatch = (
       requestIdentifier,
       { baseUrl, compositionRevision: admission.compositionRevision, idempotencyKey: transportKey },
     ).pipe(
+      // The refusing gate is logged here too: the caller reads only its code, never the owner's detail.
+      Effect.tapError((error) =>
+        Match.value(error).pipe(
+          Match.tag('AdmitSymmyJobRouteDeniedProblem', ({ refusal }) =>
+            Effect.logWarning({ boundary: ingressBoundary, refusal, routeKey: route }),
+          ),
+          Match.tag('AdmitSymmyJobPersistenceUnavailableProblem', ({ refusal }) =>
+            Effect.logWarning({ boundary: ingressBoundary, refusal: refusal ?? 'unavailable', routeKey: route }),
+          ),
+          Match.tag('AdmitSymmyJobActionForbiddenProblem', () =>
+            Effect.logWarning({ boundary: ingressBoundary, refusal: 'principal_not_allowed', routeKey: route }),
+          ),
+          Match.orElse(() => Effect.void),
+        ),
+      ),
       Effect.mapError((error) =>
-        Match.value(error._tag).pipe(
-          Match.when('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
-          Match.whenOr('AdmitSymmyJobActionForbiddenProblem', 'AdmitSymmyJobRouteDeniedProblem', () => forbidden),
-          Match.when('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.when('AdmitSymmyJobPlanLimitProblem', () => ({
+        Match.value(error).pipe(
+          Match.tag('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
+          Match.tag('AdmitSymmyJobActionForbiddenProblem', () => symmyRouteDeniedProblem('principal_not_allowed')),
+          Match.tag('AdmitSymmyJobRouteDeniedProblem', ({ refusal }) => symmyRouteDeniedProblem(refusal)),
+          Match.tag('AdmitSymmyJobPersistenceUnavailableProblem', ({ refusal }) =>
+            refusal === undefined ? symmyUnavailableProblem : symmyAuthorityUnavailableProblem(refusal),
+          ),
+          Match.tag('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
+          Match.tag('AdmitSymmyJobPlanLimitProblem', () => ({
             ...symmyInvalidProblem,
             detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
           })),

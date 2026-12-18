@@ -3,7 +3,7 @@ import { Effect, Match, Option, Predicate, Result, Schema } from 'effect';
 import { MerchandiseLifecycleConflict, MerchandiseNotFound } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
+import { formerSlugsAfter, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
 import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
 import { slugHeldByOther, slugsTakenBy, withLocalizedSlugs } from './localized-slugs.ts';
 import {
@@ -249,10 +249,15 @@ const localizedCategoryNames = Effect.fn('Merchandise.localizedCategoryNames')(f
   return TRANSLATED_LOCALES.some((locale) => named[locale] !== undefined) ? named : undefined;
 });
 
-/** `category` with these other-language names (none when `localized` is undefined). */
+/**
+ * `category` with these other-language names (none when `localized` is undefined). A slug a language stops showing joins
+ * its former slugs, so its old URL still leads here.
+ */
 const withCategoryNames = (category: CatalogCategory, localized: LocalizedNames | undefined): CatalogCategory => {
-  const { localized: _previous, ...rest } = category;
-  return localized === undefined ? rest : { ...rest, localized };
+  const { formerSlugs: _former, localized: _previous, ...rest } = category;
+  const named = localized === undefined ? rest : { ...rest, localized };
+  const formerSlugs = formerSlugsAfter(category.localized, localized, category.formerSlugs);
+  return formerSlugs === undefined ? named : { ...named, formerSlugs };
 };
 
 /** History summary of the other-language names: `en: Screws, sk: Skrutky`. */

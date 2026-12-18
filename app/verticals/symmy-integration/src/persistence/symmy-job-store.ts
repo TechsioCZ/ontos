@@ -18,7 +18,7 @@ import {
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
-import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 import {
@@ -100,6 +100,8 @@ import {
 } from '../../shared/domain/symmy-policy-fixture-intents.ts';
 import { symmyExecutionRegistration } from '../services/symmy-worker-identity.service.ts';
 import { SymmyRouteContextResponseSchema } from '../../shared/apis/symmy-route-context.ts';
+import { SymmyAdmissionRefusalSchema } from '../../shared/domain/symmy-admission-refusal.ts';
+import type { SymmyAdmissionRefusal } from '../../shared/domain/symmy-admission-refusal.ts';
 
 export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()('SymmyJobStoreError', {
   code: Schema.Literals([
@@ -109,6 +111,8 @@ export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()
     'stock_assertion_denied',
     'unavailable',
   ]),
+  /** The gate that refused a `route_denied` (or an authority-bound `unavailable`) admission. */
+  refusal: Schema.optionalKey(SymmyAdmissionRefusalSchema),
 }) {}
 
 export interface SymmyJobAdmissionRequest {
@@ -137,8 +141,8 @@ const unavailable = (cause?: unknown) => {
     ? error
     : Object.defineProperty(error, 'cause', { configurable: false, enumerable: false, value: cause, writable: false });
 };
-const routeDenied = (cause?: unknown) => {
-  const error = new SymmyJobStoreError({ code: 'route_denied' });
+const routeDenied = (refusal: SymmyAdmissionRefusal) => (cause?: unknown) => {
+  const error = new SymmyJobStoreError({ code: 'route_denied', refusal });
   return cause === undefined
     ? error
     : Object.defineProperty(error, 'cause', { configurable: false, enumerable: false, value: cause, writable: false });
@@ -162,13 +166,13 @@ const requireCustomerExportRouteCompany = Effect.fn('SymmyJobStore.requireExport
       scope.authMethod !== 'api_key' ||
       (scope.legalEntityId !== undefined && scope.legalEntityId !== row.legalEntityId)
     ) {
-      return yield* routeDenied();
+      return yield* routeDenied('principal_not_allowed')();
     }
     const admitted = yield* readScopedAdmittedWorkload(transaction, scope, symmyCustomerExportOriginalWorkload).pipe(
       Effect.mapError(unavailable),
     );
     if (!admitted) {
-      return yield* routeDenied();
+      return yield* routeDenied('principal_not_allowed')();
     }
     const holders = yield* readActiveWorkloadBindingHolders(
       transaction,
@@ -185,7 +189,7 @@ const requireCustomerExportRouteCompany = Effect.fn('SymmyJobStore.requireExport
           holder.companyRegistration === 'binding',
       )
     ) {
-      return yield* routeDenied();
+      return yield* routeDenied('route_not_enrolled')();
     }
     return yield* Effect.void;
   },
@@ -264,7 +268,7 @@ const lockRoute = Effect.fn('SymmyJobStore.lockEnrollment')(function* lockRouteS
 ) {
   const [locked] = yield* transaction.invoke(lockEnrollment, [route.routeId, route]).pipe(Effect.mapError(unavailable));
   if (locked?.allowed !== true) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_not_enrolled')();
   }
   return yield* Effect.void;
 });
@@ -366,7 +370,7 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
     return yield* Effect.void;
   }
   if (route.lifecyclePolicy === null) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_not_enrolled')();
   }
   const configured = yield* readSymmyRetentionPolicies(transaction, route).pipe(Effect.mapError(unavailable));
   const matches = configured.filter(
@@ -378,7 +382,7 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
       (route.legalEntityId === null || policy.governanceLegalEntityId === route.legalEntityId),
   );
   if (matches.length !== 1) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_not_enrolled')();
   }
   return yield* Effect.void;
 });
@@ -545,9 +549,9 @@ const requirePinnedPolicyFixture = (
   return effect !== undefined && Schema.is(SymmyPolicyFixtureIntentSchema)(effect.intent)
     ? mapSymmyPolicyFixtureIntent(effect.ref, effect.intent, routeKey, legalEntityId).pipe(
         Effect.asVoid,
-        Effect.mapError(routeDenied),
+        Effect.mapError(routeDenied('request_outside_route')),
       )
-    : Effect.fail(routeDenied());
+    : Effect.fail(routeDenied('request_outside_route')());
 };
 
 type SourceRouteAuthority = Pick<
@@ -663,7 +667,7 @@ const requireRecordProvenance = Effect.fn('SymmyJobStore.requireCustomerRecordPr
     Effect.fn('SymmyJobStore.proveOneCustomer')(function* proveOne({ customerId }) {
       const recordId = yield* symmyCustomerSourceRecordId(customerId, hash);
       if (!(yield* symmyCustomerRecordProven(origin, customerId, recordId, hash).pipe(Effect.mapError(unavailable)))) {
-        return yield* routeDenied();
+        return yield* routeDenied('source_record_not_proven')();
       }
       return yield* Effect.void;
     }),
@@ -678,14 +682,21 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
 ) {
   if (input.customers !== undefined) {
     const enrolled = enrolledCustomerSource(input.customers, template);
-    if (Option.isNone(enrolled)) {
-      return Option.none<SymmyFixtureExecutionPlan>();
+    if (Result.isFailure(enrolled)) {
+      // The operations are the route's enrollment, never a value of the request.
+      yield* Effect.logWarning({
+        boundary: 'symmy-job-admission',
+        missingOperations: enrolled.failure.map(({ entrypointKey }) => entrypointKey),
+        refusal: 'route_operation_not_enrolled',
+        routeKey: input.routeKey,
+      });
+      return yield* routeDenied('route_operation_not_enrolled')();
     }
     yield* requireRecordProvenance(
       {
-        issuer: enrolled.value.issuerId,
-        namespace: enrolled.value.sourceNamespace,
-        recordType: enrolled.value.entityKind,
+        issuer: enrolled.success.issuerId,
+        namespace: enrolled.success.sourceNamespace,
+        recordType: enrolled.success.entityKind,
         tenantId: scope.tenantId,
       },
       input.customers,
@@ -795,7 +806,7 @@ export const resolveSymmyMembershipCustomerProfiles = Effect.fn('SymmyJobStore.r
   }) {
     const { authority: queried, profiles: facts } = input.resolution;
     if (!sameMembershipCustomerAuthority(input.enrolled, queried)) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     const profiles = new Map<string, SymmyGroupMembershipCustomerFact>();
     const requestedRecords = new Set(input.recordIds);
@@ -807,7 +818,7 @@ export const resolveSymmyMembershipCustomerProfiles = Effect.fn('SymmyJobStore.r
         fact.profile.profileRef.tenantId !== input.tenantId ||
         !currentCustomerSourceMatches({ ...queried, recordId }, fact.customerSource)
       ) {
-        return yield* routeDenied();
+        return yield* routeDenied('request_outside_route')();
       }
       profiles.set(recordId, fact);
     }
@@ -875,7 +886,7 @@ const resolveSourceProfiles = Effect.fn('SymmyJobStore.resolveSourceProfiles')(f
   const [customerSource] = sources;
   const authority = routeSourceAuthority(customerRoute, customerTemplate);
   if (sources.length !== 1 || customerSource === undefined || customerSource.issuerId !== source.issuerId) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   return yield* resolveSymmyMembershipCustomerProfiles({
     enrolled: {
@@ -904,7 +915,7 @@ const membershipPlanSource = Effect.fn('SymmyJobStore.membershipPlanSource')(fun
 ) {
   const { idempotencyDigest, scope, transaction } = context;
   if (input.groupCustomerFacts === undefined) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   // resolveSourceProfiles independently locks and compares this origin with the actual customer enrollment.
   yield* requireRecordProvenance(
@@ -956,7 +967,7 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
   const { groupCustomers } = input;
   // An ERP membership route admits the ERP's customers and nothing else, and no other route admits them.
   if ((groupCustomers !== undefined) !== route.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   const source =
     groupCustomers === undefined
@@ -966,14 +977,14 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
     // The route enrolls no complete plan for these rows: the service log names it, never the payload.
     yield* Effect.logWarning({
       boundary: 'symmy-job-admission',
-      refusal: 'route_plans_no_row',
+      refusal: 'route_operation_not_enrolled',
       routeKey: input.routeKey,
     });
-    return yield* routeDenied();
+    return yield* routeDenied('route_operation_not_enrolled')();
   }
   const configured = configuredPlan(source.value, template);
   if (!configuredEffectsAllowed(input.routeKey, configured)) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_operation_not_enrolled')();
   }
   return configured;
 });
@@ -993,15 +1004,15 @@ const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(fun
       template === null ||
       scope.legalEntityId === undefined)
   ) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   let preparedPlan: SymmyPinnedJobPlan | null = null;
   if (template !== null) {
     if (!policyFixtureTemplateAllowed(template, isPolicyFixture)) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     if (input.plan !== undefined && !inputPlanAllowed(template, input.plan, scope)) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     yield* requireLifecyclePolicy(
       transaction,
@@ -1010,7 +1021,7 @@ const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(fun
         template.items.some(({ effects }) => effects.some(({ intent }) => intent !== undefined)),
     );
     if (!selectedPlanMatches(input, template, scope.tenantId)) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     const plan = yield* orderedAdmissionPlan(context, route, input, template);
     const executionPlanJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyFixtureExecutionPlanSchema))(
@@ -1036,7 +1047,7 @@ const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(fun
       yield* requirePinnedPolicyFixture(preparedPlan, input.routeKey, scope.legalEntityId);
     }
   } else if (carriesCallerPlan(input)) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   return preparedPlan;
 });
@@ -1093,7 +1104,7 @@ const syncReceipt = Effect.fn('SymmyJobStore.syncReceipt')(function* syncReceipt
       Effect.mapError(unavailable),
     );
     if (Option.isNone(fence) || fence.value.state !== 'open') {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
   } else {
     yield* requireScopedSourceExecutionFenceOpen(transaction, saved.admissionId).pipe(Effect.mapError(unavailable));
@@ -1135,7 +1146,7 @@ const syncAdmissionReceipt = Effect.fn('SymmyJobStore.syncAdmissionReceipt')(fun
       ),
     )
   ) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   yield* transaction
     .insert(symmySyncAdmissionAttempts)
@@ -1161,7 +1172,7 @@ const syncAdmissionReceipt = Effect.fn('SymmyJobStore.syncAdmissionReceipt')(fun
 
 const verifySyncReplay = (saved: typeof symmySyncAdmissions.$inferSelect, intentDigest: string) => {
   if (saved.retentionReceipt !== null) {
-    return Effect.fail(routeDenied());
+    return Effect.fail(routeDenied('request_outside_route')());
   }
   return saved.intentDigest === intentDigest
     ? Effect.void
@@ -1199,7 +1210,7 @@ const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSync
   const { authContextRef, scope, transaction } = context;
   const receiver = symmySourceWorkloadEnrollmentFor(effect.ref.operation.moduleId);
   if (receiver === undefined) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   const enrollment = yield* readScopedWorkloadEnrollment(transaction, receiver).pipe(Effect.mapError(unavailable));
   if (
@@ -1207,7 +1218,7 @@ const pinSyncEffect = Effect.fn('SymmyJobStore.pinSyncEffect')(function* pinSync
     effect.intent === undefined ||
     Schema.is(SymmyPolicyFixtureIntentSchema)(effect.intent)
   ) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   const principalFacts: SyncPrincipalFacts = {
     principalId: enrollment.value.principalId,
@@ -1383,7 +1394,7 @@ const qualifyRetainedSyncRoute = Effect.fn('SymmyJobStore.qualifyRetainedSyncRou
     return Option.none();
   }
   if (saved.retentionReceipt !== null) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   const original = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(
     Effect.mapError(unavailable),
@@ -1425,7 +1436,7 @@ const retiredStockSyncAdmission = Effect.fn('SymmyJobStore.retiredStockSyncAdmis
       .limit(2)
       .pipe(Effect.mapError(unavailable));
     if (duplicate !== undefined) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     if (entry === undefined) {
       return Option.none();
@@ -1438,7 +1449,7 @@ const retiredStockSyncAdmission = Effect.fn('SymmyJobStore.retiredStockSyncAdmis
       route.routeKey !== saved.routeKey ||
       route.routeCode !== null
     ) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     if (route.active) {
       return Option.none();
@@ -1449,7 +1460,7 @@ const retiredStockSyncAdmission = Effect.fn('SymmyJobStore.retiredStockSyncAdmis
       route.mappingVersion !== saved.mappingVersion ||
       route.routeRevision !== saved.routeRevision
     ) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     yield* lockRoute(transaction, route);
     const original = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(
@@ -1457,7 +1468,7 @@ const retiredStockSyncAdmission = Effect.fn('SymmyJobStore.retiredStockSyncAdmis
     );
     // The tenant Read resolves a unique company for Shell to validate and sign; only its consumer has that proof.
     if (purpose === 'consume' && !exactRouteProofMatches(route, scope, original, digest)) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     return Option.some({ original, route, saved });
   },
@@ -1619,14 +1630,14 @@ const prepareSyncPlan = Effect.fn('SymmyJobStore.prepareSyncPlan')(function* pre
   template: SymmyFixtureExecutionPlan | null,
 ) {
   if (template === null || !permitsNewAdmission(route, scope, 'INTERNAL_C14')) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_not_enrolled')();
   }
   const isStockRoute = input.routeKey === 'inventoryStockBatch';
   if (isStockRoute !== (input.stock !== undefined) || (isStockRoute && template.inventoryBackendId === undefined)) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   if ((input.routeKey === 'customerGroupsBatch') !== (input.customerGroups !== undefined)) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   // Public groups and stock rows are caller payload the admission retains.
   yield* requireLifecyclePolicy(transaction, route, true);
@@ -1634,11 +1645,12 @@ const prepareSyncPlan = Effect.fn('SymmyJobStore.prepareSyncPlan')(function* pre
   if (Option.isNone(source)) {
     return yield* new SymmyJobStoreError({
       code: input.stock === undefined ? 'route_denied' : 'stock_assertion_denied',
+      refusal: 'route_operation_not_enrolled',
     });
   }
   const plan = configuredPlan(source.value, template);
   if (plan.items.some(({ effects }) => effects.some(({ intent }) => !syncIntentAllowed(input.routeKey, intent)))) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   return plan;
 });
@@ -1675,12 +1687,12 @@ const authorizeNewJob = Effect.fn('SymmyJobStore.authorizeNewJob')(function* aut
 ) {
   if (admissionInvocationId === undefined) {
     if (plan?.items.some(({ effects }) => effects.some(({ intent }) => intent !== undefined)) === true) {
-      return yield* routeDenied();
+      return yield* routeDenied('request_outside_route')();
     }
     return Option.none();
   }
   if (plan === null) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   if (!isSymmyCustomerIntakeRoute(routeKey)) {
     return Option.none();
@@ -1718,7 +1730,7 @@ const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute'
     .pipe(Effect.mapError(unavailable));
   const [route] = routes;
   if (routes.length !== 1 || route === undefined) {
-    return yield* routeDenied();
+    return yield* routeDenied('route_not_enrolled')();
   }
   if (lock) {
     yield* lockRoute(transaction, route);
@@ -1730,7 +1742,7 @@ const resolveJobAdmissionRoute = Effect.fn('SymmyJobStore.resolveAdmissionRoute'
       readVerifiedGatewayRouteScope(scope) !== undefined) &&
     !exactRouteProofMatches(route, scope, template, idempotencyDigest)
   ) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   return { route, template };
 });
@@ -1823,7 +1835,7 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   }
   const row = rows.find(({ routeId }) => routeId === match.routeId);
   if (row === undefined) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   // Only an ERP membership route reuses a saved plan through its selector. A route whose callers order their own
   // memberships, and may retarget its selector, replays exactly as before.
@@ -1848,14 +1860,14 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
     return match;
   }
   const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
-    Effect.mapError(routeDenied),
+    Effect.mapError(routeDenied('request_outside_route')),
   );
   if (
     plan.selector?.kind !== 'CUSTOMER_GROUP' ||
     match.selector?.kind !== 'CUSTOMER_GROUP' ||
     !Schema.toEquivalence(SymmyPinnedJobPlanSchema.fields.selector)(plan.selector, match.selector)
   ) {
-    return yield* routeDenied();
+    return yield* routeDenied('request_outside_route')();
   }
   return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
 });
@@ -1938,7 +1950,7 @@ export const symmyJobStoreFactory = (
         return accepted.value;
       }
       if (!permitsNewAdmission(route, scope, fixtureId)) {
-        return yield* routeDenied();
+        return yield* routeDenied('route_not_enrolled')();
       }
       const preparedPlan = yield* prepareAdmissionPlan(
         { idempotencyDigest, scope, transaction },
@@ -2010,7 +2022,7 @@ export const symmyJobStoreFactory = (
       // A new READ COMMITTED statement observes the winning transaction after an insert conflict.
       return yield* readAcceptedJob.pipe(
         Effect.flatMap(Effect.fromOption),
-        Effect.catchTag('NoSuchElementError', routeDenied),
+        Effect.catchTag('NoSuchElementError', routeDenied('request_outside_route')),
       );
     }),
     admitSync: Effect.fn('SymmyJobStore.admitSync')(function* admitSync(
@@ -2018,7 +2030,7 @@ export const symmyJobStoreFactory = (
       admissionId: string,
     ) {
       if (!isSyncAdmissionRoute(input.routeKey)) {
-        return yield* routeDenied();
+        return yield* routeDenied('request_outside_route')();
       }
       const callerIntent = yield* encodeCallerIntent(input, 'INTERNAL_C14');
       const [keyDigest, intentDigest] = yield* Effect.all([hash(input.idempotencyKey), hash(callerIntent)], {
@@ -2055,12 +2067,12 @@ export const symmyJobStoreFactory = (
       }
       const [route] = rows;
       if (rows.length !== 1 || route === undefined) {
-        return yield* routeDenied();
+        return yield* routeDenied('route_not_enrolled')();
       }
       yield* lockRoute(transaction, route);
       const template = yield* decodeRouteTemplate(route);
       if (!exactRouteProofMatches(route, scope, template, keyDigest)) {
-        return yield* routeDenied();
+        return yield* routeDenied('request_outside_route')();
       }
       const existingWhere = syncAdmissionKey(scope, input.routeKey, keyDigest);
       const [existing, duplicate] = yield* transaction
@@ -2189,17 +2201,17 @@ export const symmyJobStoreFactory = (
         transaction.scope.tenantId !== scope.tenantId ||
         transaction.scope.legalEntityId !== scope.legalEntityId
       ) {
-        return yield* routeDenied();
+        return yield* routeDenied('principal_not_allowed')();
       }
       const digest = yield* hash(input.idempotencyKey);
       const { route, template } = yield* resolveJobAdmissionRoute(transaction, scope, input, digest, false, true);
       const contract =
         input.groupCustomers === undefined ? (input.fixtureId ?? 'INTERNAL_C14') : SYMMY_ERP_MEMBERSHIP_CONTRACT;
       if (!permitsNewAdmission(route, scope, contract)) {
-        return yield* routeDenied();
+        return yield* routeDenied('route_not_enrolled')();
       }
       const plan = yield* prepareAdmissionPlan({ idempotencyDigest: null, scope, transaction }, route, input, template);
-      return plan ?? (yield* routeDenied());
+      return plan ?? (yield* routeDenied('route_operation_not_enrolled')());
     }),
     readSyncAdmission: Effect.fn('SymmyJobStore.readSyncAdmission')(function* readSyncAdmission(admissionId: string) {
       if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
@@ -2241,12 +2253,12 @@ export const symmyJobStoreFactory = (
         .limit(1)
         .pipe(Effect.mapError(unavailable));
       if (entry === undefined) {
-        return yield* routeDenied();
+        return yield* routeDenied('request_outside_route')();
       }
       yield* lockRoute(transaction, entry.route);
       const template = yield* decodeRouteTemplate(entry.route);
       if (!exactRouteProofMatches(entry.route, scope, template, entry.admission.idempotencyDigest)) {
-        return yield* routeDenied();
+        return yield* routeDenied('request_outside_route')();
       }
       // Reading the immutable original receipt does not require the writer to remain enrolled.
       // The issuer independently checks fresh WRITE authority for Actions and READ authority for recovery.
@@ -2260,7 +2272,7 @@ export const symmyJobStoreFactory = (
       const decoded =
         input.code === undefined
           ? undefined
-          : yield* decodeSymmySourceSelector(input.code).pipe(Effect.mapError(routeDenied));
+          : yield* decodeSymmySourceSelector(input.code).pipe(Effect.mapError(routeDenied('request_outside_route')));
       const selector = configuredRouteSelector(decoded, scope.tenantId);
       const rows = yield* transaction
         .select()
@@ -2322,18 +2334,18 @@ export const symmyJobStoreFactory = (
         });
       }
       if (matches.length > 1 || input.replayIdempotencyKey === undefined) {
-        return yield* routeDenied();
+        return yield* routeDenied('route_not_enrolled')();
       }
       const digest = yield* hash(input.replayIdempotencyKey);
       if (isSyncAdmissionRoute(input.routeKey)) {
         const [row, competingRoute] = rows;
         if (row === undefined || competingRoute !== undefined) {
-          return yield* routeDenied();
+          return yield* routeDenied('request_outside_route')();
         }
         const retained = yield* qualifyRetainedSyncRoute(transaction, row, digest);
-        return yield* Effect.fromOption(retained).pipe(Effect.mapError(routeDenied));
+        return yield* Effect.fromOption(retained).pipe(Effect.mapError(routeDenied('request_outside_route')));
       }
       const retained = yield* qualifyRetainedJobRoute(transaction, scope, input.routeKey, decoded, digest);
-      return yield* Effect.fromOption(retained).pipe(Effect.mapError(routeDenied));
+      return yield* Effect.fromOption(retained).pipe(Effect.mapError(routeDenied('request_outside_route')));
     }),
   });

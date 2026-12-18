@@ -144,7 +144,7 @@ import {
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
-import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import { symmyJobWorkerDelegationFailure, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 /** Delegated calls present this module's own credential. */
@@ -748,7 +748,7 @@ const freshOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.freshContext')(f
       subject,
     },
     crypto,
-  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  ).pipe(Effect.catch(symmyJobWorkerDelegationFailure));
   if (granted.machineContext === undefined) {
     return yield* symmyJobWorkerUnavailable();
   }

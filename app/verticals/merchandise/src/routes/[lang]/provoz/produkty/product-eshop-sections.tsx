@@ -13,7 +13,7 @@ import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { LiveShopConfirm } from './live-shop-confirm.tsx';
 import { useCommandFailure, useProductLabel } from './product-form-labels.ts';
 import { runCommand } from './products-api.ts';
-import { slugInvalidOf } from './product-eshop-draft.ts';
+import { slugInvalidOf, sourceOwnedNameText } from './product-eshop-draft.ts';
 import { archiveReason, eshopFields } from './product-eshop-form.ts';
 
 const slugVerdict = (invalid: boolean, taken: boolean) => {
@@ -33,14 +33,25 @@ interface PublicationSectionProps {
   /** The English and Slovak addresses as the form has them. */
   readonly slugEn: string;
   readonly slugSk: string;
+  /** The languages whose name and address the ERP owns (Symmy): read-only here. */
+  readonly sourceLocales: readonly ('en' | 'sk')[];
   /** The slug the server refused because another product uses it. */
   readonly takenSlug: string | null;
 }
 
 /** Publication, slug and how availability is reported. Editing changes the tab's draft only. */
-export const PublicationSection = ({ canWrite, slug, slugEn, slugSk, takenSlug }: PublicationSectionProps) => {
+export const PublicationSection = ({
+  canWrite,
+  slug,
+  slugEn,
+  slugSk,
+  sourceLocales,
+  takenSlug,
+}: PublicationSectionProps) => {
   const { t } = useModernI18n();
   const slugTakenNow = takenSlug !== null && takenSlug === slug.trim();
+  const englishOwned = sourceLocales.includes('en');
+  const slovakOwned = sourceLocales.includes('sk');
   return (
     <SectionCard title={t('merchandise.ui.publicationAvailability')}>
       <div className="flex flex-col gap-200">
@@ -56,26 +67,28 @@ export const PublicationSection = ({ canWrite, slug, slugEn, slugSk, takenSlug }
           český název. Prázdnou adresu odvodíme z názvu.
         </p>
         <eshopFields.nameEn
-          disabled={!canWrite}
+          disabled={!canWrite || englishOwned}
           id="eshop-name-en"
           label={t('merchandise.ui.nameEnglish')}
           name="nameEn"
+          {...(englishOwned ? { helpText: sourceOwnedNameText('en') } : {})}
         />
         <eshopFields.slugEn
-          disabled={!canWrite}
+          disabled={!canWrite || englishOwned}
           id="eshop-slug-en"
           label={t('merchandise.ui.slugEnglish')}
           name="slugEn"
           {...slugVerdict(slugInvalidOf(slugEn), takenSlug !== null && takenSlug === slugEn.trim())}
         />
         <eshopFields.nameSk
-          disabled={!canWrite}
+          disabled={!canWrite || slovakOwned}
           id="eshop-name-sk"
           label={t('merchandise.ui.nameSlovak')}
           name="nameSk"
+          {...(slovakOwned ? { helpText: sourceOwnedNameText('sk') } : {})}
         />
         <eshopFields.slugSk
-          disabled={!canWrite}
+          disabled={!canWrite || slovakOwned}
           id="eshop-slug-sk"
           label={t('merchandise.ui.slugSlovak')}
           name="slugSk"

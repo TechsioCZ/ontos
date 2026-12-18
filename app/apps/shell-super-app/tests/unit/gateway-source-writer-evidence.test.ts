@@ -10,6 +10,7 @@ import { Effect, Layer, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-policy.ts';
+import { partyRegistryExecutorEnrollments } from '@app/party-registry/registered-workload-calls';
 import { admitRegisteredGatewayWorkload } from '../../api/auth/gateway-workload-evidence.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 
@@ -24,6 +25,11 @@ const actionKey = 'integration.symmy.admit-symmy-job';
 const run = Effect.fn('SourceWriterEvidenceTest.run')(function* run(input: {
   claim?: boolean;
   company?: boolean;
+  /** The receiver's own declaration; the fixture enrolls only its source writer otherwise. */
+  enrollments?: readonly {
+    readonly uses: readonly ('admission' | 'assertion' | 'recovery')[];
+    readonly workloadKey: string;
+  }[];
   expectedPrincipalId?: string;
   originalCompany?: string;
   receiverOperation?: 'ambiguous' | 'mismatched';
@@ -81,9 +87,10 @@ const run = Effect.fn('SourceWriterEvidenceTest.run')(function* run(input: {
       manifest: {
         ...receiver.manifest,
         executorEnrollments:
-          input.workloadKey === declarationKey
+          input.enrollments ??
+          (input.workloadKey === declarationKey
             ? [{ uses: ['admission', 'assertion', 'recovery'], workloadKey: input.workloadKey }]
-            : [],
+            : []),
         publicSurface: {
           ...receiver.manifest.publicSurface,
           api: [{ key: `${receiverModule}.api.source`, operationKeys: ['write.execute'] }],
@@ -294,6 +301,35 @@ it.effect('executes durable worker admission for both canonical company source S
         expect(service?.sql).toContain(fence);
       }
     }
+  }),
+);
+
+it.effect('admits the job worker’s organization-record read through Party’s own source-read enrollment', () =>
+  Effect.gen(function* partySourceRead() {
+    // STABLE 2026-12-17: no system principal holds party.registry.source-read; the platform's AKROS company service does.
+    const sourceRead = partyRegistryExecutorEnrollments.filter(
+      ({ workloadKey }) => workloadKey === 'party.registry.source-read',
+    );
+    const admitted = yield* run({
+      enrollments: sourceRead,
+      systems: 0,
+      workloadKey: 'party.registry.source-read',
+    });
+    expect(Result.isSuccess(admitted.result)).toBe(true);
+    if (Result.isSuccess(admitted.result)) {
+      expect(admitted.result.success.principal.principalId).toBe(admitted.principalId);
+    }
+    // Without the admission use the gateway counted system holders only and refused workload_binding_not_active.
+    const refused = yield* run({
+      enrollments: sourceRead.map((entry) => ({
+        ...entry,
+        uses: entry.uses.filter((use) => use !== 'admission'),
+      })),
+      systems: 0,
+      workloadKey: 'party.registry.source-read',
+    });
+    expect(Result.isFailure(refused.result)).toBe(true);
+    expect(refused.queries.some((q) => q.sql.includes("p.kind = 'service'"))).toBe(false);
   }),
 );
 

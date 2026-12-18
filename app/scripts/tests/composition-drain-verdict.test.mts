@@ -229,6 +229,7 @@ describe('undrainable work description', () => {
   const scheduled: UndrainableOutboxDelivery = {
     attemptsCount: 0,
     availableAt: new Date('2026-11-15T09:30:00.000Z'),
+    carryOverDenial: 'topic payment.gateway-operation carries no .v<N> version',
     consumerModuleKey: 'payment',
     deferred: true,
     outboxMessageId: 'message',
@@ -255,6 +256,7 @@ describe('undrainable work description', () => {
 const reportedRow = (reason: UndrainableOutboxDelivery['reason']): UndrainableOutboxDelivery => ({
   attemptsCount: 0,
   availableAt: new Date('2026-11-14T12:00:00.000Z'),
+  carryOverDenial: 'descriptor differs: topic',
   consumerModuleKey: 'core',
   deferred: false,
   outboxMessageId: 'message',
@@ -264,13 +266,21 @@ const reportedRow = (reason: UndrainableOutboxDelivery['reason']): UndrainableOu
   workerKey: 'core.authorization.changed',
 });
 
+/** These checks only pass the worker key denial through; it names a key the fixtures never use. */
+const workerKeyDenial = (workerKey: string): string | undefined =>
+  workerKey === 'retired.worker' ? 'the next release has no subscription for this worker key' : undefined;
+
 describe('what each check of a drain asks', () => {
   const live = { consumerModuleKey: 'core', workerKey: 'core.identity.unchanged' };
   const changed = { consumerModuleKey: 'core', workerKey: 'core.authorization.changed' };
   const sets: DrainConsumerSets = {
     carriedOverWorkerKeys: [live.workerKey],
+    completionCarryingSubscriptions: [],
     coreSystemConsumers: [live, changed],
+    idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
     liveCoreSystemConsumers: [live],
+    retiringRevision: 'a'.repeat(64),
+    workerKeyDenial,
   };
   const window = drainWindow({ budgetMs: 300_000, leaseRemainingMs: 3_600_000, startedAtMs: 1_000_000 });
 
@@ -279,8 +289,13 @@ describe('what each check of a drain asks', () => {
     expect(undrainableCheckInput(window, { nowMs: 1_100_000, running: false, sets })).toEqual({
       budgetMs: 300_000,
       carriedOverWorkerKeys: [live.workerKey],
+      completionCarryingSubscriptions: [],
       coreSystemConsumers: [live],
+      idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
+      liveCoreSystemConsumers: [live],
       remainingMs: 200_000,
+      retiringRevision: 'a'.repeat(64),
+      workerKeyDenial,
     });
   });
 

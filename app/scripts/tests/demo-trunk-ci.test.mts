@@ -188,6 +188,12 @@ const PROVE_APP_RUNTIME = 'app/scripts/zerops/prove-app-runtime.mts';
 const SCRATCH_WORKFLOW = '.github/workflows/x.yml';
 const APP_PACKAGE_JSON = 'app/package.json';
 const STABLE_TESTS_GLOB = "node --test 'ops/zerops-stable/*.test.mjs'";
+const GATES_WORKFLOW_FILE = '.github/workflows/ultramodern-workspace-gates.yml';
+/** The stage scripts the gates' stage-units job runs, only in a full plan a release can accept, which no scope narrows. */
+const STAGE_UNITS_READS = new Set([
+  'app/scripts/zerops/build-shard-units.mts',
+  'app/scripts/zerops/reuse-shard-units.sh',
+]);
 
 /** The referrers that name a scoped file without reading it in any skipped row. */
 const exempt = (referrer: string, file: string) =>
@@ -195,11 +201,9 @@ const exempt = (referrer: string, file: string) =>
   // The scopes' own definition: the shared matrices and the demo overlay.
   ['app/scripts/ci-matrices.json', 'app/scripts/ci-matrices.demo.json'].includes(referrer) ||
   // `pnpm quality:audit:test` runs tooling tests, exactly as the tooling rows do.
-  (referrer === APP_PACKAGE_JSON && toolingTest(file)) ||
   // The lint configuration names tooling tests in its override lists; every scope lints the files it changes.
-  (referrer === 'app/oxlint.config.ts' && toolingTest(file)) ||
   // Rstest names the native tooling tests only to leave their execution to the native CI row.
-  (referrer === 'app/rstest.config.ts' && toolingTest(file)) ||
+  ([APP_PACKAGE_JSON, 'app/oxlint.config.ts', 'app/rstest.config.ts'].includes(referrer) && toolingTest(file)) ||
   // The Zerops build and start commands run in the deploy, never in a gate.
   referrer === 'app/zerops.yaml' ||
   (referrer === 'app/scripts/zerops/delivery-plan.mts' && stageRoot(file)) ||
@@ -213,6 +217,8 @@ const exempt = (referrer: string, file: string) =>
   // The app runtime manifest names the whole app/scripts tree for the migrator artifact that the gates workflow's
   // migrator job assembles; that job is no ci-matrices row, so no scope skips it.
   referrer === 'app/scripts/zerops/app-runtime-paths.txt' ||
+  // A scoped plan never runs the gates' stage-units job.
+  (referrer === GATES_WORKFLOW_FILE && STAGE_UNITS_READS.has(file)) ||
   // The operator's stable catalogue copy runs by hand against stable, never in a gate or a stage delivery; it reuses
   // the stable bootstrap's readers.
   (referrer === 'app/scripts/demo/copy-stage-catalog-to-stable.mts' && file.startsWith('ops/zerops-stable/'));
@@ -393,7 +399,7 @@ it('keeps every scoped storefront file out of everything a scoped plan skips', (
         !toolingTest(file) &&
         !inScope(STAGE, file) &&
         !/^app\/scripts\/(?:demo|fonts)\//u.test(file)) ||
-      file === '.github/workflows/ultramodern-workspace-gates.yml' ||
+      file === GATES_WORKFLOW_FILE ||
       file.startsWith('.github/actions/install-app/'),
   );
   const reads = skippedReaders.flatMap(([file, text]) =>
@@ -586,7 +592,7 @@ const PlanJobSchema = Schema.Struct({
 it('lets the plan job read the run list that the newest-green-push lookup needs', () => {
   // The lookup is main's, in scripts/plan-ci-changes.sh; scripts/tests/ci-change-plan.test.mts proves it.
   const plan = Schema.decodeUnknownSync(PlanJobSchema)(
-    parse(readFileSync(path.join(repository, '.github/workflows/ultramodern-workspace-gates.yml'), 'utf-8')),
+    parse(readFileSync(path.join(repository, GATES_WORKFLOW_FILE), 'utf-8')),
   ).jobs['ci-plan'];
   expect(plan?.permissions).toEqual({ actions: 'read', contents: 'read' });
 });

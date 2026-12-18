@@ -25,6 +25,7 @@ const demoRoutes = {
   demoMedia: { method: 'POST', path: '/api/symmy/v1/products/media', successStatus: 200 },
   demoOrder: { method: 'GET', path: '/api/symmy/v1/orders/{id}', successStatus: 200 },
   demoOrderErpImport: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-import', successStatus: 200 },
+  demoOrderErpState: { method: 'POST', path: '/api/symmy/v1/orders/{id}/erp-state', successStatus: 200 },
   demoOrders: { method: 'GET', path: '/api/symmy/v1/orders', successStatus: 200 },
 } as const;
 const routeDefinitions = { ...SYMMY_ROUTES, ...demoRoutes };
@@ -77,7 +78,8 @@ Each sent item answers with an \`outcome\` (\`accepted\`, \`partial\`, \`not_acc
 | \`accepted_no_change\` | OntOS already held this value. |
 | \`duplicate\` | Already accepted earlier, for example the product was created by a previous request. |
 | \`waiting\`, \`executing\`, \`indeterminate\` | Not settled yet, read the job again. |
-| \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. |
+| \`conflict\`, \`invalid\`, \`denied\`, \`stale\` | Refused. \`denied\` also ends a part OntOS is not configured to write; the job finishes. |
+| \`unavailable\` | OntOS could not reach the owner of this part within the retry window (about a day); the job finishes. Send the item again. |
 | \`unsupported\` | OntOS cannot write this part yet, the rest of the item still runs. |
 
 ## 4. Refusals
@@ -88,12 +90,12 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | --- | --- |
 | 400 | The body breaks the schema or a limit, for example more than 16 items in one request. |
 | 401 | \`x-api-key\` is missing or not valid. |
-| 403 | The key has no authority for this operation or selected company. |
+| 403 | The key has no authority for this operation or selected company. On every route that answers with a job (\`202\`: customers, group customers, products, price lists, price list prices) a refused admission keeps the same \`status\`, \`title\` and \`detail\` and adds \`type: https://ontos.dev/problems/symmy-route-denied\` with the gate in \`reason\`; the item-result routes (groups, stock) answer the generic refusal without it. The gates: \`principal_not_allowed\`, \`route_not_enrolled\`, \`route_operation_not_enrolled\`, \`source_record_not_proven\`, \`request_outside_route\`, \`intake_plan_not_classifiable\`, \`privacy_subject_refused\` or \`privacy_use_refused\`. |
 | 409 | An idempotency key conflicts, or the native catalog revision changed. |
 | 422 | A warehouse, unit or requested projection has no supported source mapping. |
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
-| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. |
+| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. |
 
 ## 5. Choose the product model
 
@@ -118,6 +120,8 @@ Create categories before products that name their \`categoryCode\`. Use the prod
 \`POST /customers/batch\` imports people or organizations through Party Registry and Commerce Customer Context.
 \`POST /customer-groups/{code}/customers/batch\` assigns previously imported ERP \`customerId\` values to one group.
 Read imported customer results with \`GET /admin/customers\`; it deliberately remains source-only.
+Each imported customer's \`party\` carries its name, contacts and, for an organization, its current company
+\`officialIdentifiers\` (\`ICO\`, \`CZ_DIC\`) as Party Registry accepted them; a person's list is always empty.
 For OntOS → Abra customer synchronization, use \`GET /admin/customer-export\` with its separately enrolled company export receiver and current native Privacy authority. Shop registration alone does not grant ERP export consent or another legal basis.
 A customer whose Party is archived or is no longer a current customer of the company is left out of its page, so a
 page can hold fewer than \`limit\` customers; \`count\` still counts it. Page with \`offset += limit\` until \`offset >= count\`.
@@ -127,28 +131,125 @@ They do not create an invoice, push an order into ABRA, or confirm an ERP import
 After every import attempt, report its result with \`POST /orders/{id}/erp-import\`: the ABRA document number when the
 order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
 any reported order, every order that is not cancelled and has no report is shown as waiting for the ERP, including
-orders placed before reporting started: report those too, or staff see them waiting.
+orders placed before reporting started: report those too, or staff see them waiting. An order still waiting 30 minutes
+after it was placed is shown as overdue. Send \`rejected\` only for a real ABRA refusal.
+An order reported \`imported\` can no longer be edited in OntOS. A \`rejected\` one can; import it again after the edit.
+
+Once an order is imported, report what ABRA holds for it with \`POST /orders/{id}/erp-state\` every time its ABRA
+state changes: the order status, the amount ABRA holds as paid, shipments with tracking and the order's documents.
+This report is the only way ABRA changes an order in OntOS; \`erp-import\` never changes its status, payment or stock.
+A status change reaches the customer exactly like a staff change does, including the order e-mail.
 
 Read the order's own snapshots when present: \`contact\` and \`billingAddress\` for billing,
 \`deliveryRecipient\` and \`deliveryAddress\` for delivery. \`shipping.method\` is the delivery method.
+\`contact.email\` is lower case. Match a returning guest to an ABRA firm case-insensitively by e-mail, or by IČO when
+\`billingCompany\` is present.
 AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
 checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
-\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` for cash,
-\`BANK_TRANSFER_ADVANCE\` for bank transfer, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
+\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` is cash on delivery,
+dobírka: the carrier collects the money when it delivers \`shipping.method\`, never payment at a store;
+\`BANK_TRANSFER_ADVANCE\` for bank transfer in advance, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
 \`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
 \`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
-Older orders may omit it or its status; cash and bank transfer are not recorded as paid at order placement.
+\`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
+settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
+Older orders may omit it or its status; cash on delivery and bank transfer are not recorded as paid at order placement.
+They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
+reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
+Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
+a display text frozen when the order was placed. AKROS fills in the ABRA ids:
+
+| \`shipping.method\` | ABRA \`transportationtype_id\` |
+| --- | --- |
+| \`ZASILKOVNA\` | |
+| \`PPL\` | |
+| \`CESKA_POSTA\` | |
+| \`OSOBNI_ODBER\` | |
+
+| \`payment.method\` | ABRA \`paymenttype_id\` |
+| --- | --- |
+| \`BANK_TRANSFER_ADVANCE\` | |
+| \`CASH_ON_DELIVERY\` | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
-Each order names the rule of its amounts in \`amountRule\`. \`NET_FIRST\`: \`unitPriceMinor\` is the net unit price, a
-line's \`totalNetMinor\` is quantity × net unit price rounded once, goods VAT is computed once per rate on the summed
-line nets, and the shipping (and a payment fee) is a fixed gross amount whose VAT is the VAT contained in it.
-\`vatSummary\` lists \`GOODS\` rows per rate, one \`SHIPPING\` row (net = \`priceMinor / (1 + vatRate)\` rounded, VAT =
-gross − net) and one \`PAYMENT_FEE\` row; their net and VAT add up to \`totalNetMinor\`, \`totalVatMinor\` and
-\`totalMinor\`. \`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before
-2026-12-17: their stored totals are the only amounts and they have no \`vatSummary\`.
+**Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
+and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and never reused. Write it to ABRA
+\`receivedorders.externalnumber\` (ExternalNumber): it is the deduplication key on the ABRA side.
+- Before creating a received order, look one up with \`externalnumber eq '<number>'\`. If one exists, create nothing
+  and report its document number with \`erp-import\`.
+- After a timeout or a lost answer from ABRA, look the order up again before any retry.
+- Never deduplicate by content: two orders with the same lines, customer and amounts but a different \`id\` and
+  \`number\` are two orders, and both go to ABRA.
+- \`clientRequestId\` is the shopper's checkout submission id. OntOS already turns one submission into at most one
+  order; staff orders have none. It is information only, not an ERP key.
+- The order export does not say whether an order was already reported, so the \`externalnumber\` lookup is the only
+  guard against a second document. Repeating the same \`erp-import\` report changes nothing; a different document
+  number for an imported order answers \`409\`, so always report what ABRA holds.
+
+**Order lines.** \`lines[].quantity\` is in \`lines[].unit\`, the variant's sales unit when the order was placed
+(\`ks\`, \`m\`; a decimal for \`m\`). Older lines may have no \`unit\`; use the store card's main unit for those.
+- Packs are converted to pieces before the order exists; a pack count is never exported. 2 packs of 1 000 + 3 ks
+  arrive as one line of 2 003 ks. Write it in the store card's main unit with \`unitrate\` 1, not as a pack unit.
+- \`sku\` is the shop variant code, which for AKROS is the ABRA \`storecards.code\`: find the store card by it.
+  \`productId\` and \`variantId\` are OntOS ids, only for the link back.
+- Pieces and packs of one variant without a cut come as one line. A metre variant can also appear on further lines,
+  one per \`cut\` (\`cutLengthMm\` × \`pieceCount\`); do not merge lines with different \`cut\` values. Such a line's net
+  is the material net (\`cut.materialNetMinor\` when present, else quantity × \`unitPriceMinor\`) plus a cutting
+  service net (\`cut.cuttingGrossMinor\` − \`cut.cuttingVatMinor\`) at the line's \`vatRate\`; write the cutting as its
+  own non-stock row and check the two against the line's \`totalNetMinor\`.
+- OntOS checks minimum and package quantities against its own catalog, not ABRA's \`x_indivisiblequantity\`. When ABRA
+  refuses a line, report the order \`rejected\` with \`erp-import\`, naming the line's \`sku\`.
+
+**No discounts.** Orders carry no discount amounts and no discount rows: \`unitPriceMinor\` is the final unit price the
+buyer was charged. Keep ABRA's discounts at 0 (\`documentdiscount\`, \`dealerdiscount\`, row \`rowdiscount\`) and apply
+no ABRA price list or dealer discount on top. A line with \`customerGroupPrice\` (\`catalogVariantId\`, \`netMinor\`,
+\`priceGroupId\`) was priced from the buyer's own price group: that is a price list, not a discount, and on
+\`NET_FIRST\` orders \`unitPriceMinor\` equals \`customerGroupPrice.netMinor\`. A quantity price, for example on a staff
+order, is likewise already inside \`unitPriceMinor\`.
+
+Each order names the rule of its amounts in \`amountRule\`. \`NET_FIRST\`: \`unitPriceMinor\` is the net unit price and
+a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shipping.priceMinor\` is the gross tariff and
+\`shipping.netMinor\` the net in it, \`priceMinor\` / (1 + \`vatRate\` / 100) rounded half-up; every order with
+shipping carries it. A payment fee is a net at 0 % VAT. VAT is computed once per rate on the sum of every net of the
+document at that rate, goods and shipping together, rounded half-up: what ABRA computes for a document with net
+prices. \`vatSummary\` is that VAT recap, one row per rate (\`netMinor\`, \`vatMinor\`, \`vatRate\`), ascending by rate;
+its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`, so the gross total can differ from goods gross
+plus tariff by 0,01. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
+\`vatSummary\` [{ netMinor: 231961, vatMinor: 48712, vatRate: 21 }] and \`totalMinor\` 280673.
+\`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before 2026-12-17: their
+stored totals are the only amounts and they have no \`vatSummary\`.
+
+**\`amountRule\` → ABRA \`priceswithvat\`.** Breaking change: orders placed from the release that introduced
+\`amountRule\` (2026-12-17) are \`NET_FIRST\`, \`pricesIncludeVat\` is \`false\` and \`unitPriceMinor\` is net. Decide per
+order from \`amountRule\` (or \`pricesIncludeVat\`), never from a date or a channel.
+
+| \`amountRule\` | ABRA received order |
+| --- | --- |
+| \`NET_FIRST\` | \`priceswithvat\` = false. One stock row (\`rowtype\` 3) per line: \`quantity\`, \`unitprice\` = \`unitPriceMinor\` / 100 (net), the line's \`vatRate\`. One shipping row (\`rowtype\` 2, quantity 1): \`unitprice\` = \`shipping.netMinor\` / 100, rate \`shipping.vatRate\`. A payment fee row at 0 % VAT only when \`payment.priceMinor\` is not 0. No total rounding. |
+| \`NET_PER_LINE_STORED\` | \`priceswithvat\` = false, goods rows as for \`NET_FIRST\`; the stored totals are the only amounts. |
+| \`GROSS_FIRST_STORED\` | \`priceswithvat\` = true, \`unitprice\` = \`unitPriceMinor\` / 100 (gross), shipping row at its gross \`shipping.priceMinor\` / 100. |
+
+Before you keep the document, check that ABRA's \`amount\` = \`totalMinor\` / 100, \`amountwithoutvat\` =
+\`totalNetMinor\` / 100 and \`vatamount\` = \`totalVatMinor\` / 100. On a difference do not keep the document: report the
+order \`rejected\` with both amounts in the reason.
+
+**Order field → ABRA \`receivedorders\`.** What OntOS sends and where it belongs. ABRA ids for payment and transport
+types come from AKROS; OntOS never sends an ABRA id.
+
+| Order field | ABRA |
+| --- | --- |
+| \`number\` | \`externalnumber\` |
+| \`createdAt\` (its Europe/Prague date) | \`docdate\` |
+| \`billingCompany.name\` / \`ico\` / \`dic\` | firm \`name\` / \`orgidentnumber\` / \`vatidentnumber\`; \`contact.name\` only when there is no company |
+| \`contact\`, \`billingAddress\` | firm \`residenceaddress\` |
+| \`deliveryRecipient\`, \`deliveryAddress\` | firm office address with its \`recipient\` |
+| \`lines[]\` | stock rows (\`rowtype\` 3), store card by \`code\` = \`sku\`; \`quantity\` / \`unit\` → \`quantity\` / \`qunit\`; \`vatRate\` → \`vatrate\` |
+| \`shipping\` | non-stock row (\`rowtype\` 2), text = \`shipping.label\` |
+| \`payment.method\` + \`shipping.method\` | \`paymenttype_id\` + \`transportationtype_id\`, from the AKROS table of ABRA ids |
+| \`note\` | \`x_zprava_eobchod\` |
+| \`totalMinor\` / \`totalNetMinor\` / \`totalVatMinor\` | \`amount\` / \`amountwithoutvat\` / \`vatamount\` |
 
 ## 7. Request limits
 
@@ -157,6 +258,24 @@ Native category and product requests accept 1 to 16 rows; a product has at most 
 Customer batches accept 1 to 16 customers within the owner execution-plan budget.
 Order pages accept \`limit\` from 1 to 100 and a nonnegative \`offset\`.
 Core Media validates image signatures and decoded byte limits. A URL reference does not make Shell download remote bytes.
+
+## 8. Outage and recovery
+
+OntOS takes orders whether or not ABRA is reachable. Every connector run does this:
+
+1. Read every page of \`GET /orders\`: \`offset += limit\` until \`offset >= count\`. The list is newest first, so orders
+   missed during an outage are on later pages; an order read twice while paging is harmless because of step 3.
+2. Skip only orders whose order \`status\` is \`CANCELLED\` (not the payment status). Every other order gets an
+   \`erp-import\` report: \`imported\` with the ABRA document number, or \`rejected\` with ABRA's own reason.
+3. Before creating a document, look ABRA \`receivedorders\` up by \`externalnumber\` = the order's \`number\`. If a
+   document exists, report its number as \`imported\` and create nothing. This keeps exactly one document per order
+   after a recovery.
+4. Attempt an order reported \`rejected\`, or not reported at all (ABRA was unreachable), again on every run until it
+   is imported. Report each attempt with a new \`idempotency-key\` (the rules are in \`POST /orders/{id}/erp-import\`).
+5. Once ABRA is reachable again, send prices and stock changed during the outage as absolute values:
+   \`POST /products/batch\` and \`POST /inventory/stock/batch\`. A value OntOS already holds answers \`accepted_no_change\`.
+
+Staff see each order's ERP import state on the order in OntOS.
 `;
 
 type Json = typeof Schema.Json.Type;
@@ -275,7 +394,9 @@ other hosts are refused. Shell does not fetch these URLs. Upload bytes with \`PO
 The response's native product \`entityId\` is not a Catalog \`productRef\` or \`variantRef\`.
 \`name\` and \`slug\` are Czech. Send \`localized.en\` and \`localized.sk\` with the English and Slovak \`name\` where the
 ERP holds them; the shop derives each language's \`slug\` unless you send one. A language you leave out shows the Czech
-name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries.`,
+name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries:
+the ERP owns the name of each language it sends, and a later batch without a language leaves that language's stored
+name (and its address) unchanged; staff fill only the languages the ERP does not send.`,
     requestExamples: {
       product: {
         summary: 'Create a storefront product at the revision you just read',
@@ -382,40 +503,142 @@ This operation does not change the order or create an invoice.`,
 
 - \`{"outcome": "imported", "documentNumber": "OPP-37/2025"}\`: the ERP saved the order as this document.
 - \`{"outcome": "rejected", "reason": "…"}\`: the ERP refused the order; send the ERP's own error text (at most 1 000
-  characters). Report every failed attempt: the same reason again changes nothing, OntOS keeps when the order was first
-  refused.
+  characters). When the refusal concerns a line, the reason names it by its exported \`sku\` and names the ABRA record
+  and field where known, for example \`Položka SKU 10799700035025: množství 2 ks není násobkem nedělitelného množství
+  10 ks (storeunits.x_indivisiblequantity)\`. Report every failed attempt: the same reason again changes nothing, OntOS
+  keeps when the order was first refused.
 
 Send every report with a new \`idempotency-key\`; reuse a key only to retry the same report after a timeout, lost
 response, \`429\` or \`503\`. A reused key with another body answers \`409\` like a conflicting report does.
+After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = the order's \`number\` before importing it
+again.
 
 An imported order stays imported: a different document number or a later refusal answers \`409\`. An order outside the
-credential's company answers \`404\`. The report never changes the order itself, its status or its stock.`,
+credential's company answers \`404\`. \`erp-import\` records only the import: it never changes the order's status,
+payment or stock. An imported order can no longer be edited in OntOS; a rejected one can. Report what ABRA holds
+afterwards, its status, payment, shipments and documents, with \`POST /orders/{id}/erp-state\`.`,
     requestExamples: {
       imported: { summary: 'Imported into ABRA', value: { documentNumber: 'OPP-37/2025', outcome: 'imported' } },
       rejected: {
         summary: 'Refused by ABRA',
-        value: { outcome: 'rejected', reason: 'Množství 2 ks není násobkem nedělitelného množství 10 ks' },
+        value: {
+          outcome: 'rejected',
+          reason:
+            'Položka SKU 10799700035025: množství 2 ks není násobkem nedělitelného množství 10 ks (storeunits.x_indivisiblequantity)',
+        },
       },
     },
     summary: 'Report the ERP import of one order',
     tag: 'Orders',
   },
+  demoOrderErpState: {
+    description: `Report what ABRA holds for an order already reported as imported with \`erp-import\`, by its owner ID
+\`{id}\`. Send \`erpDocument\` (\`id\`: the ABRA \`receivedorders\` id, \`number\`: the document number reported as
+imported) and \`observedAt\` (the UTC moment you read ABRA). Everything else is optional:
+
+- \`status\`: \`CONFIRMED\`, \`PACKING\`, \`SHIPPED\`, \`DELIVERED\` or \`CANCELLED\`. Status only moves forward and
+  may skip steps (\`NEW\` → \`SHIPPED\`); a status behind the order's answers \`409\`. \`CANCELLED\` is accepted until
+  the order is shipped and returns its stock.
+- \`abraStatus\`: the raw ABRA \`X_Status\` text, stored as reported for tracing.
+- \`payment\` {\`currencyCode\`, \`paidMinor\`, \`paidAt\`, \`documentNumber\`}: the amount ABRA holds as paid (the
+  \`paidamount\` of the deposit invoice or invoice) in the order's currency. Only bank transfer
+  (\`BANK_TRANSFER_ADVANCE\`) and cash on delivery (\`CASH_ON_DELIVERY\`) orders accept it. The payment becomes
+  \`PAID\` once \`paidMinor\` reaches the order total. A lower amount than one already reported, a payment on a
+  cancelled order and any payment on a card order answer \`409\`. A document existing is not a payment.
+- \`shipments[]\` {\`carrier\`, \`trackingNumber\`, \`trackingUrl\` (https), \`packageState\`, \`shippedAt\`}, at
+  most 20, and \`documents[]\` {\`kind\`: \`DEPOSIT_INVOICE\`, \`INVOICE\`, \`CREDIT_NOTE\` or \`DELIVERY_NOTE\`,
+  \`number\`, \`issuedAt\`, \`dueAt\`, \`totalMinor\`, \`paidMinor\`, \`variableSymbol\`}, at most 50: when sent they
+  replace the stored list (\`[]\` clears it); when left out the stored list stays. The customer sees shipments and
+  document numbers, never the ABRA ids or the raw status.
+
+The answer is \`orderId\`, \`revision\`, \`status\`, \`paymentStatus\` (absent for an order without a payment) and
+\`outcome\`: \`applied\`; \`unchanged\` when the order already holds this report; \`stale\` when \`observedAt\` is older
+than the stored report. Neither \`unchanged\` nor \`stale\` changes anything. The same \`observedAt\` with different
+content answers \`409\`.
+
+Use a new \`idempotency-key\` per report, for example \`erp-state-<receivedorders id>-<objversion>\`; reuse it only to
+retry the same body. An order that is not imported, a different \`erpDocument\` or a refused change answers \`409\`
+with the reason. An order outside the credential's company answers \`404\`.`,
+    requestExamples: {
+      paid: {
+        summary: 'Paid in full in ABRA',
+        value: {
+          erpDocument: { id: '2A00000101', number: 'OPP-47/2025' },
+          observedAt: '2026-12-18T07:30:00Z',
+          payment: {
+            currencyCode: 'CZK',
+            documentNumber: 'ZF-3/2025',
+            paidAt: '2026-12-18T07:00:00Z',
+            paidMinor: 65_701,
+          },
+          status: 'CONFIRMED',
+        },
+      },
+      shipped: {
+        summary: 'Handed to the carrier',
+        value: {
+          abraStatus: 'Expedováno',
+          erpDocument: { id: '2A00000101', number: 'OPP-47/2025' },
+          observedAt: '2026-12-18T08:00:00Z',
+          shipments: [
+            {
+              carrier: 'PPL',
+              trackingNumber: '40512345678',
+              trackingUrl: 'https://www.ppl.cz/vyhledat-zasilku?shipmentId=40512345678',
+            },
+          ],
+          status: 'SHIPPED',
+        },
+      },
+    },
+    responseExample: {
+      orderId: '0b7c2a8e-5f0d-4b7a-9a43-6a1e2f3d4c5b',
+      outcome: 'applied',
+      ownerModuleId: 'demo.merchandise',
+      paymentStatus: 'UNPAID',
+      revision: 42,
+      status: 'SHIPPED',
+    },
+    summary: 'Report the ABRA state of one imported order',
+    tag: 'Orders',
+  },
   demoOrders: {
     description: `Read existing native Merchandise orders for the selected company. Page with \`limit\` (1 to 100) and
-\`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`.
-Order IDs, lines, customer references, currency and monetary totals come from the owner.
+\`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`. The list is newest first: read every
+page, see guide section 8.
+Order IDs, lines, customer references, currency and monetary totals come from the owner. A line's \`quantity\` is in its
+\`unit\` (packs already converted to pieces) and its \`sku\` is the ERP item number. Prices are final; there are no
+discount fields.
 This is a read-only export, not invoice creation or an ABRA push.`,
     summary: 'Export orders',
     tag: 'Orders',
   },
   inventoryStockBatch: {
-    description: `One row is the quantity on hand of one item in one warehouse. Send the whole quantity, not a change.
+    description: `One row is the quantity of one item free for sale in one warehouse. Send the whole quantity, not a change.
 
 - \`itemKey\`: the ERP id of the variant, as sent in \`products/batch\`.
 - \`locationKey\`: the warehouse, \`AKROS-SKLAD-1\`.
-- \`quantity.amount\`: a decimal text without a sign and without trailing zeros (\`"2500"\`, \`"12.5"\`).
+- \`quantity.amount\`: a decimal text without a sign and without trailing zeros (\`"2500"\`, \`"12.5"\`). It is the
+  quantity free for sale: you and AKROS own which ABRA stores count and whether open e-shop orders and reservations are
+  subtracted. OntOS takes the figure as absolute and replaces the shop's balance with it, so a figure that ignores
+  open shop orders cancels the shop's own deduction for them. It is the most the shop sells; there is no backorder.
 - \`quantity.unitRef\`: the OntOS unit „ks“. Copy it from the example unchanged.
-- \`revision\` and \`sourceReference\`: your revision of the figure and your reference for tracing.
+- \`revision\`: digits only, increasing with every new figure for the same \`itemKey\` and \`locationKey\` (for example
+  the epoch milliseconds of the ABRA read). A lower revision answers \`stale\`; the same revision with another quantity,
+  or a revision that is not digits only, cannot be ordered and is not applied.
+- \`businessObservedAt\`: the instant (UTC) the quantity was read from ABRA, never a document date. A figure observed at
+  or before the newest shop order of that variant is accepted but not applied to the shop, because ABRA may not hold
+  that order yet: send a new figure read after ABRA imported the order.
+- \`sourceReference\`: your reference for tracing.
+
+Rows answered \`stale\` or \`indeterminate\` were not applied.
+
+In the shop, an item is out of stock when its quantity is 0 or below its first orderable quantity (the minimum rounded
+up to whole packages: 999 pieces of an item sold in packages of 1 000 are out of stock). An order above the quantity is
+refused (\`INSUFFICIENT_STOCK\`, „k dispozici je jen N ks“). An item whose stock has never arrived shows „dostupnost nyní
+nelze ověřit“ and cannot be ordered. Shop orders lower the shop's figure at once. Target: an accepted figure shows on
+the next shop page view after its request completes (not yet measured); the end-to-end time adds your ABRA polling
+interval.
 
 The answer is \`200\` with one result per row, in the order sent. At most 16 rows per request.
 The source policy provisions stock for new ERP item keys. A product or position that is not ready returns a retryable
@@ -472,7 +695,8 @@ The source policy provisions stock for new ERP item keys. A product or position 
 - \`productRef\` and \`variantRef\`: the OntOS references from \`GET /admin/products\`.
 - \`commercialScope\` and \`unitBasis\`: copy them from the example unchanged.
 
-A signed-in shop customer who belongs to the list's group sees this price as „Vaše cena“.`,
+A signed-in shop customer who is assigned the list's price group sees this price as „Vaše cena“. A price group is not a
+customer group, and this API cannot yet assign a price group to a customer.`,
     requestExamples: {
       price: {
         summary: 'A wholesale price of AKROS-10001-V1',
@@ -513,7 +737,9 @@ A signed-in shop customer who belongs to the list's group sees this price as „
     tag: priceListsTag,
   },
   priceListsBatchUpsert: {
-    description: `Creates a price list: a second set of prices for the customers of one group.
+    description: `Creates a price list: a second set of prices under its own price group (\`priceGroupRef\`). A price
+group is not a customer group: customer groups carry no price, and this API cannot yet assign a price group to a
+customer.
 
 \`effectiveFrom\` must be in the future, one or two minutes ahead is enough. A start in the past is refused. A list is
 only ever created; it has no end date.
@@ -541,13 +767,28 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
     tag: priceListsTag,
   },
   productsBatch: {
-    description: `One ERP item is one product with one or more variants. Prices, stock and the item number belong to the variant.
+    description: `A product has one or more variants. Prices, stock and the item number belong to the variant.
 
-- \`identifier\`: your ERP id of the product (\`erpId\`) and of the variant (\`variantId\`). They never change.
+- \`identifier\`: required on every product and every variant; a request without it is refused (\`400\`). The product's
+  is \`{"type": "erpId"}\` with the ERP grouping key, the variant's \`{"type": "variantId"}\` with the ABRA
+  \`storecards.id\` (for example \`OC60000101\`), never the item code. They never change: the same identifier sent again
+  is the same product or variant. Until AKROS defines how store cards group into products, one store card is one
+  product with one variant and its \`erpId\` is also the \`storecards.id\`. Within one request each product
+  identifier may appear once, and within one product each variant identifier once; otherwise the request is refused
+  (\`400\`).
 - \`name\`: required. It is written when the product is created; send the same name on every later request.
-- \`localized\`: the texts the shop shows. Send locale \`cs\`.
-- \`variants[].sku\`: the ERP item number. It is unique in OntOS, and a replaced number can never be used again.
+- \`localized\`: the texts the shop shows. Send locale \`cs\`. The shop shows only \`localized[cs].description\`: send it
+  on every sync, a changed text replaces the shop text, and a \`cs\` entry without \`description\` clears it. The
+  top-level \`description\` is never shown in the shop for \`ACTIVE\` products; do not rely on it.
+- \`variants[].sku\`: the ERP item number, the trimmed ABRA \`storecards.code\`. It is unique in OntOS, and a replaced
+  number can never be used again.
+- \`attributes\` and \`media\` are not written to the shop yet and are reported as unsupported parts; do not send them.
+  \`attributes\`, \`productType\`, \`brand\`, \`manufacturer\`, \`relationships\` and \`sizes\` are reported as
+  unsupported branches (\`AttributeHint\`, \`ClassificationHint\`) in \`GET /jobs/{id}\`; they do not hold back
+  activation or prices.
 - \`variants[].prices\`: the price before VAT as a decimal text, for example \`"125.50"\`, with \`currencyCode\` \`CZK\`.
+  The shop sells in whole haléře: a price with more than 2 decimals (for example \`"0.364"\`) is not rounded, the
+  product goes off sale in the shop until an exact price arrives.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -649,12 +890,13 @@ const documentedOrder = [
   'demoOrders',
   'demoOrder',
   'demoOrderErpImport',
+  'demoOrderErpState',
 ] as const satisfies readonly (keyof typeof symmyDocumentedRoutes)[];
 
 const tags = [
   { description: 'Products, their texts, item numbers and prices.', name: 'Products' },
   { description: 'The result of every request that answered 202.', name: 'Jobs' },
-  { description: 'Quantities on hand.', name: 'Stock' },
+  { description: 'Quantities free for sale.', name: 'Stock' },
   { description: 'Customer groups of the ERP.', name: 'Customer groups' },
   {
     description: 'Source customer imports and separately authorized native company customer exports.',

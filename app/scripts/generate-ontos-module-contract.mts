@@ -22,7 +22,10 @@ import {
   projectOntosStaffSearchRegistrations,
 } from '../packages/core-runtime/src/modules/manifest.ts';
 import { ONTOS_MODULE_MCP_TOOL_CATALOG_PATH } from '../packages/core-runtime/src/modules/mcp-contribution.ts';
-import { extractVerticalRuntimeSafeDescriptors } from '../packages/core-runtime/src/modules/runtime-registration.ts';
+import {
+  extractOutboxDeliveryContracts,
+  extractVerticalRuntimeSafeDescriptors,
+} from '../packages/core-runtime/src/modules/runtime-registration.ts';
 import { LEGAL_ENTITY_SCOPES } from '../packages/core-runtime/src/operations/legal-entity-scope.ts';
 import { isReadRegistration } from '../packages/core-runtime/src/reads/definition.ts';
 import type { OntosModuleManifest } from '../packages/core-runtime/src/modules/manifest.ts';
@@ -611,7 +614,10 @@ const deriveContract = (workspaceRoot: string, vertical: string, owner: LoadedOw
     const contract = {
       deployment: { appId, buildMarker: releaseIdentity.buildMarker },
       manifest,
-      runtime: { outboxSubscriptions: safeRuntime.outboxSubscriptions },
+      runtime: {
+        outboxDeliveryContracts: extractOutboxDeliveryContracts(owner.registration),
+        outboxSubscriptions: safeRuntime.outboxSubscriptions,
+      },
       schemaVersion: ONTOS_MODULE_CONTRACT_SCHEMA_VERSION,
     } as const;
     if (owner.manifest.publicSurface.apiCookieTransport !== undefined) {

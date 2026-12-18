@@ -34,6 +34,7 @@ import {
 } from '../siampark/development-composition.mts';
 import { legacyCompletionPublicationFixture } from './support/legacy-completion-publication.mts';
 import type { LegacyPublicationControl } from './support/legacy-completion-publication.mts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const OBSERVED_AT = '2026-10-02T16:00:00.000Z';
 const SHELL_BUILD_MARKER = 'shell-lifecycle-build';
@@ -328,7 +329,9 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
 it.effect('fences concurrent public writers before acquiring owner leases for both drain and seal', () =>
   Effect.gen(function* authorityBeforeOwnerEvidence() {
     const fixture = migrationFixture();
-    yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(Effect.provide(fixture.layer));
+    yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
+      Effect.provide(fixture.layer),
+    );
     const acquisitions = fixture.events.flatMap((event, index) => (event === OWNER_ACQUIRE ? [index] : []));
     expect(acquisitions).toHaveLength(2);
     for (const [position, acquisition] of acquisitions.entries()) {
@@ -365,10 +368,11 @@ it.effect('commits draining and sealing before migration, then records completio
       fixture.events.push(MIGRATION_EVENT);
       return 'native-migration-complete';
     });
-    const fiber = yield* runApplicationCompositionMigration(migration, Effect.void).pipe(
-      Effect.provide(fixture.layer),
-      Effect.forkChild,
-    );
+    const fiber = yield* runApplicationCompositionMigration(
+      migration,
+      Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     yield* TestClock.adjust('3 seconds');
     expect(yield* Fiber.join(fiber)).toBe('native-migration-complete');
@@ -419,6 +423,7 @@ it.effect('keeps the drain committed and never migrates when the final seal find
           fixture.events.push(MIGRATION_EVENT);
         }),
         Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
       ).pipe(Effect.provide(fixture.layer), Effect.flip);
 
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -439,6 +444,7 @@ it.effect('closes new durable admission and leaves existing jobs active until th
         fixture.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
     ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
 
     yield* TestClock.adjust('0 seconds');
@@ -459,10 +465,11 @@ it.effect('closes new durable admission and leaves existing jobs active until th
 it.effect('preserves the sealed fence after native migration failure and refuses a repeated completed migration', () =>
   Effect.gen(function* preservesMigrationFailureFence() {
     const failed = migrationFixture();
-    const failure = yield* runApplicationCompositionMigration(Effect.fail('native migration failed'), Effect.void).pipe(
-      Effect.provide(failed.layer),
-      Effect.flip,
-    );
+    const failure = yield* runApplicationCompositionMigration(
+      Effect.fail('native migration failed'),
+      Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+    ).pipe(Effect.provide(failed.layer), Effect.flip);
     expect(failure).toBe('native migration failed');
     expect(failed.phase()).toBe('sealed');
     expect(failed.events).not.toContain('COMMITTED migrated');
@@ -474,6 +481,7 @@ it.effect('preserves the sealed fence after native migration failure and refuses
         completed.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
     ).pipe(Effect.provide(completed.layer), Effect.flip);
     expect(Schema.is(ApplicationCompositionAuthorityError)(repeated)).toBe(true);
     expect(completed.events).not.toContain(MIGRATION_EVENT);
@@ -490,6 +498,7 @@ it.effect('requires quiescent database transactions before the first migration',
           fixture.events.push(MIGRATION_EVENT);
         }),
         Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
       ).pipe(Effect.provide(fixture.layer));
       expect(fixture.events.indexOf(LEGACY_TRANSACTION_CHECK)).toBeLessThan(fixture.events.indexOf(MIGRATION_EVENT));
       expect(fixture.events.at(-1)).toBe(SESSION_UNLOCK);
@@ -505,6 +514,7 @@ it.effect('requires quiescent database transactions before the first migration',
         blocked.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
     ).pipe(Effect.provide(blocked.layer), Effect.flip, Effect.forkChild);
     // A runtime that never goes quiet is re-observed for its bounded window, then refused.
     yield* TestClock.adjust('10 seconds');
@@ -545,6 +555,7 @@ it.effect('bounds durable draining by the lease, then reopens the admission it c
         fixture.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
     ).pipe(Effect.provide(fixture.layer), Effect.flip, Effect.forkChild);
     yield* TestClock.adjust('5 seconds');
     const failure = yield* Fiber.join(fiber);
@@ -572,6 +583,7 @@ it.effect(
           fixture.events.push(MIGRATION_EVENT);
         }),
         Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
         { drainMs: 5000 },
       ).pipe(Effect.provide(fixture.layer), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
@@ -618,10 +630,11 @@ it.effect('serves the restored /active authority to the durable job that a nativ
     yield* original.publish(snapshot);
     // A new publisher has no in-memory pointer. Its exact approved bytes survive the restart.
     const restarted = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provide(fixture.layer));
-    const migration = yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(
-      Effect.provide(fixture.layer),
-      Effect.forkChild,
-    );
+    const migration = yield* runApplicationCompositionMigration(
+      Effect.void,
+      Effect.void,
+      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     expect(fixture.admission()).toBe('closed');
     expect(fixture.phase()).toBe('active');
@@ -721,6 +734,7 @@ it.effect(
             fixture.events.push(MIGRATION_EVENT);
           }),
           Effect.void,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
         ).pipe(Effect.provide(fixture.layer), Effect.flip);
         expect({ control: legacyControl, refused: Schema.is(LegacyCompletionPublicationError)(failure) }).toEqual({
           control: legacyControl,

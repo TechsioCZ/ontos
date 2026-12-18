@@ -1,6 +1,6 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
-import { and, asc, desc, eq, inArray, like, mapColumnsInSQLToAlias, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -58,9 +58,15 @@ import type { SellableVariantRecord } from './market-pricing.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
 import { toProductRecord } from './stock-levels.ts';
 import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
-import { LocalizedNamesSchema, slugsOf } from '@app/merchandise-storefront-contracts/localized-names';
+import {
+  FormerSlugsSchema,
+  formerSlugsOf,
+  LocalizedNamesSchema,
+  slugsOf,
+} from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
 import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts';
 import {
@@ -144,10 +150,16 @@ const variantFirstOrderSql = sql`case when v.document->>'orderQuantityMode' = 'M
   when ${variantPackageSql} > 0
   then ceil(${variantMinimumSql} / ${variantPackageSql} - 0.000001) * ${variantPackageSql}
   else ${variantMinimumSql} end`;
+// The net the variant's first orderable quantity is charged (`netForQuantity`): the highest break it reaches, else its net.
+const variantFirstOrderNetSql = sql`coalesce((select t.price_excluding_vat_minor from ${priceTiers} t
+    where t.tenant_id = v.tenant_id and t.legal_entity_id = v.legal_entity_id and t.product_id = v.product_id
+      and t.variant_position = v.position and t.minimum_quantity <= ${variantFirstOrderSql}
+    order by t.minimum_quantity desc limit 1), v.price_minor)`;
 const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(select json_build_object(
     'count', count(*)::int,
     'firstOrderableQuantity', min(${variantFirstOrderSql}),
     'minGrossPriceMinor', min(v.gross_price_minor),
+    'minNetPriceMinor', min(case when v.gross_price_minor > 0 then ${variantFirstOrderNetSql} end),
     'stockOnHand', coalesce(sum(v.stock_on_hand::text::numeric), 0),
     'units', coalesce(array_agg(distinct v.unit order by v.unit), '{}'::text[]))
   from ${productVariants} v
@@ -506,7 +518,14 @@ export const staffProducts = (
         if (!storefront) {
           return withStaffVat(record, page.rates, page.held);
         }
-        const { contentHistory: _content, photoLibrary: _library, variants: _raw, ...publicProduct } = record;
+        const {
+          contentHistory: _content,
+          formerSlugs: _former,
+          photoLibrary: _library,
+          sourceLocales: _owned,
+          variants: _raw,
+          ...publicProduct
+        } = record;
         const projected = withStorefrontVat({ ...publicProduct, priceHistory: [] }, page.rates, page.held);
         return record.variantRecords === undefined
           ? projected
@@ -546,9 +565,24 @@ const holdsLocalizedSlug = (localized: SQL | AnyPgColumn, slug: string) =>
   sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${localized}) = 'object' then ${localized}
     else '{}'::jsonb end) localized_name where localized_name.value->>'slug' = ${slug})`;
 
-/** The product answering to `slug` in any shop language: its Czech slug or one of its other-language slugs. */
+/** `former` (a `FormerSlugsSchema` object, or null) holds `slug` in one of its languages. */
+const holdsFormerSlug = (former: SQL | AnyPgColumn, slug: string) =>
+  sql`exists (select 1 from jsonb_each(case when jsonb_typeof(${former}) = 'object' then ${former}
+      else '{}'::jsonb end) former_language,
+    jsonb_array_elements_text(case when jsonb_typeof(former_language.value) = 'array' then former_language.value
+      else '[]'::jsonb end) former_slug
+    where former_slug = ${slug})`;
+
+/**
+ * The product answering to `slug` in any shop language: its Czech slug, one of its other-language slugs, or one it had
+ * before (the page then moves to the slug it shows now).
+ */
 const productSlugIs = (slug: string) =>
-  or(eq(products.slug, slug), holdsLocalizedSlug(sql`${products.document}->'localized'`, slug));
+  or(
+    eq(products.slug, slug),
+    holdsLocalizedSlug(sql`${products.document}->'localized'`, slug),
+    holdsFormerSlug(sql`${products.document}->'formerSlugs'`, slug),
+  );
 
 /**
  * Scoped scalar subquery: resolve a slug (Czech or another language) in the consuming statement, not a separate round
@@ -559,7 +593,14 @@ const categoryIdBySlug = (db: MerchandiseDb, scope: StoreScope, slug: string) =>
     .select({ id: categories.id })
     .from(categories)
     .where(
-      and(whereScope(categories, scope), or(eq(categories.slug, slug), holdsLocalizedSlug(categories.localized, slug))),
+      and(
+        whereScope(categories, scope),
+        or(
+          eq(categories.slug, slug),
+          holdsLocalizedSlug(categories.localized, slug),
+          holdsFormerSlug(categories.formerSlugs, slug),
+        ),
+      ),
     )
     .limit(1);
 
@@ -1306,6 +1347,7 @@ interface CategoryTreeContent {
 
 /** A category row's `localized` column, read leniently to find the row by a slug (the node decodes it strictly). */
 const decodeLocalizedNames = flow(Schema.decodeUnknownOption(LocalizedNamesSchema), Option.getOrUndefined);
+const decodeFormerSlugs = flow(Schema.decodeUnknownOption(FormerSlugsSchema), Option.getOrUndefined);
 
 /**
  * The products a storefront lists on its category pages (active, published, not archived, sellable, in the market's
@@ -1376,6 +1418,7 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     db
       .select({
         description: sql<string | null>`case when ${shown} then ${categories.description} end`,
+        formerSlugs: categories.formerSlugs,
         hasChildren: categories.hasChildren,
         heading: sql<string | null>`case when ${active} then ${categories.heading} end`,
         history: input.storefront
@@ -1407,9 +1450,13 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     input.activeId ??
     (activeSlug === undefined
       ? undefined
-      : rows.find((row) =>
-          slugsOf({ localized: decodeLocalizedNames(row.localized), slug: row.slug }).includes(activeSlug),
-        )?.id);
+      : rows.find((row) => {
+          const answers = new Set([
+            ...slugsOf({ localized: decodeLocalizedNames(row.localized), slug: row.slug }),
+            ...formerSlugsOf(decodeFormerSlugs(row.formerSlugs)),
+          ]);
+          return answers.has(activeSlug);
+        })?.id);
   const visible = (id: string) => {
     const seen = new Set<string>();
     let current = byId.get(id);
@@ -1511,11 +1558,32 @@ const orderSearchFilter = (view: RecordsView): SQL | undefined => {
   return partyIds.length === 0 ? ownText : or(ownText, inArray(orders.partyId, [...partyIds]));
 };
 
+/** Nothing reported by the ERP integrator and not cancelled: the order waits (same rule as the staff badge). */
+const waitingForErp = () => and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'));
+
+const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
+  view.orderErpImport === undefined
+    ? undefined
+    : Match.value(view.orderErpImport).pipe(
+        Match.when('WAITING', waitingForErp),
+        Match.when('OVERDUE', () =>
+          and(
+            waitingForErp(),
+            lt(orders.createdAt, DateTime.toDate(DateTime.subtractDuration(now, ERP_IMPORT_OVERDUE_AFTER))),
+          ),
+        ),
+        Match.when('REJECTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
+        Match.when('IMPORTED', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+        Match.exhaustive,
+      );
+
 export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* orderPage(
   db: MerchandiseDb,
   scope: StoreScope,
   view: RecordsView,
 ) {
+  // Orders waiting on the ERP list the longest-waiting first; every other list, the newest first.
+  const direction = view.orderErpImport === 'WAITING' || view.orderErpImport === 'OVERDUE' ? asc : desc;
   const where = and(
     whereScope(orders, scope),
     eq(orders.removed, false),
@@ -1525,6 +1593,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     view.orderOpportunityId === undefined ? undefined : eq(orders.opportunityId, view.orderOpportunityId),
     view.taggedOrderIds === undefined ? undefined : idsFilter(orders.id, view.taggedOrderIds),
     orderSearchFilter(view),
+    orderErpImportFilter(view, yield* DateTime.now),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
   // The count's single row survives an empty/out-of-range page. Both relations use the same statement snapshot,
@@ -1538,7 +1607,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id, ordinal: orders.ordinal })
     .from(orders)
     .where(where)
-    .orderBy(desc(orders.createdAt), desc(orders.ordinal))
+    .orderBy(direction(orders.createdAt), direction(orders.ordinal))
     .limit(limit)
     .offset(view.ordersOffset ?? 0)
     .as('order_page');
@@ -1547,7 +1616,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
       .from(counted)
       .leftJoin(selected, sql`true`)
-      .orderBy(desc(selected.createdAt), desc(selected.ordinal)),
+      .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
     'Orders could not be read',
   );
   const total = result[0]?.total ?? 0;

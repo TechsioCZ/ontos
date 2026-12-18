@@ -16,6 +16,7 @@ import { OntosModuleIdSchema, recoverSqlTransactionError } from '@app/core-runti
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import { internalWorkloadPrincipalId } from '@app/core-runtime/auth/module-credentials';
+import { selectWorkloadExecutors } from '@app/core-runtime/access/enforcement';
 import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
   RegisteredGatewayWorkload,
@@ -756,69 +757,18 @@ const makeAdmitWorkload = (database: CoreDatabase['Service']) => {
     transaction: EvidenceTransaction,
     subject: NativeWorkloadInput['subject'],
     rule: NativeWorkloadInput['rule'],
-    enrollmentMode: string,
+    enrollmentMode: 'system' | 'system-or-canonical-company-service',
     actionInvocationId: string,
   ) {
-    let systems = yield* transaction
-      .execute(
-        sql`
-select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
-from core.access_workload_bindings b
-join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
-join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id and p.kind = 'system' and p.status = 'active'
-where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
-limit 2
-    `,
-        'objects',
-      )
-      .pipe(
-        recoverSqlTransactionError,
-        Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-        Effect.flatMap((rows) =>
-          Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
-            Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-          ),
-        ),
-      );
-    if (
-      systems.length === 0 &&
-      subject.legalEntityId !== undefined &&
-      enrollmentMode === 'system-or-canonical-company-service'
-    ) {
-      const principalId = internalWorkloadPrincipalId({
-        legalEntityId: subject.legalEntityId,
-        tenantId: subject.tenantId,
-        workloadKey: rule.workloadKey,
-      });
-      systems = yield* transaction
-        .execute(
-          sql`
-select b.incarnation as "bindingIncarnation", p.principal_id as "principalId", ${actionInvocationId} as "actionInvocationId"
-from core.access_workload_bindings b
-join core.tenants t on t.tenant_id = b.tenant_id and t.status = 'active'
-join core.principals p on p.tenant_id = b.tenant_id and p.principal_id = b.principal_id
-  and p.kind = 'service' and p.platform_role = 'internal_workload' and p.status = 'active'
-join core.access_workload_company_bindings cb on cb.tenant_id = b.tenant_id
-  and cb.workload_binding_id = b.binding_id and cb.status = 'active'
-join core.legal_entities le on le.tenant_id = cb.tenant_id
-  and le.legal_entity_id = cb.legal_entity_id and le.status = 'active'
-where b.tenant_id = ${subject.tenantId}::uuid and b.workload_key = ${rule.workloadKey} and b.status = 'active'
-  and p.principal_id = ${principalId}::uuid and cb.legal_entity_id = ${subject.legalEntityId}::uuid
-limit 2
-    `,
-          'objects',
-        )
-        .pipe(
-          recoverSqlTransactionError,
-          Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-          Effect.flatMap((rows) =>
-            Schema.decodeUnknownEffect(Schema.Array(RowSchema))(rows).pipe(
-              Effect.mapError(delegationUnavailable('source_evidence_unavailable')),
-            ),
-          ),
-        );
-    }
-    return systems;
+    const executors = yield* selectWorkloadExecutors(transaction, {
+      enrollmentMode,
+      legalEntityId: subject.legalEntityId,
+      tenantId: subject.tenantId,
+      workloadKey: rule.workloadKey,
+    }).pipe(Effect.mapError(delegationUnavailable('source_evidence_unavailable')));
+    return yield* Schema.decodeUnknownEffect(Schema.Array(RowSchema))(
+      executors.map((executor) => ({ ...executor, actionInvocationId })),
+    ).pipe(Effect.mapError(delegationUnavailable('source_evidence_unavailable')));
   });
 
   return Effect.fn('GatewayNativeEvidence.admitWorkload')(function* admit(input: NativeWorkloadInput) {

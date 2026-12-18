@@ -136,6 +136,10 @@ describe("real customer forms", () => {
   });
   it("checks admission after a created session instead of assuming enrollment completed", async () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
+    // A previous customer's cart and checkout on this device are gone once someone signs in.
+    localStorage.setItem("akros-demo-carts-v1:AKROS-CZ", "{}");
+    localStorage.setItem("akros-demo-cart-v3:AKROS-CZ", "{}");
+    sessionStorage.setItem("sf-checkout-v2:AKROS-CZ:default", "{}");
     render(<LoginForm />);
     login();
     await refreshArrived.promise;
@@ -154,6 +158,7 @@ describe("real customer forms", () => {
       expect(request.headers.get("rsc")).toBe("1");
     }
     expect(localStorage).toHaveLength(0);
+    expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
   });
   it("rejects mismatched passwords without submitting credentials", async () => {
     render(<RegistrationForm />);

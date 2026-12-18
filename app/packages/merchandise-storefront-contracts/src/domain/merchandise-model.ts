@@ -3,8 +3,13 @@
 // re-read the current product afterwards (brief requirement 7d).
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
-import { Option, Schema } from 'effect';
-import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from './localized-names.ts';
+import { Option, Schema, SchemaGetter } from 'effect';
+import {
+  FormerSlugsSchema,
+  LocalizedNamesSchema,
+  LocalizedVariantNamesSchema,
+  TranslatedLocaleSchema,
+} from './localized-names.ts';
 import { currencyOf, MarketCurrencySchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
@@ -209,6 +214,8 @@ export const CatalogCategorySchema = Schema.Struct({
   id: CatalogCategoryIdSchema,
   imageAlt: Schema.String,
   imageSrc: Schema.String,
+  /** Server-kept: the other-language slugs it answered to before (an old URL moves to the current one). */
+  formerSlugs: Schema.optionalKey(FormerSlugsSchema),
   /** Name and slug in the other shop languages, where the source has them; `name` and `slug` are Czech. */
   localized: Schema.optionalKey(LocalizedNamesSchema),
   longDescription: Schema.String,
@@ -347,6 +354,13 @@ export const ProductSchema = Schema.Struct({
   erpCode: Schema.optionalKey(Schema.String),
   /** The main Catalog product this row mirrors. */
   catalogProductId: Schema.optionalKey(CatalogProductIdReferenceSchema),
+  /**
+   * Server-owned: the shop languages whose product name the ERP owns (UpsertSourceProduct named them). Staff edit the
+   * name only in the other languages; an ERP payload without a language leaves its stored name as it is.
+   */
+  sourceLocales: Schema.optionalKey(Schema.Array(TranslatedLocaleSchema)),
+  /** Server-kept: the other-language slugs the product answered to before (an old URL moves to the current one). */
+  formerSlugs: Schema.optionalKey(FormerSlugsSchema),
   /** The main Catalog variant of a product imported with exactly one variant (no merchandise variants). */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
@@ -423,7 +437,13 @@ export const VariantSummarySchema = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The smallest first orderable quantity among the variants (minimum rounded up to whole packages); null without any. */
   firstOrderableQuantity: Schema.OptionFromNullOr(Schema.Finite),
+  /** The lowest CZK gross of the orderable variants at their first orderable quantity (the CZK „from“ price). */
   minGrossPriceMinor: Schema.OptionFromNullOr(MinorAmountSchema),
+  /**
+   * The lowest CZK net of the orderable variants at their first orderable quantity (the net of the quantity break it
+   * reaches, else the variant's net): a market's „from“ price is this net in the market plus VAT (`marketGrossMinor`).
+   */
+  minNetPriceMinor: Schema.optionalKey(Schema.OptionFromNullOr(MinorAmountSchema)),
   stockOnHand: Schema.Finite,
   units: Schema.Array(Schema.String),
 });
@@ -609,14 +629,33 @@ export const StorefrontPaymentMethodSchema = Schema.Literals([
 export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
 export const storefrontPaymentMethods = {
   BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
-  CASH_ON_DELIVERY: { label: 'Platba v hotovosti', priceMinor: 0 },
+  CASH_ON_DELIVERY: { label: 'Dobírka (platba při převzetí)', priceMinor: 0 },
   ONLINE_GATEWAY: { label: 'Platba kartou (demo)', priceMinor: 0 },
 } satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
 
 export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);
 export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
 
+/** The ERP document number the integrator created for the order, e.g. ABRA `OPP-37/2025`. */
+export const ErpDocumentNumberSchema = TextSchema(80);
+
+/**
+ * The money the ERP holds for a bank-transfer or cash-on-delivery order, as the integrator last reported it from the
+ * ERP's paid amount. It is the only writer of PAID for those methods; the card gateway owns card payments.
+ */
+export const OrderPaymentErpSchema = Schema.Struct({
+  /** The ERP document the payment was matched to (advance invoice, invoice), or the order's own ERP document. */
+  documentNumber: ErpDocumentNumberSchema,
+  paidAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** Paid in the order's currency; PAID once it reaches the order total. */
+  paidMinor: MinorAmountSchema,
+  reportedAt: Schema.DateTimeUtcFromString,
+});
+export type OrderPaymentErp = typeof OrderPaymentErpSchema.Type;
+
 export const OrderPaymentSchema = Schema.Struct({
+  /** Bank transfer and cash on delivery: what the ERP reported as paid. Absent until it reports a payment. */
+  erp: Schema.optionalKey(OrderPaymentErpSchema),
   label: Schema.String,
   method: StorefrontPaymentMethodSchema,
   priceMinor: MinorAmountSchema,
@@ -648,11 +687,10 @@ export const OrderShippingSchema = Schema.Struct({
 export type OrderShipping = typeof OrderShippingSchema.Type;
 
 export const OrderContactSchema = Schema.Struct({
-  email: Schema.Trim.check(
-    Schema.isMinLength(3),
-    Schema.isMaxLength(200),
-    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
-  ),
+  /** Stored lower case, as accounts are: the ERP integrator matches a returning guest by this address. */
+  email: Schema.Trim.pipe(
+    Schema.decode({ decode: SchemaGetter.toLowerCase(), encode: SchemaGetter.passthrough() }),
+  ).check(Schema.isMinLength(3), Schema.isMaxLength(200), Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u)),
   name: TextSchema(200),
   phone: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(40))),
 });
@@ -681,8 +719,6 @@ export const OrderBillingCompanySchema = Schema.Struct({
   name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1))),
 }).check(Schema.isMinProperties(1));
 
-/** The ERP document number the integrator created for the order, e.g. ABRA `OPP-37/2025`. */
-export const ErpDocumentNumberSchema = TextSchema(80);
 /** The integrator's own explanation why the ERP refused the order. */
 export const ErpImportRejectionReasonSchema = TextSchema(1000);
 
@@ -701,6 +737,74 @@ export const OrderErpRejectedSchema = Schema.TaggedStruct('Rejected', {
 });
 export const OrderErpImportSchema = Schema.Union([OrderErpImportedSchema, OrderErpRejectedSchema]);
 export type OrderErpImport = typeof OrderErpImportSchema.Type;
+
+/** The ERP's own id of a record (ABRA object id), the idempotency key of what the integrator reports. */
+export const ErpRecordIdSchema = TextSchema(80);
+
+/** The order states the ERP may report; NEW is OntOS's own and never comes back from the ERP. */
+export const OrderErpReportedStatusSchema = Schema.Literals([
+  'CONFIRMED',
+  'PACKING',
+  'SHIPPED',
+  'DELIVERED',
+  'CANCELLED',
+]);
+export type OrderErpReportedStatus = typeof OrderErpReportedStatusSchema.Type;
+
+/** One parcel of the order as the ERP knows it. A carrier tracking link is https only. */
+export const OrderErpShipmentSchema = Schema.Struct({
+  carrier: Schema.optionalKey(TextSchema(80)),
+  /** The ERP's package state as text (ABRA `X_PD_Status` label), shown as reported. */
+  packageState: Schema.optionalKey(TextSchema(80)),
+  shippedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  trackingNumber: Schema.optionalKey(TextSchema(80)),
+  trackingUrl: Schema.optionalKey(TextSchema(500).check(Schema.isPattern(/^https:\/\/\S+$/u))),
+});
+export type OrderErpShipment = typeof OrderErpShipmentSchema.Type;
+
+export const OrderErpDocumentKindSchema = Schema.Literals([
+  'DEPOSIT_INVOICE',
+  'INVOICE',
+  'CREDIT_NOTE',
+  'DELIVERY_NOTE',
+]);
+export type OrderErpDocumentKind = typeof OrderErpDocumentKindSchema.Type;
+
+/** A follow-up ERP document of the order (invoice, advance invoice, credit note, delivery note). */
+export const OrderErpDocumentSchema = Schema.Struct({
+  dueAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  issuedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  kind: OrderErpDocumentKindSchema,
+  number: ErpDocumentNumberSchema,
+  /** Amounts in the order's currency. */
+  paidMinor: Schema.optionalKey(MinorAmountSchema),
+  totalMinor: Schema.optionalKey(MinorAmountSchema),
+  variableSymbol: Schema.optionalKey(TextSchema(20)),
+});
+export type OrderErpDocument = typeof OrderErpDocumentSchema.Type;
+
+export const OrderErpShipmentsSchema = Schema.Array(OrderErpShipmentSchema).check(Schema.isMaxLength(20));
+export const OrderErpDocumentsSchema = Schema.Array(OrderErpDocumentSchema).check(Schema.isMaxLength(50));
+/** The ERP's own state text (ABRA header `X_Status`), kept as reported; nothing is derived from it. */
+export const ErpAbraStatusSchema = TextSchema(80);
+
+/**
+ * What the ERP last reported about the imported order (`POST /api/symmy/v1/orders/{id}/erp-state`). The reported status
+ * and payment are applied to the order itself; this keeps the ERP's view, its shipments and its documents. `shipments`
+ * and `documents` are replaced as a whole when a report carries them and kept when it leaves them out.
+ */
+export const OrderErpStateSchema = Schema.Struct({
+  abraStatus: Schema.optionalKey(ErpAbraStatusSchema),
+  documents: Schema.optionalKey(OrderErpDocumentsSchema),
+  /** The ERP's id of the order document; its number is `erpImport.documentNumber`. */
+  erpDocumentId: ErpRecordIdSchema,
+  /** When the integrator read the ERP; an older report than the stored one is stale. */
+  observedAt: Schema.DateTimeUtcFromString,
+  shipments: Schema.optionalKey(OrderErpShipmentsSchema),
+  /** The order state the ERP reported last. */
+  status: Schema.optionalKey(OrderErpReportedStatusSchema),
+});
+export type OrderErpState = typeof OrderErpStateSchema.Type;
 
 export const OrderHistoryKindSchema = Schema.Literals([
   'CREATED',
@@ -753,6 +857,8 @@ export const OrderSchema = Schema.Struct({
   ),
   /** Reported by the ERP integrator through `POST /api/symmy/v1/orders/{id}/erp-import`; absent while it waits. */
   erpImport: Schema.optionalKey(OrderErpImportSchema),
+  /** Reported by the ERP integrator through `POST /api/symmy/v1/orders/{id}/erp-state` once the order is imported. */
+  erpState: Schema.optionalKey(OrderErpStateSchema),
   history: Schema.optionalKey(Schema.Array(OrderHistoryEntrySchema)),
   id: OrderIdSchema,
   lines: Schema.Array(OrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200)),

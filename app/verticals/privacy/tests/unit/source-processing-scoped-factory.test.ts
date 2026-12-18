@@ -19,10 +19,10 @@ const policy = Schema.decodeUnknownSync(SourceSyncProcessingPolicySchema)({
   issuer: 'symmy-akros',
   legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
   namespace: 'akros-erp',
-  policyId: 'akros-symmy-source-sync-v2',
+  policyId: 'akros-symmy-source-sync-v3',
   purpose: 'CUSTOMER_IMPORT',
   reason: 'Operator-approved synthetic import testing',
-  revision: 'v2',
+  revision: 'v3',
   tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
   validUntil: '2026-12-23T00:00:00.000Z',
 });
@@ -57,7 +57,7 @@ it.effect(
       expect(query?.sql.trimStart().startsWith('select')).toBe(true);
       expect(query?.parameters).toContain(scope.tenantId);
       expect(query?.parameters).toContain(scope.legalEntityId);
-      expect(query?.parameters).toContain('akros-symmy-source-sync-v2');
+      expect(query?.parameters).toContain('akros-symmy-source-sync-v3');
       expect(statements.some(({ sql }) => sql.includes('anti_resurrection_protections'))).toBe(false);
     }).pipe(Effect.provide(layer));
   },

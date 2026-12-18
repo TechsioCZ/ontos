@@ -30,6 +30,7 @@ import {
   sealApplicationCompositionAuthority,
 } from '../../src/modules/application-composition-authority.ts';
 import { publishTestApplicationCompositionAuthority } from '../../src/testing/owner-evidence.ts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../src/outbox/core-system-subscriptions.ts';
 import {
   freshOutboxWorkerCompositionSnapshot,
   makeOutboxWorkerComposition,
@@ -99,10 +100,14 @@ const migratedFixture = () =>
   Effect.gen(function* migratedSealFixture() {
     const prepared = yield* fixture();
     yield* prepared.adminDatabase.transaction((transaction) =>
-      sealApplicationCompositionAuthority(transaction, prepared.composition.revision),
+      sealApplicationCompositionAuthority(transaction, prepared.composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
     );
     yield* prepared.adminDatabase.transaction((transaction) =>
-      markApplicationCompositionMigrationComplete(transaction, prepared.composition.revision),
+      markApplicationCompositionMigrationComplete(
+        transaction,
+        prepared.composition.revision,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ),
     );
     return prepared;
   });
@@ -134,7 +139,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       const resealing = yield* Deferred.await(startReseal).pipe(
         Effect.flatMap(() =>
           adminDatabase.transaction((transaction) =>
-            resealMigratedApplicationCompositionAuthority(transaction, composition.revision),
+            resealMigratedApplicationCompositionAuthority(
+              transaction,
+              composition.revision,
+              CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            ),
           ),
         ),
         Effect.forkScoped,
@@ -193,12 +202,16 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         }
         if (scenario !== 'active' && scenario !== 'draining') {
           yield* adminDatabase.transaction((transaction) =>
-            sealApplicationCompositionAuthority(transaction, composition.revision),
+            sealApplicationCompositionAuthority(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
           );
         }
         if (scenario === 'wrong revision' || scenario === 'open admission') {
           yield* adminDatabase.transaction((transaction) =>
-            markApplicationCompositionMigrationComplete(transaction, composition.revision),
+            markApplicationCompositionMigrationComplete(
+              transaction,
+              composition.revision,
+              CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            ),
           );
         }
         if (scenario === 'open admission') {
@@ -215,6 +228,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
             resealMigratedApplicationCompositionAuthority(
               transaction,
               scenario === 'wrong revision' ? wrongRevision : composition.revision,
+              CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
             ),
           )
           .pipe(Effect.flip);
@@ -236,7 +250,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       const authorityBefore = yield* adminDatabase.select().from(applicationCompositionAuthority);
       const workBefore = yield* adminDatabase.select().from(applicationCompositionDurableWork);
       const failure = yield* adminDatabase
-        .transaction((transaction) => resealMigratedApplicationCompositionAuthority(transaction, composition.revision))
+        .transaction((transaction) =>
+          resealMigratedApplicationCompositionAuthority(
+            transaction,
+            composition.revision,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+          ),
+        )
         .pipe(Effect.flip);
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
       expect(yield* adminDatabase.select().from(applicationCompositionAuthority)).toEqual(authorityBefore);
@@ -245,7 +265,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         .delete(applicationCompositionDurableWork)
         .where(eq(applicationCompositionDurableWork.workId, workId));
       yield* adminDatabase.transaction((transaction) =>
-        resealMigratedApplicationCompositionAuthority(transaction, composition.revision),
+        resealMigratedApplicationCompositionAuthority(
+          transaction,
+          composition.revision,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+        ),
       );
       const [after] = yield* adminDatabase.select().from(applicationCompositionAuthority);
       expect(after).toMatchObject({ durableWorkAdmission: 'closed', phase: 'sealed', revision: composition.revision });
@@ -276,7 +300,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       const authorityBefore = yield* adminDatabase.select().from(applicationCompositionAuthority);
       const messageBefore = yield* adminDatabase.select().from(outboxMessages);
       const unmatchedFailure = yield* adminDatabase
-        .transaction((transaction) => resealMigratedApplicationCompositionAuthority(transaction, composition.revision))
+        .transaction((transaction) =>
+          resealMigratedApplicationCompositionAuthority(
+            transaction,
+            composition.revision,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+          ),
+        )
         .pipe(Effect.flip);
       expect(Schema.is(ApplicationCompositionAuthorityError)(unmatchedFailure)).toBe(true);
       expect(yield* adminDatabase.select().from(applicationCompositionAuthority)).toEqual(authorityBefore);
@@ -296,7 +326,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         const deliveriesBefore = yield* adminDatabase.select().from(outboxDeliveries);
         const failure = yield* adminDatabase
           .transaction((transaction) =>
-            resealMigratedApplicationCompositionAuthority(transaction, composition.revision),
+            resealMigratedApplicationCompositionAuthority(
+              transaction,
+              composition.revision,
+              CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            ),
           )
           .pipe(Effect.flip);
         expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -308,7 +342,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         .set({ status: 'done' })
         .where(eq(outboxDeliveries.outboxMessageId, messageId));
       yield* adminDatabase.transaction((transaction) =>
-        resealMigratedApplicationCompositionAuthority(transaction, composition.revision),
+        resealMigratedApplicationCompositionAuthority(
+          transaction,
+          composition.revision,
+          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+        ),
       );
       const [after] = yield* adminDatabase.select().from(applicationCompositionAuthority);
       expect(after).toMatchObject({ durableWorkAdmission: 'closed', phase: 'sealed', revision: composition.revision });
@@ -322,7 +360,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       const sealing = yield* Deferred.await(startSeal).pipe(
         Effect.flatMap(() =>
           adminDatabase.transaction((transaction) =>
-            sealApplicationCompositionAuthority(transaction, composition.revision),
+            sealApplicationCompositionAuthority(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
           ),
         ),
         Effect.forkScoped,
@@ -352,7 +390,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       for (const phase of ['sealed', 'migrated'] as const) {
         if (phase === 'migrated') {
           yield* adminDatabase.transaction((transaction) =>
-            markApplicationCompositionMigrationComplete(transaction, composition.revision),
+            markApplicationCompositionMigrationComplete(
+              transaction,
+              composition.revision,
+              CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+            ),
           );
         }
         for (const operation of ['read', 'write', 'match', 'worker'] as const) {
@@ -513,13 +555,15 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       });
       expect(
         yield* adminDatabase.transaction((transaction) =>
-          isApplicationCompositionWorkDrained(transaction, composition.revision),
+          isApplicationCompositionWorkDrained(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
         ),
       ).toBe(false);
       expect(
         Schema.is(ApplicationCompositionAuthorityError)(
           yield* adminDatabase
-            .transaction((transaction) => sealApplicationCompositionAuthority(transaction, composition.revision))
+            .transaction((transaction) =>
+              sealApplicationCompositionAuthority(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+            )
             .pipe(Effect.flip),
         ),
       ).toBe(true);
@@ -540,7 +584,13 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         expect(
           Schema.is(ApplicationCompositionAuthorityError)(
             yield* adminDatabase
-              .transaction((transaction) => sealApplicationCompositionAuthority(transaction, composition.revision))
+              .transaction((transaction) =>
+                sealApplicationCompositionAuthority(
+                  transaction,
+                  composition.revision,
+                  CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+                ),
+              )
               .pipe(Effect.flip),
           ),
         ).toBe(true);
@@ -555,11 +605,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         .where(eq(outboxDeliveries.outboxMessageId, messageId));
       expect(
         yield* adminDatabase.transaction((transaction) =>
-          isApplicationCompositionWorkDrained(transaction, composition.revision),
+          isApplicationCompositionWorkDrained(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
         ),
       ).toBe(true);
       yield* adminDatabase.transaction((transaction) =>
-        sealApplicationCompositionAuthority(transaction, composition.revision),
+        sealApplicationCompositionAuthority(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
       );
       const [scheduledWake] = yield* adminDatabase
         .select({ status: outboxDeliveries.status })
@@ -575,7 +625,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       Effect.gen(function* preservesSealedRenewal() {
         const { adminDatabase, composition, database, snapshot } = yield* fixture();
         yield* adminDatabase.transaction((transaction) =>
-          sealApplicationCompositionAuthority(transaction, composition.revision),
+          sealApplicationCompositionAuthority(transaction, composition.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
         );
         const renewed = { ...snapshot, validUntil: DateTime.add(snapshot.validUntil, { minutes: 1 }) };
         yield* adminDatabase.transaction((transaction) => publishApplicationCompositionAuthority(transaction, renewed));
@@ -611,7 +661,11 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
           .from(applicationCompositionAuthority);
         expect(afterFailedReplacement).toEqual({ phase: 'sealed', revision: composition.revision });
         yield* adminDatabase.transaction((transaction) =>
-          markApplicationCompositionMigrationComplete(transaction, composition.revision),
+          markApplicationCompositionMigrationComplete(
+            transaction,
+            composition.revision,
+            CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+          ),
         );
         yield* adminDatabase.transaction((transaction) => publishApplicationCompositionAuthority(transaction, renewed));
         const [renewedMigrated] = yield* database

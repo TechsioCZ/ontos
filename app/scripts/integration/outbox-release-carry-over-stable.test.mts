@@ -1,0 +1,420 @@
+/**
+ * STABLE on 17 December 2026, exactly: release 7f64fd4107 refused to take over from 93a8c77fa3 every 20 seconds,
+ * naming three Symmy job deliveries (`integration.symmy.execute-symmy-job`, pending, unclaimed, 22 attempts, backing
+ * off up to half an hour) as `scheduled-beyond-budget`, although their worker key carried over. Every Symmy job
+ * message carries completion debt of the release that admitted it (`admit-symmy-job.action.ts` declares its consumer),
+ * and the carry-over excluded any message with debt, while the debt's durable work held the drain on its own.
+ *
+ * This runs the entry the app host runs (`publishApplicationCompositionAuthoritySnapshot`) against the authority
+ * 93a8c77fa3 really wrote (`fixtures/stable-93a8c77fa3-authority-subscriptions.json`, from that release's own contract
+ * generator and publication) and three rows in the STABLE shape. The publication proceeds, the debt moves to the next
+ * revision with its deliveries, and the next release's host runs each row exactly once more and settles its debt.
+ */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { DateTime, Deferred, Duration, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { expect, it } from 'effect-rstest';
+
+import { CoreDatabase, makeCoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
+import type { CoreDbExecutor } from '../../packages/core-runtime/src/db/types.ts';
+import {
+  applicationCompositionAuthority,
+  applicationCompositionDurableWork,
+  domainEvents,
+  outboxAttempts,
+  outboxDeliveries,
+  outboxMessages,
+  tenantModuleStates,
+  tenants,
+} from '../../packages/core-runtime/src/db/schema.ts';
+import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import {
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
+  validateActiveApplicationCompositionSnapshot,
+} from '../../packages/core-runtime/src/modules/active-application-composition.ts';
+import { OntosModuleDeploymentContractSchema } from '../../packages/core-runtime/src/modules/manifest.ts';
+import {
+  LegacyCompletionPublication,
+  LegacyCompletionTransactionIdSchema,
+} from '../../packages/core-runtime/src/modules/legacy-completion-publication.ts';
+import {
+  defineOutboxWorker,
+  extractOutboxWorkerSubscriptions,
+} from '../../packages/core-runtime/src/outbox/definition.ts';
+import type { AnyOutboxWorkerRegistration } from '../../packages/core-runtime/src/outbox/definition.ts';
+import { outboxDeliveryContractOf } from '../../packages/core-runtime/src/outbox/delivery-contract.ts';
+import { makeOutboxRepository } from '../../packages/core-runtime/src/outbox/repository.ts';
+import { defineOutboxWorkerEntry } from '../../packages/core-runtime/src/outbox/process.ts';
+import { makeOutboxRuntime, OutboxRuntime } from '../../packages/core-runtime/src/outbox/runtime.ts';
+import { makeIsolatedNativeDatabaseFixture } from '../../packages/core-runtime/src/testing/isolated-native-database.ts';
+import {
+  makeApplicationCompositionSnapshotFixture,
+  makeModuleContractFixture,
+} from '../../packages/core-runtime/src/testing/module-contract.ts';
+import { SymmyJobIdSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-admission.ts';
+import { executeSymmyJobWorker } from '../../verticals/symmy-integration/src/workers/execute-symmy-job.worker.ts';
+import {
+  APPLICATION_COMPOSITION_PUBLICATION_BUDGETS,
+  publishApplicationCompositionAuthoritySnapshot,
+} from '../application-composition-authority-publication.mts';
+
+const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layerSecureRandom),
+);
+const FIXTURE_NAME = 'outbox-release-carry-over-stable';
+const SYMMY = 'integration.symmy';
+const { topic: SYMMY_TOPIC, workerKey: SYMMY_JOB_WORKER } = executeSymmyJobWorker.descriptor;
+/** STABLE's three rows: 22 attempts each, next attempts due 4, 6 and 19 minutes after the refusal, past the budget. */
+const STABLE_BACKOFF_SECONDS = [25 * 60, 27 * 60, 40 * 60] as const;
+const STABLE_ATTEMPTS = 22;
+
+/** The authority release 93a8c77fa3 wrote, byte for byte as its publication built it. */
+const retiringSubscriptionsJson: unknown = JSON.parse(
+  readFileSync(path.join(import.meta.dirname, 'fixtures/stable-93a8c77fa3-authority-subscriptions.json'), 'utf-8'),
+);
+
+class StableCarryOverFailure extends Schema.TaggedError<StableCarryOverFailure>()('StableCarryOverFailure', {
+  reason: Schema.String,
+}) {}
+
+/** The Symmy job worker exactly as both releases ship it, with a handler that refuses or succeeds. */
+const symmyWorker = (handle: Effect.Effect<void, StableCarryOverFailure>) =>
+  defineOutboxWorker(executeSymmyJobWorker.descriptor, () => handle);
+const refused = Effect.fail(new StableCarryOverFailure({ reason: 'workload_binding_not_active' }));
+
+/** A release whose one module is Symmy, publishing exactly what the contract generator derives for its worker. */
+const symmyRelease = Effect.fn('stableCarryOverRelease')(function* symmyRelease(
+  buildMarker: string,
+  worker: AnyOutboxWorkerRegistration,
+  validitySeconds: number,
+) {
+  const base = yield* makeApplicationCompositionSnapshotFixture([FIXTURE_NAME], buildMarker);
+  const subscriptions = extractOutboxWorkerSubscriptions([worker]);
+  const contract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)(
+    makeModuleContractFixture({
+      appId: FIXTURE_NAME,
+      buildMarker,
+      moduleId: SYMMY,
+      outboxDeliveryContracts: [outboxDeliveryContractOf(worker.descriptor)],
+      outboxSubscriptions: subscriptions,
+    }),
+  );
+  const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
+    contract,
+  );
+  const sha256 = createHash('sha256').update(contractDocument, 'utf-8').digest('hex');
+  const composition = {
+    ...base.composition,
+    modules: base.composition.modules.map((module) => ({
+      ...module,
+      contract: { ...module.contract, sha256 },
+      contractDocument,
+      moduleId: SYMMY,
+      publicContract: { id: SYMMY, sha256, version: contract.schemaVersion },
+    })),
+  };
+  const snapshot = yield* validateActiveApplicationCompositionSnapshot({
+    ...base,
+    composition: { ...composition, revision: yield* applicationCompositionContentRevision(composition) },
+    validUntil: DateTime.addDuration(yield* DateTime.now, Duration.seconds(validitySeconds)),
+  });
+  return { contract, snapshot, subscriptions };
+});
+
+type SymmyRelease = Effect.Success<ReturnType<typeof symmyRelease>>;
+
+/** One cycle of `release`'s own Outbox Worker host, exactly as the app host runs it. */
+const runHostCycle = Effect.fn('stableCarryOverHostCycle')(function* runHostCycle(
+  runtime: CoreDbExecutor,
+  release: SymmyRelease,
+  worker: ReturnType<typeof symmyWorker>,
+) {
+  const repository = makeOutboxRepository(runtime, yield* SecureRandom.SecureRandom);
+  const cycled = yield* Deferred.make<true, StableCarryOverFailure>();
+  const entry = defineOutboxWorkerEntry({
+    claimOwnerPrefix: `${FIXTURE_NAME}-${release.contract.deployment.buildMarker}`,
+    expectedDeployment: release.contract.deployment,
+    layer: Layer.mergeAll(
+      Layer.succeed(OutboxRuntime, makeOutboxRuntime(repository)),
+      Layer.succeed(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(release.snapshot)),
+      ),
+    ),
+    registrations: [worker],
+    subscriptions: release.subscriptions,
+  });
+  yield* repository.matchUnmatched(release.snapshot.composition.revision, yield* DateTime.nowAsDate);
+  yield* Effect.raceFirst(
+    entry.runLoop({
+      config: { claimOwner: FIXTURE_NAME, maxDeliveries: STABLE_BACKOFF_SECONDS.length, pollIntervalMs: 10 },
+      health: {
+        cycleFailed: Deferred.fail(cycled, new StableCarryOverFailure({ reason: 'The worker cycle failed' })).pipe(
+          Effect.asVoid,
+        ),
+        cycleSucceeded: Deferred.succeed(cycled, true).pipe(Effect.asVoid),
+      },
+    }),
+    Deferred.await(cycled),
+  );
+});
+
+const fixture = Effect.gen(function* stableCarryOverFixture() {
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    mode: 'empty',
+    purpose: 'publication-release-carry-over',
+  });
+  yield* isolated.migrateCoreSchema();
+  const retiringWorker = symmyWorker(refused);
+  const retiring = yield* symmyRelease(`${FIXTURE_NAME}-93a8c77fa3`, retiringWorker, 3600);
+  yield* isolated.publishInitialComposition(retiring.snapshot);
+  const admin = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
+  const { executor: runtime } = yield* makeCoreDatabase(isolated.connections.runtime, DATABASE_POOLS.ownerRequest);
+  // The authority row as STABLE held it: release 93a8c77fa3's own subscriptions_json, all 71 entries.
+  yield* admin.executor
+    .update(applicationCompositionAuthority)
+    .set({ subscriptionsJson: sql`${JSON.stringify(retiringSubscriptionsJson)}::jsonb` })
+    .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+  const [identity] = yield* admin.executor.execute<{
+    readonly databaseName: string;
+    readonly databaseOid: string;
+    readonly databaseUser: string;
+    readonly runtimeRoleOid: string;
+    readonly systemIdentifier: string;
+  }>(
+    sql`select current_database() as "databaseName", (select oid::text from pg_database where datname=current_database()) as "databaseOid",
+    current_user as "databaseUser", (select oid::text from pg_roles where rolname=${isolated.connections.runtime.user}) as "runtimeRoleOid",
+    (pg_control_system()).system_identifier::text as "systemIdentifier"`,
+    'objects',
+  );
+  if (identity === undefined) {
+    return yield* Effect.die('Missing native test identity');
+  }
+  const runtimeTarget = {
+    databaseName: isolated.connections.runtime.database,
+    host: isolated.connections.runtime.host,
+    port: isolated.connections.runtime.port,
+    user: isolated.connections.runtime.user,
+  };
+  const binding = {
+    ...identity,
+    observedAt: yield* DateTime.now,
+    runtimeTarget,
+    runtimeUser: runtimeTarget.user,
+    transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-stable-carry-over'),
+  };
+  // The legacy owner gate is not under test here; one artificial owner attests absence.
+  const owners = Layer.succeed(LegacyCompletionPublication, {
+    owners: [
+      {
+        producerModuleKey: 'fixture.owner',
+        topic: 'fixture.completed',
+        withLease: (run) =>
+          run({
+            binding,
+            verify: (observation) =>
+              Effect.succeed({
+                binding: observation.binding,
+                evidenceReference: observation.evidenceReference,
+                status: 'VERIFIED_ABSENT',
+              }),
+          }),
+      },
+    ],
+    retainEvidence: () => Effect.void,
+    runtimeTarget,
+    runtimeUser: runtimeTarget.user,
+  });
+  const tenantId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+  yield* runtime.insert(tenants).values({
+    defaultLocale: 'cs',
+    name: 'STABLE Symmy carry-over fixture',
+    slug: `${FIXTURE_NAME}-${tenantId}`,
+    status: 'active',
+    tenantId,
+  });
+  yield* runtime.insert(tenantModuleStates).values({ moduleKey: SYMMY, state: 'active', tenantId });
+  // Admitted under the retiring revision, as `admit-symmy-job` writes it: with the job's completion debt.
+  const messageIds = yield* Effect.forEach(
+    STABLE_BACKOFF_SECONDS,
+    () =>
+      runtime.transaction(
+        Effect.fn(function* admitSymmyJob(transaction) {
+          const jobId = yield* SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+          const [event] = yield* transaction
+            .insert(domainEvents)
+            .values({
+              eventType: SYMMY_TOPIC,
+              payloadJson: { jobId },
+              producerModuleKey: SYMMY,
+              subjectModuleKey: SYMMY,
+              subjectResourceId: jobId,
+              subjectResourceType: 'integration.symmy.import-job',
+              tenantId,
+            })
+            .returning({ id: domainEvents.domainEventId });
+          const [message] = yield* transaction
+            .insert(outboxMessages)
+            .values({
+              completionConsumerModuleKey: SYMMY,
+              completionOriginalRevision: retiring.snapshot.composition.revision,
+              domainEventId: Option.getOrThrow(Option.fromNullishOr(event)).id,
+              payloadJson: { jobId },
+              producerModuleKey: SYMMY,
+              tenantId,
+              topic: SYMMY_TOPIC,
+            })
+            .returning({ id: outboxMessages.outboxMessageId });
+          return Option.getOrThrow(Option.fromNullishOr(message)).id;
+        }),
+      ),
+    { concurrency: 1 },
+  );
+  // The retiring release's own host tries each job and its owner refuses.
+  yield* runHostCycle(runtime, retiring, retiringWorker);
+  const deliveries = admin.executor
+    .select({
+      attemptRows: sql<number>`(select count(*)::int from ${outboxAttempts} where ${outboxAttempts.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId})`,
+      attemptsCount: outboxDeliveries.attemptsCount,
+      claimedBy: outboxDeliveries.claimedBy,
+      debtRevision: outboxMessages.completionOriginalRevision,
+      outboxDeliveryId: outboxDeliveries.outboxDeliveryId,
+      outboxMessageId: outboxDeliveries.outboxMessageId,
+      status: outboxDeliveries.status,
+      workerKey: outboxDeliveries.workerKey,
+    })
+    .from(outboxDeliveries)
+    .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+    .where(inArray(outboxDeliveries.outboxMessageId, messageIds))
+    .orderBy(outboxDeliveries.outboxMessageId);
+  const tried = yield* deliveries;
+  expect(tried).toHaveLength(STABLE_BACKOFF_SECONDS.length);
+  for (const row of tried) {
+    expect(row).toMatchObject({ attemptRows: 1, attemptsCount: 1, claimedBy: null, status: 'pending' });
+  }
+  // STABLE's shape: 22 attempts, backing off past the drain budget.
+  yield* Effect.forEach(
+    tried,
+    (row, index) =>
+      admin.executor
+        .update(outboxDeliveries)
+        .set({
+          attemptsCount: STABLE_ATTEMPTS,
+          availableAt: sql`clock_timestamp() + make_interval(secs => ${STABLE_BACKOFF_SECONDS[index] ?? 0})`,
+        })
+        .where(eq(outboxDeliveries.outboxDeliveryId, row.outboxDeliveryId)),
+    { discard: true },
+  );
+  const durableWork = admin.executor
+    .select({
+      revision: applicationCompositionDurableWork.originalRevision,
+      workId: applicationCompositionDurableWork.workId,
+    })
+    .from(applicationCompositionDurableWork);
+  // Each job's completion debt holds durable work of the retiring revision.
+  expect((yield* durableWork).map(({ revision }) => revision)).toEqual(
+    STABLE_BACKOFF_SECONDS.map(() => retiring.snapshot.composition.revision),
+  );
+  return {
+    admin,
+    deliveries,
+    durableWork,
+    layer: Layer.merge(owners, Layer.succeed(CoreDatabase, admin)),
+    messageIds,
+    retiring,
+    runtime,
+  };
+});
+
+it.layer(services, { excludeTestServices: true })('the STABLE Symmy release deadlock of 17 December 2026', (suite) => {
+  suite.effect(
+    'publishes the next release over the real 93a8c77fa3 authority, and its host runs each job exactly once more',
+    () =>
+      Effect.gen(function* publishesOverStableAuthority() {
+        const f = yield* fixture;
+        const nextWorker = symmyWorker(Effect.void);
+        const next = yield* symmyRelease(`${FIXTURE_NAME}-next`, nextWorker, 7200);
+
+        // The app host's own publication entry, as it runs at boot.
+        yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
+          Effect.provide(f.layer),
+        );
+        const [authority] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
+        expect(authority).toMatchObject({
+          durableWorkAdmission: 'open',
+          phase: 'active',
+          revision: next.snapshot.composition.revision,
+        });
+        // Nothing ran during the publication, and the debt moved with its deliveries.
+        for (const row of yield* f.deliveries) {
+          expect(row).toMatchObject({
+            attemptRows: 1,
+            attemptsCount: STABLE_ATTEMPTS,
+            claimedBy: null,
+            debtRevision: next.snapshot.composition.revision,
+            status: 'pending',
+          });
+        }
+        expect((yield* f.durableWork).map(({ revision }) => revision)).toEqual(
+          STABLE_BACKOFF_SECONDS.map(() => next.snapshot.composition.revision),
+        );
+
+        // Before `available_at` the next release's host leaves them alone.
+        yield* runHostCycle(f.runtime, next, nextWorker);
+        for (const row of yield* f.deliveries) {
+          expect(row).toMatchObject({ attemptRows: 1, attemptsCount: STABLE_ATTEMPTS, status: 'pending' });
+        }
+
+        // The backoffs end: the next release's host runs each exactly once more, and the debt settles. A second in
+        // the past, since the claim compares in whole milliseconds against the database's microseconds.
+        yield* f.admin.executor
+          .update(outboxDeliveries)
+          .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
+          .where(inArray(outboxDeliveries.outboxMessageId, f.messageIds));
+        yield* runHostCycle(f.runtime, next, nextWorker);
+        for (const row of yield* f.deliveries) {
+          expect(row).toMatchObject({ attemptRows: 2, attemptsCount: STABLE_ATTEMPTS + 1, status: 'done' });
+        }
+        expect(yield* f.durableWork).toEqual([]);
+        // The drain needed no budget: the publication never waited for the half-hour backoffs.
+        expect(APPLICATION_COMPOSITION_PUBLICATION_BUDGETS.drainMs).toBeLessThan(STABLE_BACKOFF_SECONDS[0] * 1000);
+      }),
+  );
+
+  suite.effect('still refuses when the next release changes the Symmy payload schema, naming exactly that', () =>
+    Effect.gen(function* refusesChangedPayloadSchema() {
+      const f = yield* fixture;
+      const changed = defineOutboxWorker(
+        {
+          ...executeSymmyJobWorker.descriptor,
+          payloadSchema: Schema.Struct({ jobId: SymmyJobIdSchema, page: Schema.Int }),
+        },
+        () => Effect.void,
+      );
+      const next = yield* symmyRelease(`${FIXTURE_NAME}-changed`, changed, 7200);
+      const failure = yield* publishApplicationCompositionAuthoritySnapshot(
+        next.snapshot,
+        Effect.void,
+        Effect.void,
+      ).pipe(Effect.provide(f.layer), Effect.flip);
+      const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
+      expect(reason).toContain('drain was not started: durable admission is unchanged');
+      expect(reason).toContain(`--worker-key ${SYMMY_JOB_WORKER}`);
+      expect(reason).toContain(
+        `not carried over: payload schema hash differs: ${outboxDeliveryContractOf(executeSymmyJobWorker.descriptor).payloadSchemaSha256} vs ${outboxDeliveryContractOf(changed.descriptor).payloadSchemaSha256}`,
+      );
+      // The debt stays with the revision that still holds the authority.
+      for (const row of yield* f.deliveries) {
+        expect(row).toMatchObject({ debtRevision: f.retiring.snapshot.composition.revision, status: 'pending' });
+      }
+    }),
+  );
+});

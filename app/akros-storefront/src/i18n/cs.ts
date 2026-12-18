@@ -49,6 +49,17 @@ export const cs = {
       cutReorderAction: "Nastavit stejný řez",
       cutReorderHint: "Cenu a dostupnost uvidíte před přidáním do košíku.",
       cutReorderTitle: "Nařezané profily",
+      erpDocumentDue: (date: string) => `splatnost ${date}`,
+      erpDocumentIssued: (date: string) => `vystaveno ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Dobropis",
+        DELIVERY_NOTE: "Dodací list",
+        DEPOSIT_INVOICE: "Zálohová faktura",
+        INVOICE: "Faktura",
+      },
+      erpDocumentPaid: (amount: string) => `uhrazeno ${amount}`,
+      erpDocuments: "Doklady",
+      erpDocumentVariableSymbol: (symbol: string) => `VS ${symbol}`,
       lineCount: "Počet položek",
       lines: "Objednané položky",
       lineTotal: "Celkem",
@@ -59,6 +70,10 @@ export const cs = {
       quantity: "Množství",
       savedAmounts:
         "Částky jsou uložené při objednání. Platba ukazuje zvolený způsob a aktuální stav úhrady.",
+      shipmentNumber: (trackingNumber: string) => `Číslo zásilky ${trackingNumber}`,
+      shipments: "Zásilky",
+      shipmentShipped: (date: string) => `odesláno ${date}`,
+      shipmentTrack: "Sledovat u dopravce",
       status: "Stav",
       summary: "Přehled objednávky",
       title: (orderNumber: string) => `Objednávka ${orderNumber}`,
@@ -616,11 +631,26 @@ export const cs = {
       payment: "Platba:",
       updated: "Aktualizováno",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bankovní převod",
+        CASH_ON_DELIVERY: "Dobírka (platba při převzetí)",
+        ONLINE_GATEWAY: "Platba kartou (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Česká pošta – doručení na adresu",
+        OSOBNI_ODBER: "Osobní odběr",
+        PPL: "PPL – doručení na adresu",
+        ZASILKOVNA: "Zásilkovna – výdejní místo",
+      },
+    },
     name: "Jméno a příjmení",
     paymentMock: {
       amount: "Částka k zaplacení",
       cancel: "Zrušit platbu",
       demo: "DEMO",
+      fail: "Platba selhala",
       intro:
         "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
       note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
@@ -716,6 +746,7 @@ export const cs = {
       deliveryUnconfirmed:
         "Zvolený způsob dopravy OntOS nepotvrdil; vyberte dopravu z aktuální nabídky.",
       pending: "DPH a cenu bez daně ukážeme, až OntOS potvrdí celý košík.",
+      updating: "Aktualizuji částky podle OntOS…",
     },
     unconfirmed: {
       checking: "Ověřuji v OntOS…",
@@ -860,7 +891,7 @@ export const cs = {
   footer: {
     bankTransfer: "Bankovní převod",
     carriers: "Dopravci",
-    cash: "Platba v hotovosti",
+    cash: "Dobírka",
     claims: "Reklamační řád",
     contact: "Kontakt",
     cookies: "Cookies",
@@ -1258,8 +1289,10 @@ export const cs = {
     },
     payment: {
       invalid: "Neplatný požadavek na platbu.",
-      notDue: "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná.",
       notFound: "Objednávka nebyla nalezena.",
+      notPayable: "Tuto objednávku už nelze zaplatit online: je stornovaná nebo se neplatí kartou.",
+      paid: "Objednávka je už zaplacená. Další platba není potřeba.",
+      unavailable: "Platba kartou není v tomto obchodě dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebyl nalezen." },
     profile: {
@@ -1291,7 +1324,7 @@ export const cs = {
     details: orderDetailTitle,
     historyHeading: "Historie objednávky v OntOS",
     historyNote:
-      "OntOS neposkytuje sledování dopravce, polohu kurýra ani odhad doručení. Níže jsou skutečné uložené změny stavu objednávky.",
+      "Číslo zásilky a odkaz na sledování u dopravce se zobrazí, jakmile zásilku nahlásí náš systém ERP. Polohu kurýra ani odhad doručení OntOS neposkytuje. Níže jsou skutečné uložené změny stavu objednávky.",
     noHistory: "Historie změn není u této objednávky uložená.",
     noOrders: "Zatím nemáte žádnou objednávku.",
     statuses: {

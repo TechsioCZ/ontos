@@ -9682,6 +9682,101 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].erpState": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orders[].erpState.documents[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].dueAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].issuedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].number": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].paidMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].totalMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].variableSymbol": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.observedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orders[].erpState.shipments[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.orders[].erpState.shipments[].carrier": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].packageState": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].shippedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].trackingNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].trackingUrl": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].history": {
           "enum": [],
           "required": false,
@@ -10000,6 +10095,31 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.orders[].payment.erp": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].payment.erp.documentNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.erp.paidAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.erp.paidMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].payment.erp.reportedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.orders[].payment.label": {
           "enum": [],
@@ -10391,6 +10511,31 @@
           "enum": [],
           "required": false,
           "type": "null|number"
+        },
+        "200.products[].formerSlugs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].formerSlugs.en": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.en[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].formerSlugs.sk": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.sk[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.products[].gallery": {
           "enum": [],
@@ -10959,6 +11104,19 @@
         "200.products[].sourceId": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.products[].sourceLocales": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].sourceLocales[]": {
+          "enum": [
+            "en",
+            "sk"
+          ],
+          "required": true,
           "type": "string"
         },
         "200.products[].sourceProductId": {
@@ -11774,6 +11932,11 @@
         "200.products[].variantSummary.minGrossPriceMinor": {
           "enum": [],
           "required": true,
+          "type": "integer|null"
+        },
+        "200.products[].variantSummary.minNetPriceMinor": {
+          "enum": [],
+          "required": false,
           "type": "integer|null"
         },
         "200.products[].variantSummary.stockOnHand": {
@@ -12574,6 +12737,101 @@
           "required": true,
           "type": "string"
         },
+        "200.orders[].erpState": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orders[].erpState.documents[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.orders[].erpState.documents[].dueAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].issuedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].number": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.documents[].paidMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].totalMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orders[].erpState.documents[].variableSymbol": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.observedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orders[].erpState.shipments[]": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.orders[].erpState.shipments[].carrier": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].packageState": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].shippedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].trackingNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].erpState.shipments[].trackingUrl": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].history": {
           "enum": [],
           "required": false,
@@ -12892,6 +13150,31 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.orders[].payment.erp": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].payment.erp.documentNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.orders[].payment.erp.paidAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orders[].payment.erp.paidMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].payment.erp.reportedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.orders[].payment.label": {
           "enum": [],
@@ -13283,6 +13566,31 @@
           "enum": [],
           "required": false,
           "type": "null|number"
+        },
+        "200.products[].formerSlugs": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products[].formerSlugs.en": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.en[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.products[].formerSlugs.sk": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].formerSlugs.sk[]": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.products[].gallery": {
           "enum": [],
@@ -13851,6 +14159,19 @@
         "200.products[].sourceId": {
           "enum": [],
           "required": false,
+          "type": "string"
+        },
+        "200.products[].sourceLocales": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products[].sourceLocales[]": {
+          "enum": [
+            "en",
+            "sk"
+          ],
+          "required": true,
           "type": "string"
         },
         "200.products[].sourceProductId": {
@@ -14668,6 +14989,11 @@
           "required": true,
           "type": "integer|null"
         },
+        "200.products[].variantSummary.minNetPriceMinor": {
+          "enum": [],
+          "required": false,
+          "type": "integer|null"
+        },
         "200.products[].variantSummary.stockOnHand": {
           "enum": [],
           "required": true,
@@ -14738,7 +15064,8 @@
           "enum": [
             "AbandonStorefrontSubmission",
             "PlaceStorefrontOrder",
-            "RecordStorefrontPayment"
+            "RecordStorefrontPayment",
+            "StartStorefrontPayment"
           ],
           "required": true,
           "type": "string"
@@ -15133,10 +15460,12 @@
             "NOT_AVAILABLE",
             "NOT_FOUND",
             "NOT_OFFERED_IN_MARKET",
+            "ORDER_ALREADY_PAID",
             "ORDER_NOT_PAYABLE",
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
             "PAYMENT_PRICE_CHANGED",
+            "PAYMENT_UNAVAILABLE",
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
             "SHIPPING_PRICE_CHANGED",
@@ -15367,6 +15696,7 @@
           "enum": [
             "ABANDONED",
             "PAYMENT_RECORDED",
+            "PAYMENT_STARTED",
             "PLACED",
             "REJECTED",
             "REPLAYED",
@@ -15379,6 +15709,31 @@
           "enum": [],
           "required": false,
           "type": "object"
+        },
+        "200.payment.erp": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.payment.erp.documentNumber": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.payment.erp.paidAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.payment.erp.paidMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.payment.erp.reportedAt": {
+          "enum": [],
+          "required": true,
+          "type": "string"
         },
         "200.payment.label": {
           "enum": [],

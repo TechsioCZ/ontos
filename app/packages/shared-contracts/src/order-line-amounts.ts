@@ -4,15 +4,17 @@
  *
  * 1. The net unit price is the source of truth.
  * 2. Line net = quantity × net unit price, rounded half-up to the minor unit once per line.
- * 3. Goods VAT is computed once per VAT rate on the sum of the goods line nets at that rate, rounded half-up once.
- * 4. Shipping and a payment fee are fixed gross amounts: each adds its gross, and its VAT is the VAT contained in it
- *    (gross − {@link netOfGrossMinor}), rounded on its own. So total = goods gross + shipping gross + fee, always.
- * 5. Gross total = goods net + goods VAT + charges; the VAT summary (goods per rate, shipping, fee) adds up to it.
+ * 3. Shipping is a gross tariff: it enters the order as the net contained in it ({@link netOfGrossMinor}) at its rate.
+ *    A payment fee carries no VAT: it enters as a net at 0 %.
+ * 4. VAT is computed once per VAT rate on the sum of every net at that rate (goods lines and shipping), rounded half-up
+ *    once. This is what ABRA Gen computes for a document with net prices, so the order and the ERP document agree.
+ * 5. Gross total = Σ nets + Σ VAT per rate; the VAT summary has one row per rate and adds up to it. The gross total can
+ *    therefore differ from goods gross + shipping tariff + fee by a rounding unit.
  * 6. A gross unit price ({@link grossUnitPriceMinor}) is shown to shoppers for information only. It is never multiplied
  *    by a quantity to produce an amount.
  *
  * Example (customer acceptance T05): 2 003 × 1,00 Kč and 105 × 2,00 Kč at 21 % → goods net 2 213,00, VAT 464,73,
- * gross 2 677,73 Kč; PPL 129 Kč is added as 129 Kč (106,61 + 22,39 VAT).
+ * gross 2 677,73 Kč; with PPL 129 Kč (106,61 net) the order is 2 319,61 net + 487,12 VAT = 2 806,73 Kč.
  */
 import { Schema } from 'effect';
 
@@ -36,16 +38,11 @@ export interface NetAmount {
   readonly vatRate: number;
 }
 
-/** The net and VAT of one VAT rate of the goods (a VAT recap row). */
+/** The net and VAT of one VAT rate (a VAT recap row). */
 export interface VatRateAmounts {
   readonly netMinor: number;
   readonly vatMinor: number;
   readonly vatRate: number;
-}
-
-/** One row of an order's VAT summary: the goods at one rate, the shipping, or the payment fee. */
-export interface VatSummaryRow extends VatRateAmounts {
-  readonly kind: 'GOODS' | 'PAYMENT_FEE' | 'SHIPPING';
 }
 
 export interface OrderAmounts {
@@ -57,14 +54,15 @@ export interface OrderAmounts {
   readonly vatRates: readonly VatRateAmounts[];
 }
 
-/** An order's amounts: its goods (VAT per rate) plus its fixed gross charges, summarised so the rows add up. */
+/** An order's amounts: VAT once per rate over the goods and shipping nets, summarised so the rows add up. */
 export interface OrderTotalsSummary {
+  /** The goods alone: their nets plus VAT once per rate ("Zboží s DPH"). Information only. */
   readonly goodsGrossMinor: number;
   readonly netMinor: number;
   readonly totalMinor: number;
   readonly vatMinor: number;
-  /** Goods rows ascending by rate, then the shipping, then the payment fee: Σ (net + VAT) = total. */
-  readonly vatSummary: readonly VatSummaryRow[];
+  /** One row per VAT rate over all the order's nets, ascending by rate: Σ (net + VAT) = total. */
+  readonly vatSummary: readonly VatRateAmounts[];
 }
 
 const QUANTITY_SCALE = 1_000_000n;
@@ -167,41 +165,40 @@ export const lineGrossMinor = (line: PricedOrderLine, rule: AmountRule): number 
   return material + (line.cut?.cuttingGrossMinor ?? 0);
 };
 
-/** What an order's amounts are computed from: its lines and its fixed gross charges. */
+/** What an order's amounts are computed from: its lines, its shipping tariff and its payment fee. */
 export interface PricedOrder {
   readonly lines: readonly PricedOrderLine[];
-  /** The payment fee: a fixed gross amount without VAT. */
+  /** The payment fee: an amount without VAT. */
   readonly payment?: { readonly priceMinor: number } | undefined;
-  /** The shipping: a fixed gross tariff; its VAT is the VAT contained in it at its rate. */
+  /** The shipping: a gross tariff; the order carries the net contained in it at its rate. */
   readonly shipping?: { readonly priceMinor: number; readonly vatRate: number } | undefined;
 }
 
-/** A fixed gross charge as a VAT summary row: the net and the VAT contained in its gross. */
-const chargeRow = (kind: VatSummaryRow['kind'], grossMinor: number, vatRate: number): VatSummaryRow => {
-  const netMinor = netOfGrossMinor(grossMinor, vatRate);
-  return { kind, netMinor, vatMinor: grossMinor - netMinor, vatRate };
-};
+/** The net contained in a shipping tariff: the amount an ERP document's shipping row carries net of VAT. */
+export const shippingNetMinor = (shipping: { readonly priceMinor: number; readonly vatRate: number }): number =>
+  netOfGrossMinor(shipping.priceMinor, shipping.vatRate);
 
 /**
- * An order's amounts, net first: goods VAT once per rate on the goods nets, then the shipping and the payment fee as
- * fixed gross amounts. total = goods gross + shipping gross + fee, and Σ (net + VAT) over the summary = total.
+ * An order's amounts, net first: the goods line nets, the shipping net and the payment fee (0 %) go through
+ * {@link orderAmounts}, so VAT is computed once per rate over all of them, as ABRA Gen computes a net document.
  */
 export const orderAmountsOf = (order: PricedOrder): OrderTotalsSummary => {
-  const goods = orderAmounts(order.lines.map((line) => ({ netMinor: orderLineNetMinor(line), vatRate: line.vatRate })));
-  const vatSummary: VatSummaryRow[] = goods.vatRates.map((row) => ({ ...row, kind: 'GOODS' }));
+  const goodsNets = order.lines.map((line) => ({ netMinor: orderLineNetMinor(line), vatRate: line.vatRate }));
+  const chargeNets: NetAmount[] = [];
   if (order.shipping !== undefined) {
-    vatSummary.push(chargeRow('SHIPPING', order.shipping.priceMinor, order.shipping.vatRate));
+    chargeNets.push({ netMinor: shippingNetMinor(order.shipping), vatRate: order.shipping.vatRate });
   }
   if (order.payment !== undefined && order.payment.priceMinor !== 0) {
-    vatSummary.push(chargeRow('PAYMENT_FEE', order.payment.priceMinor, 0));
+    chargeNets.push({ netMinor: order.payment.priceMinor, vatRate: 0 });
   }
-  let netMinor = 0;
-  let vatMinor = 0;
-  for (const row of vatSummary) {
-    netMinor += row.netMinor;
-    vatMinor += row.vatMinor;
-  }
-  return { goodsGrossMinor: goods.totalMinor, netMinor, totalMinor: netMinor + vatMinor, vatMinor, vatSummary };
+  const amounts = orderAmounts([...goodsNets, ...chargeNets]);
+  return {
+    goodsGrossMinor: orderAmounts(goodsNets).totalMinor,
+    netMinor: amounts.netMinor,
+    totalMinor: amounts.totalMinor,
+    vatMinor: amounts.vatMinor,
+    vatSummary: amounts.vatRates,
+  };
 };
 
 /** Order totals as an order stores them: `totalMinor` is the gross total, `totalVatMinor` its VAT. */

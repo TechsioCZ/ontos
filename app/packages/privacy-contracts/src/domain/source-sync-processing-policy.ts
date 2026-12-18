@@ -1,7 +1,7 @@
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { Schema } from 'effect';
 
-import { PrivacyIsoTimestampSchema } from './privacy-subject.ts';
+import { PrivacyIsoTimestampSchema, isPrivacyInstantAfter, isPrivacyInstantAtOrBefore } from './privacy-subject.ts';
 
 /**
  * Operator-authorized source synchronization, not a consent receipt or a GDPR applicability finding.
@@ -22,12 +22,13 @@ export const SourceSyncProcessingPolicySchema = Schema.Struct({
   issuer: Schema.Literal('symmy-akros'),
   legalEntityId: Schema.Literal('c0c78a3e-6e2a-57e0-9d0d-86253499fee7'),
   namespace: Schema.Literal('akros-erp'),
-  policyId: Schema.Literal('akros-symmy-source-sync-v2'),
+  policyId: Schema.Literal('akros-symmy-source-sync-v3'),
   purpose: Schema.Literal('CUSTOMER_IMPORT'),
   reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
-  revision: Schema.Literal('v2'),
+  revision: Schema.Literal('v3'),
   tenantId: Schema.Literal('bceaa540-13eb-5508-9ac0-9ed7e40a2ee9'),
-  validUntil: PrivacyIsoTimestampSchema,
+  /** The end of the authorization; `null` for an open-ended one (an operator ends it by deactivating it). */
+  validUntil: Schema.toEncoded(Schema.OptionFromNullOr(PrivacyIsoTimestampSchema)),
 });
 export type SourceSyncProcessingPolicy = typeof SourceSyncProcessingPolicySchema.Type;
 
@@ -67,5 +68,14 @@ export const SourceSyncProcessingEvidenceSchema = Schema.TaggedStruct('SOURCE_SY
   target: EvidenceTargetTransportSchema,
   tenantId: SourceSyncProcessingPolicySchema.fields.tenantId,
   trustedDecisionTime: PrivacyIsoTimestampSchema,
-  validUntil: PrivacyIsoTimestampSchema,
+  validUntil: SourceSyncProcessingPolicySchema.fields.validUntil,
 });
+
+/** Whether a sync policy authorizes at `at`: active, already effective and, when it has an end, not yet ended. */
+export const sourceSyncProcessingPolicyIsCurrent = (
+  policy: Pick<SourceSyncProcessingPolicy, 'active' | 'effectiveFrom' | 'validUntil'>,
+  at: string,
+): boolean =>
+  policy.active &&
+  isPrivacyInstantAtOrBefore(policy.effectiveFrom, at) &&
+  (policy.validUntil === null || isPrivacyInstantAfter(policy.validUntil, at));

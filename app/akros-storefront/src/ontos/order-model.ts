@@ -1,4 +1,7 @@
-import type { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import type {
+  OrderCutSnapshotSchema,
+  OrderErpDocumentKind,
+} from "@app/merchandise-storefront-contracts/merchandise-model";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import { requireCurrency } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -22,12 +25,39 @@ export const orderStatusLabels = {
   SHIPPED: "Předáno dopravci",
 } satisfies Record<OntosOrderStatus, string>;
 
+/** A follow-up document the ERP issued for the order (invoice, advance invoice, credit note, delivery note). */
+export interface CustomerOrderDocument {
+  dueAt?: string;
+  issuedAt?: string;
+  kind: OrderErpDocumentKind;
+  number: string;
+  /** In the order's currency. */
+  paidMinor?: number;
+  totalMinor?: number;
+  variableSymbol?: string;
+}
+
+/** A parcel of the order as the ERP reported it; the tracking link is https only. */
+export interface CustomerOrderShipment {
+  carrier?: string;
+  packageState?: string;
+  shippedAt?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+}
+
 /** Historical amounts are the saved order receipt, not a quote for a new purchase. */
 export interface CustomerOrder {
   contact?: { email: string; name: string; phone?: string };
   createdAt: string;
   customerAccountId: string;
   deliveryAddress?: { city: string; country?: string; postalCode: string; street: string };
+  /** What the ERP reported back once it imported the order: its documents and parcels. */
+  erpState?: {
+    documents?: CustomerOrderDocument[];
+    observedAt: string;
+    shipments?: CustomerOrderShipment[];
+  };
   history?: { after?: string; at: string; before?: string; kind: string; reason?: string }[];
   id: string;
   lines: {
@@ -71,18 +101,16 @@ export interface OnlinePaymentOrder {
 }
 
 /**
- * The online card payment can still be made: the order is paid by card, its payment is neither paid nor cancelled,
- * and the order itself is not cancelled (the owner refuses a payment for it, ORDER_NOT_PAYABLE). The one rule for
- * every signed gateway link: the placement answer, a settled or found order, and the confirmation's "pay" action.
+ * The online card payment can still be made: the order is paid by card, its payment is not paid, and the order itself
+ * is not cancelled (the owner refuses a payment for it, ORDER_NOT_PAYABLE). A payment attempt the shopper cancelled
+ * on the gateway, one that failed, or one still pending leaves the order payable. The one rule for every signed
+ * gateway link: the placement answer, a settled or found order, and the confirmation's "pay" action.
  */
 export const isOnlinePaymentDue = ({
   payment,
   status,
 }: Pick<OnlinePaymentOrder, "payment" | "status">) =>
-  payment?.method === "ONLINE_GATEWAY" &&
-  payment.status !== "PAID" &&
-  payment.status !== "CANCELLED" &&
-  status !== "CANCELLED";
+  payment?.method === "ONLINE_GATEWAY" && payment.status !== "PAID" && status !== "CANCELLED";
 
 /** Amounts of a saved order are in the currency of the market it was placed in. */
 export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat => ({

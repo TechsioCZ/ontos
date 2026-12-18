@@ -24,7 +24,7 @@ import {
 } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
-import { OrderMarketSchema, convertGrossMinor } from '@app/merchandise-storefront-contracts/market-offers';
+import { OrderMarketSchema, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import { grossUnitPriceMinor } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { Order, ProductRecord } from '../../shared/apis/records.ts';
@@ -265,12 +265,13 @@ it.live('a market order offers an added line in its own currency, as the server 
     yield* click(button('Přidat'));
     yield* click(button('Uložit'));
     yield* waitUntil(() => sentBeans().length === 1);
-    // 10 Kč with VAT at 0.04 EUR per Kč, rounded to 0.10 EUR: 0.40 EUR, never the CZK amount.
+    // 10 Kč net at 0.04 EUR per Kč with 12 % VAT is 0,448 € → the 0,10 € step 0,40 €, charged as the net 0,36 €, never
+    // the CZK amount.
     yield* networkIdle;
     expect(sentBeans()).toEqual([
-      { offeredUnitPriceMinor: convertGrossMinor(1000, market), productId: 'product-2', quantity: 1 },
+      { offeredUnitPriceMinor: marketNetMinor(1000, market, 12), productId: 'product-2', quantity: 1 },
     ]);
-    expect(convertGrossMinor(1000, market)).toBe(40);
+    expect(marketNetMinor(1000, market, 12)).toBe(36);
   }).pipe(Effect.provide(network)),
 );
 

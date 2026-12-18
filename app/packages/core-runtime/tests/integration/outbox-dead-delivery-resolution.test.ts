@@ -31,6 +31,7 @@ import { defineOutboxWorker } from '../../src/outbox/definition.ts';
 import { makeOutboxRepository } from '../../src/outbox/repository.ts';
 import { makeIsolatedNativeDatabaseFixture } from '../../src/testing/isolated-native-database.ts';
 import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-fixture.ts';
+import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../src/outbox/core-system-subscriptions.ts';
 
 const producer = 'producer.fixture';
 const consumer = 'consumer.fixture';
@@ -253,7 +254,9 @@ it.layer(nativeServices, { excludeTestServices: true })('operator resolution of 
       expect(yield* listDeadOutboxDeliveries(f.admin, { limit: 10 })).toEqual([]);
       yield* f.admin.transaction((transaction) => drainApplicationCompositionAuthority(transaction, f.revision));
       expect(
-        yield* f.admin.transaction((transaction) => isApplicationCompositionWorkDrained(transaction, f.revision)),
+        yield* f.admin.transaction((transaction) =>
+          isApplicationCompositionWorkDrained(transaction, f.revision, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS),
+        ),
       ).toBe(true);
       // A released delivery is terminal: it can be neither redriven nor released again.
       expect(yield* f.refusal(f.resolution('redrive', messageId))).toBe('outbox_delivery_not_dead');

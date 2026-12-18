@@ -51,6 +51,17 @@ export const en: Dictionary = {
       cutReorderAction: "Set up the same cut",
       cutReorderHint: "You can check the price and availability before adding them to the cart.",
       cutReorderTitle: "Cut profiles",
+      erpDocumentDue: (date: string) => `due ${date}`,
+      erpDocumentIssued: (date: string) => `issued ${date}`,
+      erpDocumentKinds: {
+        CREDIT_NOTE: "Credit note",
+        DELIVERY_NOTE: "Delivery note",
+        DEPOSIT_INVOICE: "Advance invoice",
+        INVOICE: "Invoice",
+      },
+      erpDocumentPaid: (amount: string) => `paid ${amount}`,
+      erpDocuments: "Documents",
+      erpDocumentVariableSymbol: (symbol: string) => `Payment reference ${symbol}`,
       lineCount: "Number of items",
       lines: "Ordered items",
       lineTotal: "Total",
@@ -61,6 +72,10 @@ export const en: Dictionary = {
       quantity: "Quantity",
       savedAmounts:
         "Amounts are saved when you order. Payment shows the selected method and current payment status.",
+      shipmentNumber: (trackingNumber: string) => `Tracking number ${trackingNumber}`,
+      shipments: "Shipments",
+      shipmentShipped: (date: string) => `shipped ${date}`,
+      shipmentTrack: "Track with the carrier",
       status: "Status",
       summary: orderSummary,
       title: (orderNumber: string) => `Order ${orderNumber}`,
@@ -618,11 +633,26 @@ export const en: Dictionary = {
       payment: "Payment:",
       updated: "Updated",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bank transfer",
+        CASH_ON_DELIVERY: "Cash on delivery (pay on receipt)",
+        ONLINE_GATEWAY: "Card payment (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Czech Post – delivery to address",
+        OSOBNI_ODBER: "Personal pickup",
+        PPL: "PPL – delivery to address",
+        ZASILKOVNA: "Packeta – pickup point",
+      },
+    },
     name: "Full name",
     paymentMock: {
       amount: "Amount to pay",
       cancel: "Cancel payment",
       demo: "DEMO",
+      fail: "Payment failed",
       intro: "This is a test payment gateway. No real payment or card is used.",
       note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
       notPayable: "The order was cancelled and no longer takes a payment. No payment was recorded.",
@@ -717,6 +747,7 @@ export const en: Dictionary = {
       deliveryUnconfirmed:
         "OntOS did not confirm the selected shipping method; choose one of the current shipping options.",
       pending: "We will show the VAT and the amount excl. VAT once OntOS confirms the whole cart.",
+      updating: "Updating the amounts from OntOS…",
     },
     unconfirmed: {
       checking: "Verifying in OntOS…",
@@ -862,7 +893,7 @@ export const en: Dictionary = {
   footer: {
     bankTransfer: "Bank transfer",
     carriers: "Carriers",
-    cash: "Cash payment",
+    cash: "Cash on delivery",
     claims: "Complaints policy",
     contact: "Contact",
     cookies: "Cookies",
@@ -1261,8 +1292,10 @@ export const en: Dictionary = {
     },
     payment: {
       invalid: "Invalid payment request.",
-      notDue: "This order can no longer be paid online: it is paid or cancelled.",
       notFound: "The order was not found.",
+      notPayable: "This order can no longer be paid online: it is cancelled or not paid by card.",
+      paid: "This order is already paid. No further payment is needed.",
+      unavailable: "Card payment is not available in this shop.",
     },
     productVariants: { invalid: "Invalid product.", notFound: "The product was not found." },
     profile: {
@@ -1296,7 +1329,7 @@ export const en: Dictionary = {
     details: orderDetailTitle,
     historyHeading: "Order history in OntOS",
     historyNote:
-      "OntOS does not provide carrier tracking, courier location or delivery estimates. Below are the actual saved changes to the order status.",
+      "The tracking number and the carrier's tracking link appear once our ERP reports the shipment. OntOS does not provide courier location or delivery estimates. Below are the actual saved changes to the order status.",
     noHistory: "No change history is saved for this order.",
     noOrders: "You have no orders yet.",
     statuses: {
