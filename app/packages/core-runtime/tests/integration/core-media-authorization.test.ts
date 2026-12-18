@@ -65,6 +65,7 @@ import { MediaDownloadSource } from '../../src/media/download-contract.ts';
 import { MediaDownloadAborted, streamConfirmedBytes } from '../../src/media/download.ts';
 import {
   MediaAssetNotFound,
+  MediaContentErased,
   MediaForbidden,
   MediaIntegrityFailed,
   MediaNotReady,
@@ -201,6 +202,12 @@ const failureOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>): Failure | u
 /** Whatever typed failure an effect ended with, or none when it succeeded. */
 const failedWith = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
   Effect.exit(effect).pipe(Effect.map(failureOf));
+
+/** Whether an effect ended as disposed content, and whether it ended as the answer of an asset that is not there. */
+const erased = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(MediaContentErased)));
+const absent = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
+  failedWith(effect).pipe(Effect.map(Schema.is(ReadHandlerNotFound)));
 
 /** The refusal an Action ended with, or none when it ran (or failed for another reason). */
 const refusalOf = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
@@ -795,6 +802,7 @@ const storeAndVerify = Effect.fn('CoreMediaAuthorizationTest.storeAndVerify')(fu
   yield* streamMediaObject({
     asset: {
       byteSize: asset.byte_size,
+      contentDisposalRequestedAt: null,
       contentSha256: asset.content_sha256,
       ingestedByPrincipalId: asset.ingested_by_principal_id,
       mimeType: asset.mime_type,
@@ -2763,6 +2771,65 @@ it.layer(suiteLayer, { excludeTestServices: true })(
             expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, SYSTEM_MACHINE, asset)))).toBe(
               true,
             );
+          }),
+        ),
+    );
+
+    suite.effect(
+      'a disposed asset answers every governed reader as erased or unverified, without the provider, and stays absent to whoever it was absent for',
+      () =>
+        withMediaWorld((world) =>
+          Effect.gen(function* disposedReaders() {
+            const seeded = yield* seedMediaTenant(world);
+            const { scenario } = world;
+            yield* grantOnly(world, seeded, { keys: [DOWNLOAD], principalId: DOWNLOAD_HOLDER, slot: 1 });
+            yield* grantOnly(world, seeded, { keys: [METADATA], principalId: METADATA_HOLDER, slot: 2 });
+            yield* grantOnly(world, seeded, { keys: [CURRENT], principalId: CURRENT_HOLDER, slot: 3 });
+            yield* grantOnly(world, seeded, { keys: [DISPOSE], principalId: DISPOSE_HOLDER, slot: 4 });
+            yield* reconcile(scenario);
+            const linked = yield* readyWithBytes(world, 'disposed-linked');
+            const inCompanyA = yield* seedAsset(world, { legalEntityId: COMPANY_A });
+            yield* scenario.bindWorkload({ principalId: SYSTEM_MACHINE, workloadKey: DOCUMENT_OWNER_WORKLOAD });
+            yield* linkAs(world, OWNER, linked, 'LINK', 'link-before');
+            yield* disposeAs(world, DISPOSE_HOLDER, linked, 'dispose-linked');
+            yield* disposeAs(world, DISPOSE_HOLDER, inCompanyA, 'dispose-company');
+            const callsBefore = yield* providerCalls(world);
+
+            // Download and HEAD are this one Read: a person and the linked document's owner alike.
+            for (const principalId of [DOWNLOAD_HOLDER, SYSTEM_MACHINE]) {
+              expect(yield* erased(downloadAs(world, principalId, linked))).toBe(true);
+            }
+            expect(yield* absent(downloadAs(world, SYSTEM_MACHINE, linked, { document: 'another' }))).toBe(true);
+            expect(yield* erased(downloadAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_A }))).toBe(true);
+            for (const ref of [inCompanyA, refOf(uid(998), linked.resourceId), refOf(scenario.tenantId, uid(999))]) {
+              expect(yield* absent(downloadAs(world, OWNER, ref, { legalEntityId: COMPANY_B }))).toBe(true);
+            }
+
+            const metadata = yield* readAs(world, METADATA_HOLDER, linked);
+            expect(metadata).toMatchObject({
+              contentDisposal: { status: 'requested' },
+              contentVerified: false,
+              displayFilename: 'erased',
+              processingStatus: 'ready',
+            });
+            expect(metadata).not.toHaveProperty('byteSize');
+            expect(metadata).not.toHaveProperty('contentSha256');
+            expect(yield* absent(readAs(world, OWNER, inCompanyA, { legalEntityId: COMPANY_B }))).toBe(true);
+
+            expect((yield* currentAs(world, CURRENT_HOLDER, [linked])).entries).toEqual([
+              { kind: 'CURRENT_UNVERIFIED', resourceRef: linked },
+            ]);
+            expect((yield* currentAs(world, OWNER, [inCompanyA], { legalEntityId: COMPANY_B })).entries).toEqual([
+              { kind: 'ABSENT', resourceRef: inCompanyA },
+            ]);
+
+            // No new link; the link that was there before can still be ended.
+            const relink = linkAs(world, OWNER, linked, 'LINK', 'link-after', { resourceId: 'another' });
+            expect(yield* erased(relink)).toBe(true);
+            expect(yield* activeLinkCount(world, linked)).toBe(1);
+            yield* linkAs(world, OWNER, linked, 'END', 'end-after');
+            expect(yield* activeLinkCount(world, linked)).toBe(0);
+            expect(yield* providerCalls(world)).toBe(callsBefore);
           }),
         ),
     );

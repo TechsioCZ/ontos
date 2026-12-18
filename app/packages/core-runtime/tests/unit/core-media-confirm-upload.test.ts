@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Cause, Effect, Exit, Option, Predicate, Ref, Schema, Stream } from 'effect';
+import { Cause, DateTime, Effect, Exit, Option, Predicate, Ref, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
@@ -29,9 +29,11 @@ const digestOf = (bytes: Uint8Array) => Hex.encode(sha256(bytes));
 const identity = Schema.decodeUnknownSync(TenantMediaAssetKeySchema)({ mediaAssetId: assetId, tenantId });
 const mediaAssetRef = mediaAssetRefFor(identity);
 const storageKey = deriveMediaStorageKey(identity);
+const sealedAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
 
 const reserved = (overrides: Partial<MediaByteSourceOffer> = {}): MediaByteSourceOffer => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   ingestedByPrincipalId: reserving,
   legalEntityId: null,
@@ -154,6 +156,18 @@ it.effect(
       expect(yield* confirms).toEqual(['unverifiable', 'unverifiable']);
       expect(yield* calls).toEqual([]);
     }),
+);
+
+it.effect('asks the Action for a disposed asset with evidence that proves nothing, and reads nothing back', () =>
+  Effect.gen(function* disposed() {
+    const { calls, confirms, run, storage } = yield* setup();
+    yield* storeContent(storage, content);
+    const before = (yield* calls).length;
+    // The Action refuses a disposed asset whatever it is handed; this step only must not read the content.
+    yield* Effect.exit(run({ asset: reserved({ contentDisposalRequestedAt: sealedAt }) }));
+    expect(yield* confirms).toEqual(['unverifiable']);
+    expect((yield* calls).slice(before)).toEqual([]);
+  }),
 );
 
 it.effect('does not reveal the asset to another principal or another company, and reads nothing for them', () =>

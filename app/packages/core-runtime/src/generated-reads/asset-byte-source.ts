@@ -23,7 +23,9 @@ export { AssetByteSourceRequestSchema, AssetByteSourceResultSchema } from '../me
  * is the row itself and the principal that reserved it, which the byte hop checks before it reads a byte, and the
  * confirm step then runs under the caller's own governed capability. The Read is tenant-wide (`forbidden` company
  * scope), so the legacy module check has no company to decide for; the edge itself refuses an asset that belongs
- * to another company than the one the caller selected.
+ * to another company than the one the caller selected. A disposed asset (ADR-0042) is offered too, its disposal fact
+ * included: the edge answers `MediaContentErased` only once it knows the asset is this caller's, which a tenant-wide
+ * Read cannot tell.
  *
  * There is NO Shell JSON route for it, on purpose: the generator's route patch is removed, because the Read is a
  * step of the byte edge and not a result a client may fetch on its own.

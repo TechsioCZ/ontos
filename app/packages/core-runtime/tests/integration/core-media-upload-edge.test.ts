@@ -431,6 +431,7 @@ const receive = Effect.fn('CoreMediaUploadEdgeTest.receive')(function* receive(
           }),
           Effect.provideService(StoredMediaObjectVerification, verification),
         ),
+      contentDisposed: Effect.succeed(false),
       contentLength: parseContentLength(request.headers['content-length']),
       mediaAssetRef,
       principalId: principal.principalId,

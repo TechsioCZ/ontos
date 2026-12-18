@@ -140,6 +140,7 @@ it('has no field on the metadata answer or the rename result that could stand in
   // The only identity-bearing field is the owner-qualified ref; the content fields exist only as verified values.
   expect(metadataFields.toSorted()).toEqual([
     'byteSize',
+    'contentDisposal',
     'contentSha256',
     'contentVerified',
     'displayFilename',

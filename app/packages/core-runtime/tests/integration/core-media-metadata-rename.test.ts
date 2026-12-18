@@ -15,7 +15,11 @@ import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.t
 import type { AssetMetadataResponse } from '../../src/generated-reads/asset-metadata.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { MediaStoredObjectVerificationSchema, StoredMediaObjectVerification } from '../../src/media/verification.ts';
+import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
+import { grantPublicUseAction } from '../../src/modules/actions/grant-public-use.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
+import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { makeScriptedBoundAccessGate } from '../../src/testing/access-gate.ts';
 import type { TestAccessOutcome } from '../../src/testing/access-gate.ts';
@@ -43,6 +47,9 @@ const contextAccess = {
 };
 const METADATA = 'core.media.asset-metadata.read';
 const RENAME = 'core.media.display-filename.rename';
+const DISPOSE = 'core.media.asset.dispose';
+const PUBLISH = 'core.media.public-use.grant';
+const CONFIRM = 'core.media.asset.confirm';
 const DIGEST = 'b'.repeat(64);
 const STORAGE_PROVIDER = 'secret-provider';
 const SECRET_VERSION = 'secret-version-ref-77';
@@ -62,6 +69,8 @@ interface World {
 const cleanTenant = (admin: PgClient.PgClient, tenantId: string) =>
   Effect.forEach(
     [
+      'core.media_asset_disposals',
+      'core.media_public_grants',
       'core.media_assets',
       'core.data_access_events',
       'core.audit_events',
@@ -275,13 +284,68 @@ const openHarness = Effect.fn('CoreMediaMetadataTest.harness')(function* openHar
         })
         .pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold));
   };
+  const contentRuntime = () =>
+    makeActionRuntime(database, makeActionRepository(crypto), allowedPermission, testOperationalScopeResolver, {
+      ...openActionRuntimeOptions,
+      accessDecision: makeScriptedBoundAccessGate({ [CONFIRM]: 'allowed', [DISPOSE]: 'allowed', [PUBLISH]: 'allowed' })
+        .bound,
+    });
+  const publish = (world: World, mediaAssetRef: ReturnType<typeof refOf>, idempotencyKey: string) =>
+    contentRuntime().runAction({
+      payload: { mediaAssetRef },
+      principal: principalOf(world),
+      registration: grantPublicUseAction,
+      savedReply: 'answer',
+      transport: { correlationId: `media-publish-${idempotencyKey}`, idempotencyKey },
+    });
+  /** The byte edge's proof that the stored object is what the row declared, handed to the confirm Action. */
+  const confirm = Effect.fn('CoreMediaMetadataTest.confirm')(function* confirm(
+    world: World,
+    mediaAssetRef: ReturnType<typeof refOf>,
+    idempotencyKey: string,
+  ) {
+    const verification = yield* Schema.decodeUnknownEffect(MediaStoredObjectVerificationSchema)({
+      byteSize: 4096,
+      contentSha256: DIGEST,
+      outcome: 'verified',
+      providerId: STORAGE_PROVIDER,
+      storageKey: deriveMediaStorageKey({ mediaAssetId: mediaAssetRef.resourceId, tenantId: world.tenantId }),
+    });
+    return yield* contentRuntime()
+      .runAction({
+        payload: { mediaAssetRef },
+        principal: principalOf(world),
+        registration: confirmAssetAction,
+        savedReply: 'answer',
+        transport: { correlationId: `media-confirm-${idempotencyKey}`, idempotencyKey },
+      })
+      .pipe(
+        Effect.provideService(StoredMediaObjectVerification, verification),
+        Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold),
+      );
+  });
+  const dispose = (world: World, mediaAssetRef: ReturnType<typeof refOf>) =>
+    contentRuntime().runAction({
+      payload: {
+        decision: {
+          blockerAssessment: { assessedByRef: 'assessment:1', blockers: [] },
+          decisionRef: 'decision:1',
+          decisionRevision: 1,
+          disposition: 'DELETE',
+        },
+        mediaAssetRef,
+      },
+      principal: principalOf(world),
+      registration: requestAssetDisposalAction,
+      transport: { correlationId: 'media-dispose', idempotencyKey: `dispose-${mediaAssetRef.resourceId}` },
+    });
   const evidenceOf = (tenantId: string) =>
     admin.unsafe<EvidenceRow>(
       `select outcome, outcome_code, result_count, to_jsonb(event)::text as serialized from core.data_access_events event
        where tenant_id = $1 and evidence_policy_key = 'core.media.api.asset-metadata.access.v1'`,
       [tenantId],
     );
-  return { admin, database, evidenceOf, readerFor, renamerFor };
+  return { admin, confirm, database, dispose, evidenceOf, publish, readerFor, renamerFor };
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })(
@@ -513,6 +577,51 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })(
         );
         expect(invocations).toHaveLength(1);
         expect(invocations[0]?.status).toBe('succeeded');
+      }).pipe(Effect.scoped),
+    );
+
+    suite.effect('keeps no saved reply that describes disposed content, and leaves other assets theirs', () =>
+      Effect.gen(function* disposedReplies() {
+        const harness = yield* openHarness();
+        const world = yield* makeWorld(harness.admin, harness.database.executor);
+        const disposed = yield* seedAsset(world, { status: 'uploaded' });
+        const kept = yield* seedAsset(world, { status: 'ready' });
+        yield* harness.admin.unsafe(`update core.media_assets set mime_type = 'image/png' where tenant_id = $1`, [
+          world.tenantId,
+        ]);
+        const renameAs = harness.renamerFor({ [RENAME]: 'allowed' });
+        const ref = refOf(world, disposed);
+        const named = {
+          displayFilename: 'jane-doe-passport.pdf',
+          idempotencyKey: 'named',
+          mediaAssetRef: ref,
+          savedReply: 'answer',
+        } as const;
+        const other = {
+          displayFilename: 'catalogue.pdf',
+          idempotencyKey: 'other',
+          mediaAssetRef: refOf(world, kept),
+          savedReply: 'answer',
+        } as const;
+        yield* renameAs(world, named);
+        const otherFirst = yield* renameAs(world, other);
+        yield* harness.confirm(world, ref, 'confirmed');
+        yield* harness.publish(world, ref, 'published');
+        yield* harness.dispose(world, ref);
+
+        const retries = [
+          failureTagOf(yield* Effect.exit(renameAs(world, named))),
+          failureTagOf(yield* Effect.exit(harness.confirm(world, ref, 'confirmed'))),
+          failureTagOf(yield* Effect.exit(harness.publish(world, ref, 'published'))),
+        ];
+        expect(retries).toEqual(['ActionAlreadyCommitted', 'ActionAlreadyCommitted', 'ActionAlreadyCommitted']);
+        const stored = yield* harness.admin.unsafe<{ serialized: string }>(
+          `select coalesce(string_agg(committed_reply_json::text, ' '), '') as serialized
+             from core.action_invocations where tenant_id = $1`,
+          [world.tenantId],
+        );
+        expect(stored[0]?.serialized).not.toContain('jane-doe');
+        expect(yield* renameAs(world, other)).toEqual(otherFirst);
       }).pipe(Effect.scoped),
     );
 

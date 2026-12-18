@@ -8,7 +8,13 @@ import { defineAction } from '../../actions/definition.ts';
 import { ChangeDocumentLinkPayloadSchema, ChangeDocumentLinkResultSchema } from '../../media/document-link-contract.ts';
 import type { ChangeDocumentLinkPayload } from '../../media/document-link-contract.ts';
 import { mediaDocumentLinksFromTransaction } from '../../media/owner-link.ts';
-import { MediaAssetNotFound, MediaForbidden, MediaUnavailable, mediaAssetNotFound } from '../../media/errors.ts';
+import {
+  MediaAssetNotFound,
+  MediaContentErased,
+  MediaForbidden,
+  MediaUnavailable,
+  mediaAssetNotFound,
+} from '../../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
@@ -28,7 +34,12 @@ interface ChangeDocumentLinkServices {
   readonly restoreHold: MediaRestoreHoldService;
 }
 
-const ChangeDocumentLinkFailureSchema = Schema.Union([MediaAssetNotFound, MediaForbidden, MediaUnavailable]);
+const ChangeDocumentLinkFailureSchema = Schema.Union([
+  MediaAssetNotFound,
+  MediaContentErased,
+  MediaForbidden,
+  MediaUnavailable,
+]);
 
 const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(function* handleChangeDocumentLink(
   payload: ChangeDocumentLinkPayload,
@@ -45,7 +56,10 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
   if (payload.documentRef.tenantId !== context.scope.tenantId) {
     return yield* mediaAssetNotFound();
   }
-  const asset = yield* repository.find(mediaAssetId);
+  // A new link holds the row until commit, so none lands after a disposal; an END stays possible afterwards.
+  const asset = yield* payload.change === 'LINK'
+    ? repository.findPresentForUpdate(mediaAssetId)
+    : repository.find(mediaAssetId);
   // The owner workload selects no company, so it can never read a company's own asset: a link of one would only
   // look recorded and every disclosure would then answer "unavailable".
   if (payload.change === 'LINK' && asset.legalEntityId !== null) {

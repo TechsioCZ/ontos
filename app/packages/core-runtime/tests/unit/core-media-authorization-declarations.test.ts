@@ -17,6 +17,7 @@ import {
   confirmAssetAction,
   coreActionCatalog,
   grantPublicUseAction,
+  recordAssetDisposalOutcomeAction,
   recordAssetIntegrityFailureAction,
   renameDisplayFilenameAction,
   requestAssetDisposalAction,
@@ -67,7 +68,18 @@ const unpublish = revokePublicUseAction.descriptor;
 const documentLink = changeDocumentLinkAction.descriptor;
 // Disposal of one asset's content (ADR-0042, #1558).
 const dispose = requestAssetDisposalAction.descriptor;
-const ACTIONS = [upload, confirm, rename, integrity, documentLink, publish, unpublish, dispose] as const;
+const recordDisposal = recordAssetDisposalOutcomeAction.descriptor;
+const ACTIONS = [
+  upload,
+  confirm,
+  rename,
+  integrity,
+  documentLink,
+  publish,
+  unpublish,
+  dispose,
+  recordDisposal,
+] as const;
 const ALL = [
   upload,
   confirm,
@@ -77,12 +89,13 @@ const ALL = [
   publish,
   unpublish,
   dispose,
+  recordDisposal,
   metadata,
   download,
   current,
 ] as const;
 
-/** The declarations of the eleven capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
+/** The declarations of the twelve capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
 const EXPECTED = {
   confirm: {
     key: 'core.media.asset.confirm',
@@ -111,6 +124,16 @@ const EXPECTED = {
     modes: ['run', 'propose', 'approve'],
     placement: { group: 'media', level: 'extended' },
     risk: 'critical',
+    selectors: ['all'],
+  },
+  // Recording what an erasure proved: its own key beside `dispose`, run only because a proposal keeps no proof.
+  recordDisposal: {
+    key: 'core.media.asset.disposal.record',
+    kind: 'action',
+    meaningVersion: 'scope.optional',
+    modes: ['run'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'routine',
     selectors: ['all'],
   },
   // Which document of a document owner an asset is (#1791): it bounds what the owner workload may download, so it is
@@ -204,11 +227,12 @@ it('declares each existing capability under its own key with the audited kind, r
   expect(publish.accessDeclaration).toEqual(EXPECTED.publish);
   expect(unpublish.accessDeclaration).toEqual(EXPECTED.unpublish);
   expect(dispose.accessDeclaration).toEqual(EXPECTED.dispose);
+  expect(recordDisposal.accessDeclaration).toEqual(EXPECTED.recordDisposal);
 });
 
-it('gives the eleven capabilities eleven distinct keys, all prefixed by the Core Media owner and none shared', () => {
+it('gives the twelve capabilities twelve distinct keys, all prefixed by the Core Media owner and none shared', () => {
   const keys = ALL.map((descriptor) => descriptor.accessDeclaration?.key ?? '');
-  expect(new Set(keys).size).toBe(11);
+  expect(new Set(keys).size).toBe(12);
   for (const key of keys) {
     expect(key.startsWith('core.media.')).toBe(true);
   }
@@ -311,6 +335,12 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
   });
+  expect(recordDisposal.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
+    moduleKey: 'core.media',
+    recordKey: mediaAssetId,
+  });
+  expect(recordDisposal.accessWorkload).toBeUndefined();
+  expect(recordDisposal.accessActor).toBeUndefined();
   // No bound machine disposes of content, and no module relays it.
   expect(dispose.accessWorkload).toBeUndefined();
   expect(dispose.accessActor).toBeUndefined();
@@ -342,7 +372,7 @@ it('rides the machine carrier on the upload legs, the integrity record and the d
   }
 });
 
-it('lists exactly the eleven existing keys in the access catalog, with no duplicate and no workload entry', () => {
+it('lists exactly the twelve existing keys in the access catalog, with no duplicate and no workload entry', () => {
   const descriptors = ALL.flatMap((descriptor) =>
     descriptor.accessDeclaration === undefined
       ? []
@@ -356,6 +386,7 @@ it('lists exactly the eleven existing keys in the access catalog, with no duplic
     'core.media.asset-integrity.fail',
     'core.media.asset-metadata.read',
     'core.media.asset.confirm',
+    'core.media.asset.disposal.record',
     'core.media.asset.dispose',
     'core.media.asset.upload',
     'core.media.display-filename.rename',
@@ -371,6 +402,7 @@ it('has no Core Media Action beyond the audited ones', () => {
     'core.media.change-document-link',
     'core.media.confirm-asset',
     'core.media.grant-public-use',
+    'core.media.record-asset-disposal-outcome',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
     'core.media.request-asset-disposal',
@@ -409,7 +441,7 @@ const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* al
 });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the eleven audited keys, and none of the still-open keys exists before its operation', () =>
+  suite.effect('are exactly the twelve audited keys, and none of the still-open keys exists before its operation', () =>
     Effect.gen(function* sourceKeys() {
       const declared = new Set<string>();
       for (const [, text] of yield* allSources()) {
@@ -423,6 +455,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarat
         'core.media.asset-integrity.fail',
         'core.media.asset-metadata.read',
         'core.media.asset.confirm',
+        'core.media.asset.disposal.record',
         'core.media.asset.dispose',
         'core.media.asset.upload',
         'core.media.display-filename.rename',

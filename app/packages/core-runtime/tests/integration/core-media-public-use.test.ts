@@ -19,6 +19,7 @@ import { makeMediaRestoreHold, MediaRestoreHold, parseRestoreHold } from '../../
 import { releasedMediaRestoreHold } from '../../src/testing/media-restore-hold.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { grantPublicUseAction } from '../../src/modules/actions/grant-public-use.action.ts';
+import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
 import { revokePublicUseAction } from '../../src/modules/actions/revoke-public-use.action.ts';
 import { makeReadRuntime } from '../../src/reads/runtime.ts';
 import { makeScriptedBoundAccessGate } from '../../src/testing/access-gate.ts';
@@ -47,12 +48,14 @@ const noContextAccess = {
 };
 const GRANT = 'core.media.public-use.grant';
 const REVOKE = 'core.media.public-use.revoke';
+const DISPOSE = 'core.media.asset.dispose';
 const bytes = new TextEncoder().encode('the bytes of one published image');
 const digest = Hex.encode(sha256(bytes));
 
 const cleanTenant = (admin: PgClient.PgClient, tenantId: string) =>
   Effect.forEach(
     [
+      'core.media_asset_disposals',
       'core.media_public_grants',
       'core.media_assets',
       'core.data_access_events',
@@ -138,7 +141,7 @@ const openWorld = Effect.fn('CoreMediaPublicUseTest.world')(function* openWorld(
       ...openActionRuntimeOptions,
       accessDecision: makeScriptedBoundAccessGate(access).bound,
     });
-  const allowed = actionRuntime({ [GRANT]: 'allowed', [REVOKE]: 'allowed' });
+  const allowed = actionRuntime({ [DISPOSE]: 'allowed', [GRANT]: 'allowed', [REVOKE]: 'allowed' });
   const grant = (
     ref: ReturnType<typeof mediaAssetRefFor>,
     key: string,
@@ -182,7 +185,42 @@ const openWorld = Effect.fn('CoreMediaPublicUseTest.world')(function* openWorld(
     );
   const tenantStatus = (status: 'active' | 'archived' | 'suspended') =>
     admin.unsafe('update core.tenants set status = $2 where tenant_id = $1', [tenantId, status]).pipe(Effect.orDie);
-  return { actionRuntime, allowed, anonymous, grant, published, revoke, seed, tenantStatus };
+  const dispose = (mediaAssetRef: ReturnType<typeof mediaAssetRefFor>, key: string) =>
+    allowed.runAction({
+      payload: {
+        decision: {
+          blockerAssessment: { assessedByRef: 'assessment-1', blockers: [] },
+          decisionRef: 'privacy-decision-1',
+          decisionRevision: 1,
+          disposition: 'DELETE',
+        },
+        mediaAssetRef,
+      },
+      principal,
+      registration: requestAssetDisposalAction,
+      transport: transportOf(key),
+    });
+  /** What a restored or hand-edited row would look like: the revoked grant of the asset is current again. */
+  const unrevoke = (publicId: string) =>
+    admin
+      .unsafe(
+        'update core.media_public_grants set revoked_at = null, revoked_by_principal_id = null where public_id = $1',
+        [publicId],
+      )
+      .pipe(Effect.orDie);
+  return {
+    actionRuntime,
+    allowed,
+    anonymous,
+    dispose,
+    grant,
+    published,
+    revoke,
+    seed,
+    storage,
+    tenantStatus,
+    unrevoke,
+  };
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media public use on PostgreSQL', (suite) => {
@@ -227,6 +265,29 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media public use
       expect(failureTagOf(yield* Effect.exit(world.anonymous(openPublicMedia(granted.publicId))))).toBe(
         'MediaAssetNotFound',
       );
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('takes a disposed image away at once, and a grant that came back for it still answers nothing', () =>
+    Effect.gen(function* disposed() {
+      const world = yield* openWorld();
+      const image = yield* world.seed('image/png', 'ready');
+      const granted = yield* world.grant(image, 'grant-1');
+      yield* world.dispose(image, 'dispose-1');
+      const calls = (yield* world.storage.calls).length;
+      const refused = Effect.fn('CoreMediaPublicUseTest.refused')(function* refused() {
+        for (const served of [openPublicMedia(granted.publicId), checkPublicMedia(granted.publicId)]) {
+          expect(failureTagOf(yield* Effect.exit(world.anonymous(served)))).toBe('MediaAssetNotFound');
+        }
+        expect((yield* world.published([image])).entries).toEqual([{ resourceRef: image }]);
+      });
+
+      yield* refused();
+      // The reads themselves withhold the asset; they do not rest on the revocation alone.
+      yield* world.unrevoke(granted.publicId);
+      yield* refused();
+      expect(failureTagOf(yield* Effect.exit(world.grant(image, 'grant-2')))).toBe('MediaContentErased');
+      expect((yield* world.storage.calls).length).toBe(calls);
     }).pipe(Effect.scoped),
   );
 

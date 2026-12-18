@@ -10,7 +10,8 @@ import { makeActionRuntime } from '../../src/actions/runtime.ts';
 import { makeCoreDatabase, DATABASE_POOLS } from '../../src/db/client.ts';
 import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
-import type { MediaDisposalDecision } from '../../src/media/disposal-contract.ts';
+import type { MediaDisposalDecision, MediaDisposalStatus } from '../../src/media/disposal-contract.ts';
+import { ProvenMediaDisposalFinding, decodeMediaDisposalFinding } from '../../src/media/disposal-proof.ts';
 import { MediaAssetIdSchema, MediaTenantIdSchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { ProvenMediaIntegrityFinding } from '../../src/media/integrity-contract.ts';
 import { MediaRestoreHold } from '../../src/media/restore-hold.ts';
@@ -19,6 +20,7 @@ import { MediaStoredObjectVerificationSchema, StoredMediaObjectVerification } fr
 import { MediaIntegrityFindingSchema } from '../../src/media/verified-read.ts';
 import { confirmAssetAction } from '../../src/modules/actions/confirm-asset.action.ts';
 import { grantPublicUseAction } from '../../src/modules/actions/grant-public-use.action.ts';
+import { recordAssetDisposalOutcomeAction } from '../../src/modules/actions/record-asset-disposal-outcome.action.ts';
 import { recordAssetIntegrityFailureAction } from '../../src/modules/actions/record-asset-integrity-failure.action.ts';
 import { renameDisplayFilenameAction } from '../../src/modules/actions/rename-display-filename.action.ts';
 import { requestAssetDisposalAction } from '../../src/modules/actions/request-asset-disposal.action.ts';
@@ -38,6 +40,7 @@ import { makeTestPgClient } from '../support/database.ts';
  */
 
 const DISPOSE = 'core.media.asset.dispose';
+const RECORD = 'core.media.asset.disposal.record';
 const GRANT = 'core.media.public-use.grant';
 const RENAME = 'core.media.display-filename.rename';
 const CONFIRM = 'core.media.asset.confirm';
@@ -170,8 +173,31 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
     [DISPOSE]: 'allowed',
     [GRANT]: 'allowed',
     [INTEGRITY]: 'allowed',
+    [RECORD]: 'allowed',
     [RENAME]: 'allowed',
   });
+  /** The outcome Action with the finding a host would prove, of the asset's own key unless another asset is named. */
+  const record = (
+    mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
+    key: string,
+    status: MediaDisposalStatus,
+    options: { readonly provenFor?: string; readonly runtime?: ReturnType<typeof runtime> } = {},
+  ) =>
+    decodeMediaDisposalFinding({
+      status,
+      storageKey: deriveMediaStorageKey({ mediaAssetId: options.provenFor ?? mediaAssetRef.resourceId, tenantId }),
+    }).pipe(
+      Effect.flatMap((finding) =>
+        (options.runtime ?? allowed)
+          .runAction({
+            payload: { mediaAssetRef },
+            principal,
+            registration: recordAssetDisposalOutcomeAction,
+            transport: { correlationId: key, idempotencyKey: key },
+          })
+          .pipe(Effect.provideService(ProvenMediaDisposalFinding, finding)),
+      ),
+    );
   const dispose = (
     mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
     key: string,
@@ -310,6 +336,7 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
     otherWrites,
     principalId,
     publish,
+    record,
     runtime,
     seed,
     tenantId,
@@ -589,6 +616,47 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media disposal r
       });
       expect(yield* world.assetOf(sealed)).toMatchObject({ display_filename: 'erased', processing_status: 'ready' });
       expect(yield* world.currentGrants(sealed)).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('records only what a host proved of a disposed asset, and only the latest attempt', () =>
+    Effect.gen(function* outcomes() {
+      const world = yield* openWorld();
+      const asset = yield* world.seed('ready');
+      const other = yield* world.seed('ready');
+      // Nothing is recorded of an asset whose disposal nobody requested.
+      expect(failureTagOf(yield* Effect.exit(world.record(asset, 'early', 'succeeded')))).toBe('MediaContentConflict');
+      yield* world.dispose(asset, 'dispose-1');
+      const [accepted] = yield* world.disposalsOf(asset);
+
+      // The admission before an erasure answers where the disposal stands and rewrites nothing.
+      expect(yield* world.record(asset, 'admit', 'requested')).toEqual({
+        copies: 'not_covered',
+        mediaAssetRef: asset,
+        status: 'requested',
+        storageProvider: 'in-memory-test-double',
+      });
+      // A proof of another asset's content, a refused caller and an undecided one record nothing.
+      const foreignProof = world.record(asset, 'foreign-proof', 'succeeded', { provenFor: other.resourceId });
+      expect(failureTagOf(yield* Effect.exit(foreignProof))).toBe('MediaContentConflict');
+      for (const outcome of ['denied', 'unavailable'] as const) {
+        const gated = world.record(asset, `record-${outcome}`, 'succeeded', {
+          runtime: world.runtime({ [RECORD]: outcome }),
+        });
+        expect(Exit.isFailure(yield* Effect.exit(gated))).toBe(true);
+      }
+      expect(yield* world.disposalsOf(asset)).toEqual([accepted]);
+
+      expect((yield* world.record(asset, 'first', 'partial')).status).toBe('partial');
+      expect((yield* world.record(asset, 'second', 'succeeded')).status).toBe('succeeded');
+      const [recorded] = yield* world.disposalsOf(asset);
+      expect(recorded).toMatchObject({ decision_ref: 'privacy-decision-1', status: 'succeeded' });
+      expect(recorded?.executed_at).not.toBeNull();
+      expect((yield* world.dispose(asset, 'dispose-after')).status).toBe('succeeded');
+
+      const written = yield* world.evidence;
+      expect(written).toContain('not_covered');
+      expect(written).not.toContain(SENTINEL);
     }).pipe(Effect.scoped),
   );
 

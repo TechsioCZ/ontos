@@ -129,12 +129,13 @@ it('exposes no storage location, provider or key in either Action payload or res
   }
 });
 
-it('adds only the upload legs, rename, the integrity record, the document link, public use (D27) and the disposal request as Core Media Actions', () => {
+it('adds only the upload legs, rename, the integrity record, the document link, public use (D27) and the disposal request and outcome as Core Media Actions', () => {
   const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
     'core.media.change-document-link',
     'core.media.confirm-asset',
     'core.media.grant-public-use',
+    'core.media.record-asset-disposal-outcome',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
     'core.media.request-asset-disposal',
