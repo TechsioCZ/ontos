@@ -1,0 +1,236 @@
+// The wording of storefront order e-mails in each language a shopper can order in. Shipping and payment are named by
+// method code, as the storefront names them (akros-storefront i18n `checkout.methods`): the order stores Czech labels
+// for staff and the ERP, which a Slovak or English shopper must not read.
+import { Schema } from 'effect';
+import type { AkrosOrderPaymentMethod, AkrosOrderShippingMethod } from './contract.ts';
+import type { AkrosOrderEmailEvent as Event } from './templates.ts';
+
+/** The languages order e-mails are written in: those of the storefront's dictionaries. */
+export const OrderEmailLanguageSchema = Schema.Literals(['cs', 'en', 'sk']);
+export type OrderEmailLanguage = typeof OrderEmailLanguageSchema.Type;
+
+export interface OrderEmailCopy {
+  readonly carrierStatus: string;
+  readonly currentStatus: string;
+  readonly deliveryAddress: string;
+  readonly demoNote: string;
+  readonly greeting: string;
+  readonly inclVat: string;
+  readonly item: string;
+  readonly lead: Readonly<Record<Exclude<Event, 'SHIPPED'>, (number: string) => string>> & {
+    /** `via`: the shipping method's name in parentheses with a leading space, or empty. */
+    readonly SHIPPED: (number: string, via: string, pickup: boolean) => string;
+  };
+  readonly numberLocale: string;
+  readonly payment: string;
+  readonly paymentMethods: Readonly<Record<AkrosOrderPaymentMethod, string>>;
+  readonly pickupStatus: string;
+  readonly price: string;
+  readonly quantity: string;
+  readonly reason: string;
+  readonly regards: string;
+  readonly shipping: string;
+  readonly shippingMethods: Readonly<Record<AkrosOrderShippingMethod, string>>;
+  readonly shop: (brand: string) => string;
+  readonly statuses: Readonly<Record<Exclude<Event, 'SHIPPED'>, string>>;
+  readonly subject: Readonly<Record<Exclude<Event, 'SHIPPED'>, (brand: string, number: string) => string>> & {
+    readonly SHIPPED: (brand: string, number: string, pickup: boolean) => string;
+  };
+  readonly summary: string;
+  readonly team: (brand: string) => string;
+  readonly totalExclVat: string;
+  readonly totalInclVat: string;
+  readonly vat: string;
+}
+
+const cs: OrderEmailCopy = {
+  carrierStatus: 'Předáno dopravci',
+  currentStatus: 'Aktuální stav',
+  deliveryAddress: 'Doručovací adresa',
+  demoNote:
+    'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
+    'nepředává dopravci ani nedoručuje a nic se neplatí.',
+  greeting: 'Dobrý den,',
+  inclVat: 'vč. DPH',
+  item: 'Položka',
+  lead: {
+    CANCELLED: (number) => `Objednávka č. ${number} byla stornována.`,
+    CONFIRMED: (number) => `Vaši objednávku č. ${number} jsme přijali ke zpracování a připravujeme ji k expedici.`,
+    DELIVERED: (number) => `Objednávka č. ${number} je dokončená. Děkujeme za nákup.`,
+    ORDER_CREATED: (number) => `Děkujeme za vaši objednávku č. ${number}. Přijali jsme ji a předali ke zpracování.`,
+    SHIPPED: (number, via, pickup) =>
+      pickup
+        ? `Objednávka č. ${number} je připravena k vyzvednutí${via}.`
+        : `Objednávku č. ${number} jsme předali dopravci${via}.`,
+  },
+  numberLocale: 'cs-CZ',
+  payment: 'Platba',
+  paymentMethods: {
+    BANK_TRANSFER_ADVANCE: 'Bankovní převod',
+    CASH_ON_DELIVERY: 'Dobírka (platba při převzetí)',
+    ONLINE_GATEWAY: 'Platba kartou (demo)',
+  },
+  pickupStatus: 'Připraveno k vyzvednutí',
+  price: 'Cena',
+  quantity: 'Množství',
+  reason: 'Důvod:',
+  regards: 'S pozdravem',
+  shipping: 'Doprava',
+  shippingMethods: {
+    CESKA_POSTA: 'Česká pošta – doručení na adresu',
+    OSOBNI_ODBER: 'Osobní odběr',
+    PPL: 'PPL – doručení na adresu',
+    ZASILKOVNA: 'Zásilkovna – výdejní místo',
+  },
+  shop: (brand) => `Obchod ${brand}`,
+  statuses: { CANCELLED: 'Stornovaná', CONFIRMED: 'Zpracovává se', DELIVERED: 'Dokončená', ORDER_CREATED: 'Nová' },
+  subject: {
+    CANCELLED: (brand, number) => `${brand} – objednávka ${number} byla stornována`,
+    CONFIRMED: (brand, number) => `${brand} – objednávka ${number} se zpracovává`,
+    DELIVERED: (brand, number) => `${brand} – objednávka ${number} je dokončená`,
+    ORDER_CREATED: (brand, number) => `${brand} – přijali jsme vaši objednávku ${number}`,
+    SHIPPED: (brand, number, pickup) =>
+      pickup
+        ? `${brand} – objednávka ${number} je připravena k vyzvednutí`
+        : `${brand} – objednávka ${number} byla předána dopravci`,
+  },
+  summary: 'Shrnutí objednávky',
+  team: (brand) => `Tým e-shopu ${brand}`,
+  totalExclVat: 'Celkem bez DPH',
+  totalInclVat: 'Celkem vč. DPH',
+  vat: 'DPH',
+};
+
+const sk: OrderEmailCopy = {
+  carrierStatus: 'Odovzdané dopravcovi',
+  currentStatus: 'Aktuálny stav',
+  deliveryAddress: 'Doručovacia adresa',
+  demoNote:
+    'Ukážkové prostredie OntOS (DEMO): tento e-mail bol skutočne odoslaný cez SMTP, ale tovar sa nevychystáva, ' +
+    'neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
+  greeting: 'Dobrý deň,',
+  inclVat: 's DPH',
+  item: 'Položka',
+  lead: {
+    CANCELLED: (number) => `Objednávka č. ${number} bola stornovaná.`,
+    CONFIRMED: (number) => `Vašu objednávku č. ${number} sme prijali na spracovanie a pripravujeme ju na expedíciu.`,
+    DELIVERED: (number) => `Objednávka č. ${number} je dokončená. Ďakujeme za nákup.`,
+    ORDER_CREATED: (number) => `Ďakujeme za vašu objednávku č. ${number}. Prijali sme ju a odovzdali na spracovanie.`,
+    SHIPPED: (number, via, pickup) =>
+      pickup
+        ? `Objednávka č. ${number} je pripravená na vyzdvihnutie${via}.`
+        : `Objednávku č. ${number} sme odovzdali dopravcovi${via}.`,
+  },
+  numberLocale: 'sk-SK',
+  payment: 'Platba',
+  paymentMethods: {
+    BANK_TRANSFER_ADVANCE: 'Bankový prevod',
+    CASH_ON_DELIVERY: 'Dobierka (platba pri prevzatí)',
+    ONLINE_GATEWAY: 'Platba kartou (demo)',
+  },
+  pickupStatus: 'Pripravené na vyzdvihnutie',
+  price: 'Cena',
+  quantity: 'Množstvo',
+  reason: 'Dôvod:',
+  regards: 'S pozdravom',
+  shipping: 'Doprava',
+  shippingMethods: {
+    CESKA_POSTA: 'Česká pošta – doručenie na adresu',
+    OSOBNI_ODBER: 'Osobný odber',
+    PPL: 'PPL – doručenie na adresu',
+    ZASILKOVNA: 'Zásielkovňa – výdajné miesto',
+  },
+  shop: (brand) => `Obchod ${brand}`,
+  statuses: { CANCELLED: 'Stornovaná', CONFIRMED: 'Spracováva sa', DELIVERED: 'Dokončená', ORDER_CREATED: 'Nová' },
+  subject: {
+    CANCELLED: (brand, number) => `${brand} – objednávka ${number} bola stornovaná`,
+    CONFIRMED: (brand, number) => `${brand} – objednávka ${number} sa spracováva`,
+    DELIVERED: (brand, number) => `${brand} – objednávka ${number} je dokončená`,
+    ORDER_CREATED: (brand, number) => `${brand} – prijali sme vašu objednávku ${number}`,
+    SHIPPED: (brand, number, pickup) =>
+      pickup
+        ? `${brand} – objednávka ${number} je pripravená na vyzdvihnutie`
+        : `${brand} – objednávka ${number} bola odovzdaná dopravcovi`,
+  },
+  summary: 'Súhrn objednávky',
+  team: (brand) => `Tím e-shopu ${brand}`,
+  totalExclVat: 'Spolu bez DPH',
+  totalInclVat: 'Spolu s DPH',
+  vat: 'DPH',
+};
+
+const en: OrderEmailCopy = {
+  carrierStatus: 'Handed to the carrier',
+  currentStatus: 'Current status',
+  deliveryAddress: 'Delivery address',
+  demoNote:
+    'OntOS demo environment (DEMO): this e-mail was really sent over SMTP, but no goods are picked, handed to a ' +
+    'carrier or delivered, and nothing is charged.',
+  greeting: 'Hello,',
+  inclVat: 'incl. VAT',
+  item: 'Item',
+  lead: {
+    CANCELLED: (number) => `Order no. ${number} has been cancelled.`,
+    CONFIRMED: (number) =>
+      `We have accepted your order no. ${number} for processing and are preparing it for dispatch.`,
+    DELIVERED: (number) => `Order no. ${number} is complete. Thank you for your purchase.`,
+    ORDER_CREATED: (number) =>
+      `Thank you for your order no. ${number}. We have received it and passed it on for processing.`,
+    SHIPPED: (number, via, pickup) =>
+      pickup
+        ? `Order no. ${number} is ready for pickup${via}.`
+        : `We have handed order no. ${number} to the carrier${via}.`,
+  },
+  numberLocale: 'en-GB',
+  payment: 'Payment',
+  paymentMethods: {
+    BANK_TRANSFER_ADVANCE: 'Bank transfer',
+    CASH_ON_DELIVERY: 'Cash on delivery (pay on receipt)',
+    ONLINE_GATEWAY: 'Card payment (demo)',
+  },
+  pickupStatus: 'Ready for pickup',
+  price: 'Price',
+  quantity: 'Quantity',
+  reason: 'Reason:',
+  regards: 'Kind regards',
+  shipping: 'Shipping',
+  shippingMethods: {
+    CESKA_POSTA: 'Czech Post – delivery to address',
+    OSOBNI_ODBER: 'Personal pickup',
+    PPL: 'PPL – delivery to address',
+    ZASILKOVNA: 'Packeta – pickup point',
+  },
+  shop: (brand) => `${brand} shop`,
+  statuses: { CANCELLED: 'Cancelled', CONFIRMED: 'Processing', DELIVERED: 'Complete', ORDER_CREATED: 'New' },
+  subject: {
+    CANCELLED: (brand, number) => `${brand} – order ${number} has been cancelled`,
+    CONFIRMED: (brand, number) => `${brand} – order ${number} is being processed`,
+    DELIVERED: (brand, number) => `${brand} – order ${number} is complete`,
+    ORDER_CREATED: (brand, number) => `${brand} – we have received your order ${number}`,
+    SHIPPED: (brand, number, pickup) =>
+      pickup
+        ? `${brand} – order ${number} is ready for pickup`
+        : `${brand} – order ${number} has been handed to the carrier`,
+  },
+  summary: 'Order summary',
+  team: (brand) => `The ${brand} e-shop team`,
+  totalExclVat: 'Total excl. VAT',
+  totalInclVat: 'Total incl. VAT',
+  vat: 'VAT',
+};
+
+export const orderEmailCopy = { cs, en, sk } satisfies Readonly<Record<OrderEmailLanguage, OrderEmailCopy>>;
+
+/**
+ * The language an order's e-mails are written in, by the storefront's rule (akros-storefront `dictionaryLanguage`): an
+ * order without a Market (`null`) was placed in the Czech catalogue; a Market order is in the language subtag of the
+ * Market's primary locale (`sk`, `en-GB` → `en`), and a language without wording here (`de`, `pl`) is English, as the
+ * storefront's chrome is.
+ */
+export const orderEmailLanguage = (marketPrimaryLocale: string | null): OrderEmailLanguage => {
+  if (marketPrimaryLocale === null) {
+    return 'cs';
+  }
+  const [language] = marketPrimaryLocale.toLowerCase().split('-');
+  return language === 'cs' || language === 'sk' ? language : 'en';
+};
