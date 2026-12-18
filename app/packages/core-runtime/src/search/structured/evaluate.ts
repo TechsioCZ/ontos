@@ -720,8 +720,8 @@ const rankAdjustment = (order: RelevanceOrder, result: ResultEntry): number => {
 };
 
 /**
- * The boosts and buries `rankAdjustment` added for the hit, as indexes in `order.adjustments`, ascending; none for
- * the protected tier, which ranks without adjustments.
+ * The boosts and buries `rankAdjustment` sums for the hit before its clamp, as indexes in `order.adjustments`,
+ * ascending; none for the protected tier, which ranks without adjustments.
  */
 const hitAdjustments = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly number[] => {
   const { order } = compiled;

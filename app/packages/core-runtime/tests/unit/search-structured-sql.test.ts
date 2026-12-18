@@ -1,8 +1,11 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { getTableColumns, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { Effect, Result, Schema } from 'effect';
+import { Hex } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
 import { loadModule, parseSync } from 'libpg-query';
 
@@ -235,6 +238,11 @@ const cursor = (rowId: string): CoreSearchStructuredCursorInput => ({
   version: 2,
 });
 
+/** SHA-256 of a statement's rendered text and parameters, to pin it exactly. */
+const digest = (statement: SQL) => {
+  const { params, sql: text } = render(statement);
+  return Hex.encode(sha256(utf8ToBytes(JSON.stringify([text, params]))));
+};
 /** A statement with its parameter numbers blanked, to compare a part whose position varies. */
 const unnumbered = (statement: string): string => statement.replaceAll(/\$\d+/gu, '$n');
 /** The values of the parameters a pattern's `param` group numbers, in order of appearance. */
@@ -853,6 +861,20 @@ describe('page statement', () => {
     counts: [{ facet: 'color', filterIndex: 0, kind: 'terms', limit: 20 }],
     filters: [{ facet: 'color', kind: 'terms', valueKeys: [RED] }],
   };
+  /** A pin, boosts by a facet value (one unallocated) and a bury by Product. */
+  const boosted: CompiledStructuredQuery = {
+    ...compiled,
+    order: {
+      ...relevance,
+      adjustments: [
+        { kind: 'pin', order: 0, resourceId: 'product-7' },
+        { amount: 500, kind: 'boost', selector: { kind: 'term', valueKey: BRAND } },
+        { amount: 40, kind: 'bury', selector: { kind: 'resources', resourceIds: ['product-9'] } },
+        { amount: 70, kind: 'boost', selector: { kind: 'term', valueKey: structuredValueKey('brand', 'unknown') } },
+      ],
+    },
+  };
+  const shopperWindow = windowOf({ total: true });
 
   it('returns hits, total and counts from one statement over one candidate set', () => {
     const plan = planOf(compiled, { window: windowOf({ after: cursor(anchorRowId), total: true }) });
@@ -946,18 +968,20 @@ describe('page statement', () => {
     expect(new Set(paramsAt(details, /substr\(u\.lexeme, \$(?<param>\d+)::integer\)/gu))).toEqual(new Set([4, 1]));
   });
 
+  it('renders a shopper read with boosts and buries to the exact statements it ran before Explain named them', () => {
+    const shopper = planOf(boosted, { window: shopperWindow });
+    // SHA-256 of the text and parameters the code before rank attribution existed (commit 3ef17c50ad) rendered for
+    // this read: the attribution's code changes neither for a read that does not ask for it.
+    expect([
+      digest(structuredPageStatement(shopper)),
+      digest(structuredPageDetailsStatement(shopper, [anchorRowId])),
+    ]).toEqual([
+      'de234e0d552a056535bf3c2ceb728924a28dc5c90f92087afaf895728271b9f7',
+      '10207e00e4163fdada8ff6c8d9e682daeee41031127fbaed561e4d1cfeab9f3b',
+    ]);
+  });
+
   it('runs a shopper read with boosts unchanged; only an explanation adds the attribution to the details', () => {
-    const order: ResolvedOrder = {
-      ...relevance,
-      adjustments: [
-        { kind: 'pin', order: 0, resourceId: 'product-7' },
-        { amount: 500, kind: 'boost', selector: { kind: 'term', valueKey: BRAND } },
-        { amount: 40, kind: 'bury', selector: { kind: 'resources', resourceIds: ['product-9'] } },
-        { amount: 70, kind: 'boost', selector: { kind: 'term', valueKey: structuredValueKey('brand', 'unknown') } },
-      ],
-    };
-    const boosted: CompiledStructuredQuery = { ...compiled, order };
-    const shopperWindow = windowOf({ total: true });
     const shopper = planOf(boosted, { window: shopperWindow });
     const explanation = planOf(boosted, {
       window: { ...shopperWindow, include: { ...shopperWindow.include, adjustments: true } },

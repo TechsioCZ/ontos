@@ -1324,6 +1324,30 @@ describe('rank adjustments', () => {
     expect(explained.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
   });
 
+  it('names a boost applied to a pinned hit and to a historical code hit, though only the latter moves', () => {
+    const include = { adjustments: true, matchedMembers: 10, total: true } as const;
+    const pin: ResolvedRankAdjustment = { kind: 'pin', order: 0, resourceId: 'r4' };
+    const boost: ResolvedRankAdjustment = {
+      amount: 1_000_000,
+      kind: 'boost',
+      selector: { kind: 'resources', resourceIds: ['r4', 'r6'] },
+    };
+    const pinnedOnly = run(stands, standQuery(relevance([pin])), { include });
+    const boosted = run(stands, standQuery(relevance([pin, boost])), { include });
+    // The pinned typo hit keeps the position of its pin; the historical code hit crosses the exact title.
+    expect(ids(pinnedOnly)).toEqual(['r5', 'r4', 'r1', 'r6', 'r2', 'r3']);
+    expect(ids(boosted)).toEqual(['r5', 'r4', 'r6', 'r1', 'r2', 'r3']);
+    expect(attributed(boosted)).toEqual([
+      ['r5', []],
+      ['r4', [1]],
+      ['r6', [1]],
+      ['r1', []],
+      ['r2', []],
+      ['r3', []],
+    ]);
+    expect(boosted.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
+  });
+
   it('attributes a value boost only where a matched Variant carries the value, as the rank applies it', () => {
     const red: ResolvedRankAdjustment = {
       amount: 1_000_000,

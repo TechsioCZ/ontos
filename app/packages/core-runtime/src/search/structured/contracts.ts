@@ -1008,7 +1008,9 @@ export interface CoreSearchStructuredSlotEvidence {
 export interface CoreSearchStructuredHit {
   /**
    * Present exactly when the request includes `adjustments`: the indexes in `order.adjustments`, ascending, of the
-   * boosts and buries the rank of the hit added, decided on the same matched paths and selectors as the rank. Empty
+   * boosts and buries applied to the hit, whose selector holds on the same matched paths as the rank decides it. They
+   * are the terms of the hit's adjustment sum before its clamp to plus or minus `STRUCTURED_MAX_ADJUSTMENT`, so a
+   * clamped sum leaves some of them without effect, and a pinned hit is ordered by its pin whatever they sum to. Empty
    * for a protected hit, whose rank ignores adjustments, and under an order without them. A pin is `pinned`.
    */
   readonly adjustments?: readonly number[];

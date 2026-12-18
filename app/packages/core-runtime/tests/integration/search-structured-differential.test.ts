@@ -56,7 +56,11 @@ const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) =>
   next: next === undefined ? undefined : { ...Struct.omit(next, ['key']), scopeId: 'local' },
 });
 
-/** The boosts and buries each hit of a page ranked with, by resource id. */
+/** A boost of the named Products. */
+const lift = (amount: number, resourceIds: readonly [string, ...string[]]) =>
+  ({ amount, kind: 'boost', selector: { kind: 'resources', resourceIds } }) as const;
+
+/** The boosts and buries applied to each hit of a page, by resource id. */
 const attributed = ({ hits }: CoreSearchStructuredPage) =>
   Object.fromEntries(hits.map(({ adjustments, document }) => [document.ref.resourceId, adjustments]));
 
@@ -342,36 +346,87 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         product('blue-only', 'Shirt two', { members: [colorMember(blue)] }),
         product('boosted-buried', 'Shirt three', { members: [colorMember(red)] }),
         product('coded', 'Lamp', { codes: [{ kind: 'sku', state: 'current', target: 'coded', value: 'SHIRT' }] }),
+        product('retired', 'Desk', {
+          codes: [{ kind: 'sku', state: 'historical', target: 'retired', value: 'SHIRT' }],
+        }),
+        product('prefixed', 'Chair', {
+          codes: [{ kind: 'sku', state: 'current', target: 'prefixed', value: 'SHIRT9' }],
+        }),
       ]);
-      const order = {
-        ...relevance,
-        adjustments: [
-          { amount: 500, kind: 'boost', selector: { facet: color, kind: 'term', value: red } },
-          { amount: 300, kind: 'boost', selector: { kind: 'resources', resourceIds: ['coded', 'boosted-buried'] } },
-          { amount: 100, kind: 'bury', selector: { kind: 'resources', resourceIds: ['boosted-buried', 'blue-only'] } },
-        ],
-      } as const;
+      const exact = { compatibility: 'strict', prefix: false, probes: ['SHIRT'] } as const;
+      const adjusted = [
+        { amount: 500, kind: 'boost', selector: { facet: color, kind: 'term', value: red } },
+        lift(300, ['coded', 'boosted-buried', 'retired']),
+        { amount: 100, kind: 'bury', selector: { kind: 'resources', resourceIds: ['boosted-buried', 'blue-only'] } },
+      ] as const;
       const cases = [
-        // The protected code hit ranks without adjustments; one hit has a boost and a bury at once.
+        // The protected code hit ranks without adjustments, the historical code hit with them; one hit has a boost
+        // and a bury at once.
         {
-          expected: { 'blue-only': [2], 'boosted-buried': [0, 1, 2], coded: [], 'two-variants': [0] },
+          adjustments: adjusted,
+          codes: exact,
+          expected: { 'blue-only': [2], 'boosted-buried': [0, 1, 2], coded: [], retired: [1], 'two-variants': [0] },
           filters: [],
+          pinned: [],
         },
         // Blue leaves the two-Variant shirt only its blue Variant: the red boost no longer applies to it.
-        { expected: { 'blue-only': [2], 'two-variants': [] }, filters: [filterTerm(color, blue)] },
-      ];
-      for (const { expected, filters } of cases) {
+        {
+          adjustments: adjusted,
+          codes: exact,
+          expected: { 'blue-only': [2], 'two-variants': [] },
+          filters: [filterTerm(color, blue)],
+          pinned: [],
+        },
+        // A boost applies to a pinned hit, which its pin still orders; two full boosts clamp away a small bury.
+        {
+          adjustments: [
+            { kind: 'pin', order: 0, resourceId: 'blue-only' },
+            lift(1_000_000, ['blue-only', 'boosted-buried']),
+            { amount: 1_000_000, kind: 'boost', selector: { facet: color, kind: 'term', value: red } },
+            { amount: 10, kind: 'bury', selector: { kind: 'resources', resourceIds: ['boosted-buried'] } },
+          ],
+          codes: exact,
+          expected: {
+            'blue-only': [1],
+            'boosted-buried': [1, 2, 3],
+            coded: [],
+            retired: [],
+            'two-variants': [2],
+          },
+          filters: [],
+          pinned: ['blue-only'],
+        },
+        // A code the query only starts is an ordinary hit: its boost applies, the exact code's does not.
+        {
+          adjustments: [lift(200, ['prefixed', 'coded'])],
+          codes: { ...exact, prefix: true },
+          expected: {
+            'blue-only': [],
+            'boosted-buried': [],
+            coded: [],
+            prefixed: [0],
+            retired: [],
+            'two-variants': [],
+          },
+          filters: [],
+          pinned: [],
+        },
+      ] as const;
+      for (const { adjustments, codes, expected, filters, pinned } of cases) {
         const shopper = requestOf({
-          codes: { compatibility: 'strict', prefix: false, probes: ['SHIRT'] },
+          codes,
           filters,
           lexical: lexicalOf('shirt'),
-          order,
+          order: { ...relevance, adjustments },
         });
         const explanation = { ...shopper, include: { ...shopper.include, adjustments: true } } as const;
         const actual = yield* postgres.structuredStore.queryPage(explanation, scope);
         const oracle = yield* memory.structuredStore.queryPage(explanation, scope);
         expect(comparable(actual)).toEqual(comparable(oracle));
         expect(attributed(actual)).toEqual(expected);
+        expect(
+          actual.hits.flatMap(({ document, pinned: isPinned }) => (isPinned ? [document.ref.resourceId] : [])),
+        ).toEqual(pinned);
         // A read that does not ask is the same page without any attribution.
         const plain = yield* postgres.structuredStore.queryPage(shopper, scope);
         expect(plain.hits.some((hit) => 'adjustments' in hit)).toBe(false);
