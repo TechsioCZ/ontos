@@ -194,6 +194,13 @@ const historicalParent = (parentKey: string) => sql`
     from releases join parents on parents.before_position is null or releases.position < parents.before_position
   )`;
 
+/**
+ * A release's entries in key order, by code point. After newest release first it makes the read's order
+ * total: the groups a parent governs come out the same whatever plan read them, and a page read that
+ * sorts its rows itself (`releasedGatesOf`) can sort them exactly the same way.
+ */
+export const releasedEntryOrder = sql`${accessCatalogEntries.capabilityKey} collate "C"`;
+
 /** One entry of a release as a governed read reads it, or none where the release holds nothing of the parent. */
 export interface ReleasedEntryRow {
   readonly entry: ReleasedFieldEntry | null;
@@ -272,7 +279,11 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
         historicalParent(parentKey),
       ),
     )
-    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .orderBy(
+      desc(accessCatalogSnapshots.publishedAt),
+      desc(accessCatalogSnapshots.catalogSnapshotId),
+      releasedEntryOrder,
+    )
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
   const governed = governedFromReleases(parentKey, groups, rows);
   return governed.kind === 'unknown' ? yield* unknownReleasedFieldPaths() : governed.groups;

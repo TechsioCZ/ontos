@@ -115,6 +115,7 @@ export type { ReleasedFieldPathsService } from './released-field-paths.ts';
 export { makeReleasedSearchPaths, otherReadGates } from './released-search-paths.ts';
 export type {
   OtherReadGates,
+  ReleasedSearchGates,
   ReleasedSearchPathsService,
   ReleasedSearchUnit,
   ReleasedSearchUnitGates,

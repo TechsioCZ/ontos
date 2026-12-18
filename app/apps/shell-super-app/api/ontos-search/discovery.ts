@@ -498,9 +498,10 @@ const callerReportOf = ({ report }: VisibleReport): OntosSearchUnitReportInput =
   return shown;
 };
 
-/** One active unit that asks the release history, with the question it asks. */
+/** One active unit that asks the release history, with its list read and the question it asks. */
 interface AskedRelease {
   readonly indexed: OntosSearchReleaseUnit;
+  readonly listRead: NonNullable<OntosSearchReleaseUnit['registration']['listRead']>;
   readonly released: ReleasedSearchUnit;
 }
 
@@ -758,9 +759,9 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
     return none;
   }
   // Publication can advance independently of the cached composition. Rebind the
-  // field gates in this admission's transaction, keeping the owner's fingerprint. ONE
-  // read of the release history answers the whole page: the same gates from the same
-  // rows, in one statement pair per page instead of two statements per unit.
+  // field gates in this admission's transaction, keeping the owner's fingerprint: ONE
+  // read of the release history answers every unit exactly as its own `governed` and
+  // `otherReadGates` reads would, refusals included.
   const asks = active.flatMap((indexed): readonly AskedRelease[] => {
     const { listRead } = indexed.registration;
     return listRead === undefined
@@ -768,6 +769,7 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
       : [
           {
             indexed,
+            listRead,
             released: {
               groups: listRead.accessFieldGroups,
               unit: {
@@ -780,38 +782,34 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
           },
         ];
   });
-  const answers =
-    asks.length === 0
-      ? []
-      : yield* dependencies.releasedFieldPaths.gatesOf(asks.map(({ released }) => released)).pipe(
-          Effect.withSpan('OntosSearch.releasedPaths'),
-          Effect.mapError((error) => unavailable(error._tag)),
-        );
-  // Every asked unit has its own answer: a short read is unanswerable, never a silent withholding.
-  if (answers.length !== asks.length) {
-    return yield* unavailable('released-paths');
-  }
-  const released = new Map(asks.map(({ indexed }, index) => [indexed, answers[index]]));
-  const governed = active.map((indexed): GovernedUnit => {
-    const { listRead } = indexed.registration;
-    if (listRead === undefined) {
-      return { units: [], withheld: [] };
-    }
-    const answer = released.get(indexed);
-    if (answer?.kind !== 'gates') {
-      return withheldUnit(indexed, UNKNOWN_FIELD_PATHS);
-    }
-    if (!aliasContinuityProven(listRead, answer.gates)) {
-      return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
-    }
-    if (!listReadContinuityProven(listRead, answer.gates, answer.otherReads)) {
-      return withheldUnit(indexed, UNKNOWN_LIST_READ);
-    }
-    const fieldGates = releasedSearchGates(indexed.registration, listRead, answer.gates);
-    return fieldGates === undefined
-      ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
-      : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
-  });
+  const gatesOf = yield* dependencies.releasedFieldPaths.gatesOf(asks.map(({ released }) => released)).pipe(
+    Effect.withSpan('OntosSearch.releasedPaths'),
+    Effect.mapError((error) => unavailable(error._tag)),
+  );
+  const governed = yield* Effect.forEach(
+    asks,
+    ({ indexed, listRead, released }): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> =>
+      gatesOf(released).pipe(
+        Effect.map(({ governed: groups, otherReads }): GovernedUnit => {
+          if (!aliasContinuityProven(listRead, groups)) {
+            return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
+          }
+          if (!listReadContinuityProven(listRead, groups, otherReads)) {
+            return withheldUnit(indexed, UNKNOWN_LIST_READ);
+          }
+          const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
+          return fieldGates === undefined
+            ? withheldUnit(indexed, UNISOLATED_FIELD_GATES)
+            : { units: [{ ...indexed, carrier: { ...indexed.carrier, fieldGates } }], withheld: [] };
+        }),
+        Effect.catch((error) =>
+          error.unknownFieldMapping === true
+            ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
+            : Effect.fail(unavailable(error._tag)),
+        ),
+      ),
+    { concurrency: 1 },
+  );
   const { authorized, reports } = yield* decideUnits(
     dependencies.access,
     governed.flatMap(({ units }) => units),

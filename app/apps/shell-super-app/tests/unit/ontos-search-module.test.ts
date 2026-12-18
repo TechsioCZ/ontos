@@ -20,6 +20,7 @@ import {
 import type {
   AccessDecisionService,
   OtherReadGates,
+  ReleasedSearchGates,
   ReleasedSearchPathsService,
   ReleasedSearchUnit,
   ReleasedSearchUnitGates,
@@ -472,15 +473,16 @@ const onlyActive = (...active: readonly string[]): ModuleStates => {
   };
 };
 
-/** The release seam of a scenario; without releases of its own, no other read ever gated anything. */
+/**
+ * The release seam of a scenario; without releases of its own, no other read ever gated anything. A
+ * scenario may replace the page read itself, to answer what a broken one would.
+ */
 type ReleaseDouble = Pick<ReleasedSearchPathsService, 'governed'> &
-  Partial<Pick<ReleasedSearchPathsService, 'otherReadGates'>>;
+  Partial<Pick<ReleasedSearchPathsService, 'gatesOf' | 'otherReadGates'>>;
 
 const NO_OTHER_READS: OtherReadGates = { everyField: false, paths: [] };
 
-const currentFieldPaths: ReleasedSearchPathsService = {
-  gatesOf: (units) =>
-    Effect.succeed(units.map(({ groups }) => ({ gates: groups, kind: 'gates' as const, otherReads: NO_OTHER_READS }))),
+const currentFieldPaths: ReleaseDouble = {
   governed: (_parent, groups) => Effect.succeed(groups),
   otherReadGates: () => Effect.succeed(NO_OTHER_READS),
 };
@@ -493,28 +495,67 @@ interface ReleaseCounts {
 /** The other-read gates of a scenario's double, or the none its absent answer stands for. */
 const otherReadsOf = (double: ReleaseDouble) => double.otherReadGates ?? (() => Effect.succeed(NO_OTHER_READS));
 
-/** One unit's answer from a scenario's own per-unit doubles, as the production seam answers it. */
-const releaseAnswer = (double: ReleaseDouble, { groups, unit }: ReleasedSearchUnit) =>
-  Effect.all([double.governed(unit.parentKey, groups), otherReadsOf(double)(unit)], { concurrency: 1 }).pipe(
-    Effect.map(([gates, otherReads]): ReleasedSearchUnitGates => ({ gates, kind: 'gates', otherReads })),
+/** A unit's own governed read: its groups, or the refusal of a publication whose paths cannot be read. */
+const governedOrUnknown = (double: ReleaseDouble, { groups, unit }: ReleasedSearchUnit) =>
+  double.governed(unit.parentKey, groups).pipe(
+    Effect.map((governed) => ({ governed, kind: 'governed' as const })),
     Effect.catchIf(
       (error) => error.unknownFieldMapping === true,
-      (): Effect.Effect<ReleasedSearchUnitGates> => Effect.succeed({ kind: 'unknown' }),
+      (refusal) => Effect.succeed({ kind: 'unknown' as const, refusal }),
     ),
   );
 
 /**
- * The release seam over a scenario's own per-unit answers, counting the statements the production
- * seam sends: ONE read of the page's own gates and ONE of its other reads, whatever the unit count.
+ * The page read over a scenario's own per-unit answers, as the production seam reads: ONE statement of
+ * the page's own gates, then ONE of the other reads of the units whose own history could be read. Any
+ * other failure refuses the whole page; a unit the read was not asked about is refused, never open.
  */
+const pageOfReleases = (counts: ReleaseCounts, double: ReleaseDouble) =>
+  Effect.fnUntraced(function* readPage(units: readonly ReleasedSearchUnit[]) {
+    counts.releaseReads += units.length === 0 ? 0 : 1;
+    const own = yield* Effect.forEach(
+      units,
+      (asked) => governedOrUnknown(double, asked).pipe(Effect.map((answer) => [asked, answer] as const)),
+      { concurrency: 1 },
+    );
+    const known = own.flatMap(([asked, answer]) =>
+      answer.kind === 'governed' ? [[asked, answer.governed] as const] : [],
+    );
+    counts.releaseReads += known.length === 0 ? 0 : 1;
+    const gates = new Map(
+      yield* Effect.forEach(
+        known,
+        ([asked, governed]) =>
+          otherReadsOf(double)(asked.unit).pipe(
+            Effect.map((otherReads): readonly [ReleasedSearchUnit, ReleasedSearchUnitGates] => [
+              asked,
+              { governed, otherReads },
+            ]),
+          ),
+        { concurrency: 1 },
+      ),
+    );
+    const unknown = new Map(
+      own.flatMap(([asked, answer]) => (answer.kind === 'unknown' ? [[asked, answer.refusal] as const] : [])),
+    );
+    const answerOf: ReleasedSearchGates = (asked) => {
+      const answer = gates.get(asked);
+      return answer === undefined
+        ? Effect.fail(unknown.get(asked) ?? accessDecisionUnavailable('The page read was not asked about this unit'))
+        : Effect.succeed(answer);
+    };
+    return answerOf;
+  });
+
+/** The release seam over a scenario's own per-unit answers, counting the statements the production seam sends. */
 const releaseSeam = (
   counts: ReleaseCounts,
   doubleOf: () => ReleaseDouble = () => currentFieldPaths,
 ): ReleasedSearchPathsService => ({
-  gatesOf: (units) =>
+  gatesOf: (units, transaction) =>
     Effect.suspend(() => {
-      counts.releaseReads += 2;
-      return Effect.forEach(units, (one) => releaseAnswer(doubleOf(), one), { concurrency: 1 });
+      const double = doubleOf();
+      return double.gatesOf === undefined ? pageOfReleases(counts, double)(units) : double.gatesOf(units, transaction);
     }),
   governed: (parent, groups, transaction) =>
     Effect.suspend(() => {
@@ -947,7 +988,32 @@ it.effect('a release lookup failure makes discovery unavailable without querying
     });
     const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
     expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(failure).toMatchObject({ cause: { kind: 'AccessDecisionUnavailable' } });
     expect(world.counts.pageStatements).toBe(0);
+  }),
+);
+
+/** A page read that answers only the unit of this list read, as a read missing another unit's rows would. */
+const answeredOnly =
+  (parentKey: string): ReleasedSearchGates =>
+  ({ groups, unit }) =>
+    unit.parentKey === parentKey
+      ? Effect.succeed({ governed: groups, otherReads: NO_OTHER_READS })
+      : Effect.fail(accessDecisionUnavailable('The release rows do not match the questions they answer'));
+
+it.effect('a page read that cannot answer one unit refuses the discovery as a failed read does', () =>
+  Effect.gen(function* unansweredUnit() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: {
+        ...currentFieldPaths,
+        gatesOf: () => Effect.succeed(answeredOnly(CATALOG_LIST)),
+      },
+    });
+    const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
+    // Never a unit searched without its gates, nor one silently withheld: the same refusal, before any page.
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(failure).toMatchObject({ cause: { kind: 'AccessDecisionUnavailable' } });
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0, releaseReads: 0 });
   }),
 );
 

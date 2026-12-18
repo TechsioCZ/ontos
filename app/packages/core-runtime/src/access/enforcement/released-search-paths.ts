@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Context, Effect } from 'effect';
+import { Context, Effect, Option, Schema } from 'effect';
 
 import type { AccessFieldGroup } from '../../authorization/access-declaration.ts';
 import { accessCatalogEntries, accessCatalogSnapshots } from '../../db/schema.ts';
@@ -8,7 +8,14 @@ import type { CoreDbExecutor } from '../../db/types.ts';
 import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { lineageParents } from '../changes/catalog-diff.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
-import { governedFromReleases, governByRelease, lacksAliasRecord, readUnavailable } from './released-field-paths.ts';
+import {
+  governedFromReleases,
+  governByRelease,
+  lacksAliasRecord,
+  readUnavailable,
+  releasedEntryOrder,
+  unknownReleasedFieldPaths,
+} from './released-field-paths.ts';
 import type { ReleasedEntryRow, ReleasedFieldEntry, ReleasedFieldPathsService } from './released-field-paths.ts';
 
 /**
@@ -116,33 +123,40 @@ export const otherReadGates = (
   };
 };
 
-/** The seam OntOS Search asks: it also has to know what another list read of the same unit gated. */
-export interface ReleasedSearchPathsService extends ReleasedFieldPathsService {
-  /**
-   * The gates of every requested unit from ONE read of the release history, in input order: the unit's
-   * own governed field groups and the gates of the other reads of its resource. A publication whose
-   * paths cannot be interpreted answers `unknown` for its own unit alone, as `governed` refuses it.
-   */
-  readonly gatesOf: (
-    units: readonly ReleasedSearchUnit[],
-    transaction?: CoreDbExecutor,
-  ) => Effect.Effect<readonly ReleasedSearchUnitGates[], AccessDecisionUnavailable>;
-  readonly otherReadGates: (
-    unit: SearchListRead,
-    transaction?: CoreDbExecutor,
-  ) => Effect.Effect<OtherReadGates, AccessDecisionUnavailable>;
-}
-
-/** One unit's release question: its list read and the field groups the deploy declares under it. */
+/** One Search unit's release question: its list read and the field groups the deploy declares under it. */
 export interface ReleasedSearchUnit {
   readonly groups: readonly AccessFieldGroup[];
   readonly unit: SearchListRead;
 }
 
-/** What one read of the release history decides for one unit. */
-export type ReleasedSearchUnitGates =
-  | { readonly kind: 'unknown' }
-  | { readonly gates: readonly AccessFieldGroup[]; readonly kind: 'gates'; readonly otherReads: OtherReadGates };
+/** What the release history decides for one Search unit: exactly what `governed` and `otherReadGates` answer. */
+export interface ReleasedSearchUnitGates {
+  readonly governed: readonly AccessFieldGroup[];
+  readonly otherReads: OtherReadGates;
+}
+
+/**
+ * The answers of one read of the release history, for the units it was asked about. A unit answers what
+ * its own `governed` and `otherReadGates` reads answer, refusals included: a publication whose paths
+ * cannot be interpreted refuses its own unit (`unknownFieldMapping`), and a unit the read was not asked
+ * about is unavailable, never open.
+ */
+export type ReleasedSearchGates = (
+  unit: ReleasedSearchUnit,
+) => Effect.Effect<ReleasedSearchUnitGates, AccessDecisionUnavailable>;
+
+/** The seam OntOS Search asks: it also has to know what another list read of the same unit gated. */
+export interface ReleasedSearchPathsService extends ReleasedFieldPathsService {
+  /** `governed` and `otherReadGates` of a whole page of units, in two statements instead of two per unit. */
+  readonly gatesOf: (
+    units: readonly ReleasedSearchUnit[],
+    transaction?: CoreDbExecutor,
+  ) => Effect.Effect<ReleasedSearchGates, AccessDecisionUnavailable>;
+  readonly otherReadGates: (
+    unit: SearchListRead,
+    transaction?: CoreDbExecutor,
+  ) => Effect.Effect<OtherReadGates, AccessDecisionUnavailable>;
+}
 
 /** The contract of the Search seam; OntOS Search is handed the implementation as an option. */
 class ReleasedSearchPaths extends Context.Service<ReleasedSearchPaths, ReleasedSearchPathsService>()(
@@ -171,6 +185,16 @@ const ofResource = (seeds: readonly string[]) => sql`exists (
     or starts_with(${accessCatalogEntries.entryJson}->>'parentKey', prefixes.prefix)
 )`;
 
+/** The releases a unit's rows hold, newest first, each with the entries it holds of the resource. */
+const releasesOf = (rows: readonly ReleasedEntryRow[]): readonly (readonly ReleasedFieldEntry[])[] => {
+  const releases = new Map<string, ReleasedFieldEntry[]>();
+  for (const { entry, snapshot } of rows) {
+    const release = releases.get(snapshot) ?? [];
+    releases.set(snapshot, entry === null ? release : [...release, entry]);
+  }
+  return [...releases.values()];
+};
+
 /** `otherReadGates` over every release, read through this executor in one statement. */
 const readOtherReadGates = Effect.fn('ReleasedFieldPaths.otherReadGates')(function* readOtherReadGatesEffect(
   executor: Pick<CoreDbExecutor, 'select'>,
@@ -187,87 +211,89 @@ const readOtherReadGates = Effect.fn('ReleasedFieldPaths.otherReadGates')(functi
         ofResource(runningPrefixes(unit)),
       ),
     )
-    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
+    .orderBy(
+      desc(accessCatalogSnapshots.publishedAt),
+      desc(accessCatalogSnapshots.catalogSnapshotId),
+      releasedEntryOrder,
+    )
     .pipe(Effect.mapError((cause) => readUnavailable(cause)));
-  const releases = new Map<string, ReleasedFieldEntry[]>();
-  for (const { entry, snapshot } of rows) {
-    const release = releases.get(snapshot) ?? [];
-    releases.set(snapshot, entry === null ? release : [...release, entry]);
-  }
-  return otherReadGates(unit, [...releases.values()]);
+  return otherReadGates(unit, releasesOf(rows));
 });
 
-/** A bound PostgreSQL text (or integer) array of the given values, as the release reads take their seeds. */
+/** A seed key is the JSON array of its prefixes, as the statement reads it back (`jsonb_array_elements_text`). */
+const encodeSeedKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+/**
+ * The question a unit's other reads are asked under: the seed prefixes `otherReadGates` walks from, as
+ * the page statement receives them. The statement walks from this very value, so a row naming it was
+ * read for these prefixes and for nothing else.
+ */
+const releaseSeedKey = (unit: SearchListRead): Effect.Effect<string, AccessDecisionUnavailable> =>
+  encodeSeedKey(runningPrefixes(unit)).pipe(Effect.mapError((cause) => readUnavailable(cause)));
+
+/** A bound PostgreSQL text array of the given values. */
 const textArray = (values: readonly string[]): SQL =>
   sql`array[${sql.join(
     values.map((value) => sql`${value}`),
     sql`, `,
   )}]::text[]`;
-const integerArray = (values: readonly number[]): SQL =>
-  sql`array[${sql.join(
-    values.map((value) => sql`${value}`),
-    sql`, `,
-  )}]::integer[]`;
 
 /**
- * The release rows of every requested parent, in ONE statement: for each parent key the entries of
- * every release that names the key or a former name of it, and the release itself even where it holds
- * nothing of the key. It is `historicalParent` for the whole page instead of for one parent: the
- * lineage walk stays the same set walk, tagged with the position of the parent that asked.
+ * `governByRelease`'s statement for every asked parent key at once. Each parent key is its own question:
+ * its lineage walk backwards through `renamedFrom` starts from it alone, and every row returns the key it
+ * answers (`asked_key`) and the parent names the walk admits in that release (`scope`), so the reader
+ * can prove that each entry belongs to the question it is returned for.
  */
 const ownReleaseRows = (parentKeys: readonly string[]): SQL => sql`
   with recursive releases as (
     select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
     from ${accessCatalogSnapshots}
-  ), parents(unit_index, parent_key, before_position) as (
-    select seed.position::integer, seed.parent_key, null::bigint
-    from unnest(${textArray(parentKeys)}) with ordinality as seed(parent_key, position)
+  ), asked(asked_key) as (
+    select distinct seed.asked_key from unnest(${textArray(parentKeys)}) as seed(asked_key)
+  ), parents(asked_key, parent_key, before_position) as (
+    select asked.asked_key, asked.asked_key, null::bigint from asked
     union
-    select parents.unit_index, former.key, publication.position
+    select parents.asked_key, former.key, publication.position
     from parents
     join ${accessCatalogEntries} as declaration on declaration.capability_key = parents.parent_key
     join releases as publication using (catalog_snapshot_id)
     cross join lateral jsonb_array_elements_text(declaration.entry_json->'lineage'->'renamedFrom') as former(key)
     where parents.before_position is null or publication.position < parents.before_position
-  ), pairs(unit_index, catalog_snapshot_id, parent_key) as (
-    select parents.unit_index, releases.catalog_snapshot_id, parents.parent_key
-    from releases join parents on parents.before_position is null or releases.position < parents.before_position
+  ), lineages as (
+    select asked.asked_key, releases.catalog_snapshot_id, releases.position,
+      array(
+        select distinct parents.parent_key from parents
+        where parents.asked_key = asked.asked_key
+          and (parents.before_position is null or releases.position < parents.before_position)
+      ) as parent_keys
+    from asked cross join releases
   )
-  select seed.position::integer as unit_index,
-    ${accessCatalogSnapshots.catalogSnapshotId} as snapshot,
+  select lineages.asked_key as asked_key,
+    lineages.catalog_snapshot_id as release_id,
+    lineages.position::integer as release_position,
+    to_jsonb(lineages.parent_keys) as scope,
     ${reviewedEntryJson} as entry
-  from unnest(${textArray(parentKeys)}) with ordinality as seed(parent_key, position)
-  cross join ${accessCatalogSnapshots}
+  from lineages
   left join ${accessCatalogEntries}
-    on ${accessCatalogEntries.catalogSnapshotId} = ${accessCatalogSnapshots.catalogSnapshotId}
-    and exists (
-      select 1 from pairs
-      where pairs.unit_index = seed.position::integer
-        and pairs.catalog_snapshot_id = ${accessCatalogEntries.catalogSnapshotId}
-        and pairs.parent_key = ${accessCatalogEntries.entryJson}->>'parentKey'
-    )
-  order by seed.position, ${accessCatalogSnapshots.publishedAt} desc, ${accessCatalogSnapshots.catalogSnapshotId} desc`;
-
-/** One unit's seed prefixes, tagged with the unit that asked them. */
-interface ReleaseSeed {
-  readonly prefix: string;
-  readonly unitIndex: number;
-}
+    on ${accessCatalogEntries.catalogSnapshotId} = lineages.catalog_snapshot_id
+    and ${accessCatalogEntries.entryJson}->>'parentKey' = any(lineages.parent_keys)`;
 
 /**
- * The release rows of the other reads of every requested unit's resource, in ONE statement: the
- * prefix walk of `ofResource` over the whole page, tagged with the unit that asked it, so no unit's
- * walk can reach another's.
+ * `readOtherReadGates`' statement for every asked seed key at once (`releaseSeedKey`). Each key is its own
+ * question: its prefix walk starts from the prefixes the key itself holds, and every row returns the key
+ * it answers and the prefixes the walk reached (`scope`).
  */
-const otherReleaseRows = (seeds: readonly ReleaseSeed[], unitIndexes: readonly number[]): SQL => sql`
-  with recursive seeds(unit_index, prefix) as (
-    select seed.unit_index, seed.prefix
-    from unnest(${integerArray(seeds.map(({ unitIndex }) => unitIndex))}, ${textArray(seeds.map(({ prefix }) => prefix))})
-      as seed(unit_index, prefix)
-  ), prefixes(unit_index, prefix) as (
-    select seeds.unit_index, seeds.prefix from seeds
+const otherReleaseRows = (seedKeys: readonly string[]): SQL => sql`
+  with recursive releases as (
+    select catalog_snapshot_id, row_number() over (order by published_at, catalog_snapshot_id) as position
+    from ${accessCatalogSnapshots}
+  ), asked(asked_key) as (
+    select distinct seed.asked_key from unnest(${textArray(seedKeys)}) as seed(asked_key)
+  ), prefixes(asked_key, prefix) as (
+    select asked.asked_key, seed.prefix
+    from asked cross join lateral jsonb_array_elements_text(asked.asked_key::jsonb) as seed(prefix)
     union
-    select prefixes.unit_index, regexp_replace(former.key, '[^.]*$', '')
+    select prefixes.asked_key, regexp_replace(former.key, '[^.]*$', '')
     from prefixes
     join ${accessCatalogEntries} as declaration
       on starts_with(declaration.capability_key, prefixes.prefix) and declaration.entry_json->>'kind' = 'read'
@@ -275,103 +301,236 @@ const otherReleaseRows = (seeds: readonly ReleaseSeed[], unitIndexes: readonly n
       coalesce(declaration.entry_json->'lineage'->'renamedFrom', '[]'::jsonb)
         || coalesce(declaration.entry_json->'lineage'->'splitFrom', '[]'::jsonb)
     ) as former(key)
-  ), units(unit_index) as (
-    select unnest(${integerArray(unitIndexes)}) as unit_index
+  ), walks as (
+    select asked.asked_key,
+      array(select prefixes.prefix from prefixes where prefixes.asked_key = asked.asked_key) as walked_prefixes
+    from asked
   )
-  select units.unit_index as unit_index,
-    ${accessCatalogSnapshots.catalogSnapshotId} as snapshot,
+  select walks.asked_key as asked_key,
+    releases.catalog_snapshot_id as release_id,
+    releases.position::integer as release_position,
+    to_jsonb(walks.walked_prefixes) as scope,
     ${reviewedEntryJson} as entry
-  from units
-  cross join ${accessCatalogSnapshots}
+  from walks
+  cross join releases
   left join ${accessCatalogEntries}
-    on ${accessCatalogEntries.catalogSnapshotId} = ${accessCatalogSnapshots.catalogSnapshotId}
+    on ${accessCatalogEntries.catalogSnapshotId} = releases.catalog_snapshot_id
     and exists (
-      select 1 from prefixes
-      where prefixes.unit_index = units.unit_index
-        and (starts_with(${accessCatalogEntries.capabilityKey}, prefixes.prefix)
-          or starts_with(${accessCatalogEntries.entryJson}->>'parentKey', prefixes.prefix))
-    )
-  order by units.unit_index, ${accessCatalogSnapshots.publishedAt} desc, ${accessCatalogSnapshots.catalogSnapshotId} desc`;
-
-/** One release read row: the asking unit, the release and its reviewed entry (none where it holds nothing). */
-interface ReleaseRow {
-  readonly entry: ReleasedFieldEntry | null;
-  readonly snapshot: string;
-  readonly unit_index: number;
-}
-
-/** The rows of each unit, in the order the statement returned them: newest release first. */
-const rowsOfUnits = (rows: readonly ReleaseRow[], count: number): readonly (readonly ReleaseRow[])[] => {
-  const byUnit = new Map<number, ReleaseRow[]>();
-  for (const row of rows) {
-    const kept = byUnit.get(row.unit_index) ?? [];
-    byUnit.set(row.unit_index, [...kept, row]);
-  }
-  return Array.from({ length: count }, (_unit, index) => byUnit.get(index) ?? []);
-};
-
-/** The releases a unit's rows hold, newest first, each with the entries it holds of the resource. */
-const releasesOf = (rows: readonly ReleasedEntryRow[]): readonly (readonly ReleasedFieldEntry[])[] => {
-  const releases = new Map<string, ReleasedFieldEntry[]>();
-  for (const { entry, snapshot } of rows) {
-    const release = releases.get(snapshot) ?? [];
-    releases.set(snapshot, entry === null ? release : [...release, entry]);
-  }
-  return [...releases.values()];
-};
-
-/** The distinct seed prefixes of every unit, each tagged with its unit's position. */
-const seedsOf = (units: readonly ReleasedSearchUnit[]): readonly ReleaseSeed[] => {
-  const seeds = new Map<string, ReleaseSeed>();
-  for (const [unitIndex, { unit }] of units.entries()) {
-    for (const prefix of runningPrefixes(unit)) {
-      seeds.set(`${unitIndex}\u0000${prefix}`, { prefix, unitIndex });
-    }
-  }
-  return [...seeds.values()];
-};
+      select 1 from unnest(walks.walked_prefixes) as walked(prefix)
+      where starts_with(${accessCatalogEntries.capabilityKey}, walked.prefix)
+        or starts_with(${accessCatalogEntries.entryJson}->>'parentKey', walked.prefix)
+    )`;
 
 /**
- * `governed` and `otherReadGates` for a page of units over two statements instead of two per unit;
- * each unit's answer is decided by the same pure functions, over its own rows only.
+ * One row of a page's release statement as the driver hands it over: the question it answers, a release,
+ * and one reviewed entry of it or none. Only the entry is trusted as stored, as `governByRelease` trusts it.
  */
-const readReleasedGates = Effect.fn('ReleasedSearchPaths.gatesOf')(function* readReleasedGatesEffect(
-  executor: Pick<CoreDbExecutor, 'select'>,
-  units: readonly ReleasedSearchUnit[],
-) {
-  if (units.length === 0) {
-    return [];
-  }
-  // One statement each, read through the piece of the driver a governed read is handed.
-  const releaseRows = (statement: SQL) =>
+export interface ReleaseStatementRow {
+  /** The question the row answers, exactly as it was asked: a parent key, or a seed key. */
+  readonly asked_key: unknown;
+  readonly entry: ReleasedFieldEntry | null;
+  readonly release_id: unknown;
+  /** The release's place in publication order, oldest first. */
+  readonly release_position: unknown;
+  /** What the question's walk admits entries under in this release: parent keys, or key prefixes. */
+  readonly scope: unknown;
+}
+
+/** Runs one release statement of a page: the database, or a script in a test. */
+export type ReleaseStatement = (
+  statement: SQL,
+) => Effect.Effect<readonly ReleaseStatementRow[], AccessDecisionUnavailable>;
+
+/** One release statement over a Core executor, on the governed read's own connection. */
+const releaseStatementOf =
+  (executor: Pick<CoreDbExecutor, 'select'>): ReleaseStatement =>
+  (statement) =>
     executor
       .select({
+        asked_key: sql<unknown>`asked_key`,
         entry: sql<ReleasedFieldEntry | null>`entry`,
-        snapshot: sql<string>`snapshot`,
-        unit_index: sql<number>`unit_index`,
+        release_id: sql<unknown>`release_id`,
+        release_position: sql<unknown>`release_position`,
+        scope: sql<unknown>`scope`,
       })
       .from(sql`(${statement}) as release_rows`)
-      .pipe(
-        Effect.mapError((cause) => readUnavailable(cause)),
-        Effect.map((rows): readonly ReleaseRow[] => rows),
-      );
-  // Both statements share the admission's one connection: they run in order, never concurrently.
-  const own = yield* releaseRows(ownReleaseRows(units.map(({ unit }) => unit.parentKey)));
-  // oxlint-disable-next-line effect-native/no-sequential-independent-yields -- one transaction, one connection.
-  const other = yield* releaseRows(
-    otherReleaseRows(
-      seedsOf(units),
-      units.map((_unit, index) => index),
+      .pipe(Effect.mapError((cause) => readUnavailable(cause)));
+
+/** Where a statement row belongs: its question, its release and the scope its question's walk admits. */
+const ReleaseRowPlacementSchema = Schema.Struct({
+  asked_key: Schema.String,
+  release_id: Schema.String,
+  release_position: Schema.Int,
+  scope: Schema.Array(Schema.String),
+});
+const placementOf = Schema.decodeUnknownOption(ReleaseRowPlacementSchema);
+
+/** One statement row with its placement read. */
+interface QuestionRow {
+  readonly entry: ReleasedFieldEntry | null;
+  readonly key: string;
+  readonly position: number;
+  readonly release: string;
+  readonly scope: ReadonlySet<string>;
+}
+
+const questionRowOf = (row: ReleaseStatementRow): QuestionRow | undefined =>
+  Option.getOrUndefined(
+    Option.map(placementOf(row), (placed) => ({
+      entry: row.entry,
+      key: placed.asked_key,
+      position: placed.release_position,
+      release: placed.release_id,
+      scope: new Set(placed.scope),
+    })),
+  );
+
+/** Whether an entry may answer a question: it lies inside the scope the question's walk admits. */
+type Admits = (row: QuestionRow) => boolean;
+
+/**
+ * The lineage walk starts at the asked parent, and an entry answers it only under a parent name the walk
+ * reached for that release: the historical groups of a parent are its own and its former names' only.
+ */
+const withinLineage: Admits = ({ entry, key, scope }) =>
+  scope.has(key) && (entry === null || (entry.parentKey !== undefined && scope.has(entry.parentKey)));
+
+/** The prefix walk starts at the asked seeds, and an entry answers it only under a prefix the walk reached. */
+const withinResource =
+  (seeds: ReadonlyMap<string, readonly string[]>): Admits =>
+  ({ entry, key, scope }) => {
+    const seeded = seeds.get(key);
+    return (
+      seeded !== undefined &&
+      seeded.every((seed) => scope.has(seed)) &&
+      (entry === null ||
+        [...scope].some((prefix) => entry.key.startsWith(prefix) || (entry.parentKey?.startsWith(prefix) ?? false)))
+    );
+  };
+
+const compareText = (left: string, right: string): number => Number(left > right) - Number(left < right);
+
+/** `governByRelease`'s order: newest release first, a release's entries by key in code point order. */
+const newestFirst = (left: QuestionRow, right: QuestionRow): number =>
+  right.position - left.position || compareText(left.entry?.key ?? '', right.entry?.key ?? '');
+
+/** One question's rows as they arrive, with what each release of it returned: entry keys, or null when empty. */
+interface Question {
+  readonly held: Map<string, ReadonlySet<string> | null>;
+  readonly rows: QuestionRow[];
+}
+
+/**
+ * Each asked question's rows in `newestFirst` order, or none where the rows cannot be matched one to one
+ * with the questions: a row of a question nobody asked, a malformed row, an entry outside the scope its
+ * question's walk admits, a release at two positions, an entry or an empty release returned twice, or a
+ * question missing a release another holds. A row is attributed by the question it names, never by its
+ * order or position among the rows.
+ */
+const rowsByQuestion = (
+  rows: readonly ReleaseStatementRow[],
+  asked: ReadonlySet<string>,
+  admits: Admits,
+): ReadonlyMap<string, readonly ReleasedEntryRow[]> | undefined => {
+  const positionOf = new Map<string, number>();
+  const releaseAt = new Map<number, string>();
+  const questions = new Map<string, Question>([...asked].map((key) => [key, { held: new Map(), rows: [] }]));
+  for (const statementRow of rows) {
+    const row = questionRowOf(statementRow);
+    const question = row === undefined ? undefined : questions.get(row.key);
+    if (
+      row === undefined ||
+      question === undefined ||
+      !admits(row) ||
+      (positionOf.get(row.release) ?? row.position) !== row.position ||
+      (releaseAt.get(row.position) ?? row.release) !== row.release
+    ) {
+      return undefined;
+    }
+    const keys = question.held.get(row.release);
+    const { entry } = row;
+    if (entry === null ? keys !== undefined : keys === null || keys?.has(entry.key) === true) {
+      return undefined;
+    }
+    positionOf.set(row.release, row.position);
+    releaseAt.set(row.position, row.release);
+    question.held.set(row.release, entry === null ? null : new Set([...(keys ?? []), entry.key]));
+    question.rows.push(row);
+  }
+  // Every question holds every release: a release that names nothing of it still returns its one empty row.
+  const complete = [...questions.values()].every(({ held }) => held.size === positionOf.size);
+  return complete
+    ? new Map(
+        [...questions].map(([key, question]) => [
+          key,
+          question.rows.toSorted(newestFirst).map(({ entry, release }) => ({ entry, snapshot: release })),
+        ]),
+      )
+    : undefined;
+};
+
+const unmatchedRows = () => readUnavailable('The release rows do not match the questions they answer');
+
+/**
+ * `governed` and `otherReadGates` for a page of units in two statements instead of two per unit. Each
+ * statement is asked one question per distinct key, the parent key `governed` reads and the seed prefixes
+ * `otherReadGates` walks from, and every row names its question: a unit is answered from its own
+ * questions' rows by the same pure functions, and rows that cannot be matched one to one refuse the whole
+ * read. The other reads are asked only for parents whose history can be interpreted, since `governed`
+ * refused such a unit before its other reads were read.
+ */
+export const releasedGatesOf = Effect.fn('ReleasedSearchPaths.gatesOf')(function* releasedGatesOf(
+  statement: ReleaseStatement,
+  units: readonly ReleasedSearchUnit[],
+) {
+  const parentKeys = new Set(units.map(({ unit }) => unit.parentKey));
+  const own =
+    parentKeys.size === 0
+      ? new Map<string, readonly ReleasedEntryRow[]>()
+      : rowsByQuestion(yield* statement(ownReleaseRows([...parentKeys])), parentKeys, withinLineage);
+  if (own === undefined) {
+    return yield* unmatchedRows();
+  }
+  const governedOf = ({ groups, unit }: ReleasedSearchUnit) => {
+    const rows = own.get(unit.parentKey);
+    return rows === undefined ? undefined : governedFromReleases(unit.parentKey, groups, rows);
+  };
+  const seeds = new Map(
+    yield* Effect.forEach(
+      units.filter((asked) => governedOf(asked)?.kind === 'governed'),
+      ({ unit }) => releaseSeedKey(unit).pipe(Effect.map((seedKey) => [seedKey, runningPrefixes(unit)] as const)),
+      { concurrency: 1 },
     ),
   );
-  const ownRows = rowsOfUnits(own, units.length);
-  const otherRows = rowsOfUnits(other, units.length);
-  return units.map(({ groups, unit }, index): ReleasedSearchUnitGates => {
-    const governed = governedFromReleases(unit.parentKey, groups, ownRows[index] ?? []);
-    return governed.kind === 'unknown'
-      ? { kind: 'unknown' }
-      : { gates: governed.groups, kind: 'gates', otherReads: otherReadGates(unit, releasesOf(otherRows[index] ?? [])) };
-  });
+  const other =
+    seeds.size === 0
+      ? new Map<string, readonly ReleasedEntryRow[]>()
+      : rowsByQuestion(
+          yield* statement(otherReleaseRows([...seeds.keys()])),
+          new Set(seeds.keys()),
+          withinResource(seeds),
+        );
+  if (other === undefined) {
+    return yield* unmatchedRows();
+  }
+  const gatesOf: ReleasedSearchGates = (asked) => {
+    const governed = governedOf(asked);
+    if (governed === undefined) {
+      return Effect.fail(unmatchedRows());
+    }
+    if (governed.kind === 'unknown') {
+      return Effect.fail(unknownReleasedFieldPaths());
+    }
+    return releaseSeedKey(asked.unit).pipe(
+      Effect.flatMap((seedKey) => {
+        const others = other.get(seedKey);
+        return others === undefined
+          ? Effect.fail(unmatchedRows())
+          : Effect.succeed({ governed: governed.groups, otherReads: otherReadGates(asked.unit, releasesOf(others)) });
+      }),
+    );
+  };
+  return gatesOf;
 });
 
 /** The field path reads and the other-read gates over one Core database, as the seam a test may replace. */
@@ -379,7 +538,7 @@ export const makeReleasedSearchPaths = (database: {
   readonly executor: Pick<CoreDbExecutor, 'select'>;
 }): ReleasedSearchPathsService =>
   ReleasedSearchPaths.of({
-    gatesOf: (units, transaction) => readReleasedGates(transaction ?? database.executor, units),
+    gatesOf: (units, transaction) => releasedGatesOf(releaseStatementOf(transaction ?? database.executor), units),
     governed: (parentKey, groups, transaction) => governByRelease(transaction ?? database.executor, parentKey, groups),
     otherReadGates: (unit, transaction) => readOtherReadGates(transaction ?? database.executor, unit),
   });
