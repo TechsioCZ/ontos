@@ -53,28 +53,35 @@ export const FEED_READ_CONCURRENCY = 2;
 
 let inFlight = 0;
 const queue: (() => void)[] = [];
+const release = () => {
+  const next = queue.shift();
+  if (next !== undefined) {
+    // The slot passes straight to the next waiter, so no new reader can take it in between.
+    next();
+    return;
+  }
+  inFlight -= 1;
+};
 const slot = async (): Promise<() => void> => {
-  if (inFlight >= FEED_READ_CONCURRENCY) {
+  if (inFlight < FEED_READ_CONCURRENCY) {
+    inFlight += 1;
+  } else {
     const turn: PromiseWithResolvers<void> = Promise.withResolvers();
     queue.push(turn.resolve);
     await turn.promise;
   }
-  inFlight += 1;
-  return () => {
-    inFlight -= 1;
-    queue.shift()?.();
-  };
+  return release;
 };
 
 /** One owner read of its own (default deadline per read), within the feed concurrency. */
 const ownerRead = async <A>(work: (operation: Operation) => Promise<A>): Promise<A> => {
-  const release = await slot();
+  const done = await slot();
   const operation = storefrontRuntime.runSync(createOperation());
   try {
     return await work(operation);
   } finally {
     operation.dispose();
-    release();
+    done();
   }
 };
 
