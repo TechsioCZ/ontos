@@ -63,6 +63,8 @@ const storedOrder = (
 };
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let held: StoredOrder;
+/** While set, Merchandise cannot record a gateway outcome (a real outage). */
+let outage: boolean;
 /** Every request the storefront sent to the Shell. */
 let requests: Request[];
 const decodeStarted = Schema.decodeUnknownSync(
@@ -125,11 +127,17 @@ const refused = (code: string) => ({
  */
 type OrderCommand = (typeof OrderCommandSchema.Type)["command"];
 const recordPayment = (command: Extract<OrderCommand, { _tag: "RecordStorefrontPayment" }>) => {
+  if (outage) {
+    return Response.json({ code: "unavailable" }, { status: 503 });
+  }
   if (command.orderId !== held.id || held.payment === undefined) {
-    return Response.json({ code: "merchandise_not_found" }, { status: 404 });
+    return Response.json(refused("NOT_FOUND"));
   }
   if (held.status === "CANCELLED") {
     return Response.json(refused("ORDER_NOT_PAYABLE"));
+  }
+  if (held.payment.status === "PAID") {
+    return Response.json(refused("ORDER_ALREADY_PAID"));
   }
   held = { ...held, payment: { ...held.payment, status: command.outcome } };
   return Response.json({
@@ -211,6 +219,7 @@ const sessionOf = async (response: Response) => {
 beforeEach(async () => {
   vi.resetModules();
   requests = [];
+  outage = false;
   held = storedOrder({ method: "ONLINE_GATEWAY", status: "PENDING" });
   const { POST } = await import("@/app/api/ontos/payments/mock/start/route");
   const shell = storefrontApiDouble(
@@ -344,6 +353,64 @@ const shownPayment = async () => {
   const status = await readOrderStatus({ clientRequestId, orderId });
   return status?.payment?.status;
 };
+
+/** The gateway's form answer for the session the shopper holds, as the browser receives it. */
+const submitAtGateway = async (url: string, outcome: "PAID" | "FAILED" | "CANCELLED") => {
+  const token = new URL(url, network.origin).searchParams.get("token") ?? "";
+  const form = new FormData();
+  form.set("token", token);
+  form.set("outcome", outcome);
+  return await completeMockPayment(
+    new Request(`${network.origin}/api/ontos/payments/mock/complete`, {
+      body: form,
+      method: "POST",
+    }),
+  );
+};
+/** The gateway page the answer sends the shopper to: its refusal and the session it still shows. */
+const refusedPage = (response: Response) => {
+  expect(response.status).toBe(303);
+  const location = new URL(response.headers.get("location") ?? "", network.origin);
+  expect(location.pathname).toBe("/cs/platba/mock");
+  const session = verifyMockPaymentToken(location.searchParams.get("token") ?? "");
+  expect(session).toMatchObject({ locale: "cs", orderId });
+  return location.searchParams.get("refused");
+};
+
+describe("completing the demo gateway when OntOS records no outcome", () => {
+  it("an order OntOS holds as paid answers the gateway page 'paid' and records nothing again", async () => {
+    const session = await redirectOf(await ask({ clientRequestId, orderId }));
+    await pressAtGateway(session, "PAID");
+    const second = await submitAtGateway(session, "PAID");
+    expect(refusedPage(second)).toBe("paid");
+    expect(held.payment?.status).toBe("PAID");
+  });
+
+  it("a cancelled order answers the gateway page 'not-payable'", async () => {
+    const session = await redirectOf(await ask({ clientRequestId, orderId }));
+    held = { ...held, status: "CANCELLED" };
+    expect(refusedPage(await submitAtGateway(session, "PAID"))).toBe("not-payable");
+    expect(held.payment?.status).toBe("PENDING");
+  });
+
+  it("an order the storefront does not hold answers the gateway page 'not-found'", async () => {
+    const session = await redirectOf(await ask({ clientRequestId, orderId }));
+    held = { ...held, id: "0f0e0d0c-0b0a-4909-8807-060504030201" };
+    expect(refusedPage(await submitAtGateway(session, "PAID"))).toBe("not-found");
+  });
+
+  it("a real outage answers 503 with a retryable message and no gateway page", async () => {
+    const session = await redirectOf(await ask({ clientRequestId, orderId }));
+    outage = true;
+    const response = await submitAtGateway(session, "PAID");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("location")).toBeNull();
+    expect(await response.text()).toBe(
+      "Výsledek platby se nepodařilo předat obchodu. Zkuste to prosím znovu.",
+    );
+    expect(held.payment?.status).toBe("PENDING");
+  });
+});
 
 describe("opening the demo gateway again for a placed order", () => {
   it.each([

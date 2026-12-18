@@ -650,12 +650,12 @@ export const en: Dictionary = {
     name: "Full name",
     paymentMock: {
       amount: "Amount to pay",
+      backToOrder: "Back to the order",
       cancel: "Cancel payment",
       demo: "DEMO",
       fail: "Payment failed",
       intro: "This is a test payment gateway. No real payment or card is used.",
       note: "Do not enter payment details here. After confirmation the outcome is sent to OntOS and you return to the order overview.",
-      notPayable: "The order was cancelled and no longer takes a payment. No payment was recorded.",
       order: "Order number",
       pay: "Pay with a test card",
       title: "Card payment (demo)",

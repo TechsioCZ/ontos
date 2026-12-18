@@ -52,8 +52,9 @@ export const signMockPaymentToken = ({
 
 /** The gateway page's query parameter that carries why OntOS recorded no payment outcome. */
 export const MOCK_PAYMENT_REFUSAL_PARAM = "refused";
-/** The order was cancelled: the owner refuses its payment (ORDER_NOT_PAYABLE). */
-export const NOT_PAYABLE = "not-payable";
+/** The refusals the gateway page explains to the shopper (a payment outage is a 503 instead). */
+export const ShownPaymentRefusal = Schema.Literals(["not-found", "not-payable", "paid"]);
+export const decodeShownPaymentRefusal = Schema.decodeUnknownOption(ShownPaymentRefusal);
 
 /** The demo gateway page of one signed payment session, in its market's own path words. */
 export const mockPaymentPath = (locale: string, token: string) =>
@@ -137,8 +138,8 @@ const decodeStart = Schema.decodeUnknownOption(
   ]),
 );
 
-/** Why OntOS opened no new payment of the order. */
-export type PaymentStartRefusal = "not-found" | "paid" | "not-payable" | "unavailable";
+/** Why OntOS refuses a payment command for an order: the same reasons open and record a payment. */
+export type PaymentRefusal = "not-found" | "paid" | "not-payable" | "unavailable";
 const RefusalCodeSchema = Schema.Literals([
   "NOT_FOUND",
   "ORDER_ALREADY_PAID",
@@ -151,7 +152,13 @@ const refusals = {
   ORDER_ALREADY_PAID: "paid",
   ORDER_NOT_PAYABLE: "not-payable",
   PAYMENT_UNAVAILABLE: "unavailable",
-} as const satisfies Record<typeof RefusalCodeSchema.Type, PaymentStartRefusal>;
+} as const satisfies Record<typeof RefusalCodeSchema.Type, PaymentRefusal>;
+
+/** The reason among the issue codes of a REJECTED owner answer; undefined when none of them is a payment refusal. */
+export const paymentRefusalOf = (codes: readonly string[]): PaymentRefusal | undefined => {
+  const code = codes.find(isRefusalCode);
+  return code === undefined ? undefined : refusals[code];
+};
 
 /** Who asks to pay: a guest by the order's secret submission id, a customer by the account the portal session proves. */
 export type PaymentStartProof =
@@ -168,7 +175,7 @@ export const startOnlinePayment = async (
   marketId: string | undefined,
   proof: PaymentStartProof,
   options: OperationOptions = {},
-): Promise<{ order: OnlinePaymentOrder } | { refused: PaymentStartRefusal }> => {
+): Promise<{ order: OnlinePaymentOrder } | { refused: PaymentRefusal }> => {
   const command =
     "clientRequestId" in proof
       ? { _tag: "StartStorefrontPayment" as const, clientRequestId: proof.clientRequestId, orderId }
@@ -188,11 +195,11 @@ export const startOnlinePayment = async (
     throw new Error("OntOS payment start answer is malformed");
   }
   if (decoded.outcome === "REJECTED") {
-    const code = decoded.issues.map((issue) => issue.code).find(isRefusalCode);
-    if (code === undefined) {
+    const refused = paymentRefusalOf(decoded.issues.map((issue) => issue.code));
+    if (refused === undefined) {
       throw new Error("OntOS refused the payment start for an unknown reason");
     }
-    return { refused: refusals[code] };
+    return { refused };
   }
   if (decoded.market?.marketId !== marketId) {
     // An order of another market is not this storefront market's to pay.
