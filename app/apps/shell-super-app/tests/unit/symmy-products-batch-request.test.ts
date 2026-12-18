@@ -315,4 +315,13 @@ describe('Symmy products batch request: variants', () => {
     expect(accepts(withVariant({ prices: null }))).toBe(false);
     expect(accepts(withProduct({ description: null }))).toBe(false);
   });
+
+  it('accepts the ERP unit code of a variant of one to sixteen characters and refuses any other', () => {
+    for (const unitCode of ['ks', 'St.', 'pár', 'x'.repeat(16)]) {
+      expect(accepts(withVariant({ unitCode }))).toBe(true);
+    }
+    for (const unitCode of ['', 'x'.repeat(17), 1]) {
+      expect(accepts(withVariant({ unitCode }))).toBe(false);
+    }
+  });
 });

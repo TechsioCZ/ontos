@@ -24,7 +24,7 @@ import type {
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { Schema } from 'effect';
-import type { SymmyVariantSalesTerms } from '../../shared/domain/symmy-product-batch.ts';
+import type { SymmyKeptVariantSalesTerms } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import { symmyJobPrivacyExecutions } from './symmy-job-privacy-schema.ts';
 
@@ -321,7 +321,7 @@ export const symmyVariantSalesTerms = symmyIntegrationSchema.table.withRLS(
   {
     jobId: uuid('job_id').notNull(),
     tenantId: uuid('tenant_id').notNull(),
-    terms: jsonb('terms').$type<SymmyVariantSalesTerms>().notNull(),
+    terms: jsonb('terms').$type<SymmyKeptVariantSalesTerms>().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     variantId: uuid('variant_id').notNull(),
   },

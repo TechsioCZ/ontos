@@ -734,6 +734,39 @@ describe('Symmy product plan from the public rows', () => {
     );
   });
 
+  it.effect(
+    'keeps the shop unit of each mapped ERP unit code with the sales terms, and reports an unmapped code as unsupported',
+    () =>
+      Effect.gen(function* unitByVariant() {
+        const stated = rowsOf(
+          product({}, [
+            variant({ unitCode: 'St.' }),
+            variant({ salesTerms: { orderMultiple: '2.5' }, unitCode: 'kg' }),
+          ]),
+          product({}, [variant({ unitCode: 'Xyz' })]),
+        );
+        const plan = Option.getOrThrow(yield* build(stated));
+        const terms = yield* symmyProductVariantSalesTerms({ digest, rows: stated, tenantId });
+        const initial = created(plan)?.variantId;
+        const further = variantCreateOf(effectOf(plan, 'product-0-variant-1', 'variant-create'))?.payload.variantRef;
+        assert.isDefined(initial);
+        assert.isDefined(further);
+        expect(terms).toEqual([
+          { salesTerms: { unit: 'ks' }, variantId: initial },
+          { salesTerms: { orderMultiple: '2.5', unit: 'kg' }, variantId: further.resourceId },
+        ]);
+        expect(itemOf(plan, 'product-0').unsupportedBranches).toBeUndefined();
+        expect(itemOf(plan, 'product-1').unsupportedBranches).toEqual([
+          { branchKey: 'VariantUnitHint', kind: 'VariantUnitHint' },
+        ]);
+      }),
+  );
+
+  it('refuses an ERP unit code that is empty or longer than the identifier limit', () => {
+    expect(Result.isFailure(decodeRows([product({}, [variant({ unitCode: '' })])]))).toBe(true);
+    expect(Result.isFailure(decodeRows([product({}, [variant({ unitCode: 'x'.repeat(301) })])]))).toBe(true);
+  });
+
   it.effect('maps a plain product to one Product create with a derived initial variant', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(

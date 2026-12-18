@@ -51,7 +51,21 @@ export const CustomerAccountIdSchema = Schema.String.check(Schema.isMinLength(1)
   Schema.brand('MerchandiseCustomerAccountId'),
 );
 
-export const ProductUnitSchema = Schema.Literals(['ks', 'bal', 'hod', 'lic', 'm', 'tab', 'set', '0', '1']);
+export const ProductUnitSchema = Schema.Literals([
+  'ks',
+  'bal',
+  'hod',
+  'lic',
+  'm',
+  'tab',
+  'set',
+  'kg',
+  'l',
+  'pár',
+  'sada',
+  '0',
+  '1',
+]);
 export type ProductUnit = typeof ProductUnitSchema.Type;
 /**
  * A VAT percentage as an order snapshots it. Rates themselves come only from Tax (`commerce.tax`): a product names

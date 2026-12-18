@@ -27,6 +27,7 @@ export {
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
   SymmyProductPlanSizeSchema,
   SymmyProductPriceGroupFactsSchema,
+  SymmyKeptVariantSalesTermsSchema,
   SymmyProductRowsSchema,
   SymmyVariantSalesTermsSchema,
 } from './domain/symmy-product-batch.ts';
@@ -34,6 +35,7 @@ export type {
   SymmyProductHintKind,
   SymmyProductPriceGroupFacts,
   SymmyProductRow,
+  SymmyKeptVariantSalesTerms,
   SymmyProductRows,
   SymmyVariantSalesTerms,
 } from './domain/symmy-product-batch.ts';

@@ -127,6 +127,12 @@ const VariantSchema = Schema.Struct({
   packaging: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   prices: Schema.optionalKey(Schema.Array(PriceSchema)),
   sku: Schema.optionalKey(text(300)),
+  /**
+   * The ERP's main unit code of the card (Abra), e.g. `ks`, `m`, `kg`. The plan maps it to the shop's unit; a code the
+   * mapping has no unit for is reported unsupported and the rest of the product still imports. Left out, the shop
+   * keeps its unit.
+   */
+  unitCode: Schema.optionalKey(text(16)),
 });
 
 const SymmyProductSchema = Schema.Struct({

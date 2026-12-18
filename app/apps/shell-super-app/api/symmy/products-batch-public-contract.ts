@@ -90,6 +90,9 @@ const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVaria
   if (variant.sku !== undefined) {
     mapped.sku = variant.sku;
   }
+  if (variant.unitCode !== undefined) {
+    mapped.unitCode = variant.unitCode;
+  }
   if (variant.packaging !== undefined) {
     mapped.salesTerms = variant.packaging;
   }

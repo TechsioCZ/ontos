@@ -297,6 +297,31 @@ describe('Symmy products batch public mapping', () => {
     expect(decode(packagedBody({ orderMultiple: '10', unknown: 1 }))._tag).toBe('Failure');
   });
 
+  it.effect('carries the ERP unit code of each variant to the admission, and no sales term for it', () =>
+    Effect.gen(function* unitCodes() {
+      const rows = yield* map([product({}, [{ unitCode: 'St.' }, { packaging: { orderMultiple: '2.5' } }, {}])]);
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+        idempotencyKey: 'unit-code',
+        priceGroupFacts: [],
+        products: rows,
+        routeKey: 'productsBatch',
+      });
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
+      );
+      expect(roundtrip.products?.[0]?.variants.map((variant) => variant.unitCode)).toEqual([
+        'St.',
+        undefined,
+        undefined,
+      ]);
+      expect(roundtrip.products?.[0]?.variants.map((variant) => variant.salesTerms)).toEqual([
+        undefined,
+        { orderMultiple: '2.5' },
+        undefined,
+      ]);
+    }),
+  );
+
   it.effect('never carries a price list ref, a contract version or a reason', () =>
     Effect.gen(function* noOwnerFacts() {
       const [row] = yield* map([product({}, [{ prices: [{ amount: '1', currencyCode: 'CZK' }] }])]);
