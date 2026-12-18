@@ -195,6 +195,7 @@ const OBSERVING_FILES: ReadonlySet<string> = new Set([
   'apps/shell-super-app/tests/integration/core-media-e2e-acceptance-4-5.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-catalog-handoff.test.ts',
   'apps/shell-super-app/tests/integration/core-media-e2e-document-download.test.ts',
+  'apps/shell-super-app/tests/integration/core-media-e2e-machine-ingest.test.ts',
   'scripts/integration/core-media-catalog-handoff.test.mts',
 ]);
 

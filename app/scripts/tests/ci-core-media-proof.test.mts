@@ -119,21 +119,23 @@ it('does not verify a Core Media run whose green cases kept no fingerprint or no
   }
   expect(observedCoreMediaEvidence([run(['pass'])]).status).toBe('PASS');
   // Another run's observations do not speak for an observing file that kept none.
-  const silent = `${SHELL}/tests/integration/core-media-e2e-acceptance-1-3.test.ts`;
-  const unrecorded = run(['pass'], {
-    declared: [silent],
-    report: Option.some({
-      files: [
-        {
-          results: [{ fullName: 'case', status: 'pass' }],
-          status: 'pass',
-          testPath: 'tests/integration/core-media-e2e-acceptance-1-3.test.ts',
-        },
-      ],
-      status: 'pass',
-    }),
-  });
-  expect(observedCoreMediaEvidence([run(['pass']), unrecorded]).status).toBe(UNVERIFIED);
+  for (const name of ['core-media-e2e-acceptance-1-3.test.ts', 'core-media-e2e-machine-ingest.test.ts']) {
+    const silent = `${SHELL}/tests/integration/${name}`;
+    const unrecorded = run(['pass'], {
+      declared: [silent],
+      report: Option.some({
+        files: [
+          {
+            results: [{ fullName: 'case', status: 'pass' }],
+            status: 'pass',
+            testPath: `tests/integration/${name}`,
+          },
+        ],
+        status: 'pass',
+      }),
+    });
+    expect(observedCoreMediaEvidence([run(['pass']), unrecorded]).status).toBe(UNVERIFIED);
+  }
 });
 
 it('attaches observed values to the real runner context for the JSON report', (ctx) => {
