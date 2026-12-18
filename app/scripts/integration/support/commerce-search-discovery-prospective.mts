@@ -73,33 +73,40 @@ const ask = Effect.fnUntraced(function* ask(guest: DiscoveryGuest, label: string
 });
 const idsOf = ({ items }: Listing) => items.map(({ productId }): string => productId).toSorted();
 
-type Bucket = Extract<StorefrontSearchFacet, { readonly kind: 'values' }>['values'][number];
-// Equal counts are ordered by an opaque term digest; compare buckets by value. A non-Category value never matches.
-const bucketKey = ({ value }: Bucket) => (value.kind === 'category' ? value.categoryId : value.kind);
-const byValue = (left: Bucket, right: Bucket) => bucketKey(left).localeCompare(bucketKey(right));
+type Counts = readonly (readonly [string, number])[];
+const byCategory = ([left]: readonly [string, number], [right]: readonly [string, number]) => left.localeCompare(right);
+const isCategoryGroup = (group: StorefrontSearchFacet) => group.key.kind === 'category';
 
-/** Everything a filtered listing answers, with facet values in a fixed order. */
-const comparable = (answer: Listing) => ({
-  facets:
-    answer.facets?.state === 'ready'
-      ? answer.facets.items.map((group) =>
-          group.kind === 'values' ? { ...group, values: group.values.toSorted(byValue) } : group,
-        )
-      : answer.facets,
+/**
+ * The counts the Category group gives this scenario's own Categories, in a fixed order; null unless the facets are
+ * ready with exactly one Category group of values. Earlier scenarios leave other FACET-granted Categories on these Products
+ * (E2/G2 assigns `shared` to its moved Category and that Category's new root), and Brand and Variant Axes groups are
+ * on by default: their values are other prospective counts, not this scenario's claim, so they are not compared.
+ */
+const ownCounts = (answer: Listing, own: ReadonlySet<string>): Counts | null => {
+  if (answer.facets?.state !== 'ready') {
+    return null;
+  }
+  const [group, ...others] = answer.facets.items.filter(isCategoryGroup);
+  if (group?.kind !== 'values' || others.length > 0) {
+    return null;
+  }
+  return group.values
+    .flatMap(({ count, value }) =>
+      value.kind === 'category' && own.has(value.categoryId) ? [[value.categoryId, count] as const] : [],
+    )
+    .toSorted(byCategory);
+};
+
+/** What a filtered listing answers: its Products, order, exact total and the counts of X and Y. */
+const comparable = (answer: Listing, own: ReadonlySet<string>) => ({
+  counts: ownCounts(answer, own),
   ids: idsOf(answer),
   sort: answer.sort,
   total: answer.total,
 });
-const expected = (sort: Listing['sort'], ids: readonly string[], counts: readonly (readonly [string, number])[]) => ({
-  facets: [
-    {
-      key: { kind: 'category' },
-      kind: 'values',
-      values: counts
-        .toSorted(([left], [right]) => left.localeCompare(right))
-        .map(([categoryId, count]) => ({ count, value: { categoryId, kind: 'category' } })),
-    },
-  ],
+const expected = (sort: Listing['sort'], ids: readonly string[], counts: Counts) => ({
+  counts: counts.toSorted(byCategory),
   ids: ids.toSorted(),
   sort,
   total: ids.length,
@@ -220,6 +227,7 @@ export const runDiscoveryProspective = Effect.fnUntraced(function* runDiscoveryP
   yield* controls.reconcile;
   const first = yield* controls.first;
   const second = yield* controls.second;
+  const own = new Set([chosen, added]);
 
   const cases = [
     {
@@ -232,7 +240,7 @@ export const runDiscoveryProspective = Effect.fnUntraced(function* runDiscoveryP
   ] as const;
   for (const { guest, label, listed, union } of cases) {
     // X chosen: one Product. Y would add the storefront's own Y Products to it: 3 in A, 2 in B.
-    const one = comparable(yield* ask(guest, `${label} with X`, filtered([chosen])));
+    const one = comparable(yield* ask(guest, `${label} with X`, filtered([chosen])), own);
     const oneExpected = expected(
       listed.sort,
       [selectedProductId],
@@ -242,15 +250,17 @@ export const runDiscoveryProspective = Effect.fnUntraced(function* runDiscoveryP
       ],
     );
     if (!isDeepStrictEqual(one, oneExpected)) {
+      yield* Effect.logError(`D26 E3 ${label} with X`, { answered: one, expected: oneExpected });
       return yield* Effect.fail(failure(`${label}: X alone is not one Product with Y counted as ${union.length}`));
     }
     // Y added: exactly the count announced for it, and each chosen value counts the current answer.
-    const both = comparable(yield* ask(guest, `${label} with X and Y`, filtered([chosen, added])));
+    const both = comparable(yield* ask(guest, `${label} with X and Y`, filtered([chosen, added])), own);
     const bothExpected = expected(listed.sort, union, [
       [chosen, union.length],
       [added, union.length],
     ]);
     if (!isDeepStrictEqual(both, bothExpected)) {
+      yield* Effect.logError(`D26 E3 ${label} with X and Y`, { answered: both, expected: bothExpected });
       return yield* Effect.fail(failure(`${label}: adding Y did not answer the ${union.length} Products it counted`));
     }
   }
