@@ -588,10 +588,11 @@ already registered for another company. It writes no Role, grant, membership or 
 `stage-tenant-modules.mts` holds the manual list and the release rules. The manual list (`activate-market-stage.mts`):
 the demo Tenant market catalogue, storefront registry, Projekty and `commerce.tax`; N1 Tasks and `commerce.tax`; the
 AKROS playground `commerce.tax`. The release rules name a module and the modules that require it, never a Tenant:
-today one rule, `commerce.tax` wherever `demo.merchandise` or `finance.billing` is active. The Tenants are derived
-from Core's module states at every release, so any Tenant that sells or invoices gets Tax; the platform's own tenant
-and the local development (`…0010`) and verification (`…0090`) Tenants have neither module and get nothing. Adding a
-module to the manual list never makes a release install it.
+today two rules: `commerce.tax` wherever `demo.merchandise` or `finance.billing` is active, and `commerce.content` wherever
+`integration.symmy` is active (only the AKROS playground, so its blog reads Content after a deploy). The Tenants are
+derived from Core's module states at every release, so any Tenant that sells or invoices gets Tax; the platform's own
+tenant and the local development (`…0010`) and verification (`…0090`) Tenants have neither module and get nothing.
+Adding a module to the manual list never makes a release install it.
 
 Finance Billing and Merchandise also declare `installsWith: ['commerce.tax']` in their manifests: whoever installs
 either of them later, through the module-state Action or a release, gets Tax in the same transaction.

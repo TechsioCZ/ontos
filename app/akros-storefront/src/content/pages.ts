@@ -312,24 +312,21 @@ export const blogCopy: PerLocale<{
 }> = {
   cs: {
     backToBlog: "← Zpět na blog",
-    empty:
-      "Zatím jsme nezveřejnili žádný článek. Brzy se tu objeví návody a novinky ze světa spojovacího materiálu.",
+    empty: "Zatím zde nejsou žádné články.",
     intro: "Návody, rady a novinky ze světa spojovacího a nerezového materiálu.",
     readMore: "Číst článek →",
     title: "Blog",
   },
   en: {
     backToBlog: "← Back to the blog",
-    empty:
-      "We have not published any articles yet. Guides and news about fasteners will appear here soon.",
+    empty: "There are no articles here yet.",
     intro: "Guides, advice and news about fasteners and stainless steel.",
     readMore: "Read the article →",
     title: "Blog",
   },
   sk: {
     backToBlog: "← Späť na blog",
-    empty:
-      "Zatiaľ sme nezverejnili žiadny článok. Čoskoro tu nájdete návody a novinky zo sveta spojovacieho materiálu.",
+    empty: "Zatiaľ tu nie sú žiadne články.",
     intro: "Návody, rady a novinky zo sveta spojovacieho a nerezového materiálu.",
     readMore: "Čítať článok →",
     title: "Blog",

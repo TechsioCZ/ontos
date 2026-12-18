@@ -183,16 +183,29 @@ describe("blog articles from OntOS Content", () => {
     published = [aboutUs];
     const BlogPage = runtime.listPage.default;
     const { screen } = await runtime.renderPage(<BlogPage />);
-    expect(screen.getByText(/Zatím jsme nezveřejnili žádný článek/u)).toBeTruthy();
+    expect(screen.getByText("Zatím zde nejsou žádné články.")).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
   });
 
-  it("does not show an empty blog when Content refuses the storefront", async () => {
-    refusal = edgeProblem(403, "STOREFRONT_NOT_PERMITTED");
+  it("shows the standard outage message with a retry when Content cannot be read, never an empty blog", async () => {
+    refusal = edgeProblem(503, "STOREFRONT_UNAVAILABLE");
     const BlogPage = runtime.listPage.default;
-    await expect(runtime.request.run(async () => await BlogPage())).rejects.toMatchObject({
-      code: "STOREFRONT_NOT_PERMITTED",
-      status: 403,
-    });
+    const { container, screen } = await runtime.renderPage(<BlogPage />);
+    expect(container.querySelector(".sf-blog-outage")).not.toBeNull();
+    expect(screen.getByText("Katalog je dočasně nedostupný")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    expect(screen.queryByText("Zatím zde nejsou žádné články.")).toBeNull();
+  });
+
+  it("shows the same outage message on an article page when Content cannot be read", async () => {
+    refusal = edgeProblem(503, "STOREFRONT_UNAVAILABLE");
+    const { default: ArticlePage } = runtime.articlePage;
+    const { container, screen } = await runtime.renderPage(
+      <ArticlePage params={Promise.resolve({ slug: "venkovni-srouby" })} />,
+    );
+    expect(container.querySelector(".sf-blog-outage")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { level: 1 })?.textContent).toBe("Blog");
   });
 
   it("renders one article with its perex, structured body and SEO metadata", async () => {
