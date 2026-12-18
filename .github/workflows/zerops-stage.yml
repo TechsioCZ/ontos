@@ -9,28 +9,26 @@ name: Zerops STABLE Release (explicit dispatch only)
 # Zerops builds the app from app/zerops.yaml; the storefronts arrive built on the runner that delivers them. The app
 # container runs the owner migrations and publishes the Application Composition itself when it starts, and Zerops
 # switches traffic only after /_host/ready answers.
-# `deliver` plans at push time, beside lint selection and the shared three-shard lint. Its optional build matrix
-# also runs beside lint. Only `deliver_app` syncs secrets or pushes, after lint and full CI prove this commit.
+# One job releases one commit: demo/sales-crm's head, or an ancestor of it named by the `sha` input, that a full
+# candidate run of the workspace gates proved (app/scripts/ci/commit-proof.sh require-full). That proof already ran
+# lint and every other gate on this exact commit, and built its STABLE units (the gates workflow's `stage-units`),
+# so this job lints nothing and builds no unit on a runner: it takes the proven run's units by identity.
 # Cloudflare stays in front of stage only as DNS, WAF and Access.
 # This historical stage project is now STABLE. Never deploy branch pushes here.
-# Dispatch only when the user explicitly authorizes a stable release.
+# Dispatch only when the user explicitly authorizes a stable release (ops/zerops-stable/release.sh).
 on:
   workflow_dispatch:
-    # The upload warm-up shares one curl invocation, and so one connection, with the upload itself
-    # (scripts/zerops/push-service.sh). Its rule was: a second upload attempt means this goes back off. Job
-    # 134027998055 needed a second attempt with it on (25.58 s at 4.29 MB/s), so it is off; a dispatch can still try it.
     inputs:
+      # Another push to the trunk after the proof does not void it: the proven commit, still on the trunk, releases.
+      sha:
+        description: The CI-proven commit to release, demo/sales-crm's head or an ancestor of it (empty = the head)
+        type: string
+        default: ''
+      # The upload warm-up shares one curl invocation, and so one connection, with the upload itself
+      # (scripts/zerops/push-service.sh). Its rule was: a second upload attempt means this goes back off. Job
+      # 134027998055 needed a second attempt with it on (25.58 s at 4.29 MB/s), so it is off; a dispatch can still try it.
       upload_warmup:
         description: Share one warmed connection with the first upload of each service
-        type: boolean
-        default: false
-      # A full release (a dispatch, a retry that re-runs planning, or the first push after a failed deploy)
-      # selects every service, yet keeps each unit whose committed inputs are unchanged.
-      # Delivery skips if stage already runs a newer commit.
-      # Re-running only lint keeps the run's existing plan.
-      # Only this input rebuilds every unit regardless of its cache.
-      rebuild_units:
-        description: Rebuild every app unit, ignoring the unit build cache
         type: boolean
         default: false
 
@@ -41,10 +39,6 @@ defaults:
   run:
     shell: bash
 
-# Only deliveries take the zerops-stage queue, never planning, builds or lint. Running builds and lint finish;
-# a newer pending job replaces an older pending one. Every built and CI-proven run may deliver even after
-# a newer push, unless stage already runs a newer commit. No running delivery is cancelled.
-
 env:
   STAGE_SHELL_URL: https://ontos-stage.web-revolution.cz
   STAGE_STOREFRONT_URL: https://ontos-stage-akros.web-revolution.cz
@@ -52,127 +46,101 @@ env:
   STAGE_N1_URL: https://ontos-stage-n1.web-revolution.cz
   # pnpm-workspace.yaml's clone-or-copy copies on the runners' ext4, which has no reflinks: the planner install spent
   # 15 s copying 1331 packages out of the store. Jobs that install from the store restore their own copy and none
-  # saves it, so links into it are safe; lint can also restore an installed workspace. Zerops links the same way.
+  # saves it, so links into it are safe. Zerops links the same way.
   PNPM_CONFIG_PACKAGE_IMPORT_METHOD: hardlink
   # The Shell build mounts the Symmy REST ingress (apps/shell-super-app/modern.config.ts), as app/zerops.yaml's build
-  # does. Declared for the whole run, so the identity step, the build shards and deliver-stage's unit build agree.
+  # and the gates workflow's stage-units job do. The Shell's identity hashes it, so the identity step must agree.
   ONTOS_INTERNAL_SYMMY_INGRESS: '1'
 
 jobs:
-  # Lint selection is independent of planning and builds. A red lint run cannot become the verified base,
-  # even when its delivery plan selects nothing. Candidate dispatches lint but never plan or deliver.
-  lint-plan:
-    name: Select lint from the last verified delivery
-    if: github.ref == 'refs/heads/demo/sales-crm' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      shards: ${{ steps.shards.outputs.shards }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Read the verified comparison for lint
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/zerops-delivery"
-          bash app/scripts/zerops/read-delivery-history.sh comparison >"$RUNNER_TEMP/zerops-delivery/history.json"
-
-      - name: Choose stage whole-tree lint, Markdown files or verified-commit proof
-        id: shards
-        env:
-          COMPARISON_SNAPSHOT: ${{ runner.temp }}/zerops-delivery/history.json
-          CHANGED_PATHS: ${{ runner.temp }}/zerops-delivery/changed-paths
-        run: bash app/scripts/ci/choose-stage-lint-shards.sh
-
-      - name: Retain the lint comparison and Markdown paths
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: zerops-lint-inputs
-          path: ${{ runner.temp }}/zerops-delivery/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
-
-  lint:
-    name: Stage lint (${{ matrix.shard == 'docs' && 'docs' || matrix.shard == 'proof' && 'verified commit' || format('{0}/3', matrix.shard) }})
-    needs: [lint-plan]
-    if: needs.lint-plan.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    # No cross-run group: every code push runs all three lint shards to the end, even after a newer push.
-    # That cost lets every built run reach delivery; a shared group could replace one of its pending shards.
-    strategy:
-      # Every shard prints its findings even if another shard is already red.
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.lint-plan.outputs.shards) }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Install the app workspace
-        uses: ./.github/actions/install-app
-
-      - name: Take changed paths for the Markdown-only row
-        if: matrix.shard == 'docs'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: zerops-lint-inputs
-          path: ${{ runner.temp }}/zerops-delivery
-
-      - name: Format and Lint through every pre-commit job
-        uses: ./.github/actions/lint-app
-        with:
-          shard: ${{ matrix.shard }}
-          changed-paths: ${{ runner.temp }}/zerops-delivery/changed-paths
-
-  # Created at push time: plan and prepare units, without entering the delivery queue or waiting for lint.
+  # Only deliveries take the zerops-stage queue. No running delivery is cancelled; a newer pending one replaces an
+  # older pending one. A release whose commit stage already runs something newer than skips, so stage never goes back.
   deliver:
-    name: Plan stage and select unit builds
+    name: Deliver and verify CI-proven stage
     if: github.ref == 'refs/heads/demo/sales-crm'
+    concurrency:
+      group: zerops-stage
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 95
-    # Reading this branch's earlier runs, their plans and their unit builds needs `actions: read`.
+    # Up to 45 minutes waiting for a proof that is still running, then the delivery itself.
+    timeout-minutes: 110
+    # Reading the proof, the delivery history and the proven run's unit builds needs `actions: read`.
     permissions:
       actions: read
       contents: read
     environment:
       name: stage-edge
       deployment: false
-    outputs:
-      app: ${{ steps.plan.outputs.app }}
-      storefront: ${{ steps.plan.outputs.storefront }}
-      shop: ${{ steps.plan.outputs.shop }}
-      n1: ${{ steps.plan.outputs.n1 }}
-      build_units: ${{ steps.units.outputs.build }}
-      any: ${{ steps.plan.outputs.any }}
-      missing: ${{ steps.taken.outputs.missing }}
     env:
       ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
       ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
       ZEROPS_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_STOREFRONT_SERVICE_ID }}
       ZEROPS_SHOP_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID }}
       ZEROPS_N1_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_N1_STOREFRONT_SERVICE_ID }}
-      # Must equal the build job's SHARDS and its matrix: this job prints the shard lists the build shards read.
-      SHARDS: 9
     steps:
+      # Before any checkout: only this workflow file, which runs from the trunk head, decides which commit releases.
+      # GITHUB_SHA is the trunk head this dispatch ran on and cannot be overridden, so every later step and script
+      # reads RELEASE_SHA. Compare `head...sha`: `behind` means the trunk head contains the commit.
+      - name: Choose the release commit on demo/sales-crm
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.sha }}
+        run: |
+          sha="${REQUESTED:-$GITHUB_SHA}"
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=Release refused::sha must be a full 40-character commit, not '$sha'"
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$sha" --jq .status)"
+          case "$status" in
+            identical | behind) ;;
+            *)
+              echo "::error title=Release refused::$sha is $status against demo/sales-crm's head $GITHUB_SHA, not on it"
+              exit 1
+              ;;
+          esac
+          echo "Releasing $sha ($status against demo/sales-crm's head $GITHUB_SHA)."
+          echo "RELEASE_SHA=$sha" >>"$GITHUB_ENV"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+
+      - name: Refuse any target except preserved STABLE
+        env:
+          EXPECTED_PROJECT: t1ljmn3DRDafgi8AuPvhdQ
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$ZEROPS_PROJECT_ID" == "$EXPECTED_PROJECT" ]]
+          [[ "$STAGE_SHELL_URL" == https://ontos-stage.web-revolution.cz ]]
+
       # Depth 1: the plan reads its changes from GitHub's compare API, and the app push ships this checkout's .git.
+      # Every script and composite action below comes from the release commit.
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ steps.release.outputs.sha }}
           fetch-depth: 1
           persist-credentials: false
+
+      # Independent of everything up to the VPN join, so it runs beside the proof and the install; the join waits.
+      # The zcli package goes to its own prefix: the install below puts another npm on PATH.
+      - name: Install the project VPN tools
+        id: vpn-tools
+        background: true
+        run: |
+          set -euo pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo systemctl start systemd-resolved
+          npm install --global --prefix "$RUNNER_TEMP/zcli" @zerops/zcli@1.1.3
+
+      # A candidate run of this commit that is still queued or running is waited for (45 minutes at most), then
+      # judged by the same rules; a failed or cancelled newest run refuses at once.
+      - name: Require full CI proof for this commit
+        id: proof
+        timeout-minutes: 50
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash app/scripts/ci/commit-proof.sh require-full
 
       # Run history, not caches: the newest green run is the verified base, and every later run that changed stage
       # without being verified hands its services on. Only gh, jq and unzip: overlap the API reads with installation
@@ -192,9 +160,9 @@ jobs:
             mv "$RUNNER_TEMP/zerops-delivery/history.status.next" "$RUNNER_TEMP/zerops-delivery/history.status"
           ) </dev/null >"$RUNNER_TEMP/zerops-delivery/history.log" 2>&1 &
 
-      # The planner (effect, @effect/platform-node) and the unit identities read only the root importer's packages; the
-      # whole workspace installs after the app upload (.github/actions/deliver-stage).
-      - name: Install the planner and identity tooling
+      # The planner, the unit identities and the login launcher read only the root importer's packages;
+      # deliver-stage installs the whole workspace from this store after the app upload.
+      - name: Install the planner, identity and login tooling
         uses: ./.github/actions/install-app
         with:
           install-args: --trust-lockfile --filter app
@@ -224,8 +192,8 @@ jobs:
           retention-days: 30
 
       # This commit's unit identities, computed exactly as a build computes them (`build-app.sh --digests-only`: the
-      # declared build environment, the same table), and each shard's unit list.
-      - name: Write the unit identities and shard lists
+      # declared build environment, the same table).
+      - name: Write the unit identities
         if: steps.plan.outputs.app == 'true'
         working-directory: app
         env:
@@ -234,326 +202,49 @@ jobs:
           ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz
           ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
         run: |
-          out="$RUNNER_TEMP/zerops-unit-identities"
-          mkdir -p "$out"
-          mise exec -- sh scripts/zerops/build-app.sh --digests-only "$out/digests.tsv"
-          # Every shard in one process: one per shard took 6 s of the delivery's critical path (run 44144418654).
-          mise exec -- node scripts/zerops/build-shard-units.mts all "$SHARDS" >"$out/shards.tsv"
-          test "$(wc -l <"$out/shards.tsv")" -eq "$SHARDS"
-          cat "$out/shards.tsv"
+          mkdir -p "$RUNNER_TEMP/zerops-unit-identities"
+          mise exec -- sh scripts/zerops/build-app.sh --digests-only "$RUNNER_TEMP/zerops-unit-identities/digests.tsv"
 
-      - name: Retain the unit identities
+      # The proven run built this commit's units with the stage build environment (the gates workflow's stage-units).
+      # Only that run's jobs could upload into it. A run without them (proven before they existed, or expired) lends
+      # nothing, and the Zerops build builds every unit.
+      - name: Download the proven run's STABLE unit builds
         if: steps.plan.outputs.app == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: zerops-unit-identities
-          path: ${{ runner.temp }}/zerops-unit-identities/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 3
-
-      # FRONT PATH (artifacts, not caches), unit by unit. The newest earlier run with unit builds lends
-      # every unit whose recorded identity matches this commit. If the missing units fit the Zerops build budget,
-      # transfer the selected units to deliver_app as taken-units; otherwise the build matrix runs first.
-      # The delivery uploads the selected units, and Zerops builds and proves anything missing. The delivery
-      # runner also builds those missing units after deployment, so the next push can reuse the complete set.
-      # rebuild_units never reuses earlier units.
-      - name: Find the newest earlier unit builds of this branch
-        id: earlier
-        if: steps.plan.outputs.app == 'true' && inputs.rebuild_units != true
-        working-directory: app
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/zerops/reuse-shard-units.sh earlier "$GITHUB_REF_NAME" "$GITHUB_RUN_ID" >>"$GITHUB_OUTPUT"
-
-      - name: Download the earlier unit builds
-        if: steps.earlier.outputs.run_id != ''
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: zerops-units-*
-          path: ${{ runner.temp }}/earlier-units
-          run-id: ${{ steps.earlier.outputs.run_id }}
+          path: ${{ runner.temp }}/proven-units
+          run-id: ${{ steps.proof.outputs.run_id }}
           github-token: ${{ github.token }}
 
-      # Without earlier builds (none, expired, unreadable) every unit is missing.
-      - name: Take this commit's units from the earlier builds by identity
-        id: taken
-        if: steps.plan.outputs.app == 'true' && inputs.rebuild_units != true
+      # Unit by unit: a build whose recorded identity is the one this commit gives the unit is laid out for the push;
+      # every other unit is left to the Zerops build, which proves every unit again before it keeps it.
+      - name: Take this commit's units from the proven run by identity
+        if: steps.plan.outputs.app == 'true'
         working-directory: app
         run: |
           missing="$RUNNER_TEMP/zerops-units-missing.txt"
           bash scripts/zerops/reuse-shard-units.sh take-units "$RUNNER_TEMP/zerops-unit-identities" \
-            "$RUNNER_TEMP/earlier-units" "$RUNNER_TEMP/dists" "$missing"
-          # shellcheck disable=SC2046 # one unit id per line, no spaces.
-          seconds="$(mise exec -- node scripts/zerops/zerops-unit-build-seconds.mts $(cat "$missing"))"
-          echo "the units that must build take about ${seconds}s in the Zerops build"
-          printf 'missing=%s\nseconds=%s\n' "$(tr '\n' ' ' <"$missing")" "$seconds" >>"$GITHUB_OUTPUT"
-
-      # The budget weighs the Zerops build of the missing units against the build matrix's two more runner pickups,
-      # its install and its upload: about one module, two modules, or the Shell and one module.
-      - name: Decide where the units come from
-        id: units
-        env:
-          APP: ${{ steps.plan.outputs.app }}
-          TAKEN: ${{ steps.taken.outcome }}
-          ZEROPS_SECONDS: ${{ steps.taken.outputs.seconds }}
-          ZEROPS_BUILD_BUDGET_SECONDS: '150'
-        run: |
-          if [ "$APP" != true ]; then
-            echo 'build=false' >>"$GITHUB_OUTPUT"
-          elif [ "$TAKEN" = success ] && [ "$ZEROPS_SECONDS" -le "$ZEROPS_BUILD_BUDGET_SECONDS" ]; then
-            echo 'build=false' >>"$GITHUB_OUTPUT"
-            echo "deliver_app delivers; the Zerops build builds what is missing (about ${ZEROPS_SECONDS}s)."
-          else
-            echo 'build=true' >>"$GITHUB_OUTPUT"
-            echo 'Units must build on runners: the build matrix runs, then deliver_app delivers and verifies.'
+            "$RUNNER_TEMP/proven-units" "$RUNNER_TEMP/dists" "$missing"
+          if [ -s "$missing" ]; then
+            echo "::warning title=Units built by Zerops::the proven run lent no build of: $(tr '\n' ' ' <"$missing")"
           fi
-
-      # Hotfix: this job only plans, so a newer push plans and builds while an older one still delivers. Every
-      # delivery happens in deliver_app, one at a time; the units taken from earlier builds travel there.
-      - name: Keep the units taken from earlier builds for the delivery
-        if: steps.plan.outputs.app == 'true' && steps.units.outputs.build != 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: taken-units
-          path: ${{ runner.temp }}/dists/
-          if-no-files-found: ignore
-          include-hidden-files: true
-          compression-level: 0
-          overwrite: true
-          retention-days: 1
-
-  # The units build on GitHub runners, a shard each, in parallel: the Zerops build container holds only two unit
-  # builds at a time. A unit whose committed inputs are unchanged reuses its last build from the Actions cache
-  # (scripts/zerops/build-app.sh), and Zerops then keeps every unit the push carries.
-  # The Shell builds alone in shard 0 (measured 74-116 s, no longer the longest unit); the modules are dealt over the
-  # two build lanes of shards 1-8 by scripts/zerops/build-shard-units.mts, by their measured build seconds.
-  # SHARDS must equal the matrix below and the one in the planning job `deliver`. Eight module shards since the five
-  # Commerce and Promotion modules (32 modules, 2,471 measured s): seven left two shards with six modules and 409 s while
-  # the lightest held 317 s; eight deal four modules each, 299-346 s. Seven module shards, not six, already: over the five
-  # runs that rebuilt every unit, 27 modules over six shards left the slowest lane 14% above the average lane because
-  # 4-5 modules pack into two lanes unevenly, and the seventh shard takes the predicted slowest shard from 5.3 to
-  # 4.5 min. It adds one runner slot and no cache: a shard's entry holds only its own units, so an extra shard splits
-  # the 2.0 GB of zerops-units-v2-* entries instead of duplicating them.
-  build:
-    name: Build units (shard ${{ matrix.shard }})
-    needs: [deliver]
-    # Only when the units the earlier builds cannot lend exceed the Zerops build's budget (the delivery's front path).
-    if: needs.deliver.outputs.build_units == 'true'
-    concurrency:
-      group: zerops-stage-build-${{ matrix.shard }}
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      SHARDS: 9
-      ONTOS_PUBLIC_ORIGIN: https://ontos-stage.web-revolution.cz
-      ONTOS_SHOP_STOREFRONT_ORIGIN: https://ontos-stage-shop.web-revolution.cz
-      ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz
-      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
-      ZEROPS_FORCE_BUILD: ${{ inputs.rebuild_units == true }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Take this commit's unit identities
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: zerops-unit-identities
-          path: ${{ runner.temp }}/zerops-unit-identities
-
-      # The shard's cache entry is named by its units' identities, never by commit: a push whose units are unchanged
-      # restores its exact entry and saves nothing; a changed unit names a new entry, and the prefix restores the
-      # nearest older one. Without the identity table the entry has no name: the prefix still restores, nothing saves.
-      - name: Name the shard's unit cache entry
-        id: unit-cache-key
-        env:
-          SHARD: ${{ matrix.shard }}
-        run: |
-          identities="$RUNNER_TEMP/zerops-unit-identities"
-          units="$(awk -F '\t' -v shard="$SHARD" '$1 == shard { print $2 }' "$identities/shards.tsv")"
-          test -n "$units"
-          # Every unit's row first: a unit without one names no entry at all.
-          rows=''
-          for unit in $units; do
-            row="$(awk -F '\t' -v unit="$unit" '$1 == unit { print; found++ } END { exit found == 1 ? 0 : 1 }' \
-              "$identities/digests.tsv")"
-            rows="$rows$row"$'\n'
-          done
-          key="$(printf '%s' "$rows" | bash app/scripts/ci/cache-entry-key.sh "zerops-units-v2-$SHARD-")"
-          echo "$key" >>"$GITHUB_OUTPUT"
-
-      - name: Restore the shard's unit builds
-        id: unit-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/zerops-unit-cache
-          key: ${{ steps.unit-cache-key.outputs.key || format('zerops-units-v2-{0}-unnamed', matrix.shard) }}
-          restore-keys: zerops-units-v2-${{ matrix.shard }}-
-
-      # Every unit of the shard proven unchanged by identity (scripts/zerops/reuse-shard-units.sh): no install, no
-      # build. Exit 3 means some unit must build; anything else is a failure. rebuild_units always builds.
-      - name: Reuse the shard's unchanged units
-        id: reuse
-        if: env.ZEROPS_FORCE_BUILD != 'true'
-        working-directory: app
-        env:
-          UNIT_CACHE_DIR: ${{ runner.temp }}/zerops-unit-cache
-          SHARD: ${{ matrix.shard }}
-        run: |
-          status=0
-          bash scripts/zerops/reuse-shard-units.sh reuse "$RUNNER_TEMP/zerops-unit-identities" "$SHARD" \
-            "$UNIT_CACHE_DIR" "$RUNNER_TEMP/units.tar.zst" || status=$?
-          case "$status" in
-            0) echo 'reused=true' >>"$GITHUB_OUTPUT" ;;
-            3) echo 'reused=false' >>"$GITHUB_OUTPUT" ;;
-            *) exit "$status" ;;
-          esac
-
-      - name: Install the app workspace
-        if: steps.reuse.outputs.reused != 'true'
-        uses: ./.github/actions/install-app
-        with:
-          install-args: --trust-lockfile
-
-      - name: Build the shard's units
-        if: steps.reuse.outputs.reused != 'true'
-        working-directory: app
-        env:
-          # Outside the checkout: an untracked file in the tree makes every release identity `workspace`.
-          UNIT_CACHE_DIR: ${{ runner.temp }}/zerops-unit-cache
-          SHARD: ${{ matrix.shard }}
-        run: |
-          units="$(mise exec -- node scripts/zerops/build-shard-units.mts "$SHARD" "$SHARDS")"
-          test -n "$units"
-          echo "units: $units"
-          # shellcheck disable=SC2086
-          BUILD_JOBS=2 mise exec -- sh scripts/zerops/build-app.sh $units
-          # The saved cache holds only this shard's units, so a unit that moved shards does not ride along forever.
-          for cached in "$UNIT_CACHE_DIR"/*; do
-            [ -e "$cached" ] || continue
-            case " $units " in *" $(basename "$cached") "*) ;; *) rm -rf -- "$cached" ;; esac
-          done
-          # shellcheck disable=SC2086
-          bash scripts/zerops/reuse-shard-units.sh pack "$RUNNER_TEMP/units.tar.zst" $units
-
-      # Saved whenever the shard ends with its complete, identity-proven unit set (reused or built: a failed step
-      # never reaches here) and its exact entry was not restored, so a shard reused through a prefix writes its own
-      # entry once and then hits it. A forced rebuild_units run cannot replace an entry that exists (the cache never
-      # overwrites a key); delete the entry to replace a bad build.
-      - name: Save the shard's unit builds
-        if: steps.unit-cache-key.outputs.key != '' && steps.unit-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/zerops-unit-cache
-          key: ${{ steps.unit-cache-key.outputs.key }}
-
-      - name: Upload the shard's unit builds
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: zerops-units-${{ matrix.shard }}
-          path: ${{ runner.temp }}/units.tar.zst
-          compression-level: 0
-          overwrite: true
-          retention-days: 3
-
-  # The only delivery, with earlier units or this run's builds. A plan selecting services and lint success
-  # are required before entering the queue. In the queue, full CI for this exact commit is required before any mutation.
-  # A failed lint job can be re-run on its own; it keeps the existing plan and still requires full CI proof.
-  deliver_app:
-    name: Deliver and verify CI-proven stage
-    needs: [deliver, build, lint]
-    if: ${{ !cancelled() && needs.deliver.result == 'success' && needs.lint.result == 'success' && needs.deliver.outputs.any == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
-    concurrency:
-      group: zerops-stage
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 95
-    # Reading full CI proof and downloading this run's unit builds needs `actions: read`.
-    permissions:
-      actions: read
-      contents: read
-    environment:
-      name: stage-edge
-      deployment: false
-    env:
-      ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
-      ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
-      ZEROPS_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_STOREFRONT_SERVICE_ID }}
-      ZEROPS_SHOP_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID }}
-      ZEROPS_N1_STOREFRONT_SERVICE_ID: ${{ vars.ZEROPS_N1_STOREFRONT_SERVICE_ID }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Refuse any target except preserved STABLE
-        env:
-          EXPECTED_PROJECT: t1ljmn3DRDafgi8AuPvhdQ
-        run: |
-          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
-          [[ "$ZEROPS_PROJECT_ID" == "$EXPECTED_PROJECT" ]]
-          [[ "$STAGE_SHELL_URL" == https://ontos-stage.web-revolution.cz ]]
-
-      - name: Require full CI proof for this commit
-        timeout-minutes: 2
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash app/scripts/ci/commit-proof.sh require-full
-
-      - name: Download the unit builds
-        if: needs.deliver.outputs.build_units == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: zerops-units-*
-          path: ${{ runner.temp }}/units
-
-      - name: Download the units taken from earlier builds
-        if: needs.deliver.outputs.build_units != 'true' && needs.deliver.outputs.app == 'true'
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: taken-units
-          path: ${{ runner.temp }}/dists
-
-      - name: Take this commit's unit identities
-        if: needs.deliver.outputs.app == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: zerops-unit-identities
-          path: ${{ runner.temp }}/zerops-unit-identities
 
       - name: Make sure the unit directory exists
         run: mkdir -p "$RUNNER_TEMP/dists"
 
-      - name: Lay out the unit builds
-        if: needs.deliver.outputs.build_units == 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/dists"
-          mapfile -t archives < <(find "$RUNNER_TEMP/units" -type f -name units.tar.zst | LC_ALL=C sort)
-          test "${#archives[@]}" -gt 0
-          for archive in "${archives[@]}"; do tar --extract --zstd --file "$archive" -C "$RUNNER_TEMP/dists"; done
-
       # delivery-plan.mts MUTATION_MARKER: the next plan reads whether this step succeeded in any attempt of this run.
       # It precedes every secret sync and push, so a run that never got past it changed nothing on stage.
-      # Every built run delivers, superseded or not, so constant pushes never starve stage. Only a run whose first
-      # planned service already runs a newer commit (a later run delivered first) skips, so stage never goes back.
+      # Only a run whose first planned service already runs a newer commit (a later run delivered first) skips, so
+      # stage never goes back.
       - name: Skip when stage already runs a newer commit
         id: head
+        if: steps.plan.outputs.any == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-          PLANNED: ${{ format('app:{0}:{1} storefront:{2}:{3} shop:{4}:{5} n1:{6}:{7}', vars.ZEROPS_APP_SERVICE_ID, needs.deliver.outputs.app, vars.ZEROPS_STOREFRONT_SERVICE_ID, needs.deliver.outputs.storefront, vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID, needs.deliver.outputs.shop, vars.ZEROPS_N1_STOREFRONT_SERVICE_ID, needs.deliver.outputs.n1) }}
+          PLANNED: ${{ format('app:{0}:{1} storefront:{2}:{3} shop:{4}:{5} n1:{6}:{7}', vars.ZEROPS_APP_SERVICE_ID, steps.plan.outputs.app, vars.ZEROPS_STOREFRONT_SERVICE_ID, steps.plan.outputs.storefront, vars.ZEROPS_SHOP_STOREFRONT_SERVICE_ID, steps.plan.outputs.shop, vars.ZEROPS_N1_STOREFRONT_SERVICE_ID, steps.plan.outputs.n1) }}
         run: |
           for entry in $PLANNED; do
             IFS=: read -r name id planned <<<"$entry"
@@ -561,9 +252,9 @@ jobs:
             deployed="$(curl -fsS -H "Authorization: Bearer $ZEROPS_TOKEN" \
               "https://api.app-prg1.zerops.io/api/rest/public/service-stack/$id" \
               | jq -r '.userData[]? | select(.key == "appVersionName") | .content' || true)"
-            if [ -n "$deployed" ] && [ "$deployed" != "$GITHUB_SHA" ] &&
-              [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$deployed" --jq .status 2>/dev/null)" = ahead ]; then
-              echo "::notice::$name already runs $deployed, newer than this run; nothing to deliver"
+            if [ -n "$deployed" ] && [ "$deployed" != "$RELEASE_SHA" ] &&
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$deployed" --jq .status 2>/dev/null)" = ahead ]; then
+              echo "::notice::$name already runs $deployed, newer than $RELEASE_SHA; nothing to deliver"
               exit 0
             fi
             break
@@ -574,41 +265,27 @@ jobs:
         id: mark
         if: steps.head.outputs.current == 'true'
         run: |
-          echo "delivering $GITHUB_SHA; every secret sync and push of this run follows"
-
-      # App startup reconciles existing logins only. Install the root importer for the role launcher;
-      # deliver-stage reuses its toolchain and installs the full workspace after the app upload.
-      - name: Install the STABLE login provisioning dependencies
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
-        uses: ./.github/actions/install-app
-        with:
-          install-args: --trust-lockfile --filter app
+          echo "delivering $RELEASE_SHA; every secret sync and push of this run follows"
 
       - name: Validate STABLE storefront keys before provisioning or syncing secrets
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           OWNER_SECRETS: ${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}
         run: node ops/zerops-stable/stage-storefront-keys.mjs verify
 
-      - name: Install the project VPN tools
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get update --quiet
-          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
-          sudo systemctl start systemd-resolved
-          npm install --global @zerops/zcli@1.1.3
-          mise reshim
+      # Native wait steps fail with the background step's exit code and retain its log.
+      - name: Wait for the project VPN tools
+        wait: vpn-tools
 
       - name: Join the STABLE project VPN
         id: vpn
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: |
           set -euo pipefail
-          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$(npm root --global)/@zerops/zcli/lib/resolve.js")"
+          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js")"
           [[ -x "$cli_path" ]]
           state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
           chmod 700 "$state_directory"
@@ -620,8 +297,9 @@ jobs:
           sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
             "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
 
+      # App startup reconciles existing logins only. The script first waits until db18 answers through the VPN.
       - name: Ensure the STABLE release's explicit database logins
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           DATABASE_ADMIN_URL: ${{ secrets.DATABASE_ADMIN_URL }}
@@ -657,14 +335,11 @@ jobs:
         if: steps.head.outputs.current == 'true'
         uses: ./.github/actions/deliver-stage
         with:
-          toolchain: ${{ needs.deliver.outputs.app == 'true' && 'installed' || 'none' }}
-          app: ${{ needs.deliver.outputs.app }}
-          storefront: ${{ needs.deliver.outputs.storefront }}
-          shop: ${{ needs.deliver.outputs.shop }}
-          n1: ${{ needs.deliver.outputs.n1 }}
+          app: ${{ steps.plan.outputs.app }}
+          storefront: ${{ steps.plan.outputs.storefront }}
+          shop: ${{ steps.plan.outputs.shop }}
+          n1: ${{ steps.plan.outputs.n1 }}
           dists: ${{ runner.temp }}/dists
-          keep-units: ${{ needs.deliver.outputs.build_units != 'true' && needs.deliver.outputs.app || 'false' }}
-          build-units: ${{ needs.deliver.outputs.build_units != 'true' && needs.deliver.outputs.missing || '' }}
           zerops-token: ${{ secrets.ZEROPS_TOKEN }}
           owner-secrets: ${{ secrets.DEMO_IMMUTABLE_RELEASE_SECRETS }}
           smtp-password: ${{ secrets.STAGE_SMTP_PASSWORD }}
@@ -674,11 +349,10 @@ jobs:
           cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           cloudflare-zone-id: ${{ vars.CLOUDFLARE_STAGE_ZONE_ID }}
           zerops-shared-ipv4: ${{ vars.ZEROPS_SHARED_IPV4 }}
-          # A push carries no inputs and does not warm; a dispatch's own value decides.
-          upload-warmup: ${{ github.event.inputs.upload_warmup || 'false' }}
+          upload-warmup: ${{ inputs.upload_warmup && 'true' || 'false' }}
 
       - name: Verify the B2C markets response for each STABLE storefront
-        if: steps.head.outputs.current == 'true' && needs.deliver.outputs.app == 'true'
+        if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: node ops/zerops-stable/stage-markets.mjs

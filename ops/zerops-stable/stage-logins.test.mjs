@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect as render } from 'node:util';
 
-import { ensureStageLogins } from './stage-logins.mjs';
+import { ensureStageLogins, redactor, waitForDatabase } from './stage-logins.mjs';
 
 const stable = 't1ljmn3DRDafgi8AuPvhdQ';
 const dev = 'TMULOfPyTFWAKabzFcvANQ';
@@ -109,7 +109,7 @@ test('a partial apply reuses published secrets, creates only the remaining role 
     await create({ database, passwords: Object.fromEntries([first]) });
     throw new Error('connection interrupted');
   };
-  await assert.rejects(ensureStageLogins(input), { message: 'Unable to create missing STABLE logins' });
+  await assert.rejects(ensureStageLogins(input), { message: 'Unable to create missing STABLE logins: connection interrupted' });
   assert.equal(logins.size, legacy.length + 1);
   const remaining = additions.filter((role) => !logins.has(role));
   const published = new Map(secrets);
@@ -169,6 +169,82 @@ test('a newly created login that cannot authenticate fails provisioning', async 
     await create(request);
     logins.set('assortment_worker', 'synthetic-wrong-password');
   };
-  await assert.rejects(ensureStageLogins(input), { message: 'Full STABLE login verification failed' });
+  // The cause is kept, the password it carried is not.
+  await assert.rejects(ensureStageLogins(input), { message: 'Full STABLE login verification failed: login refused: ***' });
   assert.ok(logins.has('assortment_worker'));
+});
+
+test('an unreachable db18 refuses with the launcher cause, every credential redacted', async () => {
+  const state = fixture();
+  state.input.adminUrl = 'postgresql://ontos_admin:synthetic-admin-password@db18:5432/db';
+  state.input.inspect = () => {
+    throw new Error(
+      'database inspect failed: connect ECONNREFUSED postgresql://ontos_admin:synthetic-admin-password@db18:5432/db as ontos_admin',
+    );
+  };
+  await refusesWithoutWrites(state, /^Unable to inspect STABLE db18: database inspect failed: connect ECONNREFUSED \*\*\* as \*\*\*$/u);
+});
+
+test('redaction replaces the URL, password, decoded password, a distinct user and named secrets', () => {
+  const redact = redactor('postgresql://admin%2Bx:p%40ss@db18:5432/db', ['synthetic-token']);
+  assert.equal(
+    redact('postgresql://admin%2Bx:p%40ss@db18:5432/db p@ss p%40ss admin+x synthetic-token db18'),
+    '*** *** *** *** *** db18',
+  );
+  // A user named like the host is no secret: the host is printed anyway.
+  assert.equal(redactor('postgresql://db18:secret@db18:5432/db')('db18 refused secret'), 'db18 refused ***');
+});
+
+test('waits until db18 accepts a connection through the VPN, then goes on', async () => {
+  let clock = 0;
+  const attempts = [];
+  await waitForDatabase(
+    { host: 'db18', port: '5432' },
+    {
+      attempt: async ({ host, port }) => {
+        attempts.push(`${host}:${port}`);
+        if (attempts.length < 3) throw Object.assign(new Error('refused'), { code: attempts.length === 1 ? 'ENOTFOUND' : 'ECONNREFUSED' });
+      },
+      now: () => clock,
+      pause: async (ms) => {
+        clock += ms;
+      },
+    },
+  );
+  assert.deepEqual(attempts, ['db18:5432', 'db18:5432', 'db18:5432']);
+  assert.equal(clock, 2000);
+});
+
+test('a database that never answers refuses at the deadline with the last error', async () => {
+  let clock = 0;
+  let attempts = 0;
+  await assert.rejects(
+    waitForDatabase(
+      { host: 'db18', port: '5432' },
+      {
+        attempt: async () => {
+          attempts += 1;
+          throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
+        },
+        deadlineMs: 10_000,
+        now: () => clock,
+        pause: async (ms) => {
+          clock += ms;
+        },
+      },
+    ),
+    { message: 'STABLE db18:5432 did not accept a connection through the VPN within 10 s (last error: ECONNREFUSED)' },
+  );
+  assert.equal(attempts, 11);
+});
+
+test('the real probe connects to a listening server', async () => {
+  const { createServer } = await import('node:net');
+  const server = createServer((socket) => socket.destroy());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await waitForDatabase({ host: '127.0.0.1', port: String(server.address().port) }, { deadlineMs: 5000 });
+  } finally {
+    server.close();
+  }
 });

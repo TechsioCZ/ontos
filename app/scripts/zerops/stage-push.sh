@@ -16,17 +16,16 @@
 #                                       answers) and only then lets the storefront pushes start
 #   stage-push.sh refusal <runtime log> after a failed app deploy: the app's own refusal lines into the job summary
 #   stage-push.sh wait-started          the same for every push this job started (after a failed step)
-#   stage-push.sh superseded            says when the stage branch has moved past this run's commit
 #
-# Every push delivers this run's commit, even after a newer push (hotfix: frequent pushes never starve stage);
-# deliver_app skips a run only when stage already runs a newer commit, so stage never goes back.
+# Every push delivers the release commit (RELEASE_SHA), even after a newer push to the trunk; the release job skips
+# only when stage already runs a newer commit, so stage never goes back.
 #
 # <service> is app, storefront, shop or n1. The app pushes the checkout itself (push-service.sh stages it). A storefront
 # service pushes only app/zerops.yaml and the archive its setup built on this runner, staged by the storefront build
 # under $RUNNER_TEMP/storefront-push/<setup>/app/.
 set -euo pipefail
 : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
-: "${GITHUB_SHA:?GITHUB_SHA is required}"
+: "${RELEASE_SHA:?RELEASE_SHA is required}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 state="$RUNNER_TEMP/stage-push"
 mkdir -p "$state"
@@ -51,8 +50,6 @@ project_hosts() {
   printf '%s' "$hosts"
 }
 
-branch_head() { git ls-remote origin refs/heads/demo/sales-crm | cut -f1; }
-
 start() {
   local service="$1" id setup source log status resolved
   resolved="$(target "$service")"
@@ -63,7 +60,7 @@ start() {
   status="$state/$service.status"
   # Providers precede consumers: while this job's app push is not live on this commit, no storefront is touched.
   if [ "$service" != app ] && [ -e "$state/app.log" ] && [ ! -e "$state/app.live" ]; then
-    echo "::error::the $service push starts only after the app is live on $GITHUB_SHA (stage-push.sh live-app)"
+    echo "::error::the $service push starts only after the app is live on $RELEASE_SHA (stage-push.sh live-app)"
     return 1
   fi
   if [ -e "$status" ] || [ -e "$log" ]; then
@@ -76,7 +73,7 @@ start() {
     cd "$source"
     code=0
     PUSH_PROJECT_HOSTS="${PUSH_PROJECT_HOSTS:-$(project_hosts)}" PUSH_SERVICE_NAME="$service" \
-      bash "$script_dir/push-service.sh" "$id" "$setup" "$GITHUB_SHA" || code=$?
+      bash "$script_dir/push-service.sh" "$id" "$setup" "$RELEASE_SHA" || code=$?
     echo "$code" >"$status.next"
     mv "$status.next" "$status"
   ) </dev/null >>"$log" 2>&1 &
@@ -107,7 +104,7 @@ wait_for() {
     echo '::endgroup::'
     if [ "$(cat "$state/$service.status")" != 0 ]; then
       echo "::error::the $service push failed"
-      summary "**The $service push of $GITHUB_SHA failed.** Its log is in the step that waited for it."
+      summary "**The $service push of $RELEASE_SHA failed.** Its log is in the step that waited for it."
       failed=1
     fi
   done
@@ -135,14 +132,14 @@ live_app() {
     stack="$(curl -fsS --retry 3 -H "Authorization: Bearer $ZEROPS_TOKEN" "$api/service-stack/$service_id" || true)"
     status="$(jq -r '.status // empty' <<<"$stack" 2>/dev/null || true)"
     name="$(jq -r '.userData[]? | select(.key == "appVersionName") | .content' <<<"$stack" 2>/dev/null || true)"
-    if [ "$status" = ACTIVE ] && [ "$name" = "$GITHUB_SHA" ]; then
+    if [ "$status" = ACTIVE ] && [ "$name" = "$RELEASE_SHA" ]; then
       touch "$state/app.live"
-      echo "the app service is ACTIVE on $GITHUB_SHA; the storefront pushes may start"
+      echo "the app service is ACTIVE on $RELEASE_SHA; the storefront pushes may start"
       return 0
     fi
     if ((SECONDS >= deadline)); then
-      echo "::error::the app service is ${status:-unreadable} on ${name:-an unknown version}, not ACTIVE on $GITHUB_SHA; no storefront push starts"
-      summary "**The app did not go live on $GITHUB_SHA** (service ${status:-unreadable} on ${name:-an unknown version}). No storefront was deployed."
+      echo "::error::the app service is ${status:-unreadable} on ${name:-an unknown version}, not ACTIVE on $RELEASE_SHA; no storefront push starts"
+      summary "**The app did not go live on $RELEASE_SHA** (service ${status:-unreadable} on ${name:-an unknown version}). No storefront was deployed."
       return 1
     fi
     sleep "${APP_LIVE_POLL_SECONDS:-5}"
@@ -159,7 +156,7 @@ refusal() {
   reasons="$(grep -E 'composition publication (failed|died)|What to do|\[app-host\] stopped' "$runtime" 2>/dev/null |
     sed -E 's/^.*(\[app-host\])/\1/' | awk '!seen[$0]++' | tail -n 40 || true)"
   {
-    echo "## The app did not go live on $GITHUB_SHA"
+    echo "## The app did not go live on $RELEASE_SHA"
     echo
     echo 'No storefront was deployed: every storefront still runs its previous version, matching the app that serves.'
     echo
@@ -180,19 +177,6 @@ refusal() {
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
-# A newer push to the stage branch replaces this run's release: the run that delivers it redeploys every service this
-# run changed (its plan reads this run's plan artifact), and verifies stage. Ending here, after this run's own pushes
-# have finished on Zerops, lets that run start without overlapping a Zerops process of this one.
-superseded() {
-  local head
-  # Unreadable is not superseded: the run goes on to verify.
-  head="$(branch_head)" || head=''
-  if [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]; then
-    echo "::notice::the stage branch moved on to $head; this run delivered its commit and the newer run follows"
-    return 0
-  fi
-}
-
 case "${1:-}" in
   start) [ "$#" -eq 2 ] || { echo 'usage: stage-push.sh start <service>' >&2; exit 2; }; start "$2" ;;
   wait) [ "$#" -ge 2 ] || { echo 'usage: stage-push.sh wait <service>...' >&2; exit 2; }; shift; wait_for "$@" ;;
@@ -203,6 +187,5 @@ case "${1:-}" in
     if [ "${#started[@]}" -eq 0 ]; then echo 'no push was started in this job'; exit 0; fi
     wait_for "${started[@]}"
     ;;
-  superseded) superseded ;;
-  *) echo 'usage: stage-push.sh start|wait|live-app|refusal|wait-started|superseded …' >&2; exit 2 ;;
+  *) echo 'usage: stage-push.sh start|wait|live-app|refusal|wait-started …' >&2; exit 2 ;;
 esac

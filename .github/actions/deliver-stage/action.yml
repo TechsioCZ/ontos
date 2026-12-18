@@ -4,17 +4,11 @@ description: >-
   secrets and the app push first, the storefront builds on this runner while Zerops builds the app, then, only once the
   app is ACTIVE on this commit, the storefront secrets and pushes, and the origin check. A failed app deploy touches no
   storefront and puts the app's own refusal in the job summary. Run from the repository root after the caller's own
-  "Mark the actual deployment attempt" step. Every step up to the app upload runs only bash, curl, jq, tar, zstd and
-  git, so a caller that installed nothing pushes right after its checkout; the toolchain and the whole workspace
-  install after the upload, while Zerops builds the app.
+  "Mark the actual deployment attempt" step and its install-app of the root importer. Every step up to the app upload
+  runs only bash, curl, jq, tar, zstd and git; the whole workspace installs from that pnpm store after the upload,
+  while Zerops builds the app. Every step reads the release commit from RELEASE_SHA.
 
 inputs:
-  toolchain:
-    description: >-
-      'installed' when the caller ran install-app (the root importer) before this action: the whole workspace installs
-      from its pnpm store after the app upload. 'none' when the caller installed nothing: install-app sets up the
-      toolchain, restores the pnpm store and installs the whole workspace after the app upload.
-    required: true
   app:
     description: Push the app ('true' or 'false').
     required: true
@@ -30,16 +24,6 @@ inputs:
   dists:
     description: >-
       The unit builds the app push carries, laid out as <unit dir>/dist; the Zerops build builds every other unit.
-    default: ''
-  keep-units:
-    description: >-
-      Upload every unit build of this commit as this run's zerops-units-0, so the next push lends them unit by unit
-      ('true' when no build matrix of this run uploaded its own).
-    default: 'false'
-  build-units:
-    description: >-
-      The units the app push leaves to the Zerops build (space-separated ids). With keep-units, they build on this
-      runner too after the deployments, so zerops-units-0 holds every unit of this commit.
     default: ''
   upload-warmup:
     description: Share one warmed connection with the first upload of each service ('true' or 'false').
@@ -92,16 +76,7 @@ runs:
         SHOP_STOREFRONT_API_KEY: ${{ inputs.shop-storefront-api-key }}
         ONTOS_N1_STOREFRONT_API_KEY: ${{ inputs.n1-storefront-api-key }}
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
-        TOOLCHAIN: ${{ inputs.toolchain }}
       run: |
-        # Before any mutation: a toolchain value no install step below answers would leave the workspace uninstalled.
-        case "$TOOLCHAIN" in
-          installed | none) ;;
-          *)
-            echo "::error::toolchain is 'installed' or 'none', not '$TOOLCHAIN'"
-            exit 1
-            ;;
-        esac
         if [ "$PUSH_SHOP" = true ]; then : "${SHOP_STOREFRONT_API_KEY:?the shop push needs SHOP_STOREFRONT_API_KEY}"; fi
         if [ "$PUSH_N1" = true ]; then : "${ONTOS_N1_STOREFRONT_API_KEY:?the n1 push needs ONTOS_N1_STOREFRONT_API_KEY}"; fi
         if [ "$PUSH_APP" = true ]; then
@@ -139,10 +114,8 @@ runs:
       run: bash app/scripts/zerops/stage-push.sh start app
 
     # Measurement only, in the background from the push on: where the new container's boot goes. It starts right after
-    # the upload in both paths: its first read takes the newest finished boot as the old container's, so a reader that
-    # starts after the new boot loses that boot. It installs the pinned @zerops/zcli with the one npm on PATH here:
-    # the toolchain's npm when the caller installed it (toolchain: installed), the hosted runner's own npm when it did
-    # not (toolchain: none). One npm per path, never a second attempt.
+    # the upload: its first read takes the newest finished boot as the old container's, so a reader that starts after
+    # the new boot loses that boot. It installs the pinned @zerops/zcli with the toolchain's npm, the one on PATH here.
     - name: Read the new app container's boot stages
       id: boot-stages
       if: inputs.app == 'true'
@@ -151,25 +124,16 @@ runs:
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: bash app/scripts/zerops/app-boot-stages.sh start
 
-    # The push has read its own copy of the unit archive by now (stage-push.sh start returns once Zerops builds). Set
-    # aside, it leaves the checkout clean for the unit builds below, and it is what the next push lends from.
-    - name: Set the pushed unit builds aside
+    # The push has read its own copy of the unit archive by now (stage-push.sh start returns once Zerops builds); the
+    # storefront builds below get a clean checkout.
+    - name: Remove the pushed unit archive from the checkout
       if: inputs.app == 'true'
       shell: bash
-      run: |
-        mkdir -p "$RUNNER_TEMP/units-keep"
-        mv app/.zerops-prebuilt.tar.zst "$RUNNER_TEMP/units-keep/units.tar.zst"
+      run: rm app/.zerops-prebuilt.tar.zst
 
-    # The unit and storefront builds and the verification need the whole workspace. Only now, after the app upload:
-    # nothing up to the upload needs the toolchain, so a caller that installed nothing has already pushed.
-    - name: Set up the toolchain and install the app workspace
-      if: inputs.toolchain == 'none'
-      uses: ./.github/actions/install-app
-      with:
-        install-args: --trust-lockfile
-
+    # The storefront builds and the verification need the whole workspace. Only now, after the app upload, from the
+    # pnpm store the caller's root-importer install restored.
     - name: Install the app workspace
-      if: inputs.toolchain == 'installed'
       shell: bash
       working-directory: app
       run: mise exec -- pnpm install --frozen-lockfile --trust-lockfile
@@ -308,62 +272,6 @@ runs:
         ZEROPS_TOKEN: ${{ inputs.zerops-token }}
       run: bash app/scripts/zerops/route-stage-domains.sh ontos-stage-n1.web-revolution.cz "$ZEROPS_N1_STOREFRONT_SERVICE_ID" 3071
 
-    # The next push lends every unit it has not changed from this run's zerops-units-0 (reuse-shard-units.sh
-    # take-units). The units this push left to the Zerops build exist only there, so they build here as well: without
-    # them the next push counts them as missing again, and they pile up push after push until a one-module change goes
-    # through the build matrix. On a clean checkout (an untracked file makes every release identity `workspace`), with
-    # the identity step's declared build environment; each build must carry the identity this commit gives its unit,
-    # or the run fails here.
-    # Hotfix: after the deployments, off the path to live; a failure here only costs the next push a rebuild.
-    - name: Build the units the Zerops build builds, for the next push
-      if: inputs.app == 'true' && inputs.keep-units == 'true' && inputs.build-units != ''
-      continue-on-error: true
-      shell: bash
-      working-directory: app
-      env:
-        DISTS: ${{ inputs.dists }}
-        UNITS: ${{ inputs.build-units }}
-        # Outside the checkout, like the build matrix's.
-        UNIT_CACHE_DIR: ${{ runner.temp }}/zerops-runner-unit-cache
-        ONTOS_PUBLIC_ORIGIN: https://ontos-stage.web-revolution.cz
-        ONTOS_SHOP_STOREFRONT_ORIGIN: https://ontos-stage-shop.web-revolution.cz
-        ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz
-        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: stage
-      run: |
-        dirty="$(git status --porcelain --untracked-files=all)"
-        if [ -n "$dirty" ]; then
-          echo '::error::the unit builds need a clean checkout of this commit:'
-          printf '%s\n' "$dirty" | head -40
-          exit 1
-        fi
-        # shellcheck disable=SC2086 # one unit id per word.
-        BUILD_JOBS=2 mise exec -- sh scripts/zerops/build-app.sh $UNITS
-        for unit in $UNITS; do
-          if [ "$unit" = shell-super-app ]; then dir=apps/shell-super-app; else dir="verticals/$unit"; fi
-          expected="$(awk -F '\t' -v unit="$unit" '$1 == unit { print $2 }' "$RUNNER_TEMP/zerops-unit-identities/digests.tsv")"
-          if [ -z "$expected" ] || [ "$(cat "$dir/dist/.zerops-build-digest")" != "$expected" ]; then
-            echo "::error::$unit was built here under another identity than the one this commit gives it"
-            exit 1
-          fi
-        done
-        # Packed as a build shard packs, then together with the units the push carried, as the push packed those.
-        # shellcheck disable=SC2086
-        bash scripts/zerops/reuse-shard-units.sh pack "$RUNNER_TEMP/zerops-runner-units.tar.zst" $UNITS
-        tar --extract --zstd --file "$RUNNER_TEMP/zerops-runner-units.tar.zst" -C "$DISTS"
-        sh scripts/zerops/pack-prebuilt-units.sh "$DISTS" "$RUNNER_TEMP/units-keep/units.tar.zst"
-
-    # Under the name the next run's front path reads (units.tar.zst).
-    - name: Keep this commit's unit builds for the next push
-      if: inputs.app == 'true' && inputs.keep-units == 'true'
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-      with:
-        name: zerops-units-0
-        path: ${{ runner.temp }}/units-keep/
-        if-no-files-found: error
-        compression-level: 0
-        overwrite: true
-        retention-days: 3
-
     # Every push this job started ends before the job does, even after a failed step, so the next run never pushes
     # over a Zerops process of this one.
     - name: Wait for every push this job started
@@ -388,12 +296,6 @@ runs:
         # The CLI selects the latest appVersion; correlate it with the failed push process.
         zcli service log --project-id "$ZEROPS_PROJECT_ID" --service-id "$ZEROPS_APP_SERVICE_ID" --show-build-logs --limit 300 || true
         bash app/scripts/zerops/stage-push.sh refusal "$runtime"
-
-    # Every deployment of this run has finished on Zerops. A newer push replaces this release, and its own run
-    # redeploys whatever this run changed and verifies stage.
-    - name: End here when a newer push superseded this run
-      shell: bash
-      run: bash app/scripts/zerops/stage-push.sh superseded
 
     # Hotfix delivery: no proofs, only that every public origin answers.
     - name: Check that the stage origins answer
