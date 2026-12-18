@@ -392,7 +392,7 @@ export const en: Dictionary = {
       addValid: (lines: number) => `Add valid rows (${formatCount(lines)})`,
       cancel: "Cancel",
       checking: "Checking items…",
-      chooseFile: "CSV file",
+      chooseFile: "CSV or XLSX file",
       columns: {
         code: "Code",
         item: "Item",
@@ -403,12 +403,13 @@ export const en: Dictionary = {
       },
       emptyFile: "The file has no rows with a code and a quantity.",
       exportCsv: "Download cart (CSV)",
+      exportXlsx: "Download cart (XLSX)",
       failed: "The items could not be checked right now. Please try again.",
       fileName: "cart",
       header: { code: "code", name: "name", quantity: "quantity", unit: "unit" },
       importAction: "Import from file",
       importHint: (rows: number) =>
-        `A CSV file with code and quantity columns (semicolon or comma separated), at most ${formatCount(rows)} rows. You will see a preview before anything is added.`,
+        `A CSV or XLSX file with code and quantity columns (CSV: semicolon or comma separated), at most ${formatCount(rows)} rows. You will see a preview before anything is added.`,
       importTitle: "Import items into the cart",
       status: {
         adjusted: "Adjusted to an allowed quantity",
@@ -419,6 +420,12 @@ export const en: Dictionary = {
       },
       truncated: (rows: number) =>
         `Only the first ${formatCount(rows)} rows of the file were read.`,
+      xlsx: {
+        tooLarge: "The XLSX file is larger than 2 MB. Make it smaller and try again.",
+        tooManyRows: (rows: number) =>
+          `The XLSX file has more than ${formatCount(rows)} rows. Split it and try again.`,
+        unreadable: "The XLSX file could not be read. Save it as CSV or try another file.",
+      },
     },
     incrementQuantityOf: (label: string) => `Increase quantity: ${label}`,
     issue: {

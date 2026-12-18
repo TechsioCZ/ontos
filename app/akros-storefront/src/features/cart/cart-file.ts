@@ -3,6 +3,12 @@ import type { CartLine } from "./cart-state";
 /** Largest number of data rows one imported file may carry; later rows are reported, not read. */
 export const CART_FILE_MAX_ROWS = 200;
 
+/** Largest XLSX upload in bytes; a bigger file is refused before it is opened. */
+export const XLSX_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Largest number of sheet rows (header included) an XLSX upload may carry; a bigger sheet is refused. */
+export const XLSX_MAX_ROWS = 5000;
+
 /** Column titles of an exported cart, in the shopper's language. */
 export interface CartFileHeader {
   code: string;
@@ -19,6 +25,28 @@ const csvCell = (value: string, text = false) => {
   return /[";\r\n]/u.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 };
 
+/** One exported cart line: the storefront code, the name with the variant, the quantity and the unit. */
+export interface CartFileItem {
+  code: string;
+  name: string;
+  quantity: number;
+  unit: string;
+}
+
+/** The cart lines as the file carries them, shared by the CSV and the XLSX export. */
+export const cartFileItems = (
+  lines: readonly Pick<CartLine, "name" | "quantity" | "sku" | "unit" | "variantLabel">[],
+): CartFileItem[] =>
+  lines.map((line) => ({
+    code: line.sku,
+    name:
+      line.variantLabel === undefined || line.variantLabel === ""
+        ? line.name
+        : `${line.name} – ${line.variantLabel}`,
+    quantity: line.quantity,
+    unit: line.unit,
+  }));
+
 /**
  * The cart as a CSV file for Czech/Slovak spreadsheets: UTF-8 with BOM, `;` separated, CRLF rows, quantities in the
  * shopper's number format. Columns: code (the storefront SKU), name (with the variant), quantity, unit.
@@ -31,16 +59,11 @@ export const toCsv = (
   const quantity = new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false });
   const rows = [
     [header.code, header.name, header.quantity, header.unit].map((cell) => csvCell(cell)),
-    ...lines.map((line) => [
-      csvCell(line.sku, true),
-      csvCell(
-        line.variantLabel === undefined || line.variantLabel === ""
-          ? line.name
-          : `${line.name} – ${line.variantLabel}`,
-        true,
-      ),
-      quantity.format(line.quantity),
-      csvCell(line.unit, true),
+    ...cartFileItems(lines).map((item) => [
+      csvCell(item.code, true),
+      csvCell(item.name, true),
+      quantity.format(item.quantity),
+      csvCell(item.unit, true),
     ]),
   ];
   return `\uFEFF${rows.map((row) => row.join(";")).join("\r\n")}\r\n`;
@@ -61,9 +84,15 @@ export interface CartFileParse {
   truncated: boolean;
 }
 
+/** One line of an imported file: its cells in column order and the 1-based line a spreadsheet shows. */
+export interface CartFileRecord {
+  cells: string[];
+  row: number;
+}
+
 /** RFC 4180 records with the given separator; quotes may hold separators, quotes and line breaks. */
 const records = (text: string, separator: string) => {
-  const result: { cells: string[]; row: number }[] = [];
+  const result: CartFileRecord[] = [];
   let cells: string[] = [];
   let cell = "";
   let quoted = false;
@@ -106,7 +135,7 @@ const records = (text: string, separator: string) => {
     cells.push(cell);
     result.push({ cells, row: start });
   }
-  return result.filter((record) => record.cells.some((value) => value.trim() !== ""));
+  return result;
 };
 
 /** `;` (Czech Excel) wins over a tab, a tab over `,`: a decimal comma never decides the separator. */
@@ -145,14 +174,9 @@ export const decodeCartFile = (bytes: ArrayBuffer | Uint8Array): string => {
   }
 };
 
-/**
- * Reads an order list: a code column and a quantity column. A header row is optional and may name the columns in
- * Czech, Slovak or English (an exported cart reads back as is); without one, the code is the first column and the
- * quantity the second. Dependency-free; accepts a BOM, CRLF or LF, quotes, `;`/tab/`,` and a decimal comma.
- */
-export const parseCsv = (text: string): CartFileParse => {
-  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  const all = records(body, separatorOf(body));
+/** The same reading for any format that yields records (CSV text, XLSX sheet): blank lines are skipped. */
+export const parseCartRecords = (lines: readonly CartFileRecord[]): CartFileParse => {
+  const all = lines.filter((record) => record.cells.some((value) => value.trim() !== ""));
   const titles = (all[0]?.cells ?? []).map(fold);
   const codeColumn = titles.findIndex((title) => codeTitles.has(title));
   const quantityColumn = titles.findIndex((title) => quantityTitles.has(title));
@@ -179,4 +203,14 @@ export const parseCsv = (text: string): CartFileParse => {
     }
   }
   return result;
+};
+
+/**
+ * Reads an order list: a code column and a quantity column. A header row is optional and may name the columns in
+ * Czech, Slovak or English (an exported cart reads back as is); without one, the code is the first column and the
+ * quantity the second. Dependency-free; accepts a BOM, CRLF or LF, quotes, `;`/tab/`,` and a decimal comma.
+ */
+export const parseCsv = (text: string): CartFileParse => {
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  return parseCartRecords(records(body, separatorOf(body)));
 };

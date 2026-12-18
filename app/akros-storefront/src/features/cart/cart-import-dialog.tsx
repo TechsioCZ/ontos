@@ -9,8 +9,15 @@ import { toaster } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv } from "./cart-file";
+import {
+  CART_FILE_MAX_ROWS,
+  XLSX_MAX_ROWS,
+  decodeCartFile,
+  parseCartRecords,
+  parseCsv,
+} from "./cart-file";
 import type { CartFileParse } from "./cart-file";
+import type { CartXlsxRefusal } from "./cart-xlsx";
 import { useCart } from "./cart-provider";
 import { addCartItems } from "./cart-state";
 import { resolveCartFile } from "./cart-import-resolution";
@@ -44,9 +51,29 @@ type ImportState =
   | { file: CartFileParse; kind: "preview"; resolution: CartImportPreview };
 
 /**
- * „Import ze souboru“: reads a CSV order list (code + quantity) in the browser, lets the storefront resolve it against
- * the current catalogue and shows a preview (unknown codes, corrected quantities, out of stock) before the valid rows
- * are added to the active cart. Existing lines are merged, never replaced; the cart quote re-checks everything.
+ * Reads the chosen file as records: CSV from its text, XLSX through its own reader (loaded only for an XLSX, so the
+ * bundle of the shop does not carry it). Both then share the same header detection and preview.
+ */
+type Upload =
+  | { file: CartFileParse; kind: "parsed" }
+  | { kind: "refused"; reason: CartXlsxRefusal };
+
+const readUpload = async (selected: File): Promise<Upload> => {
+  const bytes = await selected.arrayBuffer();
+  if (!/\.xlsx$/iu.test(selected.name)) {
+    return { file: parseCsv(decodeCartFile(bytes)), kind: "parsed" };
+  }
+  const { readCartXlsx } = await import("./cart-xlsx");
+  const result = readCartXlsx(new Uint8Array(bytes));
+  return result.kind === "read"
+    ? { file: parseCartRecords(result.records), kind: "parsed" }
+    : { kind: "refused", reason: result.reason };
+};
+
+/**
+ * „Import ze souboru“: reads a CSV or XLSX order list (code + quantity) in the browser, lets the storefront resolve it
+ * against the current catalogue and shows a preview (unknown codes, corrected quantities, out of stock) before the
+ * valid rows are added to the active cart. Existing lines are merged, never replaced; the cart quote re-checks everything.
  */
 export const CartImportDialog = () => {
   const cs = useDictionary();
@@ -60,7 +87,17 @@ export const CartImportDialog = () => {
 
   const read = async (selected: File) => {
     setState({ kind: "checking" });
-    const file = parseCsv(decodeCartFile(await selected.arrayBuffer()));
+    const upload = await readUpload(selected);
+    if (upload.kind === "refused") {
+      const refusals = {
+        "too-large": copy.xlsx.tooLarge,
+        "too-many-rows": copy.xlsx.tooManyRows(XLSX_MAX_ROWS),
+        unreadable: copy.xlsx.unreadable,
+      } as const satisfies Record<CartXlsxRefusal, string>;
+      setState({ kind: "failed", message: refusals[upload.reason] });
+      return;
+    }
+    const { file } = upload;
     if (!file.rows.length) {
       setState({ kind: "failed", message: copy.emptyFile });
       return;
@@ -125,7 +162,7 @@ export const CartImportDialog = () => {
           <label className="grid gap-(--dimension-4) text-sm" htmlFor={inputId}>
             {copy.chooseFile}
             <input
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               id={inputId}
               onChange={(event) => {
                 const selected = event.target.files?.[0];
