@@ -290,6 +290,66 @@ const sourceFixture = (script: Script = {}) => {
   const bases = [...(script.bases ?? [ownerRow])];
   const inventory = (script.inventory ?? []).toSorted((left, right) => (left.id < right.id ? -1 : 1));
   const byId = new Map(inventory.map((entry) => [entry.id, entry]));
+  /** The attributed rows of one authority family, as its own statement answered them. */
+  const profileFamilyRows = (family: 'profile.grants' | 'profile.labels', params: readonly unknown[], text: string) => {
+    const grants = family === 'profile.grants';
+    const rows = script.families?.[family] ?? [];
+    // Every head of the page's targets, each once; no count or category depth refuses a Product.
+    expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
+    expect(text).toContain('select distinct heads.head_id');
+    const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
+    const inWindow =
+      /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
+        text,
+      );
+    const at = script.now ?? instant;
+    if (grants) {
+      expect(text).toMatch(
+        /or g\.member_variant_id in \(select variant_id from page_variants where product_id = requested\.product_id\)/u,
+      );
+      expect(language).not.toBeNull();
+      expect(boundAt(params, inWindow?.groups?.['start'])).toBe(at);
+      expect(boundAt(params, inWindow?.groups?.['end'])).toBe(at);
+      expect(text).toContain("date_trunc('milliseconds', r.effective_to + interval '999 microseconds')");
+    }
+    const target = Schema.Struct({
+      language: Schema.optionalKey(Schema.Unknown),
+      memberVariantId: Schema.optionalKey(Schema.Unknown),
+      resourceId: DiscoveryResourceIdSchema,
+    });
+    const variant = Schema.Struct({ productId: CatalogSearchProductIdSchema, variantId: DiscoveryResourceIdSchema });
+    const category = Schema.Struct({ categoryId: Schema.Unknown });
+    const variantOwners = new Map(
+      (script.families?.['members.variants'] ?? []).flatMap((entry) =>
+        Schema.is(variant)(entry) ? [[entry.variantId, entry.productId] as const] : [],
+      ),
+    );
+    const attributed = idParam(params).map((id) => {
+      const categories = new Set(
+        (script.closure?.[id] ?? []).flatMap((entry) => (Schema.is(category)(entry) ? [entry.categoryId] : [])),
+      );
+      return {
+        id,
+        rows: new Set(
+          rows.filter(
+            (row) =>
+              Schema.is(target)(row) &&
+              (!grants || row.language === null || row.language === boundAt(params, language?.groups?.['locale'])) &&
+              (row.resourceId === id ||
+                (script.brand !== undefined && row.resourceId === brandId) ||
+                categories.has(row.resourceId) ||
+                (Schema.is(DiscoveryResourceIdSchema)(row.memberVariantId) &&
+                  variantOwners.get(row.memberVariantId) === id)),
+          ),
+        ),
+      };
+    });
+    return rows.flatMap((row) =>
+      attributed.some((entry) => entry.rows.has(row))
+        ? [grants ? { ...row, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) } : row]
+        : [],
+    );
+  };
   const familyRows = (family: string, params: readonly unknown[], text: string): readonly object[] => {
     if (family === 'heads') {
       return idParam(params).flatMap<object>((id) => {
@@ -325,64 +385,18 @@ const sourceFixture = (script: Script = {}) => {
       // The one page statement of the value facts answers every family under its own name.
       return [Object.fromEntries(valueFamilies.map((name) => [name, familyRows(`values.${name}`, params, text)]))];
     }
+    if (family === 'profile.authority') {
+      // The one statement of the page's authority answers its two families under their own names.
+      return [
+        {
+          grants: profileFamilyRows('profile.grants', params, text),
+          labels: profileFamilyRows('profile.labels', params, text),
+        },
+      ];
+    }
     const rows = script.families?.[family] ?? [];
-    if (family.startsWith('profile.')) {
-      const grants = family === 'profile.grants';
-      // Every head of the page's targets, each once; no count or category depth refuses a Product.
-      expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
-      expect(text).toContain('select distinct heads.head_id');
-      const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
-      const inWindow =
-        /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
-          text,
-        );
-      const at = script.now ?? instant;
-      if (grants) {
-        expect(text).toMatch(
-          /or g\.member_variant_id in \(select variant_id from page_variants where product_id = requested\.product_id\)/u,
-        );
-        expect(language).not.toBeNull();
-        expect(boundAt(params, inWindow?.groups?.['start'])).toBe(at);
-        expect(boundAt(params, inWindow?.groups?.['end'])).toBe(at);
-        expect(text).toContain("date_trunc('milliseconds', r.effective_to + interval '999 microseconds')");
-      }
-      const target = Schema.Struct({
-        language: Schema.optionalKey(Schema.Unknown),
-        memberVariantId: Schema.optionalKey(Schema.Unknown),
-        resourceId: DiscoveryResourceIdSchema,
-      });
-      const variant = Schema.Struct({ productId: CatalogSearchProductIdSchema, variantId: DiscoveryResourceIdSchema });
-      const category = Schema.Struct({ categoryId: Schema.Unknown });
-      const variantOwners = new Map(
-        (script.families?.['members.variants'] ?? []).flatMap((entry) =>
-          Schema.is(variant)(entry) ? [[entry.variantId, entry.productId] as const] : [],
-        ),
-      );
-      const attributed = idParam(params).map((id) => {
-        const categories = new Set(
-          (script.closure?.[id] ?? []).flatMap((entry) => (Schema.is(category)(entry) ? [entry.categoryId] : [])),
-        );
-        return {
-          id,
-          rows: new Set(
-            rows.filter(
-              (row) =>
-                Schema.is(target)(row) &&
-                (!grants || row.language === null || row.language === boundAt(params, language?.groups?.['locale'])) &&
-                (row.resourceId === id ||
-                  (script.brand !== undefined && row.resourceId === brandId) ||
-                  categories.has(row.resourceId) ||
-                  (Schema.is(DiscoveryResourceIdSchema)(row.memberVariantId) &&
-                    variantOwners.get(row.memberVariantId) === id)),
-            ),
-          ),
-        };
-      });
-      return rows.flatMap((row) =>
-        attributed.some((entry) => entry.rows.has(row))
-          ? [grants ? { ...row, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) } : row]
-          : [],
-      );
+    if (rows.length === 0) {
+      return [];
     }
     const productRow = Schema.Struct({ productId: CatalogSearchProductIdSchema });
     return rows.filter((row) => !Schema.is(productRow)(row) || idParam(params).includes(row.productId));
@@ -479,8 +493,7 @@ const kindOf = (statement: Statement): string => {
 };
 const kinds = (script: ReturnType<typeof sourceFixture>) => script.owned.map(kindOf);
 const factFamilies = [
-  'profile.grants',
-  'profile.labels',
+  'profile.authority',
   'classifications.fence',
   'classifications.direct',
   'codes.gtins',
@@ -1004,9 +1017,10 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
-      // 19 statements per page however many Products it carries: the seven value families of a page are
-      // read by one statement that carries them all, so a fill of 3,334 pages issues 63,346 statements.
-      expect(one.owned).toHaveLength(19);
+      // 18 statements per page however many Products it carries: the authority families and the seven
+      // value families of a page are each read by one statement that carries them all, so a fill of
+      // 3,334 pages issues 60,012 statements.
+      expect(one.owned).toHaveLength(18);
       expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
     }),
   );

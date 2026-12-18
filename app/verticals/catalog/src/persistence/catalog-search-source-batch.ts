@@ -437,15 +437,31 @@ const pageResources = (tenantId: string, productIds: readonly string[]) => {
  * Every head matching one page Product's targets, each loaded once however many Products share it.
  * No count refuses a Product: the heads are as many as the page's own facts carry.
  */
-const pageAuthority = (productIds: readonly string[], matchingHeads: SQL) => sql`
-  , selected_heads as (
+const pageAuthority = (productIds: readonly string[], matchingHeads: SQL, heads: string) => sql`
+  , ${sql.raw(heads)} as (
     select distinct heads.head_id
     from unnest(${sql.param(productIds)}::uuid[]) as requested(product_id)
     cross join lateral (${matchingHeads}) as heads
   )`;
 
-/** The grant heads `selected_heads` names, each joined to its current decision at `at`. */
-const selectedGrants = (tenantId: string, at: DateTime.Utc) => {
+/** The grant heads of the page's targets, in the page locale or unlocalized. */
+const grantHeads = (tenantId: string, locale: string) => sql`
+  select g.grant_id as head_id from ${discoveryFieldGrants} g
+  where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text) and (
+    (g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources
+      where product_id = requested.product_id)
+    or g.member_variant_id in (select variant_id from page_variants where product_id = requested.product_id)
+  )`;
+
+/** The label heads of the page's targets, in the page locale. */
+const labelHeads = (tenantId: string, locale: string) => sql`
+  select l.label_id as head_id from ${discoveryLocalizedLabels} l
+  where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
+    and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources
+      where product_id = requested.product_id)`;
+
+/** The grant heads `heads` names, each joined to its current decision at `at`. */
+const selectedGrants = (tenantId: string, at: DateTime.Utc, heads: string) => {
   const instant = sql`${DateTime.formatIso(at)}::timestamptz`;
   return sql`
   select g.grant_id as "grantId", g.scope, g.field, g.resource_type as "resourceType", g.resource_id as "resourceId",
@@ -456,44 +472,33 @@ const selectedGrants = (tenantId: string, at: DateTime.Utc) => {
     -- Membership comes from inWindow; the exact basis edge caps the published validity.
     to_char(date_trunc('milliseconds', r.effective_from) at time zone 'UTC', ${millisecondSpelling}) as "effectiveFrom",
     to_char(date_trunc('milliseconds', r.effective_to + interval '999 microseconds') at time zone 'UTC', ${millisecondSpelling}) as "effectiveTo"
-  from selected_heads h
+  from ${sql.raw(heads)} h
   join ${discoveryFieldGrants} g on (g.tenant_id, g.grant_id) = (${tenantId}::uuid, h.head_id)
   left join ${discoveryFieldGrantRevisions} r on (r.tenant_id, r.grant_id, r.revision) = (g.tenant_id, g.grant_id, g.current_revision)`;
 };
 
-const grantStatement = (tenantId: string, locale: string, productIds: readonly string[], at: DateTime.Utc) => sql`
-  ${pageResources(tenantId, productIds)}
-  ${pageAuthority(
-    productIds,
-    sql`
-    select g.grant_id as head_id from ${discoveryFieldGrants} g
-    where g.tenant_id = ${tenantId}::uuid and (g.language is null or g.language = ${locale}::text) and (
-      (g.resource_type, g.resource_id) in (select resource_type, resource_id from page_resources
-        where product_id = requested.product_id)
-      or g.member_variant_id in (select variant_id from page_variants where product_id = requested.product_id)
-    )`,
-  )}
-  ${selectedGrants(tenantId, at)}`;
-
-/** The label heads `selected_heads` names, each joined to its current decision. */
-const selectedLabels = (tenantId: string) => sql`
+/** The label heads `heads` names, each joined to its current decision. */
+const selectedLabels = (tenantId: string, heads: string) => sql`
   select l.label_id as "labelId", l.resource_type as "resourceType", l.resource_id as "resourceId", l.locale,
     r.revision, r.label, r.state
-  from selected_heads h
+  from ${sql.raw(heads)} h
   join ${discoveryLocalizedLabels} l on (l.tenant_id, l.label_id) = (${tenantId}::uuid, h.head_id)
   left join ${discoveryLocalizedLabelRevisions} r on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)`;
 
-const labelStatement = (tenantId: string, locale: string, productIds: readonly string[]) => sql`
+/**
+ * The page's grant and label facts as ONE statement: both heads sets walk the one page-resource
+ * closure the statement defines, and each family's rows travel whole under its own name. A page
+ * therefore walks its Category hierarchy and selects its authority heads once, not once per family,
+ * and issues one round trip fewer.
+ */
+const authorityStatement = (tenantId: string, locale: string, productIds: readonly string[], at: DateTime.Utc) => sql`
   ${pageResources(tenantId, productIds)}
-  ${pageAuthority(
-    productIds,
-    sql`
-    select l.label_id as head_id from ${discoveryLocalizedLabels} l
-    where l.tenant_id = ${tenantId}::uuid and l.locale = ${locale}::text
-      and (l.resource_type, l.resource_id) in (select resource_type, resource_id from page_resources
-        where product_id = requested.product_id)`,
-  )}
-  ${selectedLabels(tenantId)}`;
+  ${pageAuthority(productIds, grantHeads(tenantId, locale), 'grant_heads')}
+  ${pageAuthority(productIds, labelHeads(tenantId, locale), 'label_heads')}
+  select jsonb_build_object(
+    'grants', coalesce((select jsonb_agg(to_jsonb(grant_family)) from (${selectedGrants(tenantId, at, 'grant_heads')}) as grant_family), '[]'::jsonb),
+    'labels', coalesce((select jsonb_agg(to_jsonb(label_family)) from (${selectedLabels(tenantId, 'label_heads')}) as label_family), '[]'::jsonb)
+  ) as families`;
 
 const OptionalText = Schema.OptionFromNullOr(Schema.String);
 const OptionalId = Schema.OptionFromNullOr(DiscoveryResourceIdSchema);
@@ -958,6 +963,12 @@ const codeTarget = (context: PageContext, row: FamilyCodeRow) =>
 // ---------------------------------------------------------------------------------------------
 // One page of facts
 
+/** The two authority families the one page statement carries, under the names the statement uses. */
+interface PageAuthorityFamilies {
+  readonly grants: readonly unknown[];
+  readonly labels: readonly unknown[];
+}
+
 interface FactRows {
   readonly closure: readonly unknown[];
   readonly fence: readonly unknown[];
@@ -980,9 +991,10 @@ const classificationRunner =
 
 /**
  * The fixed set statements of one page, in one order, all on the one captured read instant `at`:
- * the classification fence (share-locked before its closure, as its reader requires) and closure,
- * the profile heads, then the member, code and value families. The value families are read by the
- * one page statement that carries all of them, so a page stays one fixed number of round trips.
+ * the authority heads, the classification fence (share-locked before its closure, as its reader
+ * requires) and closure, then the member, code and value families. The authority and value families
+ * are each read by the one page statement that carries all of them, so a page walks its Category
+ * hierarchy once and stays one fixed number of round trips.
  */
 const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* readFactRows(
   executor: CatalogSearchBasisExecutor,
@@ -991,12 +1003,14 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   const { tenantId } = executor.scope;
   const { at, locale } = input;
   const { productIds } = input;
-  const [grants, labels] = yield* Effect.all(
-    [
-      sourceRows<unknown>(executor, 'profile.grants', grantStatement(tenantId, locale, productIds, at)),
-      sourceRows<unknown>(executor, 'profile.labels', labelStatement(tenantId, locale, productIds)),
-    ],
-    sequential,
+  const authority = yield* sourceFamilies<PageAuthorityFamilies>(
+    executor,
+    'profile.authority',
+    authorityStatement(tenantId, locale, productIds, at),
+  ).pipe(
+    Effect.flatMap((authorityFamilies) =>
+      authorityFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(authorityFamilies),
+    ),
   );
   const page = { asOf: at, locale, productIds, tenantId };
   const member = catalogSearchMemberStatements(page);
@@ -1042,7 +1056,14 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
     },
     sequential,
   );
-  const rows: FactRows = { ...families, closure, fence, grants, labels, productIds };
+  const rows: FactRows = {
+    ...families,
+    closure,
+    fence,
+    grants: authority.grants,
+    labels: authority.labels,
+    productIds,
+  };
   return rows;
 });
 

@@ -2629,8 +2629,7 @@ it.live(
 
 const factFamilies = [
   'heads',
-  'profile.grants',
-  'profile.labels',
+  'profile.authority',
   'classifications.fence',
   'classifications.direct',
   'classifications.nodes',
@@ -2653,7 +2652,9 @@ const explainedFamilies = [
   'classifications.fence',
   'classifications.direct',
   'classifications.nodes',
-  // The merged value page statement: its plan must still reach every family through an index.
+  // The merged authority and value page statements: their plans must still reach every family
+  // through an index, including the one Category walk both authority families share.
+  'profile.authority',
   'values',
 ];
 
