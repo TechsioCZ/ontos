@@ -144,8 +144,14 @@ describe('Storefront Product listing selection', () => {
       'limit',
       'locale',
       'query',
+      'retail',
     ]);
-    expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual(['b2b', 'locale', 'query']);
+    expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual([
+      'b2b',
+      'locale',
+      'query',
+      'retail',
+    ]);
     for (const ask of productAsks) {
       // The listing takes each of these Product asks with the same question.
       expect(Option.isSome(decodeListing({ ...question, ...ask })), JSON.stringify(ask)).toBe(true);
