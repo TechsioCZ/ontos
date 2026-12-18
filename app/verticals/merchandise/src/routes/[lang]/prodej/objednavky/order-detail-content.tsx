@@ -40,6 +40,7 @@ import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
+import { ErpDocumentDownload } from './erp-document-download.tsx';
 import { erpWaitAge, erpWaitAgeText, orderErpOverdue, orderWaitsForErp } from './order-erp-import.ts';
 import {
   historyActorLabel,
@@ -556,7 +557,10 @@ const erpStateFields = (order: Order, erpState: OrderErpState | undefined, t: Tr
             value: (
               <ul className="flex flex-col gap-50">
                 {erpState.documents.map((document) => (
-                  <li key={`${document.kind}|${document.number}`}>{erpDocumentText(order, document, t)}</li>
+                  <li className="flex flex-wrap items-center gap-100" key={`${document.kind}|${document.number}`}>
+                    <span>{erpDocumentText(order, document, t)}</span>
+                    <ErpDocumentDownload document={document} orderId={order.id} />
+                  </li>
                 ))}
               </ul>
             ),

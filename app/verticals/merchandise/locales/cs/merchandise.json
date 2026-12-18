@@ -252,6 +252,8 @@
           "erpDocumentTotal": "částka {{total}}",
           "erpDocumentPaid": "uhrazeno {{paid}}",
           "erpDocumentVariableSymbol": "VS {{variableSymbol}}",
+          "erpDocumentDownload": "Stáhnout PDF ({{filename}})",
+          "erpDocumentDownloadFailed": "PDF se nepodařilo stáhnout. Zkuste to znovu.",
           "shipments": "Zásilky",
           "shipmentShipped": "odesláno {{shippedAt}}",
           "shipmentTrack": "Sledovat zásilku",
