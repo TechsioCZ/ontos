@@ -298,7 +298,8 @@ export const produceAxisProduct = Effect.fn('CustomerAxisProduct.produce')(funct
     payload: yield* Schema.decodeUnknownEffect(CreateConfigurationUnitPayloadSchema)({
       code: `CM-${yield* nextId}`,
       dimension: 'length',
-      effectiveFrom: effectiveAt.toISOString(),
+      // In force well before any discovery decision about it is evaluated.
+      effectiveFrom: new Date(effectiveAt.getTime() - 86_400_000).toISOString(),
       evidenceRefs: [...evidenceRefs],
       meaning: 'Centimetre',
       reason,
