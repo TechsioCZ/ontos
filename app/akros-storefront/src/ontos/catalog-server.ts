@@ -31,6 +31,8 @@ export interface CatalogQuery {
   label?: "action" | "recommended" | "sale" | "new";
   maxMinor?: number;
   minMinor?: number;
+  /** Product row to start from (instead of `page`): a `full` walk reads on from the page's `productsNextOffset`. */
+  offset?: number;
   page?: number;
   pageSize?: number;
   productIds?: string[];

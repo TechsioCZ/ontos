@@ -5203,6 +5203,26 @@ const withStaffPageFields = (
     : { ...response, ...fields, productsNextOffset: page.nextOffset };
 };
 
+/** The catalogue page fields a storefront page read adds to the response; the next offset only when products remain. */
+const storefrontPageFields = (
+  page: {
+    readonly nextOffset: number | undefined;
+    readonly page: number;
+    readonly pageSize: number;
+    readonly total: number;
+  },
+  featuredIds: readonly string[],
+) => {
+  const fields = {
+    homepageFeaturedProductIds: featuredIds.map((id) => ProductIdReferenceSchema.make(id)),
+    page: page.page,
+    pageSize: page.pageSize,
+    total: page.total,
+    totalProducts: page.total,
+  };
+  return page.nextOffset === undefined ? fields : { ...fields, productsNextOffset: page.nextOffset };
+};
+
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
     transaction: ScopedTransactionExecutor,
@@ -5617,16 +5637,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             }
           : withCustomerOrders;
       const withPage =
-        page === undefined
-          ? withCheckout
-          : {
-              ...withCheckout,
-              homepageFeaturedProductIds: featuredIds.map((id) => ProductIdReferenceSchema.make(id)),
-              page: page.page,
-              pageSize: page.pageSize,
-              total: page.total,
-              totalProducts: page.total,
-            };
+        page === undefined ? withCheckout : { ...withCheckout, ...storefrontPageFields(page, featuredIds) };
       const withCategories = tree === undefined ? withPage : { ...withPage, categories: [...tree] };
       const response: RecordsResponse =
         status === undefined ? withCategories : { ...withCategories, orderStatus: Option.fromNullishOr(status) };

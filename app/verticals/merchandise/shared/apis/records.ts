@@ -90,9 +90,6 @@ export const MarketExceptionPageSchema = Schema.Struct({
 });
 export type MarketExceptionPage = typeof MarketExceptionPageSchema.Type;
 
-/** Products per page that carry their variants (one AKROS product can hold ~400 variants, ~400 kB). */
-export const PRODUCT_DETAIL_PAGE_LIMIT = 2;
-
 /** Movements per page of one product's ledger: the default and the maximum of `movementsLimit`. */
 export const MOVEMENT_PAGE_LIMIT = 500;
 
@@ -319,7 +316,7 @@ export const RecordsResponseSchema = Schema.Struct({
   hasOlderMovements: Schema.optionalKey(Schema.Boolean),
   orders: Schema.Array(OrderSchema),
   products: Schema.Array(ProductRecordSchema),
-  /** Staff reads: the offset of the next page of products, when products remain after this page. */
+  /** Product reads (staff or storefront): the offset of the next page of products, when products remain after it. */
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Staff reads: the detail variant budget, not `limit`, ended this page (see `RecordsViewSchema`). */
   productsTruncatedByBudget: Schema.optionalKey(Schema.Boolean),

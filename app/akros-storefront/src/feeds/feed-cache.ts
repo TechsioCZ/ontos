@@ -37,6 +37,7 @@ export class FeedBody {
   builtAt = 0;
   bytes: Buffer<ArrayBuffer> | undefined;
   etag: string | undefined;
+  failedAt = 0;
   failure: unknown;
   readonly #chunks: Buffer<ArrayBuffer>[] = [];
   readonly #waiters = new Set<() => void>();
@@ -58,8 +59,9 @@ export class FeedBody {
     this.#wake();
   }
 
-  fail(cause: unknown) {
+  fail(cause: unknown, now: number) {
     this.failure = cause;
+    this.failedAt = now;
     this.#chunks.length = 0;
     this.#wake();
   }
@@ -183,18 +185,30 @@ export const buildMarketFeeds = (
     }
   };
   const settled = (async () => {
+    const startedAt = now();
     try {
       writeAll(gzips, (name) => FEEDS[name].head(context));
-      await walk(market, emit);
+      const totals = await walk(market, emit);
       writeAll(gzips, (name) => FEEDS[name].tail(context));
       await Promise.all(gzips.map(async ([, gzip]) => await ended(gzip)));
       for (const name of FEED_NAMES) {
         bodies[name].finish(now());
       }
+      storefrontRuntime.runSync(
+        Console.log(
+          "[AKROS] feed built",
+          `market=${market.marketId ?? "none"}`,
+          `locale=${context.locale}`,
+          `products=${totals.products}`,
+          `variants=${totals.variants}`,
+          `items=${totals.items}`,
+          `seconds=${((now() - startedAt) / 1000).toFixed(1)}`,
+        ),
+      );
     } catch (error) {
       for (const [name, gzip] of gzips) {
         gzip.destroy();
-        bodies[name].fail(error);
+        bodies[name].fail(error, now());
       }
       storefrontRuntime.runSync(
         Console.error(
@@ -226,7 +240,7 @@ const settle = async (slot: Slot, started: MarketFeeds) => {
   }
   slot.building = null;
   if (failed(started)) {
-    slot.failedAt = Date.now();
+    slot.failedAt = started.bodies["heureka.xml"].failedAt;
   } else {
     slot.current = started;
     slot.failedAt = null;
@@ -253,15 +267,16 @@ export const marketFeeds = (
   }
   const { current } = slot;
   const stale = current === null || now - builtAt(current) >= FEED_TTL_MS;
+  // After a failed walk no new walk starts for a while, with or without a last good copy to serve.
   const resting = slot.failedAt !== null && now - slot.failedAt < RETRY_AFTER_FAILURE_MS;
-  if (stale && slot.building === null && !(resting && current !== null)) {
+  if (stale && slot.building === null && !resting) {
     const started = build();
     slot.building = started;
     void settle(slot, started);
   }
   const served = slot.current ?? slot.building;
   if (served === null) {
-    throw new Error("A feed slot without a build");
+    throw new Error("The feed is not built yet; the last build failed");
   }
   return served;
 };

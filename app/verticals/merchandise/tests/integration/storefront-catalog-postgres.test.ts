@@ -99,7 +99,7 @@ const catalogPage = ({ db, scope }: MerchandiseFixture, query: StorefrontCatalog
 const catalogVariantSummary = (target: MerchandiseFixture) =>
   catalogPage(target, { fields: 'card', productIds: ['p1'] }).pipe(Effect.map(firstVariantSummary));
 
-/** Listing ids (cards: a full page holds at most two products). */
+/** Listing ids (cards: a full page holds at most the requested size). */
 const idsOf = (fixture: MerchandiseFixture, query: StorefrontCatalogQueryInput) =>
   catalogPage(fixture, { fields: 'card', ...query }).pipe(Effect.map(staffProductIds));
 
@@ -422,7 +422,7 @@ it.live('previews only the first three active sellable variant names without hyd
   );
 });
 
-it.live('retains card24 pagination and full2 limits while projecting empty variant previews', () => {
+it.live('retains card24 pagination and the variant-budget full page while projecting empty variant previews', () => {
   const state = decodeState({
     ...catalogInput,
     movements: [],
@@ -447,8 +447,12 @@ it.live('retains card24 pagination and full2 limits while projecting empty varia
       expect(new Set([...first.products, ...second.products].map((product) => product.id)).size).toBe(25);
       expect(first.products.every((product) => product.storefrontVariantPreview?.total === 0)).toBe(true);
       expect(first.products[0]?.storefrontVariantPreview?.variants).toEqual([]);
-      expect(full.pageSize).toBe(2);
-      expect(full.products).toHaveLength(2);
+      expect(full.pageSize).toBe(24);
+      expect(full.products).toHaveLength(24);
+      expect(full.nextOffset).toBe(24);
+      const rest = yield* catalogPage(fixture, { fields: 'full', offset: 24, pageSize: 24 });
+      expect(rest.products).toHaveLength(1);
+      expect(rest.nextOffset).toBeUndefined();
     }),
   );
 });
@@ -990,7 +994,7 @@ it.live('applies publication, activity, archive and pagination gates to active v
         expect([result.total, result.page, result.pageSize, staffProductIds(result)]).toEqual([2, page, 1, ids]);
       }
       const full = yield* catalogPage(fixture, { pageSize: 24, q: 'SKU-visible' });
-      expect([full.total, full.pageSize, staffProductIds(full)]).toEqual([2, 2, ['visible-a', 'visible-b']]);
+      expect([full.total, full.pageSize, staffProductIds(full)]).toEqual([2, 24, ['visible-a', 'visible-b']]);
     }),
   );
 });
@@ -1021,8 +1025,8 @@ it.live('pages results while keeping the total', () =>
       expect(result.page).toBe(2);
       expect(result.pageSize).toBe(2);
       expect(result.head).toEqual({ homepageFeaturedProductIds: ['p3'], revision: fixture.revision });
-      // A full page never holds more than two products; cards honour the requested size.
-      expect((yield* catalogPage(fixture, { pageSize: 10 })).products).toHaveLength(2);
+      // A full page holds up to the requested size while the products' variants fit the budget.
+      expect((yield* catalogPage(fixture, { pageSize: 10 })).products).toHaveLength(3);
       expect((yield* catalogPage(fixture, { fields: 'card', pageSize: 10 })).products).toHaveLength(3);
       const beyondEnd = yield* catalogPage(fixture, { page: 10, pageSize: 2 });
       expect(beyondEnd.products).toEqual([]);

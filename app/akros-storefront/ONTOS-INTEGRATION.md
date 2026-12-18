@@ -246,18 +246,18 @@ Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`,
 - OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
   (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
 - Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
-  (about 1–2 MB each). Listing pages of 250 cover products without variants; products with variants are read two at
-  a time (merchandise's limit for full records). The walk uses at most two of the gateway's four owner slots.
-  The first request streams the build as it goes (`cache-control: no-store`, minutes for the full catalogue);
-  later requests get the stored copy at once with ETag/Last-Modified and `s-maxage=3600`; after an hour the next
-  request refreshes it in the background. The sitemap reads only the tree and listing cards, shared for an hour.
-- Cold build cost: up to 1 289 products with variants need about 645 full reads per market plus about 11 card
-  reads; all walks of a process share the two slots, so markets build one after another. At 1–5 s per owner
-  read that is about 5–27 min per market and 16–80 min for cs, sk and en together (the sitemap queues on the same
-  slots). The copy lives only in process memory, per container: warm `/api/feeds/{cs,sk,en}/heureka.xml` and
-  `/sitemap.xml` at least 60 min before a demo, again after every redeploy or restart, and treat a feed as warm
-  only when a second `curl -sI` answers with an `etag`. Show items with `curl -s --compressed <url> | head -c 4000`;
-  a browser's XML viewer stalls on a feed of about 20 000 items.
+  (about 1–2 MB each). Each owner read returns products up to the variant budget (200 variants, at most 250 products)
+  with `productsNextOffset`; a walk reads the pages one after another, so a market's whole catalogue is tens of
+  reads, not one read per product. Walks of up to four markets share the gateway's four owner slots. The first
+  request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
+  ETag/Last-Modified and `s-maxage=3600`; after an hour the next request refreshes it in the background. The sitemap
+  reads only the tree and listing cards, shared for an hour.
+- Cold build cost: one sequential walk per market over its variant-budget pages; the time follows the owner read
+  latency and the catalogue's variant count (the sitemap shares the owner slots). The copy lives only in process
+  memory, per container: warm `/api/feeds/{cs,sk,en}/heureka.xml` and `/sitemap.xml` before a demo, again after
+  every redeploy or restart, and treat a feed as warm only when a second `curl -sI` answers with an `etag`. Show
+  items with `curl -s --compressed <url> | head -c 4000`; a browser's XML viewer stalls on a feed of about 20 000
+  items.
 - robots.txt still disallows everything and every page says noindex: stage stays out of search engines.
 
 ## Honest demo boundaries

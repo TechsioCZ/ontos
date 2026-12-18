@@ -32,7 +32,10 @@ import {
  * includeCategories true, source order unless `sort`. `availability` in-stock = IN_STOCK|LOW_STOCK,
  * out-of-stock = OUT_OF_STOCK|UNKNOWN. `minMinor`/`maxMinor` compare the gross `grossPriceMinor`.
  * `fields: 'card'` omits variantRecords, description, descriptionParagraphs and parameters (listing pages); every
- * product carries `variantSummary`. A `full` page holds at most 2 products unless `variantIds` narrows the variants.
+ * product carries `variantSummary`. A `full` page holds up to `pageSize` products while their variants fit the variant
+ * budget (the first product always fits); `productsNextOffset` is the `offset` of the next page when products remain,
+ * so a walk reads on from it. `offset` (a product row, instead of `page`) starts the page.
+ * With `variantIds` a `full` page holds up to 50 products, and each product's variants are only those ids.
  * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
  * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.
  * `mode: 'categories'` skips product reads/counts and returns `products: []` without product paging/featured metadata;
@@ -51,6 +54,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   maxMinor: Schema.optionalKey(MinorAmountSchema),
   minMinor: Schema.optionalKey(MinorAmountSchema),
   mode: Schema.optionalKey(Schema.Literals(['products', 'categories'])),
+  offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   page: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 250, minimum: 1 }))),
   productIds: Schema.optionalKey(Schema.Array(ProductIdReferenceSchema).check(Schema.isMaxLength(200))),
@@ -61,7 +65,7 @@ export const StorefrontCatalogQuerySchema = Schema.Struct({
   storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
   /**
    * Cart/checkout: with `fields: 'full'`, each product's `variantRecords` hold only these variants and up to 50
-   * products are returned. Without it a `full` page holds at most 2 products (one product can carry 400 variants).
+   * products are returned. Without it a `full` page is bounded by the variant budget (see above).
    */
   includeCategories: Schema.optionalKey(Schema.Boolean),
   variantIds: Schema.optionalKey(Schema.Array(VariantIdReferenceSchema).check(Schema.isMaxLength(200))),

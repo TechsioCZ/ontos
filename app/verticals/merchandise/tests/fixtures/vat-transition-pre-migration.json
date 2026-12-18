@@ -541,7 +541,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 3,
       "totalProducts": 3,
       "indicators": {
@@ -619,6 +619,37 @@
           "lowStock": false,
           "stockOnHand": 9,
           "stockValueMinor": 232236,
+          "variantSummary": {
+            "count": 0,
+            "firstOrderableQuantity": null,
+            "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
+            "stockOnHand": 0,
+            "units": []
+          },
+          "descriptionParagraphs": [],
+          "gallery": []
+        },
+        {
+          "categoryId": "x",
+          "isSale": true,
+          "active": true,
+          "category": "Podložky",
+          "createdAt": "2026-10-19T08:00:00.000Z",
+          "currentPriceMinor": 50,
+          "id": "p2",
+          "lowStockThreshold": 1,
+          "name": "Podložka",
+          "priceHistory": [],
+          "sku": "P2",
+          "unit": "ks",
+          "updatedAt": "2026-10-19T08:00:00.000Z",
+          "vatRate": 21,
+          "availability": "IN_STOCK",
+          "grossPriceMinor": 61,
+          "lowStock": false,
+          "stockOnHand": 7,
+          "stockValueMinor": 350,
           "variantSummary": {
             "count": 0,
             "firstOrderableQuantity": null,
@@ -769,7 +800,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -850,7 +881,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -929,7 +960,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -1077,7 +1108,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -1195,7 +1226,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -2307,7 +2338,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -3972,7 +4003,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 3,
       "totalProducts": 3,
       "indicators": {
@@ -4050,6 +4081,37 @@
           "lowStock": false,
           "stockOnHand": 10,
           "stockValueMinor": 258040,
+          "variantSummary": {
+            "count": 0,
+            "firstOrderableQuantity": null,
+            "minGrossPriceMinor": null,
+            "minNetPriceMinor": null,
+            "stockOnHand": 0,
+            "units": []
+          },
+          "descriptionParagraphs": [],
+          "gallery": []
+        },
+        {
+          "categoryId": "x",
+          "isSale": true,
+          "active": true,
+          "category": "Podložky",
+          "createdAt": "2026-10-19T08:00:00.000Z",
+          "currentPriceMinor": 50,
+          "id": "p2",
+          "lowStockThreshold": 1,
+          "name": "Podložka",
+          "priceHistory": [],
+          "sku": "P2",
+          "unit": "ks",
+          "updatedAt": "2026-10-19T08:00:00.000Z",
+          "vatRate": 21,
+          "availability": "IN_STOCK",
+          "grossPriceMinor": 61,
+          "lowStock": false,
+          "stockOnHand": 10,
+          "stockValueMinor": 500,
           "variantSummary": {
             "count": 0,
             "firstOrderableQuantity": null,
@@ -4200,7 +4262,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -4281,7 +4343,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -4360,7 +4422,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -4508,7 +4570,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -4626,7 +4688,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
@@ -5738,7 +5800,7 @@
         "p3"
       ],
       "page": 1,
-      "pageSize": 2,
+      "pageSize": 24,
       "total": 1,
       "totalProducts": 1,
       "indicators": {
