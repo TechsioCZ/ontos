@@ -38,6 +38,7 @@ const PROVIDER = 'in-memory-test-double';
 
 const readyAsset = (overrides: Partial<MediaVerifiableAsset> = {}): MediaVerifiableAsset => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

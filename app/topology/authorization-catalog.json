@@ -19432,6 +19432,37 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "core.media.asset.dispose",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "media",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "core.media.request-asset-disposal",
+            "moduleKey": "core.media",
+            "role": "action",
+            "scope": "system"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "core.media.asset.upload",
             "kind": "action",
             "modes": [

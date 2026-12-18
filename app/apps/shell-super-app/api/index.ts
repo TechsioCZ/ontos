@@ -277,6 +277,8 @@ import type {
   ShellAuthenticationRequiredProblem,
   ShellCapabilityUnavailableProblem,
   ShellInternalProblem,
+  MediaActionProblem,
+  ShellContentErasedProblem,
   ShellLengthRequiredProblem,
   ShellInvalidRequestProblem,
   ShellPolicyConflictProblem,
@@ -562,7 +564,7 @@ const failApiKeyGatewayProblem = <Failure extends GatewayContextProblem>(gateway
     Effect.andThen(Effect.fail(gatewayProblem)),
   );
 
-const failIdentityProblem = (problem: IdentityProblem) =>
+const failIdentityProblem = <Problem extends MediaActionProblem>(problem: Problem) =>
   (Predicate.isTagged(problem, 'ShellAuthenticationRequiredProblem') ? bearerChallenge : Effect.void).pipe(
     Effect.andThen(Effect.fail(problem)),
   );
@@ -908,6 +910,15 @@ const shellLengthRequiredProblem = (): ShellLengthRequiredProblem =>
     411,
     'Content length required',
     'https://ontos.dev/problems/content-length-required',
+  );
+
+const shellContentErasedProblem = (): ShellContentErasedProblem =>
+  problemDetails(
+    'ShellContentErasedProblem',
+    'The content of this file was erased.',
+    410,
+    'Content erased',
+    'https://ontos.dev/problems/content-erased',
   );
 
 const shellSelectionRequiredProblem = (): ShellSelectionRequiredProblem =>
@@ -2970,11 +2981,12 @@ const provideConfirmAssetEvidence =
 // @ontos-core-action rename-display-filename
 const coreActionRenameDisplayFilenameProblem = (
   error: ActionCoreError | typeof renameDisplayFilenameAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(renameDisplayFilenameAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
         }),
         Match.exhaustive,
@@ -3018,12 +3030,13 @@ const coreActionRenameDisplayFilenameGroupLive = HttpApiBuilder.group(
 // @ontos-core-action confirm-asset
 const coreActionConfirmAssetProblem = (
   error: ActionCoreError | typeof confirmAssetAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(confirmAssetAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
           MediaContentConflict: shellPolicyConflictProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaIngestUncertain: shellCapabilityUnavailableProblem,
           MediaIntegrityFailed: shellPolicyUnprocessableProblem,
           MediaNotReady: shellPolicyConflictProblem,
@@ -3268,11 +3281,12 @@ const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
 // @ontos-core-action grant-public-use
 const coreActionGrantPublicUseProblem = (
   error: ActionCoreError | typeof grantPublicUseAction.descriptor.domainErrorSchema.Type,
-): IdentityProblem =>
+): MediaActionProblem =>
   Schema.is(grantPublicUseAction.descriptor.domainErrorSchema)(error)
     ? Match.value(error).pipe(
         Match.tags({
           MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaContentErased: shellContentErasedProblem,
           MediaNotReady: shellPolicyConflictProblem,
           MediaTypeNotPublic: shellPolicyUnprocessableProblem,
           MediaUnavailable: shellCapabilityUnavailableProblem,
@@ -3559,7 +3573,8 @@ const coreMediaDocumentDownloadGroupLive = HttpApiBuilder.group(
 
 /**
  * The failure of a Core Media upload as the client sees it: the media outcomes keep the status ERRORS.md gives them
- * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 411 body of unstated length,
+ * (403 refused capability, 404 absent, foreign or another principal's, 409 state or content conflict, 410 disposed content,
+ * 411 body of unstated length,
  * 422 proven corruption, 503 uncertain or unavailable), and every Action or Read failure of the confirm step keeps
  * its identity mapping. No problem carries a key, a digest, a locator or a provider message.
  */
@@ -3572,6 +3587,8 @@ const mediaUploadProblem = (error: IdentityRuntimeError | MediaFailure): MediaUp
       ActionRequestHashConflict: shellPolicyConflictProblem,
       MediaAssetNotFound: shellTargetNotFoundProblem,
       MediaContentConflict: shellPolicyConflictProblem,
+      MediaContentErased: shellContentErasedProblem,
+      MediaDisposalBlocked: shellPolicyConflictProblem,
       MediaForbidden: shellTargetForbiddenProblem,
       MediaIngestUncertain: shellCapabilityUnavailableProblem,
       MediaIntegrityFailed: shellPolicyUnprocessableProblem,

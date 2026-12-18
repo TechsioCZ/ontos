@@ -554,6 +554,7 @@ const storageKey = deriveMediaStorageKey(
 );
 const mediaFixture = (identity: RepresentationIdentity): MediaVerifiableAsset => ({
   byteSize: BigInt(identity.source.media.byteSize),
+  contentDisposalRequestedAt: null,
   contentSha256: identity.source.media.contentSha256,
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

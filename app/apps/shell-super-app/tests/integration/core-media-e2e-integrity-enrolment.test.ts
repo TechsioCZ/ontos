@@ -158,6 +158,7 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
   world.admin
     .unsafe<{
       readonly byte_size: string;
+      readonly content_disposal_requested_at: Date | null;
       readonly content_sha256: string;
       readonly processing_status: 'ready';
       readonly sealed_at: Date;
@@ -165,8 +166,8 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
       readonly storage_object_version_ref: string | null;
       readonly storage_provider: string;
     }>(
-      `select byte_size::text as byte_size, content_sha256, processing_status, sealed_at, storage_key,
-              storage_object_version_ref, storage_provider
+      `select byte_size::text as byte_size, content_disposal_requested_at, content_sha256, processing_status,
+              sealed_at, storage_key, storage_object_version_ref, storage_provider
          from core.media_assets where tenant_id = $1 and media_asset_id = $2`,
       [world.tenantId, mediaAssetId],
     )
@@ -174,6 +175,7 @@ const verifiableRowOf = (world: MediaE2eWorld, mediaAssetId: string) =>
       Effect.flatMap((rows) => needed(rows[0], `asset ${mediaAssetId}`)),
       Effect.map((row) => ({
         byteSize: BigInt(row.byte_size),
+        contentDisposalRequestedAt: row.content_disposal_requested_at,
         contentSha256: row.content_sha256,
         processingStatus: row.processing_status,
         sealedAt: row.sealed_at,

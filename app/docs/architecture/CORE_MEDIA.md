@@ -46,7 +46,7 @@ HTTP routes (Shell, session authentication, no payload schema for bytes):
 - `POST /core/reads/asset-metadata`: the metadata read.
 - `POST /core/operations/asset-current`: the Shell-hosted Current read for modules, see below.
 
-The Shell client routes for upload, confirm, rename, document link (`POST /core/actions/change-document-link`) and public use follow the Shell identity-operation convention. They require a session, an `Idempotency-Key` header (`428` without it) and the Action's encoded payload. They use the standard [saved reply rules](ACTIONS.md#saved-replies) and Shell problems (`403`, `404`, `409`, `422`, `503`). The generator is `scaffold:action-http --scope core` in `scripts/scaffolding/action-http/core.mts`. The owner publishes the media contracts from `@app/core-runtime`.
+The Shell client routes for upload, confirm, rename, document link (`POST /core/actions/change-document-link`) and public use follow the Shell identity-operation convention. They require a session, an `Idempotency-Key` header (`428` without it) and the Action's encoded payload. They use the standard [saved reply rules](ACTIONS.md#saved-replies) and Shell problems (`403`, `404`, `409`, `422`, `503`, and `410` where the asset's content was disposed of). The generator is `scaffold:action-http --scope core` in `scripts/scaffolding/action-http/core.mts`. The owner publishes the media contracts from `@app/core-runtime`.
 
 - `POST /core/actions/upload-asset` (reserve): answers `{ mediaAssetRef, processingStatus: 'uploaded' }`. The id in `mediaAssetRef.resourceId` is the Action invocation's id and is the id the client sends its bytes to.
 - `POST /core/actions/confirm-asset` (confirm): the recovery step for a client that sent its bytes and never learned the outcome. Body `{ mediaAssetRef }`. Only the principal that reserved the asset can cause a read-back of the stored object (anyone else gets the answer of an absent asset); the confirm Action then decides under the caller's own `core.media.asset.confirm` capability for every row, a sealed or failed one included. The host-produced evidence is `provideConfirmAssetEvidence` in `api/index.ts` (a request-scoped service no caller may forge). Key semantics: the key identifies one attempt; an attempt that ended uncertain (`503`) is retried under a new key, as the byte edge does for its own confirm.
@@ -263,7 +263,8 @@ The hold is not corruption and not a verdict about any byte. It deletes nothing,
    ```sql
    select json_build_object('tenantId', tenant_id, 'mediaAssetId', media_asset_id, 'processingStatus', processing_status,
      'sealedAt', sealed_at, 'storageProvider', storage_provider, 'storageKey', storage_key,
-     'storageObjectVersionRef', storage_object_version_ref, 'byteSize', byte_size::text, 'contentSha256', content_sha256)
+     'storageObjectVersionRef', storage_object_version_ref, 'byteSize', byte_size::text, 'contentSha256', content_sha256,
+     'contentDisposalRequestedAt', content_disposal_requested_at)
    from core.media_assets where tenant_id = '<tenant uuid>' order by media_asset_id;
    ```
 

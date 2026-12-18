@@ -1118,6 +1118,8 @@ export const mediaAssets = coreSchema.table(
     contentSha256: text('content_sha256'),
     sealedAt: timestamp('sealed_at', { withTimezone: true }),
     processingStatus: text('processing_status').notNull(),
+    /** Set by an accepted disposal request (ADR-0042): from then on no reader is given the content. */
+    contentDisposalRequestedAt: timestamp('content_disposal_requested_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -1223,6 +1225,50 @@ export const mediaPublicGrants = coreSchema.table(
       foreignColumns: [mediaAssets.tenantId, mediaAssets.mediaAssetId],
       name: 'core_media_public_grants_tenant_asset_fk',
     }).onDelete('restrict'),
+  ],
+);
+
+/**
+ * The accepted disposal of one Media Asset's content (ADR-0042): the decision it executes, who asked for it and what
+ * the erasure has proven so far. The asset row stays beside it as the tombstone.
+ */
+export const mediaAssetDisposals = coreSchema.table(
+  'media_asset_disposals',
+  {
+    tenantId: tenantId(),
+    mediaAssetId: mediaAssetId(),
+    decisionRef: text('decision_ref').notNull(),
+    decisionRevision: integer('decision_revision').notNull(),
+    blockerAssessedByRef: text('blocker_assessed_by_ref').notNull(),
+    requestedByPrincipalId: uuid('requested_by_principal_id').notNull(),
+    requestActionInvocationId: uuid('request_action_invocation_id').notNull(),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).notNull(),
+    status: text('status').notNull(),
+    executedAt: timestamp('executed_at', { withTimezone: true }),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.mediaAssetId], name: 'core_media_asset_disposals_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.mediaAssetId],
+      foreignColumns: [mediaAssets.tenantId, mediaAssets.mediaAssetId],
+      name: 'core_media_asset_disposals_tenant_asset_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.requestedByPrincipalId],
+      foreignColumns: [principals.tenantId, principals.principalId],
+      name: 'core_media_asset_disposals_tenant_principal_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.requestActionInvocationId],
+      foreignColumns: [actionInvocations.tenantId, actionInvocations.actionInvocationId],
+      name: 'core_media_asset_disposals_tenant_invocation_fk',
+    }).onDelete('restrict'),
+    check('core_media_asset_disposals_decision_revision_ck', sql`${table.decisionRevision} >= 1`),
+    check(
+      'core_media_asset_disposals_status_ck',
+      sql`${table.status} in ('requested', 'succeeded', 'partial', 'blocked', 'technical_failed', 'indeterminate')`,
+    ),
   ],
 );
 
@@ -2968,6 +3014,7 @@ export const CORE_TABLE_INVENTORY = [
   'outbox_attempts',
   'outbox_delivery_resolutions',
   'media_assets',
+  'media_asset_disposals',
   'media_links',
   'media_public_grants',
   'evidence_references',
@@ -3010,6 +3057,7 @@ export const coreDatabaseSchema = {
   evidenceReferences,
   legalEntities,
   mediaAssets,
+  mediaAssetDisposals,
   mediaLinks,
   mediaPublicGrants,
   outboxAttempts,
@@ -3070,6 +3118,7 @@ export const CORE_TABLES = [
   outboxAttempts,
   outboxDeliveryResolutions,
   mediaAssets,
+  mediaAssetDisposals,
   mediaLinks,
   mediaPublicGrants,
   evidenceReferences,

@@ -25,6 +25,7 @@ import { MediaStorageKeySchema } from '../packages/core-runtime/src/media/storag
 
 const ManifestRowSchema = Schema.Struct({
   byteSize: Schema.String.check(Schema.isPattern(/^\d{1,19}$/u)),
+  contentDisposalRequestedAt: Schema.OptionFromNullOr(Schema.DateTimeUtcFromString),
   contentSha256: Schema.OptionFromNullOr(Schema.String),
   mediaAssetId: MediaAssetIdSchema,
   processingStatus: MediaProcessingStatusSchema,
@@ -43,6 +44,10 @@ export class RestoredMediaManifestError extends Data.TaggedError('RestoredMediaM
 
 const rowOf = (manifest: typeof ManifestRowSchema.Type): RestoredMediaAssetRow => ({
   byteSize: BigInt(manifest.byteSize),
+  contentDisposalRequestedAt: manifest.contentDisposalRequestedAt.pipe(
+    Option.map((requested) => DateTime.toDateUtc(requested)),
+    Option.getOrNull,
+  ),
   contentSha256: Option.getOrNull(manifest.contentSha256),
   mediaAssetId: manifest.mediaAssetId,
   processingStatus: manifest.processingStatus,

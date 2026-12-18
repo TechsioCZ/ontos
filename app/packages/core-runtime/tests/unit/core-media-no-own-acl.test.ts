@@ -159,7 +159,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
   );
 
   suite.effect(
-    'adds only the two media tables and the public-use record, and no role, ACL or permission table or column',
+    'adds only the two media tables, the public-use and the disposal record, and no role, ACL or permission table or column',
     () =>
       Effect.gen(function* noPermissionTable() {
         const schema = yield* readText('src/db/schema.ts');
@@ -167,6 +167,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           (match) => match.groups?.['table'] ?? '',
         );
         expect(tables.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          'media_asset_disposals',
           'media_assets',
           'media_links',
           'media_public_grants',
@@ -194,9 +195,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
           .slice(1)
           .filter((block) => /mediaAssetId\(|mediaAssets\.|'media_asset_id'/u.test(block))
           .map((block) => /^\s*'(?<table>[^']+)'/u.exec(block)?.groups?.['table'] ?? '');
-        // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission store.
+        // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission
+        // store, and neither is the record of a disposal (ADR-0042).
         expect(keyedOnAsset.toSorted()).toEqual([
           'evidence_references',
+          'media_asset_disposals',
           'media_assets',
           'media_links',
           'media_public_grants',
@@ -204,31 +207,34 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       }),
   );
 
-  suite.effect('creates no media table beyond the two and the public-use record, and none for permissions', () =>
-    Effect.gen(function* noMigrationTable() {
-      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
-      const directory = yield* path.fromFileUrl(new URL('../../drizzle/', import.meta.url));
-      const created: string[] = [];
-      for (const name of yield* fileSystem.readDirectory(directory)) {
-        const file = `${directory}/${name}/migration.sql`;
-        if (yield* fileSystem.exists(file)) {
-          const sql = yield* fileSystem.readFileString(file);
-          created.push(
-            ...[...sql.matchAll(/CREATE TABLE "core"\."(?<table>[^"]+)"/gu)].map(
-              (match) => match.groups?.['table'] ?? '',
-            ),
-          );
+  suite.effect(
+    'creates no media table beyond the two, the public-use and the disposal record, and none for permissions',
+    () =>
+      Effect.gen(function* noMigrationTable() {
+        const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+        const directory = yield* path.fromFileUrl(new URL('../../drizzle/', import.meta.url));
+        const created: string[] = [];
+        for (const name of yield* fileSystem.readDirectory(directory)) {
+          const file = `${directory}/${name}/migration.sql`;
+          if (yield* fileSystem.exists(file)) {
+            const sql = yield* fileSystem.readFileString(file);
+            created.push(
+              ...[...sql.matchAll(/CREATE TABLE "core"\."(?<table>[^"]+)"/gu)].map(
+                (match) => match.groups?.['table'] ?? '',
+              ),
+            );
+          }
         }
-      }
-      expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
-        'media_assets',
-        'media_links',
-        'media_public_grants',
-      ]);
-      expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([
-        'media_public_grants',
-      ]);
-    }),
+        expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          'media_asset_disposals',
+          'media_assets',
+          'media_links',
+          'media_public_grants',
+        ]);
+        expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([
+          'media_public_grants',
+        ]);
+      }),
   );
 
   suite.effect('leaves the SpiceDB model untouched: no media definition, relation or bootstrap fixture', () =>

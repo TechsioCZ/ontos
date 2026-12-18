@@ -71,6 +71,7 @@ const readyRowWithPin = (
   stored: { readonly byteSize: number; readonly versionRef: string },
 ): MediaVerifiableAsset => ({
   byteSize: BigInt(stored.byteSize),
+  contentDisposalRequestedAt: null,
   contentSha256: Hex.encode(sha256(new Uint8Array(0))),
   processingStatus: 'ready',
   sealedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),

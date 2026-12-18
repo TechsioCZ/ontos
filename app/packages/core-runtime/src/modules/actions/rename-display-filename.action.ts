@@ -4,7 +4,7 @@
 import { Effect, Schema } from 'effect';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
-import { MediaAssetNotFound, MediaUnavailable } from '../../media/errors.ts';
+import { MediaAssetNotFound, MediaContentErased, MediaUnavailable } from '../../media/errors.ts';
 import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { MediaRestoreHold } from '../../media/restore-hold.ts';
@@ -29,7 +29,7 @@ interface RenameDisplayFilenameServices {
 
 type RenameDisplayFilenameContext = ActionHandlerContext<typeof domainEvents, RenameDisplayFilenameServices>;
 
-const RenameDisplayFilenameFailureSchema = Schema.Union([MediaAssetNotFound, MediaUnavailable]);
+const RenameDisplayFilenameFailureSchema = Schema.Union([MediaAssetNotFound, MediaContentErased, MediaUnavailable]);
 
 const handleRenameDisplayFilename = Effect.fn('RenameDisplayFilenameAction.handle')(
   function* handleRenameDisplayFilename(payload: RenameDisplayFilenamePayload, context: RenameDisplayFilenameContext) {
