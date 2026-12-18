@@ -12,6 +12,7 @@ import { FormInput } from "@/components/form-controls";
 import StoreLink from "@/components/store-link";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { marketRequestHeaders } from "@/ontos/market-locale";
+import { refreshHeaderSession } from "@/features/account/header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
@@ -84,6 +85,7 @@ export const LoginForm = () => {
         // A sign-in always starts from an empty cart: never another account's lines or prices on a shared device.
         resetCustomerData();
         form.reset();
+        refreshHeaderSession();
         router.push(storeHref("/dokonceni-registrace"));
         router.refresh();
       } else {

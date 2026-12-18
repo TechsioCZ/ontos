@@ -92,7 +92,11 @@ describe("SiteHeader search through the OntOS BFF", () => {
     const erp = suggestion("e1", "Vrut z ERP", "/novinky-z-erp/e1");
     const shop = suggestion("p1", "Vrut z katalogu", "/produkt/vrut");
     let asks = 0;
-    network = await serveHttp(() => {
+    network = await serveHttp((request) => {
+      // Only the search asks count; the header's signed-in check is not one.
+      if (new URL(request.url).pathname !== "/api/ontos/search") {
+        return Response.json({ account: null, state: "anonymous" });
+      }
       asks += 1;
       return Response.json(
         asks === 1 ? { items: [erp], partial: true, total: 1 } : { items: [erp, shop], total: 2 },
@@ -120,7 +124,10 @@ describe("SiteHeader search through the OntOS BFF", () => {
 
   it("never reports „nothing found“ for an answer that stays partial", async () => {
     let asks = 0;
-    network = await serveHttp(() => {
+    network = await serveHttp((request) => {
+      if (new URL(request.url).pathname !== "/api/ontos/search") {
+        return Response.json({ account: null, state: "anonymous" });
+      }
       asks += 1;
       return Response.json({ categories: [], items: [], partial: true, total: 0 });
     });
