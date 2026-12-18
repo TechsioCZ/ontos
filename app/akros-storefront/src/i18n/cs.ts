@@ -631,6 +631,20 @@ export const cs = {
       payment: "Platba:",
       updated: "Aktualizováno",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bankovní převod",
+        CASH_ON_DELIVERY: "Dobírka (platba při převzetí)",
+        ONLINE_GATEWAY: "Platba kartou (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Česká pošta – doručení na adresu",
+        OSOBNI_ODBER: "Osobní odběr",
+        PPL: "PPL – doručení na adresu",
+        ZASILKOVNA: "Zásilkovna – výdejní místo",
+      },
+    },
     name: "Jméno a příjmení",
     paymentMock: {
       amount: "Částka k zaplacení",

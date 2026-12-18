@@ -633,6 +633,20 @@ export const sk: Dictionary = {
       payment: "Platba:",
       updated: "Aktualizované",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bankový prevod",
+        CASH_ON_DELIVERY: "Dobierka (platba pri prevzatí)",
+        ONLINE_GATEWAY: "Platba kartou (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Česká pošta – doručenie na adresu",
+        OSOBNI_ODBER: "Osobný odber",
+        PPL: "PPL – doručenie na adresu",
+        ZASILKOVNA: "Zásielkovňa – výdajné miesto",
+      },
+    },
     name: "Meno a priezvisko",
     paymentMock: {
       amount: "Suma na zaplatenie",

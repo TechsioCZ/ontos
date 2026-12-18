@@ -34,9 +34,13 @@ beforeEach(async () => {
       return Response.json({
         paymentMethods: [
           { id: "BANK_TRANSFER_ADVANCE", priceMinor: 0, title: "Bankovní převod" },
-          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
+          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+          { id: "OWNER_ONLY", priceMinor: 0, title: "Owner payment" },
         ],
-        shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "Owner shipping" }],
+        shippingMethods: [
+          { id: "PPL", priceMinor: 12_900, title: "PPL – doručení na adresu" },
+          { id: "OWNER_ONLY", priceMinor: 0, title: "Owner shipping" },
+        ],
       });
     }
     if (request.method === "GET" && pathname === "/api/ontos/account") {
@@ -81,8 +85,8 @@ it("offers owner shipping and payment methods without fictitious pickup location
       <DeliveryPaymentStep />
     </NextRouter>,
   );
-  const radio = await screen.findByRole("radio", { name: /Owner shipping/u });
-  expect(screen.getAllByRole("radio")).toHaveLength(3);
+  const radio = await screen.findByRole("radio", { name: /PPL – doručení na adresu/u });
+  expect(screen.getAllByRole("radio")).toHaveLength(5);
   // Payment is an explicit choice, like shipping: nothing is pre-selected.
   expect(
     screen.getAllByRole<HTMLInputElement>("radio").filter((input) => input.checked),
@@ -104,6 +108,32 @@ it("offers owner shipping and payment methods without fictitious pickup location
   expect(
     network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/dodaci-udaje"),
   ).toBe(true);
+});
+it("names shipping and payment methods in the market's language by their code", async () => {
+  browserAt(`${network.origin}/en/cart/shipping-payment`);
+  await renderStep(
+    <NextRouter>
+      <DeliveryPaymentStep />
+    </NextRouter>,
+    {
+      ...testMarket,
+      countries: ["CZ"],
+      currency: "EUR",
+      formatLocale: "en",
+      live: [],
+      locale: "en",
+      marketCode: "AKROS-EU",
+    },
+  );
+  await screen.findByRole("radio", { name: /PPL – delivery to address/u });
+  expect(screen.getAllByRole("radio").map((radio) => radio.closest("label")?.textContent)).toEqual([
+    expect.stringContaining("PPL – delivery to address"),
+    expect.stringContaining("Owner shipping"),
+    expect.stringContaining("Bank transfer"),
+    expect.stringContaining("Cash on delivery (pay on receipt)"),
+    expect.stringContaining("Owner payment"),
+  ]);
+  expect(document.body.textContent).not.toMatch(/doručení|Bankovní|Dobírka/u);
 });
 it("shows initially empty editable addresses and blocks incomplete delivery data", async () => {
   const user = userEvent.setup();

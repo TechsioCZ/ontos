@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import { isOnlinePaymentDue } from "@/ontos/order-model";
+import { methodName } from "./method-name";
 import { OnlinePaymentDue } from "./online-payment";
 
 /** Polling interval of the live OntOS order status on the confirmation page. */
@@ -207,7 +208,9 @@ export const LiveOrderStatus = ({
             </strong>
             {state.payment !== undefined && (
               <span className="block text-sm">
-                {copy.payment} {state.payment.label} · {account.paymentStatus[state.payment.status]}
+                {copy.payment}{" "}
+                {methodName(checkout.methods, "payment", state.payment.method, state.payment.label)}{" "}
+                · {account.paymentStatus[state.payment.status]}
               </span>
             )}
             <span className="block text-xs text-(--color-fg-secondary)">

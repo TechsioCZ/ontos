@@ -10,6 +10,7 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { useCart } from "@/features/cart/cart-provider";
 import { useCheckout } from "./checkout-provider";
 import { CartItemsTable } from "./cart-items-table";
+import { methodName } from "./method-name";
 import { AddressText } from "./address-fields";
 import {
   getCheckoutTotals,
@@ -132,6 +133,8 @@ export const ReviewStep = () => {
   const { totals } = server;
   const quote = useCartQuote();
   const verified = server.status === "ready";
+  const delivery = getDelivery(draft, methods);
+  const payment = getPayment(draft, paymentMethods);
   const shippingPrice = () => {
     if (!verified || totals.shipping === null) {
       return "—";
@@ -197,7 +200,13 @@ export const ReviewStep = () => {
         >
           <div className="sf-checkout-review-detail">
             <dt className="grid gap-2">
-              <span>{copy.deliveryMethod(getDelivery(draft, methods)?.title ?? "")}</span>
+              <span>
+                {copy.deliveryMethod(
+                  delivery === undefined
+                    ? ""
+                    : methodName(checkout.methods, "shipping", delivery.id, delivery.title),
+                )}
+              </span>
               <span>{getDeliveryLocation(draft)}</span>
               <Link as={StoreLink} className="w-fit" href="/kosik/doprava-platba" size="current">
                 {copy.changeDelivery}
@@ -208,7 +217,9 @@ export const ReviewStep = () => {
           <div className="sf-checkout-review-detail">
             <dt>{checkout.delivery.paymentTitle}</dt>
             <dd className="whitespace-nowrap">
-              {getPayment(draft, paymentMethods)?.title ?? checkout.delivery.noOnlinePayment}
+              {payment === undefined
+                ? checkout.delivery.noOnlinePayment
+                : methodName(checkout.methods, "payment", payment.id, payment.title)}
               <ReviewPaymentFee priceMinor={totals.payment} verified={verified} />
             </dd>
           </div>

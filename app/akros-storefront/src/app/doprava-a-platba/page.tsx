@@ -4,19 +4,22 @@ import { contentLocale } from "@/content/locale";
 import { shippingCopy } from "@/content/pages";
 import { readCheckoutOptions } from "@/ontos/checkout-options";
 import { formatPrice } from "@/lib/format";
-import { getMoney } from "@/ontos/active-market";
+import { getDictionary, getMoney } from "@/ontos/active-market";
+import { methodName } from "@/features/checkout/method-name";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = async (): Promise<Metadata> => ({
   title: shippingCopy[await contentLocale()].metadataTitle,
 });
 const ShippingPage = async () => {
-  const [locale, options, money] = await Promise.all([
+  const [locale, options, money, dictionary] = await Promise.all([
     contentLocale(),
     readCheckoutOptions(),
     getMoney(),
+    getDictionary(),
   ]);
   const copy = shippingCopy[locale];
+  const names = dictionary.checkout.methods;
   return (
     <StorefrontWideShell>
       <article className="sf-landing-page py-8">
@@ -28,7 +31,7 @@ const ShippingPage = async () => {
               {options.shippingMethods.map((method) => (
                 <article key={method.id}>
                   <div className="sf-option-list__heading">
-                    <h3>{method.title}</h3>
+                    <h3>{methodName(names, "shipping", method.id, method.title)}</h3>
                     <strong>{formatPrice(method.priceMinor, money)}</strong>
                   </div>
                   <p>{copy.methodNote}</p>
@@ -43,7 +46,7 @@ const ShippingPage = async () => {
               {options.paymentMethods.map((method) => (
                 <article key={method.id}>
                   <div className="sf-option-list__heading">
-                    <h3>{method.title}</h3>
+                    <h3>{methodName(names, "payment", method.id, method.title)}</h3>
                     {method.priceMinor > 0 && (
                       <strong>{formatPrice(method.priceMinor, money)}</strong>
                     )}

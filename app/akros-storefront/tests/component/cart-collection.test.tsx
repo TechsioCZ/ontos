@@ -80,7 +80,9 @@ beforeEach(async () => {
     const path = new URL(request.url).pathname;
     if (request.method === "GET" && path === "/api/ontos/checkout") {
       return Response.json({
-        paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+        paymentMethods: [
+          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+        ],
         shippingMethods: [{ id: "collection", priceMinor: 0, title: "Osobní odběr" }],
       });
     }

@@ -11,6 +11,7 @@ import { Table } from "@techsio/ui-kit/organisms/table";
 import { AccountHeading, AccountPanel } from "./account-content";
 import { OrderErpFollowUp } from "./order-erp-follow-up";
 import { ReorderAction } from "./reorder-action";
+import { methodName } from "@/features/checkout/method-name";
 import { cartLineKey, formatCartCut, formatQuantity } from "@/features/cart/cart-state";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
@@ -22,11 +23,13 @@ const lineName = ({ productName, variantName }: CustomerOrder["lines"][number]) 
   (variantName ?? "") === "" ? productName : `${productName} – ${variantName}`;
 
 const AccountPaymentRow = ({
+  methodNames,
   money,
   order,
   paymentLabel,
   statusLabels,
 }: {
+  methodNames: ReturnType<typeof useDictionary>["checkout"]["methods"];
   money: MoneyFormat;
   order: CustomerOrder;
   paymentLabel: string;
@@ -40,7 +43,7 @@ const AccountPaymentRow = ({
     <div className="flex flex-wrap justify-between gap-(--dimension-16)">
       <dt>{paymentLabel}</dt>
       <dd>
-        {order.payment.label}
+        {methodName(methodNames, "payment", order.payment.method, order.payment.label)}
         {order.payment.priceMinor > 0 ? ` · ${formatPrice(order.payment.priceMinor, money)}` : null}
         {` · ${statusLabels[status]}`}
       </dd>
@@ -169,6 +172,7 @@ export const AccountOrderDetail = ({
               <dd className="tabular-nums">{order.lines.length}</dd>
             </div>
             <AccountPaymentRow
+              methodNames={cs.checkout.methods}
               money={money}
               order={order}
               paymentLabel={text.payment}
@@ -176,7 +180,14 @@ export const AccountOrderDetail = ({
             />
             {order.shipping && (
               <div className="flex flex-wrap justify-between gap-(--dimension-16)">
-                <dt>{order.shipping.label}</dt>
+                <dt>
+                  {methodName(
+                    cs.checkout.methods,
+                    "shipping",
+                    order.shipping.method,
+                    order.shipping.label,
+                  )}
+                </dt>
                 <dd className="tabular-nums">{formatPrice(order.shipping.priceMinor, money)}</dd>
               </div>
             )}

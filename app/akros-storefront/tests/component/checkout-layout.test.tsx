@@ -61,7 +61,9 @@ beforeEach(async () => {
     if (pathname === "/api/ontos/checkout") {
       shipping.resolve(null);
       return Response.json({
-        paymentMethods: [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+        paymentMethods: [
+          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+        ],
         shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
       });
     }
@@ -372,7 +374,7 @@ describe("checkout cart composition", () => {
     const originalSummary = getSummary();
     // Continue stays disabled until a carrier and a payment from the lists are chosen.
     expect(addressActions().every((button) => button.disabled)).toBe(true);
-    await userEvent.click(screen.getByRole("radio", { name: /Platba v hotovosti/u }));
+    await userEvent.click(screen.getByRole("radio", { name: /Dobírka/u }));
     expect(addressActions().every((button) => button.disabled)).toBe(true);
     const release = holdQuote();
     const carrier = screen.getByRole<HTMLInputElement>("radio", { name: /PPL/u });

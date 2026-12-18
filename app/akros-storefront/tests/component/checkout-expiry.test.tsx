@@ -209,7 +209,9 @@ const orderCalls = () =>
 const savedDraft = () => JSON.parse(sessionStorage.getItem("sf-checkout-v2") ?? "null").draft;
 const stepHeading = (step: keyof typeof steps) =>
   screen.queryByRole("heading", { level: 1, name: cs.checkout.steps[step] });
-const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const paymentMethods = [
+  { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
+];
 const methodsPage = (shippingMethods: (typeof ppl)[]) =>
   Response.json({ paymentMethods, shippingMethods });
 const submitButton = () => screen.getByRole("button", { name: cs.checkout.review.submit });
@@ -373,7 +375,7 @@ describe("step 2 shipping and payment options", () => {
     await network.idle();
     expect(screen.queryByText(cs.checkout.errors.methodsUnavailable)).toBeNull();
     expect(screen.getByText(methodsCopy.empty)).not.toBeNull();
-    expect(screen.getByRole("radio", { name: /hotovosti/u })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: /Dobírka/u })).not.toBeNull();
     expect(continueButton()?.disabled).toBe(true);
     expect(continueReasons()).toContain(methodsCopy.empty);
   });

@@ -633,6 +633,20 @@ export const en: Dictionary = {
       payment: "Payment:",
       updated: "Updated",
     },
+    /** Shipping and payment method names by method code; the order keeps the Czech name the ERP reads. */
+    methods: {
+      payment: {
+        BANK_TRANSFER_ADVANCE: "Bank transfer",
+        CASH_ON_DELIVERY: "Cash on delivery (pay on receipt)",
+        ONLINE_GATEWAY: "Card payment (demo)",
+      },
+      shipping: {
+        CESKA_POSTA: "Czech Post – delivery to address",
+        OSOBNI_ODBER: "Personal pickup",
+        PPL: "PPL – delivery to address",
+        ZASILKOVNA: "Packeta – pickup point",
+      },
+    },
     name: "Full name",
     paymentMock: {
       amount: "Amount to pay",
