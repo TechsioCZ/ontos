@@ -9,7 +9,10 @@ import type { HttpClientRequest } from 'effect/http';
 import { expect } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
-import { discoveryExpectedFacts } from '../../integration/support/commerce-search-discovery-expected.mts';
+import {
+  discoveryExpectedFacts,
+  discoveryLimitCorpus,
+} from '../../integration/support/commerce-search-discovery-expected.mts';
 import { runDiscoveryPackage } from '../../integration/support/commerce-search-discovery-code-evidence.mts';
 import { startDiscoveryGuest } from '../../integration/support/commerce-search-discovery-guest.mts';
 import { readDiscoveryGuest, runDiscoveryRetail } from '../../integration/support/commerce-search-discovery-retail.mts';
@@ -90,6 +93,47 @@ export const signedPage = (first: boolean) => {
   const full = subjectPage(true);
   return { ...full, items: first ? full.items.slice(0, 3) : full.items.slice(3) };
 };
+const limitQuery = 'Kameninová sada';
+const storefrontAuthorization = 'Bearer offline-storefront';
+/** Categories and Content are public: the same for a Guest and a signed-in shopper. */
+const categories = discoveryLimitCorpus.categories.map((name) => ({
+  categoryId: randomUUID(),
+  link: offlineLink,
+  name,
+}));
+const content = discoveryLimitCorpus.content.map(({ title: name, useKey }) => ({
+  contentId: randomUUID(),
+  language: 'cs-CZ',
+  link: offlineLink,
+  name,
+  useKey,
+}));
+/** A Full Search answer: the shopper's own range when signed, the public corpus for a Guest; never a price. */
+export const fullSearchPage = (signed: boolean) => {
+  const { items } = subjectPage(signed);
+  return {
+    categories: { items: categories, state: 'ready' },
+    content: { items: content, state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+    products: { items, total: items.length },
+    state: 'results',
+  };
+};
+/** Suggestions name Products of the same range as Full Search; Categories and Content stay public. */
+export const suggestionsPage = (signed: boolean) => ({
+  groups: [
+    { group: 'PRODUCTS', items: subjectPage(signed).items },
+    { group: 'CATEGORIES', items: categories },
+    { group: 'CONTENT', items: content },
+  ],
+  state: 'suggestions',
+});
+const QuestionRouteSchema = Schema.Literals(['full', 'suggestions']);
+type QuestionRoute = typeof QuestionRouteSchema.Type;
+const questionRoutes = new Map<string, QuestionRoute>([
+  [`${storefront.d24BaseUrl}/storefront/v1/searches`, 'full'],
+  [`${storefront.d24BaseUrl}/storefront/v1/search-suggestions`, 'suggestions'],
+] as const);
 const requestText = (request: HttpClientRequest.HttpClientRequest) =>
   Match.value(request.body).pipe(
     Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
@@ -147,6 +191,39 @@ export const journey = (
       events.push(stage);
       return failAt === stage ? Effect.fail(new Error(stage)) : Effect.void;
     });
+  /** Full Search and suggestions: one Retail selection without pricing, the session on every signed question. */
+  const answerQuestion = Effect.fnUntraced(function* answerQuestion(
+    route: QuestionRoute,
+    headers: HttpClientRequest.HttpClientRequest['headers'],
+    payload: Schema.JsonObject,
+  ) {
+    expect(headers['authorization']).toBe(storefrontAuthorization);
+    expect(headers['ontos-channel']).toBe('B2C');
+    expect(headers['origin']).toBeUndefined();
+    const question = { locale: 'cs-CZ', query: limitQuery };
+    const session = headers['ontos-customer-session'];
+    const signed = Object.hasOwn(payload, 'retail');
+    if (signed) {
+      expect(session).toBe(cookie);
+      expect(payload).toStrictEqual({
+        ...question,
+        retail: { marketId: retailMarketId, retailProfileId: retail.profileId },
+      });
+      if (events.includes('revoke')) {
+        const refusal: Reply = yield* problem('PROFILE_ACCESS_DENIED');
+        return { answer: refusal, stage: `revoked:${route}` };
+      }
+    } else {
+      expect(session).toBeUndefined();
+      expect(payload).toStrictEqual(question);
+    }
+    const answer: Reply = {
+      body: route === 'full' ? fullSearchPage(signed) : suggestionsPage(signed),
+      headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
+      status: 200,
+    };
+    return { answer, stage: `${signed ? 'retail' : 'guest'}:${route}` };
+  });
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* respond() {
       const { headers } = request;
@@ -191,20 +268,25 @@ export const journey = (
         issued.append('set-cookie', `${cookie}; Path=/; HttpOnly; SameSite=Lax`);
         return yield* send('portal', { body: { outcome: 'SESSION_CREATED' }, headers: issued, status: 200 });
       }
+      const route = questionRoutes.get(url.href);
+      if (route !== undefined) {
+        const { answer, stage } = yield* answerQuestion(route, headers, payload);
+        return yield* send(stage, answer);
+      }
       expect(url.href).toBe(`${storefront.d24BaseUrl}/storefront/v1/product-searches`);
       const unavailable = events.includes('oauth') && !recovering;
-      expect(headers['authorization']).toBe(unavailable ? `Bearer ${initialToken}` : 'Bearer offline-storefront');
+      expect(headers['authorization']).toBe(unavailable ? `Bearer ${initialToken}` : storefrontAuthorization);
       expect(headers['ontos-channel']).toBe('B2C');
       expect(headers['origin']).toBeUndefined();
       const question = Match.value(payload['query']).pipe(
-        Match.when('Kameninová sada', () => 'subject' as const),
+        Match.when(limitQuery, () => 'subject' as const),
         Match.when(facts.title.query, () => 'title' as const),
         Match.when(facts.packageGtin.query, () => 'packageGtin' as const),
         Match.orElse(() => 'exactSku' as const),
       );
       const query =
         question === 'subject'
-          ? { locale: 'cs-CZ', query: 'Kameninová sada', sort: 'TITLE_ASC' }
+          ? { locale: 'cs-CZ', query: limitQuery, sort: 'TITLE_ASC' }
           : { locale: facts.intent.languageTag, query: facts[question].query };
       const signed = Object.hasOwn(payload, 'retail');
       const session = headers['ontos-customer-session'];

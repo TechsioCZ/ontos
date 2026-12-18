@@ -23,6 +23,8 @@ interface RetailQuestionClient {
   readonly d24BaseUrl: string;
   /** Normalized values no response header may carry: identities, the corpus, secrets and the session. */
   readonly privateHeaders: readonly string[];
+  /** Once the shopper holds a continuation, whether a normalized body or header reflects it. */
+  readonly reflectsCursor?: (normalized: string) => boolean;
 }
 
 interface RetailQuestionSelection {
@@ -88,6 +90,8 @@ const ask = Effect.fnUntraced(function* ask(
   if (
     response.headers['cache-control'] !== 'no-store' ||
     response.headers['set-cookie'] !== undefined ||
+    (client.reflectsCursor !== undefined &&
+      (client.reflectsCursor(normalizedBody) || fields.some(client.reflectsCursor))) ||
     client.privateHeaders.some((value) => fields.some((field) => field.includes(value))) ||
     privateValues.some((value) => normalizedBody.includes(value) || fields.some((field) => field.includes(value)))
   ) {
