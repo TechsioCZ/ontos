@@ -5,14 +5,26 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { OrderIdSchema, OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { OrderIdSchema, OrderSchema, OrderStatusSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export { SYMMY_DEMO_ORDER_EXPORT_WORKLOAD, demoOrderExportOperation } from '../demo-order-export-operation.ts';
 
+/**
+ * `pending`: not cancelled and no `Imported` report (never reported, or last reported rejected). `rejected`: last
+ * report is a refusal. `imported`: has an `Imported` report. `none`: never reported.
+ */
+export const DemoOrderExportErpImportFilterSchema = Schema.Literals(['pending', 'rejected', 'imported', 'none']);
+
+/** Ascending by `createdAt`, then `id`: a page boundary never shifts when orders are added. */
 export const DemoOrderExportRequestSchema = Schema.Struct({
+  erpImport: Schema.optionalKey(DemoOrderExportErpImportFilterSchema),
+  excludeStatus: Schema.optionalKey(Schema.Literal('CANCELLED')),
   limit: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
   offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   orderId: Schema.optionalKey(OrderIdSchema),
+  status: Schema.optionalKey(Schema.Array(OrderStatusSchema).check(Schema.isMinLength(1))),
+  /** Orders whose order record changed at or after this instant. */
+  updatedSince: Schema.optionalKey(Schema.DateTimeUtcFromString),
 });
 export type DemoOrderExportRequest = typeof DemoOrderExportRequestSchema.Type;
 

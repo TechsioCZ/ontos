@@ -44,6 +44,7 @@ import {
   SymmyDemoOrderIdSchema,
   SymmyDemoOrderNotFoundProblemSchema,
   SymmyDemoOrderResponseSchema,
+  SymmyDemoOrdersFilterProblemSchema,
   SymmyDemoOrdersResponseSchema,
   SymmyDemoOrdersUrlQuerySchema,
 } from '../api/symmy/demo-orders-contract.ts';
@@ -130,6 +131,7 @@ const productsBatchEndpoint = HttpApiEndpoint.post('productsBatch', SYMMY_ROUTES
 
 const demoOrdersEndpoint = HttpApiEndpoint.get('demoOrders', '/api/symmy/v1/orders', {
   ...symmyReadOptions,
+  error: [...symmyReadOptions.error, SymmyDemoOrdersFilterProblemSchema],
   query: SymmyDemoOrdersUrlQuerySchema,
   success: SymmyDemoOrdersResponseSchema,
 });

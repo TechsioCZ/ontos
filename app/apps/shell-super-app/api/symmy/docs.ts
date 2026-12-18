@@ -266,8 +266,10 @@ Core Media validates image signatures and decoded byte limits. A URL reference d
 
 OntOS takes orders whether or not ABRA is reachable. Every connector run does this:
 
-1. Read every page of \`GET /orders\`: \`offset += limit\` until \`offset >= count\`. The list is newest first, so orders
-   missed during an outage are on later pages; an order read twice while paging is harmless because of step 3.
+1. Read every page of \`GET /orders?erpImport=pending&limit=100\`: \`offset += limit\` until \`offset >= count\`, and collect
+   them all before importing anything. A report moves its order out of \`pending\`, so reporting between pages would
+   shift the later pages and skip orders. The list is oldest first (\`createdAt\`, then \`id\`), so an order placed
+   during the read lands at the end and no page skips or repeats one. An order read twice is harmless because of step 3.
 2. Skip only orders whose order \`status\` is \`CANCELLED\` (not the payment status). Every other order gets an
    \`erp-import\` report: \`imported\` with the ABRA document number, or \`rejected\` with ABRA's own reason.
 3. Before creating a document, look ABRA \`receivedorders\` up by \`externalnumber\` = the order's \`number\`. If a
@@ -648,8 +650,17 @@ ${orderErpConflictTable}`,
   },
   demoOrders: {
     description: `Read existing native Merchandise orders for the selected company. Page with \`limit\` (1 to 100) and
-\`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`. The list is newest first: read every
-page, see guide section 8.
+\`offset\`. The response contains \`orders\`, \`count\`, \`limit\` and \`offset\`. The list is oldest first (\`createdAt\`,
+then \`id\`) and \`count\` is the count of the filtered set: read every page, see guide section 8.
+
+Optional filters, combined with AND; without them the list is every order of the company:
+- \`erpImport\`: \`pending\` (not cancelled and no \`imported\` report: never reported, or last reported \`rejected\`),
+  \`rejected\` (last report is a refusal), \`imported\` (has an \`imported\` report), \`none\` (never reported).
+- \`status\`: one or more order statuses, comma separated (\`NEW,CONFIRMED,PACKING,SHIPPED,DELIVERED,CANCELLED\`).
+- \`excludeStatus\`: \`CANCELLED\`.
+- \`updatedSince\`: a UTC ISO timestamp ending in \`Z\`; orders whose order record changed at or after it.
+
+An unknown filter value answers 400 and names the allowed values. Example: \`GET /orders?erpImport=pending&limit=100\`.
 Order IDs, lines, customer references, currency and monetary totals come from the owner. A line's \`quantity\` is in its
 \`unit\` (packs already converted to pieces) and its \`sku\` is the ERP item number. Prices are final; there are no
 discount fields.
