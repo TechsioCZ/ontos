@@ -97,7 +97,10 @@ const optionsView = (preselectedVariantId?: string) => {
         {
           id: 'axis-size',
           values: [
-            { items: [{ amount: '10', kind: 'measurement' as const, unit: 'cm' }], key: axisKey('b1') },
+            {
+              items: [{ amount: '10', kind: 'measurement' as const, unitId: 'unit-cm', unitLabel: 'cm' }],
+              key: axisKey('b1'),
+            },
             { items: [{ kind: 'special' as const, state: 'NOT_APPLICABLE' as const }], key: axisKey('b2') },
           ],
         },
@@ -116,7 +119,7 @@ it('offers one choice per Variant Axis in the page model order, starting on the 
   // Each axis is named by its label, or by its identity where it has none; no Variant is offered whole.
   expect(html.indexOf('<legend>Barva</legend>')).toBeLessThan(html.indexOf('<legend>axis-size</legend>'));
   expect(html).not.toContain('>red-small<');
-  // A value is named by its label, a controlled one with none by its identity, a measurement as written, a state in the page's words.
+  // A value is named by its label, a controlled one with none by its identity, a measurement in its Unit's label, a state in the page's words.
   expect(optionTag(html, 'value-blue')).toContain('aria-current="true"');
   expect(optionTag(html, 'Neuplatňuje se')).toContain('aria-current="true"');
   // A chosen value's link names no Variant, so it leaves the choice open again; another value's names the Variant it leads to.

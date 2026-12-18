@@ -2,23 +2,13 @@ import type {
   RenderProduct,
   RenderVariant,
   RenderVariantAxis,
-  RenderVariantAxisItem,
   RenderVariantAxisValue,
 } from '@app/storefront-foundation/render/view';
 
-/** An item of an axis value that has words a shopper can be shown: a text item's words are never sent, so it has none. */
-export type TellableItem = Exclude<RenderVariantAxisItem, { readonly kind: 'text' }>;
+/** One value of an axis as the page model states it; its `key` is opaque and only told apart from the others. */
+export type OptionValue = RenderVariantAxisValue;
 
-export interface OptionValue {
-  readonly items: readonly TellableItem[];
-  readonly key: string;
-}
-
-export interface OptionAxis {
-  readonly id: string;
-  readonly label?: string | undefined;
-  readonly values: readonly OptionValue[];
-}
+export type OptionAxis = RenderVariantAxis;
 
 interface Combination {
   /** The Variant's value on each axis, by axis position. */
@@ -56,21 +46,6 @@ export interface OfferedAxis {
   readonly values: readonly OfferedValue[];
 }
 
-/** The value with only the items that have words, or none when an item has none or the value has no item. */
-const tellableValue = ({ items, key }: RenderVariantAxisValue): OptionValue | null => {
-  const tellable = items.flatMap((item) => (item.kind === 'text' ? [] : [item]));
-  return tellable.length > 0 && tellable.length === items.length ? { items: tellable, key } : null;
-};
-
-/** The axis with words for every value, or none when a value has no words to be shown by. */
-const tellableAxis = ({ id, label, values }: RenderVariantAxis): OptionAxis | null => {
-  const told = values.flatMap((value) => {
-    const tellable = tellableValue(value);
-    return tellable === null ? [] : [tellable];
-  });
-  return told.length === values.length ? { id, label, values: told } : null;
-};
-
 /** The Variant's value on each axis, or none when it lacks one or has one the axis does not name. */
 const combinationOf = (axes: readonly OptionAxis[], { axisValues = [], id }: RenderVariant): Combination | null => {
   const keys = axes.flatMap(({ id: axisId, values }) => {
@@ -85,16 +60,13 @@ const combinationKey = (keys: ChosenValues): string => keys.join(' ');
 const distinct = (words: readonly string[]): boolean => new Set(words).size === words.length;
 
 /**
- * The options of a Product, or none when its Variants are chosen whole: it lists no Variant or has no axes; the axes do
- * not tell its listed Variants apart (a Variant without a value on an axis, a value no listed Variant has, two Variants
- * with the same value on every axis); or a value has no words to be shown by (a text value).
+ * The options of a Product, or none when its Variants are chosen whole: it lists no Variant or has no axes (the page
+ * model states an axis only where the listed Variants differ on it and Catalog discloses its values, never one of text),
+ * or the axes do not tell its listed Variants apart (a Variant without a value on an axis, a value no listed Variant
+ * has, two Variants with the same value on every axis).
  */
 export const variantOptionsOf = (product: RenderProduct): VariantOptions | undefined => {
-  const { variantAxes = [], variants } = product;
-  const axes = variantAxes.flatMap((axis) => {
-    const tellable = tellableAxis(axis);
-    return tellable === null ? [] : [tellable];
-  });
+  const { variantAxes: axes = [], variants } = product;
   const combinations = variants.flatMap((variant) => {
     const combination = combinationOf(axes, variant);
     return combination === null ? [] : [combination];
@@ -102,7 +74,6 @@ export const variantOptionsOf = (product: RenderProduct): VariantOptions | undef
   const carried = (position: number, key: string) => combinations.some(({ keys }) => keys[position] === key);
   const told =
     axes.length > 0 &&
-    axes.length === variantAxes.length &&
     combinations.length > 0 &&
     combinations.length === variants.length &&
     distinct(axes.map(({ id }) => id)) &&

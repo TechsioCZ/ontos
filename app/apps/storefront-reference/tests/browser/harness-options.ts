@@ -26,8 +26,8 @@ const AXES: readonly RenderVariantAxis[] = [
     id: LENGTH,
     label: 'Délka',
     values: [
-      { items: [{ amount: '10', kind: 'measurement', unit: 'cm' }], key: SMALL },
-      { items: [{ amount: '20', kind: 'measurement', unit: 'cm' }], key: LARGE },
+      { items: [{ amount: '10', kind: 'measurement', unitId: 'unit-cm', unitLabel: 'cm' }], key: SMALL },
+      { items: [{ amount: '20', kind: 'measurement', unitId: 'unit-cm', unitLabel: 'cm' }], key: LARGE },
     ],
   },
 ];

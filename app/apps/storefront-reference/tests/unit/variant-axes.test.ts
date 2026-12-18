@@ -5,6 +5,8 @@ import type { ChosenValues, VariantOptions } from '../../src/storefront/variant-
 import { chosenOf, offeredOf, pick, variantOptionsOf } from '../../src/storefront/variant-axes.ts';
 
 const key = (name: string) => name.padEnd(64, '0');
+/** A key as the API states one: opaque, its look tells nothing. */
+const opaque = (seed: string) => seed.repeat(32).slice(0, 64);
 const RED = key('a1');
 const BLUE = key('a2');
 const GREEN = key('a3');
@@ -23,7 +25,7 @@ const COLOUR: RenderVariantAxis = {
 const SIZE: RenderVariantAxis = {
   id: 'axis-size',
   values: [
-    { items: [{ amount: '10', kind: 'measurement', unit: 'cm' }], key: SMALL },
+    { items: [{ amount: '10', kind: 'measurement', unitId: 'unit-cm', unitLabel: 'cm' }], key: SMALL },
     { items: [{ kind: 'special', state: 'NOT_APPLICABLE' }], key: LARGE },
   ],
 };
@@ -168,24 +170,36 @@ it('chooses the Variants whole when the axes do not tell the listed ones apart',
   expect(variantOptionsOf(product({ variants: listed.filter(({ id }) => id !== 'green-small') }))).toBeUndefined();
 });
 
-it('chooses the Variants whole when a value is text, whose words are never sent', () => {
-  const engraving: RenderVariantAxis = {
-    id: 'axis-engraving',
-    label: 'Gravírování',
+it('chooses the Variants of a Product whole when the page model states no axes for them', () => {
+  // One listed Variant: no axis distinguishes anything, so the page model states none.
+  const { variantAxes: _stated, ...single } = product({ variants: [{ id: 'only', unitId: 'unit' }] });
+  expect(variantOptionsOf(single)).toBeUndefined();
+  // Variants told apart only by a text, or by values Catalog does not disclose: the page model states no axis.
+  const { variantAxes: _none, ...plain } = product();
+  expect(
+    variantOptionsOf({ ...plain, variants: plain.variants.map(({ id, unitId }) => ({ id, unitId })) }),
+  ).toBeUndefined();
+});
+
+it('treats a value key as opaque: only equal keys are the same value, whatever they look like', () => {
+  const [first, second] = [opaque('9f'), opaque('3b')];
+  const length: RenderVariantAxis = {
+    id: 'axis-length',
     values: [
-      { items: [{ kind: 'text' }], key: key('c1') },
-      { items: [{ kind: 'controlled', label: 'Bez', valueId: 'none' }], key: key('c2') },
+      { items: [{ amount: '10', kind: 'measurement', unitId: 'unit-cm' }], key: first },
+      { items: [{ amount: '20', kind: 'measurement', unitId: 'unit-cm' }], key: second },
     ],
   };
-  expect(
-    variantOptionsOf(
-      product({
-        variantAxes: [engraving],
-        variants: [
-          { axisValues: [{ axisId: engraving.id, key: key('c1') }], id: 'engraved' },
-          { axisValues: [{ axisId: engraving.id, key: key('c2') }], id: 'plain' },
-        ],
-      }),
-    ),
-  ).toBeUndefined();
+  const options = optionsOf(
+    product({
+      variantAxes: [length],
+      variants: [
+        { axisValues: [{ axisId: length.id, key: second }], id: 'long' },
+        { axisValues: [{ axisId: length.id, key: first }], id: 'short' },
+      ],
+    }),
+  );
+  // The values keep the page model's order, not the order of the Variants that carry them.
+  expect(offered(options, chosenOf(options))).toEqual([{ axis: 'axis-length', values: ['9f>short', '3b>long'] }]);
+  expect(pick(options, chosenOf(options), 0, second)).toEqual({ chosen: [second], variantId: 'long' });
 });

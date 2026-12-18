@@ -3,8 +3,10 @@ import { Match } from 'effect';
 import type { MouseEvent } from 'react';
 import { useState } from 'react';
 
+import type { RenderVariantAxisItem } from '@app/storefront-foundation/render/view';
+
 import type { Labels } from './labels.ts';
-import type { OfferedValue, OptionValue, TellableItem, VariantOptions } from './variant-axes.ts';
+import type { OfferedValue, OptionValue, VariantOptions } from './variant-axes.ts';
 import { chosenOf, offeredOf, pick } from './variant-axes.ts';
 
 /** A plain click is handled in place; one with a modifier opens the link the browser's own way. */
@@ -15,12 +17,15 @@ export const inPlace = (event: MouseEvent, act: () => void) => {
   }
 };
 
-/** An item's words as Catalog stated them; an item with no label is named by its identity. */
-const itemWords = (labels: Labels, item: TellableItem): string =>
+/**
+ * An item's words as Catalog stated them; an item or a measurement Unit with no label is named by its identity, as an
+ * unlabelled Variant is.
+ */
+const itemWords = (labels: Labels, item: RenderVariantAxisItem): string =>
   Match.value(item).pipe(
     Match.discriminatorsExhaustive('kind')({
       controlled: ({ label, valueId }) => label ?? valueId,
-      measurement: ({ amount, unit }) => `${amount} ${unit}`,
+      measurement: ({ amount, unitId, unitLabel }) => `${amount} ${unitLabel ?? unitId}`,
       special: ({ state }) => labels.product.axisValue[state],
     }),
   );
