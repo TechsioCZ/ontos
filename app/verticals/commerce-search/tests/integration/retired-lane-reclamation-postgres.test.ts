@@ -1,7 +1,13 @@
 /**
  * The physical removal of a retired slice's search data on real PostgreSQL (G7 #1703, H4-12 #1707): a company that
  * left (possibly a sole trader, so its index is personal data) and a Guest tuple Customer Context no longer admits must
- * leave no row of their Core units behind, while every other company, seller and tenant keeps its rows untouched.
+ * leave no index entry, structured row, run or run page of their lanes behind, while every other company, seller and
+ * tenant keeps its rows untouched.
+ *
+ * Deliberately kept: the lane's Core rebuild row (the fence that refuses a late build, now naming the empty generation
+ * as active), the empty generation itself (it holds no row), Core's invalidation rows of the unit (only Core writes
+ * them, it never deletes them, and they hold change digests and revisions only; these fixtures write none), and the
+ * retired slice and lane rows with the lane's reclamation record.
  *
  * Search's own state (runner lease, slices, lanes, runs and their reclamation) and Core's generations and structured
  * index are the product's; the reclamation runs the production `reclaimRetiredLanes` over the production run state
@@ -36,7 +42,7 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -323,6 +329,20 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
       ),
     ).toEqual([{ runId }]);
     const { store, unit } = yield* coreWriter(planted.laneId);
+    const documents = yield* Effect.forEach(titles, product, { concurrency: 1 });
+    // The page receipt a build records before staging: its cursor names the Products the lane indexes.
+    expect(
+      yield* state(planted.legalEntityId, (run) =>
+        run.recordRunPage({
+          cursorAfter: { indexedResourceIds: documents.map(({ ref }) => ref.resourceId) },
+          documentCount: documents.length,
+          fingerprint: 'c'.repeat(64),
+          pageIndex: 0,
+          runId,
+          runnerId,
+        }),
+      ),
+    ).toEqual([{ applied: true }]);
     const current = yield* store.readGenerationForWorker(unit, worker);
     const target = {
       ...unit,
@@ -331,28 +351,35 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
       generationKey,
     };
     yield* store.rebuildGeneration({ ...target, kind: 'begin', rebuildVersion }, worker);
-    const documents = yield* Effect.forEach(titles, product, { concurrency: 1 });
     const staged = yield* store.rebuildGeneration(
       { ...unit, documents, generationKey, kind: 'stage', page: 0 },
       worker,
     );
-    if (activate) {
-      yield* store.rebuildGeneration(
+    /** Activate the staged generation under Core's fences of now, as a build that passed its checks would. */
+    const activateStaged = Effect.gen(function* activateStaged() {
+      const fences = yield* store.readGenerationForWorker(unit, worker);
+      return yield* store.rebuildGeneration(
         {
-          ...target,
+          ...unit,
           coverage: { current: true },
+          expectedActiveRevision: fences.activeRevision,
           expectedDigest: staged.digest,
           expectedDocumentCount: staged.documentCount,
+          expectedInvalidationRevision: fences.invalidationRevision,
+          generationKey,
           kind: 'activate',
         },
         worker,
       );
+    });
+    if (activate) {
+      yield* activateStaged;
       // An activated build ends its run, so the lane's next build claims a run of its own.
       expect(
         yield* state(planted.legalEntityId, (run) => run.finishRun({ runId, runnerId, status: 'ACTIVATED' })),
       ).toEqual([{ applied: true }]);
     }
-    return { generationKey, rebuildVersion, store, unit };
+    return { activateStaged, generationKey, rebuildVersion, runId, staged, store, unit };
   });
 
   /** A company or Guest slice with one generation served and one more build cut short in staging. */
@@ -370,17 +397,28 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
   const childTables = (yield* admin<{ readonly tableName: string }>`
     select c.table_name as "tableName" from information_schema.columns c
     where c.table_schema = 'core' and c.column_name = 'scope_id' and c.table_name like 'search_structured_%'
-      and c.table_name not in ('search_structured_scopes', 'search_structured_units')
+      and c.table_name <> 'search_structured_scopes'
       and exists (
         select 1 from information_schema.columns t
         where t.table_schema = 'core' and t.table_name = c.table_name and t.column_name = 'tenant_id'
       )
     order by c.table_name`).map(({ tableName }) => tableName);
-  expect(childTables).toContain('search_structured_entries');
-  /** Every row of one lane's Core unit: its index entries, its structured scopes and every row under them. */
+  expect(childTables).toEqual(expect.arrayContaining(['search_structured_entries', 'search_structured_units']));
+  /**
+   * Every row that can hold one lane's data: its Core index entries, its structured scopes and every row under them
+   * (units included), and Search's runs of the lane with their page receipts.
+   */
   const unitRows = Effect.fn('CommerceSearchTest.unitRows')(function* unitRows(laneId: string) {
-    const [counts] = yield* admin<{ readonly entries: number; readonly scopes: number }>`select
+    const [counts] = yield* admin<{
+      readonly entries: number;
+      readonly pages: number;
+      readonly runs: number;
+      readonly scopes: number;
+    }>`select
       (select count(*) from core.search_index_entries where tenant_id = ${tenantId} and slice_key = ${laneId})::int as entries,
+      (select count(*) from commerce_search.slice_run_pages p where p.tenant_id = ${tenantId} and p.run_id in (
+        select r.run_id from commerce_search.slice_runs r where r.tenant_id = ${tenantId} and r.lane_id = ${laneId}))::int as pages,
+      (select count(*) from commerce_search.slice_runs where tenant_id = ${tenantId} and lane_id = ${laneId})::int as runs,
       (select count(*) from core.search_structured_scopes where tenant_id = ${tenantId} and slice_key = ${laneId})::int as scopes`;
     const structured = yield* Effect.forEach(
       childTables,
@@ -409,13 +447,55 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
         .pipe(Effect.map(([row]) => row?.rows ?? -1)),
     { concurrency: 1 },
   ).pipe(Effect.map((counts) => counts.reduce((sum, rows) => sum + rows, 0)));
+  /**
+   * What a reclaimed lane deliberately keeps: Core's rebuild row of the unit (its fence, naming the active generation),
+   * Core's invalidation rows of the unit, and the retired lane and slice rows.
+   */
+  const keptRows = (laneId: string) =>
+    admin<{
+      readonly activeGenerationKey: string | null;
+      readonly invalidations: number;
+      readonly laneState: string | null;
+      readonly rebuilds: number;
+      readonly sliceState: string | null;
+    }>`select
+      (select count(*) from core.search_projection_rebuilds where tenant_id = ${tenantId} and slice_key = ${laneId})::int as rebuilds,
+      (select max(active_generation_key) from core.search_projection_rebuilds
+        where tenant_id = ${tenantId} and slice_key = ${laneId}) as "activeGenerationKey",
+      (select count(*) from core.search_projection_invalidations where tenant_id = ${tenantId} and slice_key = ${laneId})::int as invalidations,
+      (select l.state from commerce_search.slice_lanes l where l.tenant_id = ${tenantId} and l.lane_id = ${laneId}) as "laneState",
+      (select s.state from commerce_search.slice_lanes l join commerce_search.discovery_slices s
+        on s.tenant_id = l.tenant_id and s.slice_id = l.slice_id
+        where l.tenant_id = ${tenantId} and l.lane_id = ${laneId}) as "sliceState"`.pipe(Effect.map(([row]) => row));
+  /** The failed reclamation attempts a lane records, as the projection status reports them. */
+  const attemptsOf = (laneId: string) =>
+    admin<{ readonly failedAttempts: number; readonly failure: string | null; readonly retrying: boolean }>`
+      select reclaim_failed_attempts as "failedAttempts", reclaim_failure as failure,
+        reclaim_retry_at is not null and reclaim_retry_at > clock_timestamp() as retrying
+      from commerce_search.slice_lanes where tenant_id = ${tenantId} and lane_id = ${laneId}`.pipe(
+      Effect.map(([row]) => row),
+    );
+  const runStatus = (runId: string) =>
+    admin<{ readonly status: string }>`
+      select status from commerce_search.slice_runs where tenant_id = ${tenantId} and run_id = ${runId}`.pipe(
+      Effect.map(([row]) => row?.status ?? null),
+    );
   const reclamationOf = (laneId: string) =>
-    admin<{ readonly reclamation: { readonly generationKey: string; readonly state: string } | null }>`
+    admin<{
+      readonly reclamation: {
+        readonly generationKey: string;
+        readonly rebuildVersion: string;
+        readonly state: string;
+      } | null;
+    }>`
       select reclamation from commerce_search.slice_lanes where tenant_id = ${tenantId} and lane_id = ${laneId}`.pipe(
       Effect.map(([row]) => row?.reclamation ?? null),
     );
 
-  /** The production reclamation of one seller turn, its Core stores failing once where `fault` says. */
+  /**
+   * The production reclamation of one seller turn, its Core stores failing once where `fault` says. Answers when the
+   * seller's reclamation needs its next turn (none once nothing is left to reclaim), or `stopped`.
+   */
   const reclaim = Effect.fn('CommerceSearchTest.reclaim')(function* reclaim(legalEntityId: string, fault: Fault) {
     let failed = false;
     const failOnce = <A, E>(at: Fault, call: Effect.Effect<A, E>) =>
@@ -461,8 +541,47 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
   });
 
   const retire = (slice: Planted) => state(slice.legalEntityId, (run) => run.retireSlice({ sliceId: slice.sliceId }));
+  /** The company enrols again: the planner revives its retired slice and requests a new lane of it. */
+  const reenrol = Effect.fn('CommerceSearchTest.reenrol')(function* reenrol(slice: Planted, counterpartyId: string) {
+    const revived = yield* state(slice.legalEntityId, (run) =>
+      run.upsertSlicePlan({
+        counterpartyId,
+        languageTag,
+        marketId,
+        plannedFrom: { basis: 'eligible', basisKey: sliceBasisKey, metricLayout: { metricBindings: {}, metrics: [] } },
+        sliceId: crypto.randomUUID(),
+        storefrontAppId,
+      }),
+    );
+    expect(revived).toEqual([{ sliceId: slice.sliceId }]);
+    const laneId = crypto.randomUUID();
+    expect(
+      yield* state(slice.legalEntityId, (run) =>
+        run.requestLane({ attributeRoleBindings: {}, laneId, profileFingerprint, sliceId: slice.sliceId }),
+      ),
+    ).toEqual([{ applied: true }]);
+    return { ...slice, laneId };
+  });
+  /** A build's late page receipt and its finish, as a build cut short would still send them. */
+  const lateWrites = (slice: Planted, runId: string) =>
+    Effect.all({
+      activated: state(slice.legalEntityId, (run) => run.finishRun({ runId, runnerId, status: 'ACTIVATED' })),
+      page: state(slice.legalEntityId, (run) =>
+        run.recordRunPage({
+          cursorAfter: { indexedResourceIds: [crypto.randomUUID()] },
+          documentCount: 1,
+          fingerprint: 'd'.repeat(64),
+          pageIndex: 1,
+          runId,
+          runnerId,
+        }),
+      ),
+    });
 
   return {
+    admin,
+    attemptsOf,
+    build,
     claimRun: (slice: Planted) =>
       state(slice.legalEntityId, (run) =>
         run.claimSliceRun({
@@ -474,21 +593,29 @@ const reclamationFixture = Effect.gen(function* reclamationFixture() {
           runnerId,
         }),
       ),
+    keptRows,
+    lateWrites,
     orphanRows,
     otherSeller,
     product,
     reclaim,
     reclamationOf,
+    reenrol,
     retire,
+    runStatus,
     seller,
     servedSlice,
+    state,
+    tenantId,
     unitRows,
     worker,
   };
 });
 
+const reclaimedRows = { entries: 0, pages: 0, runs: 0, scopes: 0, structured: 0 };
+
 it.live(
-  'G7 #1703: a retired company and a retired Guest slice leave no Core row behind, and nothing of another company, seller or tenant is touched',
+  'G7 #1703: a retired company and a retired Guest slice keep no index entry, structured row, run or run page, only the fence, the empty generation and the retired rows; nothing of another company, seller or tenant is touched',
   () =>
     Effect.gen(function* reclaimRetired() {
       const fixture = yield* reclamationFixture;
@@ -504,26 +631,37 @@ it.live(
         y: yield* unitRows(y.laneId),
       };
       for (const rows of Object.values(before)) {
-        // Two served documents and one staged by the build cut short, each with its structured rows.
-        expect(rows.entries).toBe(3);
-        expect(rows.scopes).toBe(2);
+        // Two served documents and one staged by the build cut short, each with its structured rows; two runs, each
+        // with the page receipt that names its Products.
+        expect(rows).toMatchObject({ entries: 3, pages: 2, runs: 2, scopes: 2 });
         expect(rows.structured).toBeGreaterThan(0);
       }
 
-      // Nothing is retired yet: a turn reads no lane and opens no Core store.
-      expect(yield* fixture.reclaim(seller, 'none')).toBe(true);
+      // Nothing is retired yet: a turn reads no lane, opens no Core store and asks for no wake.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
 
       // X's owner deleted the company, Customer Context no longer admits the Guest tuple, the other seller's company
-      // left too. Each slice and its lanes are retired.
+      // left too. Each slice and its lanes are retired, and the running build of each is abandoned with it.
       for (const slice of [x, guest, foreign]) {
         expect(yield* fixture.retire(slice)).toEqual([{ applied: true }]);
+        expect(yield* fixture.runStatus(slice.late.runId)).toBe('ABANDONED');
       }
 
-      // The seller's next turn removes every row of X's and the Guest lane's units, and only those.
-      expect(yield* fixture.reclaim(seller, 'none')).toBe(true);
+      // The seller's next turn removes every row of X's and the Guest lane's data, and only those.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
       for (const lane of [x, guest]) {
-        expect(yield* unitRows(lane.laneId)).toEqual({ entries: 0, scopes: 0, structured: 0 });
-        expect(yield* fixture.reclamationOf(lane.laneId)).toMatchObject({ state: 'RECLAIMED' });
+        expect(yield* unitRows(lane.laneId)).toEqual(reclaimedRows);
+        const reclamation = yield* fixture.reclamationOf(lane.laneId);
+        expect(reclamation).toMatchObject({ state: 'RECLAIMED' });
+        // Kept on purpose: the Core fence naming the empty generation, and the retired lane and slice rows.
+        expect(yield* fixture.keptRows(lane.laneId)).toEqual({
+          activeGenerationKey: reclamation?.generationKey,
+          invalidations: 0,
+          laneState: 'RETIRED',
+          rebuilds: 1,
+          sliceState: 'RETIRED',
+        });
+        expect(yield* fixture.attemptsOf(lane.laneId)).toEqual({ failedAttempts: 0, failure: null, retrying: false });
       }
       expect(yield* fixture.orphanRows).toBe(0);
       expect(yield* unitRows(y.laneId)).toEqual(before.y);
@@ -532,9 +670,9 @@ it.live(
       expect(yield* fixture.reclamationOf(foreign.laneId)).toBeNull();
 
       // A reclaimed lane is done: the next turn reads nothing more of it.
-      expect(yield* fixture.reclaim(seller, 'none')).toBe(true);
-      expect(yield* fixture.reclaim(otherSeller, 'none')).toBe(true);
-      expect(yield* unitRows(foreign.laneId)).toEqual({ entries: 0, scopes: 0, structured: 0 });
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      expect(yield* fixture.reclaim(otherSeller, 'none')).toEqual(Option.none());
+      expect(yield* unitRows(foreign.laneId)).toEqual(reclaimedRows);
       expect(yield* unitRows(y.laneId)).toEqual(before.y);
     }).pipe(Effect.provide(Reactivity.layer)),
   240_000,
@@ -562,10 +700,10 @@ it.live(
       expect(yield* fixture.reclaim(seller, 'retire')).toBe('stopped');
       expect(yield* fixture.reclamationOf(x.laneId)).toEqual({ ...reserved, state: 'EMPTY_ACTIVE' });
 
-      // The next turn deletes what is left and ends the reclamation.
-      expect(yield* fixture.reclaim(seller, 'none')).toBe(true);
+      // The next turn deletes what is left and ends the reclamation, runs and run pages with it.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
       expect(yield* fixture.reclamationOf(x.laneId)).toEqual({ ...reserved, state: 'RECLAIMED' });
-      expect(yield* unitRows(x.laneId)).toEqual({ entries: 0, scopes: 0, structured: 0 });
+      expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
       expect(yield* unitRows(y.laneId)).toEqual(yBefore);
     }).pipe(Effect.provide(Reactivity.layer)),
@@ -573,19 +711,83 @@ it.live(
 );
 
 it.live(
-  'G7 #1703 H4-12: a lane build of a retired company that was cut short writes nothing back',
+  'G7 #1703: a lane whose stored reclamation does not decode is recorded and backs off while the other lanes are reclaimed',
+  () =>
+    Effect.gen(function* independentLanes() {
+      const fixture = yield* reclamationFixture;
+      const { admin, seller, tenantId, unitRows } = fixture;
+      const x = yield* fixture.servedSlice(seller, crypto.randomUUID(), 'X');
+      const y = yield* fixture.servedSlice(seller, crypto.randomUUID(), 'Y');
+      const xBefore = yield* unitRows(x.laneId);
+      for (const slice of [x, y]) {
+        expect(yield* fixture.retire(slice)).toEqual([{ applied: true }]);
+      }
+      yield* admin`update commerce_search.slice_lanes set reclamation = '{"state":"RESERVED"}'::jsonb
+        where tenant_id = ${tenantId} and lane_id = ${x.laneId}`;
+
+      // X fails alone: Y is reclaimed in the same turn, X is recorded and the turn asks to wake when X's backoff ends.
+      const startedAt = yield* Clock.currentTimeMillis;
+      const wake = yield* fixture.reclaim(seller, 'none');
+      const wakeAtMs = wake === 'stopped' ? Option.none() : wake;
+      expect(Option.isSome(wakeAtMs)).toBe(true);
+      // The first backoff is 30 s, on the database clock.
+      expect(Option.getOrElse(wakeAtMs, () => 0)).toBeGreaterThan(startedAt + 25_000);
+      expect(Option.getOrElse(wakeAtMs, () => 0)).toBeLessThan((yield* Clock.currentTimeMillis) + 35_000);
+      expect(yield* unitRows(y.laneId)).toEqual(reclaimedRows);
+      expect(yield* unitRows(x.laneId)).toEqual(xBefore);
+      expect(yield* fixture.attemptsOf(x.laneId)).toEqual({
+        failedAttempts: 1,
+        failure: 'MALFORMED_RECORD',
+        retrying: true,
+      });
+
+      // While X backs off, a turn does not try it again: its failures stay as recorded.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(wakeAtMs);
+      expect(yield* fixture.attemptsOf(x.laneId)).toMatchObject({ failedAttempts: 1, failure: 'MALFORMED_RECORD' });
+
+      // An operator clears the broken record and the backoff ends: the next turn reclaims X and clears its failures.
+      yield* admin`update commerce_search.slice_lanes
+        set reclamation = null, reclaim_retry_at = clock_timestamp() - interval '1 second'
+        where tenant_id = ${tenantId} and lane_id = ${x.laneId}`;
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
+      expect(yield* fixture.attemptsOf(x.laneId)).toEqual({ failedAttempts: 0, failure: null, retrying: false });
+    }).pipe(Effect.provide(Reactivity.layer)),
+  240_000,
+);
+
+it.live(
+  'G7 #1703 H4-12: a lane build of a retired company that was cut short writes nothing back, before or after the removal',
   () =>
     Effect.gen(function* lateBuild() {
       const fixture = yield* reclamationFixture;
-      const { seller, unitRows, worker } = fixture;
+      const { admin, seller, tenantId, unitRows, worker } = fixture;
       const x = yield* fixture.servedSlice(seller, crypto.randomUUID(), 'X');
+      const { generationKey, rebuildVersion, runId, staged, store, unit } = x.late;
       expect(yield* fixture.retire(x)).toEqual([{ applied: true }]);
-      expect(yield* fixture.reclaim(seller, 'none')).toBe(true);
-      expect(yield* unitRows(x.laneId)).toEqual({ entries: 0, scopes: 0, structured: 0 });
+      const retired = yield* unitRows(x.laneId);
 
-      // The build that was staging when the company left continues: its next page, its activation and a fresh begin
-      // of its claimed generation are all refused by Core, and it cannot claim the lane again.
-      const { generationKey, rebuildVersion, store, unit } = x.late;
+      // Retiring the slice abandoned the build's run: its next page receipt and its activation are refused.
+      expect(yield* fixture.runStatus(runId)).toBe('ABANDONED');
+      expect(yield* fixture.lateWrites(x, runId)).toEqual({ activated: [], page: [] });
+      // Even a run left RUNNING on a retired slice (as a retirement before the run fence left it) records no page and
+      // no activation; only abandoning it is still its owner's to record.
+      yield* admin`update commerce_search.slice_runs set status = 'RUNNING'
+        where tenant_id = ${tenantId} and run_id = ${runId}`;
+      expect(yield* fixture.lateWrites(x, runId)).toEqual({ activated: [], page: [] });
+      expect(yield* fixture.state(seller, (run) => run.finishRun({ runId, runnerId, status: 'ABANDONED' }))).toEqual([
+        { applied: true },
+      ]);
+      expect(yield* unitRows(x.laneId)).toEqual(retired);
+
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
+      // Its run is gone with the lane's other runs: a late receipt or finish finds nothing to write to.
+      expect(yield* fixture.lateWrites(x, runId)).toEqual({ activated: [], page: [] });
+
+      // Core's own fences refuse the build: the next page of its staging generation, which the empty generation
+      // replaced; a fresh begin of its version, below the reserved one; and its activation with its true digest and
+      // document count under Core's fences of now.
       const documents = [yield* fixture.product('Brass lamp for X, late')];
       expect(
         Exit.isFailure(
@@ -613,8 +815,8 @@ it.live(
               {
                 ...fenced,
                 coverage: { current: true },
-                expectedDigest: 'f'.repeat(64),
-                expectedDocumentCount: 1,
+                expectedDigest: staged.digest,
+                expectedDocumentCount: staged.documentCount,
                 kind: 'activate',
               },
               worker,
@@ -622,8 +824,83 @@ it.live(
           ),
         ),
       ).toBe(true);
+      expect((yield* store.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(
+        (yield* fixture.reclamationOf(x.laneId))?.generationKey,
+      );
       expect(yield* fixture.claimRun(x)).toEqual([]);
-      expect(yield* unitRows(x.laneId)).toEqual({ entries: 0, scopes: 0, structured: 0 });
+      expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
+      expect(yield* fixture.orphanRows).toBe(0);
+    }).pipe(Effect.provide(Reactivity.layer)),
+  240_000,
+);
+
+it.live(
+  'G7 #1703 H4-12: a build that activates between the retirement and the reservation is removed with the rest',
+  () =>
+    Effect.gen(function* activatedLate() {
+      const fixture = yield* reclamationFixture;
+      const { seller, unitRows, worker } = fixture;
+      const x = yield* fixture.servedSlice(seller, crypto.randomUUID(), 'X');
+      const { activateStaged, generationKey, rebuildVersion, store, unit } = x.late;
+      expect(yield* fixture.retire(x)).toEqual([{ applied: true }]);
+
+      // The build cut short had passed its checks before the company left: Core activates its generation after the
+      // retirement and before the reclamation reserves the empty one.
+      const activation = yield* activateStaged;
+      expect(activation).toMatchObject({ documentCount: 1, generationKey, status: 'active' });
+      expect((yield* store.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(generationKey);
+
+      // The reservation is taken at Core's fences of now, above the late version, and removes the late generation too.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      const reclamation = yield* fixture.reclamationOf(x.laneId);
+      expect(reclamation).toMatchObject({ state: 'RECLAIMED' });
+      expect(BigInt(String(reclamation?.rebuildVersion))).toBeGreaterThan(BigInt(rebuildVersion));
+      expect((yield* store.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(reclamation?.generationKey);
+      expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
+      expect(yield* fixture.orphanRows).toBe(0);
+    }).pipe(Effect.provide(Reactivity.layer)),
+  240_000,
+);
+
+it.live(
+  'G7 #1703: a company that enrols again halfway through the removal gets a new lane that keeps all its rows and never serves empty',
+  () =>
+    Effect.gen(function* reenrolled() {
+      const fixture = yield* reclamationFixture;
+      const { seller, unitRows, worker } = fixture;
+      const company = crypto.randomUUID();
+      const x = yield* fixture.servedSlice(seller, company, 'X');
+      expect(yield* fixture.retire(x)).toEqual([{ applied: true }]);
+      // Halfway: the old lane's empty generation serves, its old generations are not deleted yet.
+      expect(yield* fixture.reclaim(seller, 'retire')).toBe('stopped');
+      const halfway = yield* fixture.reclamationOf(x.laneId);
+      expect(halfway).toMatchObject({ state: 'EMPTY_ACTIVE' });
+      const oldRows = yield* unitRows(x.laneId);
+
+      // The company enrols again: the same slice is revived and its new lane builds and activates its own generation.
+      const live = yield* fixture.reenrol(x, company);
+      const built = yield* fixture.build(live, ['Steel shelf for X again', 'Oak desk for X again'], true);
+      const liveRows = yield* unitRows(live.laneId);
+      expect(liveRows).toMatchObject({ entries: 2, pages: 1, runs: 1, scopes: 1 });
+
+      // A turn now has nothing to reclaim: the slice is live, so neither its old nor its new lane is touched.
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      expect(yield* unitRows(live.laneId)).toEqual(liveRows);
+      const serving = yield* built.store.readGenerationForWorker(built.unit, worker);
+      expect(serving.activeGenerationKey).toBe(built.generationKey);
+      expect(serving.activeGenerationKey).not.toBe(halfway?.generationKey);
+      expect(yield* fixture.reclamationOf(live.laneId)).toBeNull();
+      expect(yield* fixture.reclamationOf(x.laneId)).toEqual(halfway);
+      expect(yield* unitRows(x.laneId)).toEqual(oldRows);
+
+      // The company leaves again: the next turn finishes the old lane where it stopped and removes the new one.
+      expect(yield* fixture.retire(x)).toEqual([{ applied: true }]);
+      expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
+      expect(yield* fixture.reclamationOf(x.laneId)).toEqual({ ...halfway, state: 'RECLAIMED' });
+      expect(yield* fixture.reclamationOf(live.laneId)).toMatchObject({ state: 'RECLAIMED' });
+      for (const laneId of [x.laneId, live.laneId]) {
+        expect(yield* unitRows(laneId)).toEqual(reclaimedRows);
+      }
       expect(yield* fixture.orphanRows).toBe(0);
     }).pipe(Effect.provide(Reactivity.layer)),
   240_000,
