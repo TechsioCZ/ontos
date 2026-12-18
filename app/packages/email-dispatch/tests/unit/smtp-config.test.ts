@@ -104,7 +104,7 @@ it.effect('redacts SMTP credentials without changing their content', () =>
   }),
 );
 
-it.effect.each(['', ' ', ' NONE '])('does not parse an unused test-capture port: %j', (host) =>
+it.effect.each(['', ' '])('does not parse an unused test-capture port: %j', (host) =>
   Effect.gen(function* disabledCapture() {
     expect(
       Option.isNone(yield* testCaptureFromEnvironment({ EMAIL_TEST_SMTP_HOST: host, EMAIL_TEST_SMTP_PORT: 'invalid' })),

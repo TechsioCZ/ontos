@@ -9,7 +9,7 @@ import {
   planRentReminderEmail,
   planStorefrontInquiryEmail,
 } from '../../src/dispatcher/plan.ts';
-import { isTestRecipient, testCaptureFromEnvironment } from '../../src/dispatcher/recipients.ts';
+import { recipientKind, testCaptureFromEnvironment } from '../../src/dispatcher/recipients.ts';
 import { addressOf, agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
 import { akrosOrderEmail, formatOrderMoney } from '../../src/dispatcher/templates.ts';
 
@@ -476,44 +476,47 @@ describe('agenda notification e-mails', () => {
   );
 });
 
-describe('test recipients go to the separate test capture, never the demo inbox', () => {
-  test('reserved test domains and QA markers are test recipients', () => {
+describe('test recipients are decided by a reserved domain, never by words in the address', () => {
+  test('reserved test domains and the seeded demo domains are test recipients', () => {
     for (const address of [
       'jan.novak@example.invalid',
       'Marek.Hruska@EXAMPLE.INVALID',
-      'x@shop.test',
-      'fakturace.audit@firma.cz',
-      'critic1@najempark.demo',
-      'fixer@hanak.demo',
-      'qa-test@akros.demo',
+      'x@akros-e2e.test',
+      'zakaznik@example.com',
       'a@audit.example',
-    ]) {
-      expect(isTestRecipient(address)).toBe(true);
-    }
-  });
-  test('demo-story recipients stay in the demo inbox', () => {
-    for (const address of [
       'operations@najempark.demo',
-      'pavel.dvorak@dvorak-stavby.demo',
-      'fakturace@kavarnauparku.cz',
-      'fakturace@odberatel.example',
-      'obchodnik.a@hanak.demo',
+      'ucetni@demo.ontos',
+      'eva.testova@example.cz',
+      'demo@test.com',
+      'kiosk@printer.local',
     ]) {
-      expect(isTestRecipient(address)).toBe(false);
+      expect(recipientKind(address)).toBe('test');
     }
   });
-  test.effect('test capture defaults to the second Mailpit and can be switched off', () =>
+  test('real customers are real whatever their address contains', () => {
+    for (const address of [
+      'martin.testa@firma.cz',
+      'contest@firma.cz',
+      'fakturace.audit@firma.cz',
+      'critic@kavarnauparku.cz',
+      'reqx.fixer@techsio.cz',
+      'person@demo.ontos.attacker.dev',
+      'tester@notdemo.cz',
+    ]) {
+      expect(recipientKind(address)).toBe('real');
+    }
+  });
+  test('a malformed address is not an address', () => {
+    for (const address of ['', 'no-at-sign', 'a@b', 'a b@firma.cz']) {
+      expect(recipientKind(address)).toBe('invalid');
+    }
+  });
+  test.effect('a test sink exists only when the environment configures one', () =>
     Effect.gen(function* testCaptureConfiguration() {
-      expect(yield* testCaptureFromEnvironment({})).toEqual(Option.some({ host: '127.0.0.1', port: 1026 }));
+      expect(Option.isNone(yield* testCaptureFromEnvironment({}))).toBe(true);
       expect(
         yield* testCaptureFromEnvironment({ EMAIL_TEST_SMTP_HOST: 'mail-test', EMAIL_TEST_SMTP_PORT: '2525' }),
-      ).toEqual(
-        Option.some({
-          host: 'mail-test',
-          port: 2525,
-        }),
-      );
-      expect(Option.isNone(yield* testCaptureFromEnvironment({ EMAIL_TEST_SMTP_HOST: 'none' }))).toBe(true);
+      ).toEqual(Option.some({ host: 'mail-test', port: 2525 }));
     }),
   );
 });

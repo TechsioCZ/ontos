@@ -147,7 +147,7 @@ export const validateVerificationManifest = (value, config, app) => {
     expectedSender: senderAddress(config.variables.app.SMTP_FROM).toLowerCase(),
   };
   if (app.isTestRecipient(controlInbox.address)) {
-    fail('controlInbox.address', 'is a test recipient the e-mail transport reroutes to its test capture; use a real allowlisted inbox');
+    fail('controlInbox.address', 'is a test recipient on a reserved test domain the e-mail transport never sends to the provider; use a real allowlisted inbox');
   }
   if (customer.email !== controlInbox.address) fail('accounts.customer.email', 'must equal controlInbox.address');
 

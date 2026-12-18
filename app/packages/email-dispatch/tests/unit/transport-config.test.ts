@@ -1,11 +1,11 @@
-import { ConfigProvider, Deferred, Effect, Fiber } from 'effect';
+import { ConfigProvider, Deferred, Effect, Fiber, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { emailEnvironment, emailTransport } from '../../src/transport.node.ts';
+import { recipientDelivery } from '../../src/transport-runtime.ts';
 
 const configured = ConfigProvider.fromUnknown(
   {
     EMAIL_PROVIDER: 'smtp',
-    EMAIL_TEST_SMTP_HOST: 'none',
     ONTOS_EMAIL_DISPATCH_SECRET: 'request-private',
     SMTP_HOST: 'first.example',
     SMTP_PORT: ' 2525 ',
@@ -14,7 +14,7 @@ const configured = ConfigProvider.fromUnknown(
   { preserveEmptyStrings: true },
 );
 const disabled = ConfigProvider.fromUnknown(
-  { EMAIL_PROVIDER: 'none', EMAIL_TEST_SMTP_HOST: 'none', SMTP_HOST: 'second.example' },
+  { EMAIL_PROVIDER: 'none', SMTP_HOST: 'second.example' },
   { preserveEmptyStrings: true },
 );
 
@@ -86,7 +86,6 @@ it.effect('EMAIL_PROVIDER=cloudflare-api selects the Cloudflare Email Service AP
             CLOUDFLARE_EMAIL_ACCOUNT_ID: '384e8a94acf428ce447e7e73122d91d1',
             CLOUDFLARE_EMAIL_API_TOKEN: 'cfut_test_fixture_token',
             EMAIL_PROVIDER: 'cloudflare-api',
-            EMAIL_TEST_SMTP_HOST: 'none',
           },
           { preserveEmptyStrings: true },
         ),
@@ -104,5 +103,34 @@ it.effect('EMAIL_PROVIDER=cloudflare-api selects the Cloudflare Email Service AP
       ),
     );
     expect(withoutToken.provider).toEqual({ configured: false, label: null });
+  }),
+);
+
+it.effect('the native transport has a test sink only when EMAIL_TEST_SMTP_HOST and PORT configure one', () =>
+  Effect.gen(function* explicitTestSink() {
+    for (const provider of ['smtp', 'cloudflare-api']) {
+      const withoutSink = yield* emailTransport.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ EMAIL_PROVIDER: provider, SMTP_HOST: 'mail.firma.cz' }),
+        ),
+      );
+      expect(Option.isNone(withoutSink.testSinkLayer)).toBe(true);
+      expect(Option.isNone(recipientDelivery(withoutSink, 'a@firma.cz', 'x@akros-e2e.test'))).toBe(true);
+      expect(Option.isNone(recipientDelivery(withoutSink, 'a@firma.cz', 'zakaznik@example.com'))).toBe(true);
+      expect(Option.isSome(recipientDelivery(withoutSink, 'a@firma.cz', 'martin.testa@firma.cz'))).toBe(true);
+      const withSink = yield* emailTransport.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({
+            EMAIL_PROVIDER: provider,
+            EMAIL_TEST_SMTP_HOST: '127.0.0.1',
+            EMAIL_TEST_SMTP_PORT: '1026',
+            SMTP_HOST: 'mail.firma.cz',
+          }),
+        ),
+      );
+      expect(Option.isSome(withSink.testSinkLayer)).toBe(true);
+    }
   }),
 );

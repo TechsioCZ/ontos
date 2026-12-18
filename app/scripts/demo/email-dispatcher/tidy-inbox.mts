@@ -1,8 +1,8 @@
 // Keeps the demo Mailpit inbox presentable after test runs. Deletes ONLY Mailpit copies of
 //   - e-mails about AKROS orders that were removed from the demo (soft-deleted, `demoCleanup`), and
-//   - e-mails to test/audit recipients (*.invalid, *.test, or audit/critic/fixer/test markers in the address).
-// The delivery ledger (demo_email.deliveries) and all domain data stay untouched. Since the dispatcher routes test
-// recipients to the separate test capture (:8026), this only clears mails from before that change or from foreign senders.
+//   - e-mails to recipients on a reserved test domain (example.com, *.test, *.invalid, *.demo, …).
+// The delivery ledger (demo_email.deliveries) and all domain data stay untouched. Since the dispatcher sends test
+// recipients only to the separate test capture (:8026), this only clears mails from before that change or from foreign senders.
 //   node --env-file=.env scripts/demo/email-dispatcher/tidy-inbox.mts           dry run (lists what would go)
 //   node --env-file=.env scripts/demo/email-dispatcher/tidy-inbox.mts --apply   deletes
 import { NodeRuntime, NodeServices } from '@effect/platform-node';

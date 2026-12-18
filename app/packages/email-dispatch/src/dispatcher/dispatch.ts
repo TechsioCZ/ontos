@@ -1,7 +1,8 @@
-import { Context, Effect, Layer, Redacted } from 'effect';
+import { Context, Effect, Layer, Option, Redacted } from 'effect';
 import { Digest } from 'effect/crypto';
 import { EmailDeliveryService } from '@app/email-delivery/server';
 import { emailEnvironment, emailTransport } from '../transport.ts';
+import { recipientDelivery } from '../transport-runtime.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';
 import { AKROS_LEGAL_ENTITY_ID } from './contract.ts';
@@ -21,7 +22,6 @@ import {
   planRentReminderEmail,
   planStorefrontInquiryEmail,
 } from './plan.ts';
-import { isUndeliverableRecipient, undeliverableDomainsFor } from './recipients.ts';
 import { orderEmailLanguage } from './order-email-copy.ts';
 import { inDeliveryScope } from './scope.ts';
 import type { DeliveryScope } from './scope.ts';
@@ -57,17 +57,20 @@ export const deliveryIdempotencyKey = Effect.fn('EmailDispatch.deliveryIdempoten
   return `ontos-delivery-v1:${fingerprint}`;
 });
 
-/** Called only after a ledger claim. Seeded fake recipients settle visibly as SKIPPED without touching the transport. */
+/**
+ * Called only after a ledger claim. A test recipient with no test sink configured, or an invalid address, settles
+ * visibly as SKIPPED without touching any transport.
+ */
 export const submitEmail = Effect.fn('EmailDispatch.submitEmail')(function* submitPlannedEmail(
   planned: OutgoingEmail,
   transport: EmailTransportRuntime,
-  environment: EmailEnvironment,
 ) {
-  if (isUndeliverableRecipient(planned.recipient, undeliverableDomainsFor(transport.kind, environment))) {
+  const delivery = recipientDelivery(transport, planned.from, planned.recipient);
+  if (Option.isNone(delivery)) {
     const skipped: DeliveryOutcome = { errorTag: 'undeliverable_recipient', status: 'SKIPPED' };
     return skipped;
   }
-  const context = yield* Layer.build(transport.deliveryLayer(planned.from, planned.recipient));
+  const context = yield* Layer.build(delivery.value);
   const service = Context.get(context, EmailDeliveryService);
   return yield* deliveryIdempotencyKey(planned).pipe(
     Effect.flatMap((idempotencyKey) =>
@@ -307,13 +310,12 @@ const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(fun
   scope: DeliveryScope,
   email: OutgoingEmail,
   transport: EmailTransportRuntime,
-  environment: EmailEnvironment,
 ) {
   // Each claim commits before submission. An interrupted attempt leaves at most one ambiguous SENDING row.
   if (!(yield* inDeliveryScope(scope, claim(email)))) {
     return { processed: 0, skipped: 0 };
   }
-  const outcome = yield* submitEmail(email, transport, environment);
+  const outcome = yield* submitEmail(email, transport);
   yield* inDeliveryScope(scope, finish(email, outcome));
   return { processed: 1, skipped: outcome.status === 'SKIPPED' ? 1 : 0 };
 });
@@ -329,11 +331,9 @@ const dispatchScope = Effect.fn('EmailDispatch.dispatchScope')(function* process
     work.scope,
     recoverInterrupted.pipe(Effect.andThen(planScope(work, enabledSince, storefronts, transport, environment))),
   );
-  const counts = yield* Effect.forEach(
-    planned.emails,
-    (email) => dispatchClaimedEmail(work.scope, email, transport, environment),
-    { concurrency: 1 },
-  );
+  const counts = yield* Effect.forEach(planned.emails, (email) => dispatchClaimedEmail(work.scope, email, transport), {
+    concurrency: 1,
+  });
   return sumCounts([{ processed: planned.skipped + planned.held, skipped: planned.skipped }, ...counts]);
 });
 

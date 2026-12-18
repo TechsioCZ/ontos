@@ -1,5 +1,5 @@
 import type { EmailMessage, EmailMessageBuilder } from '@cloudflare/workers-types';
-import { Context, Effect, Fiber, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import { flow } from 'effect/Function';
 import { TestClock } from 'effect/testing';
@@ -16,7 +16,6 @@ import type { EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { submitEmail } from '../../src/dispatcher/dispatch.ts';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { AKROS_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from '../../src/dispatcher/contract.ts';
-import { isUndeliverableRecipient } from '../../src/dispatcher/recipients.ts';
 import { agendaSenderFor, senderFor } from '../../src/dispatcher/senders.ts';
 
 type BindingRequest = EmailMessage | EmailMessageBuilder;
@@ -168,98 +167,57 @@ it.layer(
   );
 });
 
-const assertRuntimeDelivery = Effect.fn('EmailDeliveryTest.runtime')(function* assertRuntimeDelivery([
-  kind,
-  recipient,
-]: readonly [Parameters<typeof submitEmail>[1]['kind'], string]) {
-  let calls = 0;
-  const outcome = yield* submitEmail(
-    { ...planned, recipient },
-    {
-      deliveryLayer: () =>
-        Layer.succeed(EmailDeliveryService, {
-          send: () => {
-            calls += 1;
-            return Effect.succeed({ accepted: true, id: 'accepted' });
-          },
-        }),
-      kind,
-      provider: { configured: true, label: kind },
-    },
-    {},
-  );
-  expect(outcome).toEqual({ messageId: 'accepted', status: 'SENT' });
-  expect(calls).toBe(1);
-});
+const unreachable = (): never => {
+  throw new Error('must not submit test recipients without a test sink');
+};
 
-const submitsToSelectedRuntime = () =>
-  Effect.forEach(
-    [
-      ['smtp', 'person@example.com'],
-      ['cloudflare', message.to],
-    ] as const,
-    assertRuntimeDelivery,
-    { concurrency: 1 },
-  );
-
-describe('undeliverable recipients', () => {
+describe('test recipients on a Worker', () => {
   it.layer(Digest.layerWebCrypto)((test) => {
     for (const domain of [
       'demo.ontos',
       'najempark.demo',
-      'hanak.demo',
       'akros.demo',
-      'kavarna.demo',
       'nested.demo.ontos',
       'a.test',
       'a.invalid',
       'a.example',
       'a.local',
       'example.com',
+      'example.cz',
     ]) {
       test.effect(`skips ${domain} without constructing or calling a transport`, () =>
-        Effect.gen(function* skipFakeDomain() {
+        Effect.gen(function* skipTestDomain() {
           const outcome = yield* submitEmail(
             { ...planned, recipient: `person@${domain}` },
             {
-              deliveryLayer: () => {
-                throw new Error('must not submit fake recipients');
-              },
               kind: 'cloudflare',
               provider: { configured: true, label: 'Cloudflare' },
+              providerLayer: unreachable,
+              testSinkLayer: Option.none(),
             },
-            {},
           );
           expect(outcome).toEqual({ errorTag: 'undeliverable_recipient', status: 'SKIPPED' });
         }),
       );
     }
-    test.effect('skips seeded fake recipients on the local SMTP transport too', () =>
-      Effect.gen(function* skipFakeSmtp() {
-        const outcome = yield* submitEmail(
-          { ...planned, recipient: 'person@demo.ontos' },
-          {
-            deliveryLayer: () => {
-              throw new Error('must not submit fake recipients');
-            },
-            kind: 'smtp',
-            provider: { configured: true, label: 'Mailpit' },
-          },
-          {},
-        );
-        expect(outcome).toEqual({ errorTag: 'undeliverable_recipient', status: 'SKIPPED' });
+    test.effect('sends a real stage recipient to the binding', () =>
+      Effect.gen(function* realRecipient() {
+        let calls = 0;
+        const outcome = yield* submitEmail(planned, {
+          kind: 'cloudflare',
+          provider: { configured: true, label: 'Cloudflare' },
+          providerLayer: () =>
+            Layer.succeed(EmailDeliveryService, {
+              send: () => {
+                calls += 1;
+                return Effect.succeed({ accepted: true, id: 'accepted' });
+              },
+            }),
+          testSinkLayer: Option.none(),
+        });
+        expect(outcome).toEqual({ messageId: 'accepted', status: 'SENT' });
+        expect(calls).toBe(1);
       }),
-    );
-    it('normalizes suffixes without matching lookalike real domains or local-part test markers', () => {
-      expect(isUndeliverableRecipient('PERSON@AKROS.DEMO')).toBe(true);
-      expect(isUndeliverableRecipient('tester@notdemo.cz')).toBe(false);
-      expect(isUndeliverableRecipient('person@demo.ontos.attacker.dev')).toBe(false);
-      expect(isUndeliverableRecipient('real@extra.company', '.extra.company')).toBe(true);
-      expect(isUndeliverableRecipient('real@techsio.cz', '.extra.company')).toBe(false);
-    });
-    test.effect(
-      'sends documentation-domain recipients to the local SMTP capture, and real stage recipients to the binding',
-      submitsToSelectedRuntime,
     );
   });
 });
