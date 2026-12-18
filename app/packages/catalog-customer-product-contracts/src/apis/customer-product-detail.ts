@@ -6,6 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
   CustomerAttributeValueIdSchema,
+  CustomerMeasurementUnitIdSchema,
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
   CustomerUnitIdSchema,
@@ -29,7 +30,11 @@ export const CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM = 32;
 /** The most items one value of one axis holds: an axis allows at most this many values. */
 export const CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM = 1000;
 
-/** The canonical identity of one value of one axis of this Product: two keys are equal exactly when the values are. */
+/**
+ * Catalog's own identity of one value of one axis of this Product: two keys are equal exactly when the values are. It
+ * is a digest of the stored value without a secret, so a guess of the value can be checked against it: the Storefront
+ * API derives the public key from it with its own key and never forwards it.
+ */
 export const CustomerVariantAxisValueKeySchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
   Schema.brand('CatalogCustomerVariantAxisValueKey'),
 );
@@ -39,10 +44,11 @@ export type CustomerVariantAxisValueKey = typeof CustomerVariantAxisValueKeySche
 const customerLabelSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000), Schema.isTrimmed());
 
 /**
- * One item of an axis value, as Catalog stored it. A Controlled Attribute Value has a `label` only where Catalog holds
- * one approved and granted for display in exactly the requested locale. A measurement is its amount, as a decimal, in
- * the unit symbol it was recorded in. A text has no stated language, so its words are never given: only its key tells it
- * apart.
+ * One item of an axis value, as Catalog discloses it to Guests: only with a current DISPLAY grant of the Variant's value
+ * on that axis. A Controlled Attribute Value is effective and ACTIVE or RETIRED, and has a `label` only where Catalog
+ * holds one approved and granted for display in exactly the requested locale. A measurement is its exact `amount` in the
+ * Unit its discovery unit binding publishes, `unitId`, with that Unit's `unitLabel` under the same rule; the stored unit
+ * symbol is never given. A text value has no label Catalog could approve, so an axis of text is never stated.
  */
 export const CustomerVariantAxisValueItemSchema = Schema.Union([
   Schema.Struct({
@@ -53,18 +59,19 @@ export const CustomerVariantAxisValueItemSchema = Schema.Union([
   Schema.Struct({
     amount: Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
     kind: Schema.Literal('MEASUREMENT'),
-    unit: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+    unitId: CustomerMeasurementUnitIdSchema,
+    unitLabel: Schema.optionalKey(customerLabelSchema),
   }),
   Schema.Struct({ kind: Schema.Literal('SPECIAL'), state: Schema.Literals(['NONE', 'NOT_APPLICABLE', 'UNKNOWN']) }),
-  Schema.Struct({ kind: Schema.Literal('TEXT') }),
 ]);
 export type CustomerVariantAxisValueItem = typeof CustomerVariantAxisValueItemSchema.Type;
 
 /**
  * One Variant Axis of the Product, in Catalog's axis order. `label` is the axis's own label, present only where Catalog
  * holds one approved and granted for display in exactly the requested locale. `values` are exactly the values the
- * listed Variants carry on it, each once, in the order the listed Variants first carry them: a value only an unlisted
- * Variant carries is never named, and the Product's allowed values are not stated.
+ * listed Variants carry on it, each once and at least two, in Catalog's value order: measurements by amount, then
+ * Controlled Attribute Values by id, then the special states. A value only an unlisted Variant carries is never named,
+ * and the Product's allowed values are not stated.
  */
 const customerVariantAxisSchema = Schema.Struct({
   axisId: CustomerVariantAxisIdSchema,
@@ -77,7 +84,7 @@ const customerVariantAxisSchema = Schema.Struct({
       ),
       key: CustomerVariantAxisValueKeySchema,
     }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM)),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM)),
 });
 
 /**
@@ -105,8 +112,8 @@ const customerProductVariantsSchema = Schema.Array(
 ).check(Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
 
 /**
- * The Variant Axes of the Product the listed Variants are told apart by; absent when no Variant is listed or the
- * Product has no Current Variant Axis.
+ * The Variant Axes of the Product on which the listed Variants differ and whose values Catalog discloses; absent when
+ * there is none, as for a Product with one listed Variant.
  */
 const customerProductVariantAxesSchema = Schema.optionalKey(
   Schema.Array(customerVariantAxisSchema).check(

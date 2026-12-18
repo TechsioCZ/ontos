@@ -30,6 +30,12 @@ export const CustomerAttributeValueIdSchema = Schema.String.check(Schema.isUUID(
 );
 export type CustomerAttributeValueId = typeof CustomerAttributeValueIdSchema.Type;
 
+/** The Catalog measurement Unit `resourceId` a Variant Axis value is bound to for display. */
+export const CustomerMeasurementUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerMeasurementUnitId'),
+);
+export type CustomerMeasurementUnitId = typeof CustomerMeasurementUnitIdSchema.Type;
+
 /** Matched exactly against stored Catalog locales; no fallback language is ever substituted. */
 export const CustomerProductLocaleSchema = Schema.String.check(
   Schema.isMinLength(2),

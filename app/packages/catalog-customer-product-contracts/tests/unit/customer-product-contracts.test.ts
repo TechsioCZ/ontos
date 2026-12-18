@@ -147,6 +147,7 @@ describe('customer Product contracts', () => {
     Effect.gen(function* axesOfListedVariants() {
       const axisId = '44444444-4444-4444-8444-444444444444';
       const valueId = '55555555-5555-4555-8555-555555555555';
+      const unitId = '66666666-6666-4666-8666-666666666666';
       const small = 'a'.repeat(64);
       const large = 'b'.repeat(64);
       const hidden = 'c'.repeat(64);
@@ -157,38 +158,50 @@ describe('customer Product contracts', () => {
       const described = (values: Schema.Json, variants: Schema.Json) =>
         acceptsDetail({ ...translated, variantAxes: [{ axisId, label: 'Velikost', values }], variants });
       const carrying = (key: string, id = variantId) => ({ axisValues: [{ axisId, key }], variantId: id });
+      const both = [carrying(small), carrying(large, otherId)];
       expect(
         yield* described(
-          [value(small), value(large, [{ amount: '42.5', kind: 'MEASUREMENT', unit: 'mm' }])],
-          [carrying(small), carrying(large, otherId)],
+          [value(small), value(large, [{ amount: '42.5', kind: 'MEASUREMENT', unitId, unitLabel: 'mm' }])],
+          both,
         ),
       ).toBe(true);
       expect(
         yield* described(
-          [value(small, [{ kind: 'TEXT' }]), value(large, [{ kind: 'SPECIAL', state: 'NOT_APPLICABLE' }])],
-          [carrying(small), carrying(large, otherId)],
+          [
+            value(small, [{ amount: '42.5', kind: 'MEASUREMENT', unitId }]),
+            value(large, [{ kind: 'SPECIAL', state: 'NOT_APPLICABLE' }]),
+          ],
+          both,
         ),
       ).toBe(true);
       // A value no listed Variant carries would tell of a hidden one; so would a count or a gap.
-      expect(yield* described([value(small), value(hidden)], [carrying(small)])).toBe(false);
+      expect(yield* described([value(small), value(large), value(hidden)], both)).toBe(false);
       // A Variant must state its value on every axis, and only a value the axis names.
-      expect(yield* described([value(small)], [carrying(small), { variantId: otherId }])).toBe(false);
-      expect(yield* described([value(small)], [carrying(hidden)])).toBe(false);
-      expect(yield* described([value(small), value(small)], [carrying(small)])).toBe(false);
-      expect(yield* described([value(small)], [])).toBe(false);
-      // Axis values without axes, a text's words, a borrowed label and a raw value set are all refused.
+      expect(yield* described([value(small), value(large)], [...both, { variantId: idOf(9) }])).toBe(false);
+      expect(yield* described([value(small), value(large)], [carrying(small), carrying(hidden, otherId)])).toBe(false);
+      expect(yield* described([value(small), value(small)], both)).toBe(false);
+      expect(yield* described([value(small), value(large)], [])).toBe(false);
+      // An axis on which every listed Variant has the same value tells nothing apart, so none is stated.
+      expect(yield* described([value(small)], [carrying(small), carrying(small, otherId)])).toBe(false);
+      // Axis values without axes, a text in any form, a raw unit symbol, a borrowed label and a raw value set are refused.
       expect(yield* acceptsDetail({ ...translated, variants: [carrying(small)] })).toBe(false);
-      expect(yield* described([value(small, [{ kind: 'TEXT', text: 'matte' }])], [carrying(small)])).toBe(false);
+      expect(yield* described([value(small, [{ kind: 'TEXT' }]), value(large)], both)).toBe(false);
+      expect(yield* described([value(small, [{ kind: 'TEXT', text: 'matte' }]), value(large)], both)).toBe(false);
+      expect(
+        yield* described([value(small, [{ amount: '42.5', kind: 'MEASUREMENT', unit: 'mm' }]), value(large)], both),
+      ).toBe(false);
       expect(
         yield* described(
-          [value(small, [{ kind: 'CONTROLLED', label: 'S', locale: 'en', valueId }])],
-          [carrying(small)],
+          [value(small, [{ kind: 'CONTROLLED', label: 'S', locale: 'en', valueId }]), value(large)],
+          both,
         ),
       ).toBe(false);
-      expect(yield* described([value(small, [])], [carrying(small)])).toBe(false);
-      expect(yield* described([value('not-a-key')], [carrying('not-a-key')])).toBe(false);
+      expect(yield* described([value(small, []), value(large)], both)).toBe(false);
       expect(
-        yield* described([value(small, [{ amount: '1e3', kind: 'MEASUREMENT', unit: 'mm' }])], [carrying(small)]),
+        yield* described([value('not-a-key'), value(large)], [carrying('not-a-key'), carrying(large, otherId)]),
+      ).toBe(false);
+      expect(
+        yield* described([value(small, [{ amount: '1e3', kind: 'MEASUREMENT', unitId }]), value(large)], both),
       ).toBe(false);
       expect(yield* acceptsDetail({ ...translated, variantAxes: [], variants: [{ variantId }] })).toBe(false);
     }),
@@ -196,26 +209,34 @@ describe('customer Product contracts', () => {
 
   it.effect('holds as many axes as Catalog lets a Product declare and as many items as an axis allows values', () =>
     Effect.gen(function* boundedAxes() {
-      const key = 'a'.repeat(64);
-      const axes = (count: number) =>
-        acceptsDetail({
+      const keys = ['a'.repeat(64), 'b'.repeat(64)] as const;
+      const special = { kind: 'SPECIAL', state: 'NONE' } as const;
+      const twoVariants = (axisIds: readonly string[]) =>
+        [variantId, otherId].map((id, position) => ({
+          axisValues: axisIds.map((axisId) => ({ axisId, key: keys[position] ?? '' })),
+          variantId: id,
+        }));
+      const axes = (count: number) => {
+        const axisIds = Array.from({ length: count }, (_, index) => idOf(index));
+        return acceptsDetail({
           ...translated,
-          variantAxes: Array.from({ length: count }, (_, index) => ({
-            axisId: idOf(index),
-            values: [{ items: [{ kind: 'TEXT' }], key }],
-          })),
-          variants: [
-            { axisValues: Array.from({ length: count }, (_, index) => ({ axisId: idOf(index), key })), variantId },
-          ],
+          variantAxes: axisIds.map((axisId) => ({ axisId, values: keys.map((key) => ({ items: [special], key })) })),
+          variants: twoVariants(axisIds),
         });
+      };
       expect(yield* axes(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM)).toBe(true);
       expect(yield* axes(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM + 1)).toBe(false);
       const axisId = idOf(0);
       const items = (count: number) =>
         acceptsDetail({
           ...translated,
-          variantAxes: [{ axisId, values: [{ items: Array.from({ length: count }, () => ({ kind: 'TEXT' })), key }] }],
-          variants: [{ axisValues: [{ axisId, key }], variantId }],
+          variantAxes: [
+            {
+              axisId,
+              values: keys.map((key) => ({ items: Array.from({ length: count }, () => special), key })),
+            },
+          ],
+          variants: twoVariants([axisId]),
         });
       expect(yield* items(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM)).toBe(true);
       expect(yield* items(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM + 1)).toBe(false);

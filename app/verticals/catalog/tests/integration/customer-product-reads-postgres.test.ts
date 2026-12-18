@@ -194,7 +194,7 @@ it.live(
       const { draft, first, second, third } = prepared;
       assert('product' in draft);
 
-      // The finish axis has an approved label in English and in Czech, but only the English one is granted for display.
+      // The finish axis has an approved label in English and in Czech, and the English one is granted for display.
       const axisId = first.attributeDefinitionRef.resourceId;
       const labelAt = DateTime.subtract(yield* DateTime.now, { minutes: 1 });
       yield* fixture
@@ -363,32 +363,23 @@ it.live(
         [first.selected, first.alternate].map(({ variantRef }): string => variantRef.resourceId),
         Order.String,
       );
-      const finishKey = expect.stringMatching(/^[0-9a-f]{64}$/u);
-      const finish = { items: [{ kind: 'TEXT' }], key: finishKey };
       const english = yield* detail({ locale: 'en', productId });
       expect(english).toEqual({
         locale: 'en',
         name: 'Observed sample',
         productId,
         translationStatus: 'PRESENT',
-        variantAxes: [{ axisId, label: 'Surface finish', values: [finish, finish] }],
         variants: variantIds.map((variantId) => ({
-          axisValues: [{ axisId, key: finishKey }],
           unitId: expect.any(String),
           unitLabel: expect.any(String),
           variantId,
         })),
       });
-      // The two Variants are told apart by their finish; a text's words are never given, in any locale.
-      const finishOf = (variantId: string) =>
-        english.variants.find((variant) => variant.variantId === variantId)?.axisValues?.[0]?.key;
-      const selectedFinish = finishOf(first.selected.variantRef.resourceId);
-      const alternateFinish = finishOf(first.alternate.variantRef.resourceId);
-      expect(selectedFinish).not.toBe(alternateFinish);
+      // The two Variants differ only by a text finish, which has no label Catalog could approve: although its axis is
+      // labelled and granted, the finish is not stated in any locale and the Product keeps the whole-Variant choice.
       expect(JSON.stringify(english)).not.toContain('matte');
-      // The Czech label is approved but not granted for display: the axis has no label, and none is borrowed.
-      const czech = yield* detail({ locale: 'cs', productId });
-      expect(czech.variantAxes).toEqual([{ axisId, values: [finish, finish] }]);
+      expect(JSON.stringify(english)).not.toContain(axisId);
+      expect('variantAxes' in (yield* detail({ locale: 'cs', productId }))).toBe(false);
       const hidden = (id: CustomerProductId) => detail({ locale: 'en', productId: id }).pipe(Effect.flip);
       const absent = yield* hidden(CustomerProductIdSchema.make(yield* nextId));
       const unreleased = yield* hidden(productIdOf(draft.product.productRef));
@@ -416,18 +407,9 @@ it.live(
           Match.orElse(() => false),
         );
       expect(isRetired(yield* retire(first.selected.variantRef))).toBe(true);
-      const afterRetirement = yield* detail({ locale: 'en', productId });
-      expect(afterRetirement).toMatchObject({
-        variants: [
-          { axisValues: [{ axisId, key: alternateFinish }], variantId: first.alternate.variantRef.resourceId },
-        ],
+      expect(yield* detail({ locale: 'en', productId })).toMatchObject({
+        variants: [{ variantId: first.alternate.variantRef.resourceId }],
       });
-      // The retired Variant's finish is gone with it: no value, count or gap tells of it.
-      expect(afterRetirement.variantAxes).toEqual([
-        { axisId, label: 'Surface finish', values: [{ items: [{ kind: 'TEXT' }], key: alternateFinish }] },
-      ]);
-      assert(selectedFinish !== undefined);
-      expect(JSON.stringify(afterRetirement)).not.toContain(selectedFinish);
       expect(isRetired(yield* retire(first.alternate.variantRef))).toBe(true);
       expect(Schema.is(CustomerProductDetailNotFoundProblemSchema)(yield* hidden(productId))).toBe(true);
       expect((yield* page({ limit: 50, locale: 'en' })).items.map((item) => item.productId)).toEqual(

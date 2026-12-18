@@ -1,6 +1,7 @@
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import {
   CustomerAttributeValueIdSchema,
+  CustomerMeasurementUnitIdSchema,
   CustomerProductIdSchema,
   CustomerUnitIdSchema,
   CustomerVariantAxisIdSchema,
@@ -20,8 +21,8 @@ import {
   CatalogSelectionMembershipSchema,
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
-import { Cause, Effect, Exit, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Cause, Effect, Exit, Option, Schema } from 'effect';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { customerProductDetailRead, readCustomerProductDetail } from '../../src/api/customer-product-detail.read.ts';
 import { customerProductPageRead, readCustomerProductPage } from '../../src/api/customer-product-page.read.ts';
@@ -32,6 +33,7 @@ import {
   withinVariantMaximum,
 } from '../../src/persistence/customer-product-reads.ts';
 import type {
+  CustomerMeasurementForm,
   CustomerProductReads,
   CustomerRecordedAxisValue,
   CustomerRecordedVariant,
@@ -59,46 +61,122 @@ const largeVariant = CustomerVariantIdSchema.make(uuid(6));
 const unit = CustomerUnitIdSchema.make(uuid(7));
 const sizeAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000011');
 const finishAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000012');
-const smallValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000013');
-const largeValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000014');
+const lengthAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000015');
+const colourAxis = CustomerVariantAxisIdSchema.make('00000000-0000-4000-8000-000000000016');
+const smallValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000014');
+const largeValue = CustomerAttributeValueIdSchema.make('00000000-0000-4000-8000-000000000013');
+const centimetre = CustomerMeasurementUnitIdSchema.make('00000000-0000-4000-8000-000000000017');
 const keyOf = (digit: string) => CustomerVariantAxisValueKeySchema.make(digit.repeat(64));
 const sizeOf = (valueId: typeof smallValue): CustomerRecordedAxisValue => ({
   axisId: sizeAxis,
   items: [{ kind: 'CONTROLLED', valueId }],
   key: keyOf(valueId === smallValue ? 'a' : 'b'),
 });
+const lengthOf = (amount: string, key: string): CustomerRecordedAxisValue => ({
+  axisId: lengthAxis,
+  items: [{ amount, kind: 'MEASUREMENT', unitSymbol: 'cm' }],
+  key: keyOf(key),
+});
+const notApplicable: CustomerRecordedAxisValue = {
+  axisId: lengthAxis,
+  items: [{ kind: 'SPECIAL', state: 'NOT_APPLICABLE' }],
+  key: keyOf('e'),
+};
 const matte: CustomerRecordedAxisValue = { axisId: finishAxis, items: [{ kind: 'TEXT' }], key: keyOf('c') };
 const gloss: CustomerRecordedAxisValue = { axisId: finishAxis, items: [{ kind: 'TEXT' }], key: keyOf('d') };
+const red: CustomerRecordedAxisValue = {
+  axisId: colourAxis,
+  items: [{ kind: 'CONTROLLED', valueId: CustomerAttributeValueIdSchema.make(uuid(9)) }],
+  key: keyOf('f'),
+};
 const retiredVariant = CustomerVariantIdSchema.make(uuid(8));
-/** Two listed Variants told apart by a size and a finish, and one that only a hidden Variant would carry. */
+/**
+ * Two listed Variants told apart by a size and a length, sharing a colour, differing by a finish of text; and one that
+ * only a hidden Variant would carry.
+ */
 const axisVariants = (withRetired: boolean): readonly CustomerRecordedVariant[] => [
-  { axisValues: [sizeOf(largeValue), matte], variantId: largeVariant },
-  { axisValues: [sizeOf(smallValue), matte], variantId: smallVariant },
-  ...(withRetired ? [{ axisValues: [sizeOf(smallValue), gloss], variantId: retiredVariant }] : []),
+  { axisValues: [sizeOf(largeValue), lengthOf('20', '2'), red, matte], variantId: largeVariant },
+  { axisValues: [sizeOf(smallValue), lengthOf('9.50', '1'), red, gloss], variantId: smallVariant },
+  ...(withRetired ? [{ axisValues: [sizeOf(smallValue), notApplicable, red, matte], variantId: retiredVariant }] : []),
 ];
+
+/** Each read a detail makes of the disclosure facts, with what it asked. */
+interface Asked {
+  readonly controlled: (readonly string[])[];
+  readonly grants: (readonly [readonly string[], readonly string[]])[];
+  readonly labels: (readonly [string, Parameters<CustomerProductReads['axisLabels']>[1]])[];
+  readonly measurements: (readonly string[])[];
+}
+
+/** The disclosure Catalog grants: every value of every Variant, the controlled values and a bound centimetre. */
+interface Disclosed {
+  readonly controlled?: readonly string[];
+  readonly granted?: (variantId: string, axisId: string) => boolean;
+  readonly measured?: readonly string[];
+}
 
 const outage = new CatalogPersistenceUnavailable({
   code: 'catalog_persistence_unavailable',
   reason: 'private database diagnostic',
 });
 
+/** Catalog's binding publishes a value stored in `cm` in the centimetre Unit, and no other. */
+const inCentimetres: CustomerMeasurementForm = ({ amount, unitSymbol }) =>
+  unitSymbol === 'cm' ? Option.some({ amount, unitId: centimetre }) : Option.none();
+
+const grantedAxes = (
+  granted: (variantId: string, axisId: string) => boolean,
+  variantId: string,
+  axisIds: readonly string[],
+): ReadonlySet<string> => new Set(axisIds.filter((axisId) => granted(variantId, axisId)));
+
+const axisIdsOf = (detail: { readonly variantAxes?: readonly { readonly axisId: string }[] }) =>
+  detail.variantAxes?.map(({ axisId }) => axisId);
+
 const catalog = (options: {
+  readonly disclosed?: Disclosed;
   readonly notReady?: readonly CustomerProductId[];
   readonly products: readonly CustomerProductId[];
   readonly unverifiable?: readonly CustomerProductId[];
   readonly variants?: Effect.Effect<readonly CustomerRecordedVariant[], CatalogPersistenceUnavailable>;
 }) => {
   const examined: CustomerProductId[] = [];
-  const labelsAsked: (readonly [string, readonly string[], readonly string[]])[] = [];
+  const asked: Asked = { controlled: [], grants: [], labels: [], measurements: [] };
+  const {
+    controlled = [smallValue, largeValue, uuid(9)],
+    granted = () => true,
+    measured = [lengthAxis],
+  } = options.disclosed ?? {};
   const services: CustomerProductReads = {
     activeProductIds: (after, take) =>
       Effect.succeed(options.products.filter((id) => after === undefined || id > after).slice(0, take)),
-    axisLabels: (locale, axisIds, valueIds) =>
+    axisLabels: (locale, resources) =>
       Effect.sync(() => {
-        labelsAsked.push([locale, axisIds, valueIds]);
+        asked.labels.push([locale, resources]);
         return locale === 'cs'
-          ? { axes: new Map([[sizeAxis, 'Velikost']]), values: new Map([[smallValue, 'S']]) }
-          : { axes: new Map(), values: new Map() };
+          ? {
+              axes: new Map([[sizeAxis, 'Velikost']]),
+              units: new Map([[centimetre, 'cm']]),
+              values: new Map([[smallValue, 'S']]),
+            }
+          : { axes: new Map(), units: new Map(), values: new Map() };
+      }),
+    axisMeasurements: (axisIds) =>
+      Effect.sync(() => {
+        asked.measurements.push(axisIds);
+        return new Map(
+          axisIds.flatMap((axisId) => (measured.includes(axisId) ? [[axisId, inCentimetres] as const] : [])),
+        );
+      }),
+    axisValueGrants: (variantIds, axisIds) =>
+      Effect.sync(() => {
+        asked.grants.push([variantIds, axisIds]);
+        return new Map(variantIds.map((variantId) => [variantId, grantedAxes(granted, variantId, axisIds)]));
+      }),
+    disclosedControlledValues: (valueIds) =>
+      Effect.sync(() => {
+        asked.controlled.push(valueIds);
+        return new Set(valueIds.filter((valueId) => controlled.includes(valueId)));
       }),
     isCatalogReady: (productId) =>
       Effect.suspend(() => {
@@ -125,8 +203,27 @@ const catalog = (options: {
       Effect.succeed(locale === 'cs' ? new Map([[smallVariant, { name: 'Malá' }]]) : new Map()),
     variantUnits: () => Effect.succeed(new Map([[smallVariant, { label: 'ks', unitId: unit }]])),
   };
-  return { examined, labelsAsked, services };
+  return { asked, examined, services };
 };
+
+const detailOf = (
+  options: Parameters<typeof catalog>[0],
+  locale = 'cs',
+): Effect.Effect<
+  { readonly asked: Asked; readonly detail: Effect.Success<ReturnType<typeof readCustomerProductDetail>> },
+  unknown
+> => {
+  const { asked, services } = catalog(options);
+  return readCustomerProductDetail({ locale, productId: first }, services).pipe(
+    Effect.map((detail) => ({ asked, detail })),
+    Effect.provide(NodeCrypto.layer),
+  );
+};
+
+/** The two listed Variants' values on the axes Catalog discloses, by Variant. */
+const keysOf = (detail: {
+  readonly variants: readonly { readonly axisValues?: unknown; readonly variantId: string }[];
+}) => detail.variants.map(({ axisValues, variantId }) => ({ axisValues, variantId }));
 
 describe('customer Product page', () => {
   it.effect('takes candidate ids by keyset without assessing any of them', () =>
@@ -205,87 +302,192 @@ describe('customer Product detail', () => {
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('carries the Variant Axes the listed Variants are told apart by, labelled only in exactly the locale', () =>
-    Effect.gen(function* axesOfListedVariants() {
-      const { labelsAsked, services } = catalog({
+  it.effect(
+    'carries the disclosed axes the listed Variants differ on, in value order, labelled only in the locale',
+    () =>
+      Effect.gen(function* axesOfListedVariants() {
+        const { asked, detail: czech } = yield* detailOf({
+          products: [first],
+          variants: Effect.succeed(axisVariants(false)),
+        });
+        expect(czech.variantAxes).toEqual([
+          {
+            axisId: sizeAxis,
+            label: 'Velikost',
+            values: [
+              // Catalog's value order, not the order the listed Variants sort in.
+              { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
+              { items: [{ kind: 'CONTROLLED', label: 'S', valueId: smallValue }], key: keyOf('a') },
+            ],
+          },
+          {
+            axisId: lengthAxis,
+            values: [
+              // A measurement in the Unit its binding publishes, never the stored symbol; by exact amount.
+              {
+                items: [{ amount: '9.50', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }],
+                key: keyOf('1'),
+              },
+              { items: [{ amount: '20', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }], key: keyOf('2') },
+            ],
+          },
+        ]);
+        expect(keysOf(czech)).toEqual([
+          {
+            axisValues: [
+              { axisId: sizeAxis, key: keyOf('a') },
+              { axisId: lengthAxis, key: keyOf('1') },
+            ],
+            variantId: smallVariant,
+          },
+          {
+            axisValues: [
+              { axisId: sizeAxis, key: keyOf('b') },
+              { axisId: lengthAxis, key: keyOf('2') },
+            ],
+            variantId: largeVariant,
+          },
+        ]);
+        expect(variantAxesDescribeVariants(czech)).toBe(true);
+        expect(Schema.is(CustomerProductDetailResponseSchema)(czech)).toBe(true);
+        // The colour every listed Variant shares and the text finish are not asked about: neither is ever stated.
+        expect(asked.grants).toEqual([
+          [
+            [smallVariant, largeVariant],
+            [sizeAxis, lengthAxis],
+          ],
+        ]);
+        expect(asked.controlled).toEqual([[smallValue, largeValue]]);
+        expect(asked.measurements).toEqual([[lengthAxis]]);
+        expect(asked.labels).toEqual([
+          ['cs', { axisIds: [sizeAxis, lengthAxis], unitIds: [centimetre], valueIds: [largeValue, smallValue] }],
+        ]);
+        expect(JSON.stringify(czech)).not.toContain('"unit"');
+        // No approved and granted label in the locale asked: the label is absent, never another language's.
+        const { detail: english } = yield* detailOf(
+          { products: [first], variants: Effect.succeed(axisVariants(false)) },
+          'en',
+        );
+        expect(english.variantAxes?.map(({ axisId, values }) => ({ axisId, values }))).toEqual(
+          czech.variantAxes?.map(({ axisId, values }) => ({
+            axisId,
+            values: values.map(({ items, key }) => ({
+              items: items.map((item) => {
+                if (item.kind === 'CONTROLLED') {
+                  return { kind: item.kind, valueId: item.valueId };
+                }
+                return item.kind === 'MEASUREMENT'
+                  ? { amount: item.amount, kind: item.kind, unitId: item.unitId }
+                  : item;
+              }),
+              key,
+            })),
+          })),
+        );
+        expect(english.variantAxes?.some((axis) => 'label' in axis)).toBe(false);
+      }),
+  );
+
+  it.effect(
+    'leaves out an axis any listed Variant value of which Catalog does not disclose, and asks no label of it',
+    () =>
+      Effect.gen(function* withheldAxes() {
+        const variants = Effect.succeed(axisVariants(false));
+        // One Variant's value on the size is not granted for display: the whole axis goes, the length stays.
+        const ungranted = yield* detailOf({
+          disclosed: { granted: (variantId, axisId) => !(variantId === largeVariant && axisId === sizeAxis) },
+          products: [first],
+          variants,
+        });
+        expect(axisIdsOf(ungranted.detail)).toEqual([lengthAxis]);
+        expect(ungranted.asked.labels[0]?.[1].valueIds).toEqual([]);
+        expect(keysOf(ungranted.detail).map(({ axisValues }) => axisValues)).toEqual([
+          [{ axisId: lengthAxis, key: keyOf('1') }],
+          [{ axisId: lengthAxis, key: keyOf('2') }],
+        ]);
+        // A Controlled Attribute Value not in effect or in no allowed state.
+        const ineffective = yield* detailOf({ disclosed: { controlled: [smallValue] }, products: [first], variants });
+        expect(axisIdsOf(ineffective.detail)).toEqual([lengthAxis]);
+        // A measurement without a binding Search would publish it by.
+        const unbound = yield* detailOf({ disclosed: { measured: [] }, products: [first], variants });
+        expect(axisIdsOf(unbound.detail)).toEqual([sizeAxis]);
+        // Nothing disclosed: no axis, no Variant value, no label read; the Variants are listed as before.
+        const nothing = yield* detailOf({ disclosed: { granted: () => false }, products: [first], variants });
+        expect('variantAxes' in nothing.detail).toBe(false);
+        expect(nothing.detail.variants.every((variant) => !('axisValues' in variant))).toBe(true);
+        expect(nothing.asked.labels).toEqual([]);
+        expect(Schema.is(CustomerProductDetailResponseSchema)(nothing.detail)).toBe(true);
+      }),
+  );
+
+  it.effect('states no axis on which the listed Variants do not differ, and none for a single Variant', () =>
+    Effect.gen(function* undistinguishingAxes() {
+      const [large] = axisVariants(false);
+      assert(large !== undefined);
+      const single = yield* detailOf({ products: [first], variants: Effect.succeed([large]) });
+      expect('variantAxes' in single.detail).toBe(false);
+      expect(single.detail.variants).toEqual([{ variantId: largeVariant }]);
+      expect(single.asked).toEqual({ controlled: [], grants: [], labels: [], measurements: [] });
+      const sameSize = yield* detailOf({
         products: [first],
-        variants: Effect.succeed(axisVariants(false)),
+        variants: Effect.succeed([
+          { axisValues: [sizeOf(smallValue), lengthOf('9.50', '1')], variantId: smallVariant },
+          { axisValues: [sizeOf(smallValue), lengthOf('20', '2')], variantId: largeVariant },
+        ]),
       });
-      const czech = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
-      expect(czech.variantAxes).toEqual([
-        {
-          axisId: sizeAxis,
-          label: 'Velikost',
-          values: [
-            { items: [{ kind: 'CONTROLLED', label: 'S', valueId: smallValue }], key: keyOf('a') },
-            { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
-          ],
-        },
-        { axisId: finishAxis, values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }] },
-      ]);
-      expect(czech.variants.map(({ axisValues, variantId }) => ({ axisValues, variantId }))).toEqual([
-        {
-          axisValues: [
-            { axisId: sizeAxis, key: keyOf('a') },
-            { axisId: finishAxis, key: keyOf('c') },
-          ],
-          variantId: smallVariant,
-        },
-        {
-          axisValues: [
-            { axisId: sizeAxis, key: keyOf('b') },
-            { axisId: finishAxis, key: keyOf('c') },
-          ],
-          variantId: largeVariant,
-        },
-      ]);
-      expect(variantAxesDescribeVariants(czech)).toBe(true);
-      expect(Schema.is(CustomerProductDetailResponseSchema)(czech)).toBe(true);
-      // Labels are asked only for the axes and the controlled values the listed Variants carry.
-      expect(labelsAsked).toEqual([['cs', [sizeAxis, finishAxis], [smallValue, largeValue]]]);
-      // No approved and granted label in the locale asked: the label is absent, never another language's.
-      const english = yield* readCustomerProductDetail({ locale: 'en', productId: first }, services);
-      expect(english.variantAxes).toEqual([
-        {
-          axisId: sizeAxis,
-          values: [
-            { items: [{ kind: 'CONTROLLED', valueId: smallValue }], key: keyOf('a') },
-            { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
-          ],
-        },
-        { axisId: finishAxis, values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }] },
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+      expect(sameSize.detail.variantAxes?.map(({ axisId }) => axisId)).toEqual([lengthAxis]);
+    }),
+  );
+
+  it.effect('leaves out an axis whose text has no approved label, and one whose stored item has no customer form', () =>
+    Effect.gen(function* undisclosableItems() {
+      const textOnly = yield* detailOf({
+        products: [first],
+        variants: Effect.succeed([
+          { axisValues: [matte], variantId: largeVariant },
+          { axisValues: [gloss], variantId: smallVariant },
+        ]),
+      });
+      expect('variantAxes' in textOnly.detail).toBe(false);
+      expect(textOnly.asked.grants).toEqual([]);
+      // A unit longer than the read allows, or any other stored item no owner write produces, is not a customer value:
+      // the Product keeps its detail and the whole-Variant choice instead of becoming unavailable.
+      const unreadable = yield* detailOf({
+        products: [first],
+        variants: Effect.succeed([
+          { axisValues: [sizeOf(largeValue), { axisId: lengthAxis, key: keyOf('2') }], variantId: largeVariant },
+          { axisValues: [sizeOf(smallValue), lengthOf('9.50', '1')], variantId: smallVariant },
+        ]),
+      });
+      expect(unreadable.detail.variantAxes?.map(({ axisId }) => axisId)).toEqual([sizeAxis]);
+      expect(unreadable.detail.variants.map(({ variantId }) => variantId)).toEqual([smallVariant, largeVariant]);
+    }),
   );
 
   it.effect('names no axis value, count or gap of a Variant it does not list', () =>
     Effect.gen(function* hiddenVariantValues() {
-      const listedThree = yield* readCustomerProductDetail(
-        { locale: 'cs', productId: first },
-        catalog({ products: [first], variants: Effect.succeed(axisVariants(true)) }).services,
-      );
-      expect(listedThree.variantAxes?.[1]?.values.map(({ key }) => key)).toEqual([keyOf('c'), keyOf('d')]);
-      // The same Product once that Variant is no longer recorded ACTIVE: its finish is gone, nothing marks the place.
-      const { labelsAsked, services } = catalog({ products: [first], variants: Effect.succeed(axisVariants(false)) });
-      const listedTwo = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
-      expect(listedTwo.variantAxes?.[1]).toEqual({
-        axisId: finishAxis,
-        values: [{ items: [{ kind: 'TEXT' }], key: keyOf('c') }],
-      });
-      expect(JSON.stringify(listedTwo)).not.toContain(keyOf('d'));
-      expect(JSON.stringify(listedTwo)).not.toContain(retiredVariant);
-      expect(labelsAsked.flatMap((asked) => asked[2])).toEqual([smallValue, largeValue]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+      const listedThree = yield* detailOf({ products: [first], variants: Effect.succeed(axisVariants(true)) });
+      expect(listedThree.detail.variantAxes?.[1]?.values.map(({ key }) => key)).toEqual([
+        keyOf('1'),
+        keyOf('2'),
+        keyOf('e'),
+      ]);
+      // The same Product once that Variant is no longer recorded ACTIVE: its length is gone, nothing marks the place.
+      const listedTwo = yield* detailOf({ products: [first], variants: Effect.succeed(axisVariants(false)) });
+      expect(listedTwo.detail.variantAxes?.[1]?.values.map(({ key }) => key)).toEqual([keyOf('1'), keyOf('2')]);
+      expect(JSON.stringify(listedTwo.detail)).not.toContain(keyOf('e'));
+      expect(JSON.stringify(listedTwo.detail)).not.toContain(retiredVariant);
+      expect(JSON.stringify(listedTwo.asked)).not.toContain(retiredVariant);
+    }),
   );
 
-  it.effect('states no axes for a Product without a Current Variant Axis, and reads no label', () =>
+  it.effect('states no axes for a Product without a Current Variant Axis, and reads no disclosure', () =>
     Effect.gen(function* noAxes() {
-      const { labelsAsked, services } = catalog({ products: [first] });
-      const detail = yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services);
+      const { asked, detail } = yield* detailOf({ products: [first] });
       expect('variantAxes' in detail).toBe(false);
       expect(detail.variants.every((variant) => !('axisValues' in variant))).toBe(true);
-      expect(labelsAsked).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+      expect(asked).toEqual({ controlled: [], grants: [], labels: [], measurements: [] });
+    }),
   );
 
   it.effect('answers a ready Product with no recorded combination with an empty list of Variants', () =>
