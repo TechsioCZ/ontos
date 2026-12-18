@@ -44,6 +44,8 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { storefrontListingQueryOptions } from '../../api/query-live.ts';
+import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
+import type { StorefrontAddressesLookupServiceContract } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { runStorefrontProductSearch } from '../../src/api/storefront-product-search.read.ts';
 import { runStorefrontSearchSuggestions } from '../../src/api/storefront-search-suggestions.read.ts';
@@ -362,6 +364,12 @@ type SealAnswer = typeof sealAnswers.Type;
 interface Scenario {
   /** Company B is enrolled but Search keeps no index for it. */
   readonly bWithoutIndex?: boolean;
+  /**
+   * The storefront address lookup a page with hits makes in production: `answers` confirms a page (an installed
+   * Registry answers or times out), `local` proves no request can be issued. Absent, the service is not installed and
+   * the page is served with every link temporarily unavailable, without re-proving the release.
+   */
+  readonly links?: 'answers' | 'local';
   /** The seal sealed under company A's lane moved since a cursor was issued. */
   readonly movedSeal?: boolean;
   /** The storefront configures suggestions without a Product group: only Categories and Content. */
@@ -410,6 +418,15 @@ const unansweredOwner = (reached: Deferred.Deferred<true>, interrupted: string[]
   );
 
 const callName = (step: ExecutionStandInStep) => (step.kind === 'call' ? [step.name] : []);
+
+/** The repository statements one page made, by name. */
+const readsOf = (names: readonly string[]) => {
+  const counted: Record<string, number> = {};
+  for (const name of names) {
+    counted[name] = (counted[name] ?? 0) + 1;
+  }
+  return counted;
+};
 
 const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { readonly aPrivate?: boolean } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
@@ -471,10 +488,19 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
     ),
   );
   const memo = Context.get(services, StorefrontFastPathMemo);
+  /** The storefront address lookup of this attempt's page, when the scenario says a deployment has one. */
+  let lookup: StorefrontAddressesLookupServiceContract | undefined;
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.provideService(DiscoveryReadStores, stores), Effect.provide(services));
+    lookup === undefined
+      ? effect.pipe(Effect.provideService(DiscoveryReadStores, stores), Effect.provide(services))
+      : effect.pipe(
+          Effect.provideService(StorefrontAddressesLookupService, lookup),
+          Effect.provideService(DiscoveryReadStores, stores),
+          Effect.provide(services),
+        );
   return ({
     bWithoutIndex = false,
+    links,
     movedSeal = false,
     noProductSuggestions: configured = false,
     revokedAfterAdmission = false,
@@ -494,14 +520,33 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       readonly proof: string;
     }[] = [];
     const generation = configured ? 1 : 0;
+    const configurationReads: string[] = [];
+    const linkLookups: string[] = [];
+    lookup =
+      links === undefined
+        ? undefined
+        : {
+            confirm: () =>
+              Effect.sync(() => {
+                linkLookups.push('confirm');
+                return new Map();
+              }),
+            isLocal: () => links === 'local',
+          };
+    /** One statement of the configuration repository, named so a page's reads can be counted. */
+    const repositoryRead = <A>(name: string, answer: () => Effect.Effect<A>) =>
+      Effect.sync(() => configurationReads.push(name)).pipe(Effect.andThen(answer()));
     const transactionServices: DiscoveryQueryServices = {
       configuration: {
         loadActive: () =>
-          Effect.succeed(configured ? Option.some({ generation, revisionId: 'configured-1' }) : Option.none()),
-        loadHead: () => Effect.succeed({ activeGeneration: generation }),
-        loadRetirements: () => Effect.die('Unexpected retirements'),
-        loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
-        loadSections: () => Effect.succeed(noProductSuggestions),
+          repositoryRead('loadActive', () =>
+            Effect.succeed(configured ? Option.some({ generation, revisionId: 'configured-1' }) : Option.none()),
+          ),
+        loadHead: () => repositoryRead('loadHead', () => Effect.succeed({ activeGeneration: generation })),
+        loadRetirements: () => repositoryRead('loadRetirements', () => Effect.die('Unexpected retirements')),
+        loadRevision: () =>
+          repositoryRead('loadRevision', () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION })),
+        loadSections: () => repositoryRead('loadSections', () => Effect.succeed(noProductSuggestions)),
       },
       directory: {
         lookup: (key) =>
@@ -634,8 +679,10 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       [...listingOwners.steps, ...searchOwners.steps, ...suggestionOwners.steps].flatMap(callName);
     return {
       admittedListing,
+      configurationReads,
       fastPathReads,
       interrupted,
+      linkLookups,
       listing,
       lookups,
       memo,
@@ -1012,5 +1059,62 @@ it.effect('still enters the storefront fast path for a Guest, and never for a co
     yield* company.suggest({ ...searchRequest, ...buyer('A') });
     expect(company.fastPathReads).toEqual([]);
     expect(yield* Ref.get(company.memo)).toBe(before);
+  }),
+);
+
+/**
+ * The serving configuration is a pure function of one immutable revision: the release recheck reads the revision the
+ * lane was bound under, which is the one this generation served, so it takes the resolved configuration instead of
+ * loading and resolving the same sections a second time. Two reads of the repository remain per page: the bind's
+ * head and revision, and the recheck's head that proves the generation has not moved.
+ */
+it.effect("resolves the serving configuration once per business buyer's page, not once per release check", () =>
+  Effect.gen(function* configurationOnce() {
+    for (const route of ['list', 'full', 'suggest'] as const) {
+      // A cold configuration cache per route, as a process that has not served this generation yet.
+      const attempt = (yield* fixture({ aPrivate: true }))({ noProductSuggestions: true });
+      if (route === 'list') {
+        yield* attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 });
+      } else if (route === 'full') {
+        yield* attempt.search({ ...searchRequest, ...buyer('A') });
+      } else {
+        yield* attempt.suggest({ ...searchRequest, ...buyer('A') });
+      }
+      expect(attempt.ownerCalls()).toEqual(['signedIn', 'companyCoverage']);
+      expect(readsOf(attempt.configurationReads)).toEqual({
+        loadActive: 2,
+        loadHead: 3,
+        loadRevision: 1,
+        loadSections: 1,
+      });
+    }
+    return yield* Effect.void;
+  }),
+);
+
+/**
+ * A page with hits asks Storefront Registry for their public addresses after it was released, and the lookup may
+ * outlast that release. The page is therefore proved again after it: the owner verification and the recheck run twice
+ * for one buyer page, and Assortment re-admits the buyer on its second call. Both checks of the second pass read the
+ * revision the lane was bound under, so the configured sections are resolved once for the whole page.
+ */
+it.effect("proves a business buyer's page once before and once after its address lookup", () =>
+  Effect.gen(function* afterLookup() {
+    const attempt = (yield* fixture({ aPrivate: true }))({
+      links: 'answers',
+      noProductSuggestions: true,
+      scope: relayedFor({ trustedStorefrontResourceId: storefrontApplicationId }),
+    });
+    yield* attempt.listing({ ...listingRequest, ...buyer('A'), pageSize: 2 });
+    expect(attempt.linkLookups).toEqual(['confirm']);
+    expect(attempt.ownerCalls()).toEqual(['signedIn', 'companyCoverage', 'companyCoverage']);
+    expect(attempt.verified).toHaveLength(2);
+    expect(readsOf(attempt.configurationReads)).toEqual({
+      loadActive: 3,
+      loadHead: 4,
+      loadRevision: 1,
+      loadSections: 1,
+    });
+    return yield* Effect.void;
   }),
 );

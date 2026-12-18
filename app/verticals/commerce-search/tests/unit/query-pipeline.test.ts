@@ -1902,15 +1902,9 @@ describe('shared discovery pipeline', () => {
         return;
       }
       expect(yield* Schema.decodeUnknownEffect(FacetGroupsSchema, parse)(page.facets)).toEqual(page.facets);
-      expect(steps).toEqual([
-        ...configuredPrefix,
-        coverageStep,
-        catalogStep,
-        ...recheck.slice(0, -1),
-        'configuration',
-        'generation',
-        keyStep,
-      ]);
+      // The release recheck reads the revision the lane was bound under, which is this generation's: it proves the
+      // generation with one head read and takes the configuration the bind already resolved.
+      expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck, keyStep]);
     }),
   );
 
@@ -1989,15 +1983,7 @@ describe('shared discovery pipeline', () => {
             expect(page.facets).toMatchObject(dualRanges === 'equivalent' ? [first] : [first, second]);
             expect(yield* Schema.decodeUnknownEffect(FacetGroupsSchema, parse)(page.facets)).toEqual(page.facets);
             expect(page).toHaveProperty('next', expect.any(String));
-            expect(steps).toEqual([
-              ...configuredPrefix,
-              coverageStep,
-              catalogStep,
-              ...recheck.slice(0, -1),
-              'configuration',
-              'generation',
-              keyStep,
-            ]);
+            expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck, keyStep]);
           }
           expect(requests[0]?.counts).toHaveLength(2);
           expect(cursors[0]).toBeDefined();
@@ -2019,14 +2005,7 @@ describe('shared discovery pipeline', () => {
               hits: [],
               total: 0,
             });
-            expect(steps).toEqual([
-              ...configuredPrefix,
-              coverageStep,
-              catalogStep,
-              ...recheck.slice(0, -1),
-              'configuration',
-              'generation',
-            ]);
+            expect(steps).toEqual([...configuredPrefix, coverageStep, catalogStep, ...recheck]);
           } else {
             expectUnavailable(yield* Effect.flip(run(intent)));
             expect(steps).toEqual(configuredPrefix);
