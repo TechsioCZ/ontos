@@ -4,6 +4,8 @@ import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-vari
 import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
+import { PricePositiveDecimalSchema } from '@app/pricing-contracts/domain/price-definition';
+import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/quantity-tier';
 import { Schema } from 'effect';
 
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
@@ -65,9 +67,15 @@ const SymmyProductPriceSchema = Schema.Struct({
   ),
   currencyCode: price.monetaryAmount.fields.currencyCode,
   effectiveFrom: Schema.optionalKey(price.effectiveFrom),
+  /** The quantity from which the price applies; left out or `1` it is the base price, other values are quantity tiers. */
+  minimumQuantity: Schema.optionalKey(PricePositiveDecimalSchema),
   priceGroupCode: Schema.optionalKey(identifierValue),
   unitBasis: Schema.optionalKey(identity.unitBasis),
 });
+
+/** Whether a price entry is the base price: it names no minimum quantity, or the minimum quantity `1`. */
+export const isSymmyBasePrice = (entry: { readonly minimumQuantity?: string | undefined }): boolean =>
+  entry.minimumQuantity === undefined || compareQuantityTierDecimalValues(entry.minimumQuantity, '1') === 0;
 
 /** Two rows with one identifier would be one source record, so rows naming an identifier twice are refused. */
 const distinctIdentifiers = (

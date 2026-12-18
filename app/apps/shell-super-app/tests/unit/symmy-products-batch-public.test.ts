@@ -125,6 +125,27 @@ describe('Symmy products batch public mapping', () => {
     }),
   );
 
+  it.effect('carries each quantity tier of a variant with its minimum quantity and leaves the base price unnamed', () =>
+    Effect.gen(function* tiers() {
+      const [row] = yield* map([
+        product({}, [
+          {
+            prices: [
+              { amount: '3.90', currencyCode: 'CZK' },
+              { amount: '3.60', currencyCode: 'CZK', minimumQuantity: '100' },
+              { amount: '3.46', currencyCode: 'CZK', minimumQuantity: '1000' },
+            ],
+          },
+        ]),
+      ]);
+      expect(row?.variants[0]?.prices).toStrictEqual([
+        { amount: '3.90', currencyCode: 'CZK' },
+        { amount: '3.60', currencyCode: 'CZK', minimumQuantity: '100' },
+        { amount: '3.46', currencyCode: 'CZK', minimumQuantity: '1000' },
+      ]);
+    }),
+  );
+
   it.effect('reports every supplied field no intent writes, by group, and nothing else', () =>
     Effect.gen(function* unsupportedFields() {
       const cases: readonly (readonly [string, Fields, readonly string[]])[] = [

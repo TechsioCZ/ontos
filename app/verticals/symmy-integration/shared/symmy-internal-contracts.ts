@@ -29,6 +29,7 @@ export {
   SymmyProductPriceGroupFactsSchema,
   SymmyProductRowsSchema,
   SymmyVariantSalesTermsSchema,
+  isSymmyBasePrice,
 } from './domain/symmy-product-batch.ts';
 export type {
   SymmyProductHintKind,

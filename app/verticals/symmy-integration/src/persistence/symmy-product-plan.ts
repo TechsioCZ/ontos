@@ -9,6 +9,7 @@ import {
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
   SYMMY_PRODUCT_REASON,
   SymmyProductPlanLimitError,
+  isSymmyBasePrice,
 } from '../../shared/domain/symmy-product-batch.ts';
 import type {
   SymmyProductHintKind,
@@ -746,8 +747,11 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
       onNone: () => Effect.succeed([]),
       onSome: (context) =>
         Effect.forEach(
+          // Quantity tiers are not written yet: only the base prices are planned, and the tiers stay in the PriceHint count.
           variants.flatMap((variant, variantPosition) =>
-            variant.row.prices.map((price, pricePosition) => ({ price, pricePosition, variant, variantPosition })),
+            variant.row.prices.flatMap((price, pricePosition) =>
+              isSymmyBasePrice(price) ? [{ price, pricePosition, variant, variantPosition }] : [],
+            ),
           ),
           ({ price, pricePosition, variant, variantPosition }) =>
             resolvePrice(price, context, groups).pipe(
