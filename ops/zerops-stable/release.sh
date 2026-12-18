@@ -36,8 +36,11 @@ failures() {
     | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
     | "  job: \(.name) (\(.conclusion))", (.steps[]? | select(.conclusion == "failure") | "    step: \(.name)")'
 }
-# Waits on the run's real state; gh polls the API itself.
-wait_run() { gh run watch "$1" -R "$repo" --interval 15 >/dev/null 2>&1 || true; conclusion "$1"; }
+# Waits on the run's real state: `gh run watch` returns at once for a run that is still queued, so poll the API.
+wait_run() {
+  until [ "$(gh api "repos/$repo/actions/runs/$1" --jq .status 2>/dev/null)" = completed ]; do sleep 15; done
+  conclusion "$1"
+}
 # The run id of a `gh workflow run`: from the URL it prints, else the one dispatch of that workflow since `since`.
 dispatched_run() {
   local printed="$1" workflow="$2" since="$3" ids
