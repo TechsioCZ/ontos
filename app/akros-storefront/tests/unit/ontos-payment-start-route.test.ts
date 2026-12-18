@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Schema } from "effect";
+import { Match, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as completeMockPayment } from "@/app/api/ontos/payments/mock/complete/route";
 import { verifyMockPaymentToken } from "@/ontos/mock-payment";
@@ -123,27 +123,28 @@ const refused = (code: string) => ({
  * Merchandise's storefront order Action on the held order: a new payment opens only for the order's own shopper while
  * it is unpaid, by card and not cancelled; a gateway outcome is recorded on it.
  */
-const orderAction = (command: (typeof OrderCommandSchema.Type)["command"]) => {
-  if (command._tag === "RecordStorefrontPayment") {
-    if (command.orderId !== held.id || held.payment === undefined) {
-      return Response.json({ code: "merchandise_not_found" }, { status: 404 });
-    }
-    if (held.status === "CANCELLED") {
-      return Response.json(refused("ORDER_NOT_PAYABLE"));
-    }
-    held = { ...held, payment: { ...held.payment, status: command.outcome } };
-    return Response.json({
-      entityIds: [held.id],
-      storefrontOrder: {
-        issues: [],
-        lines: [],
-        orderId: held.id,
-        orderNumber: held.number,
-        outcome: "PAYMENT_RECORDED",
-        paymentStatus: command.outcome,
-      },
-    });
+type OrderCommand = (typeof OrderCommandSchema.Type)["command"];
+const recordPayment = (command: Extract<OrderCommand, { _tag: "RecordStorefrontPayment" }>) => {
+  if (command.orderId !== held.id || held.payment === undefined) {
+    return Response.json({ code: "merchandise_not_found" }, { status: 404 });
   }
+  if (held.status === "CANCELLED") {
+    return Response.json(refused("ORDER_NOT_PAYABLE"));
+  }
+  held = { ...held, payment: { ...held.payment, status: command.outcome } };
+  return Response.json({
+    entityIds: [held.id],
+    storefrontOrder: {
+      issues: [],
+      lines: [],
+      orderId: held.id,
+      orderNumber: held.number,
+      outcome: "PAYMENT_RECORDED",
+      paymentStatus: command.outcome,
+    },
+  });
+};
+const startPayment = (command: Extract<OrderCommand, { _tag: "StartStorefrontPayment" }>) => {
   const proven =
     command.orderId === held.id &&
     ((command.clientRequestId !== undefined && command.clientRequestId === held.clientRequestId) ||
@@ -175,6 +176,12 @@ const orderAction = (command: (typeof OrderCommandSchema.Type)["command"]) => {
     },
   });
 };
+const orderAction = (command: OrderCommand) =>
+  Match.value(command).pipe(
+    Match.tag("RecordStorefrontPayment", recordPayment),
+    Match.tag("StartStorefrontPayment", startPayment),
+    Match.exhaustive,
+  );
 
 const ask = async (body: Schema.JsonObject, cookie?: string) => {
   const headers = new Headers({

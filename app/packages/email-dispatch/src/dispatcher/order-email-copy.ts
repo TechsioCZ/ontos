@@ -232,5 +232,5 @@ export const orderEmailLanguage = (marketPrimaryLocale: string | null): OrderEma
     return 'cs';
   }
   const [language] = marketPrimaryLocale.toLowerCase().split('-');
-  return language === 'cs' || language === 'sk' ? language : 'en';
+  return Schema.is(OrderEmailLanguageSchema)(language) ? language : 'en';
 };
