@@ -763,17 +763,6 @@ interface GraphInput {
 }
 
 /**
- * Leaves, formulas, score queries and prefilter of the prepared graph. The caps are checked on
- * the shared graph, before anything is expanded: more than `STRUCTURED_MAX_LEAVES` distinct
- * leaves is `expansions`; a lexical prefilter over `STRUCTURED_MAX_PREFILTER_OPERANDS` operands,
- * or any query PostgreSQL could not cast, is `work`. The facet markers are not counted here:
- * how many the final candidate query has is known only once the store resolved the selected
- * values, and `finalizeStructuredPrefilter` checks the cap on that query. The prefilter cap also
- * bounds every tier formula:
- * a level admits a subset of the last level's edges, and the prefilter holds two expressions per
- * leaf occurrence of the last level's expanded formula.
- */
-/**
  * The stated graph of levels that are not in Core order: the same edges interned at the Core
  * levels, leaves in normal form. Undefined for levels already in Core order, whose own graph is
  * the stated one. It is evaluated only on page hits, so the caps do not count it.
@@ -797,6 +786,17 @@ const statedGraphOf = (input: GraphInput): StructuredStatedGraph | undefined => 
   };
 };
 
+/**
+ * Leaves, formulas, score queries and prefilter of the prepared graph. The caps are checked on
+ * the shared graph, before anything is expanded: more than `STRUCTURED_MAX_LEAVES` distinct
+ * leaves is `expansions`; a lexical prefilter over `STRUCTURED_MAX_PREFILTER_OPERANDS` operands,
+ * or any query PostgreSQL could not cast, is `work`. The facet markers are not counted here:
+ * how many the final candidate query has is known only once the store resolved the selected
+ * values, and `finalizeStructuredPrefilter` checks the cap on that query. The prefilter cap also
+ * bounds every tier formula:
+ * a level admits a subset of the last level's edges, and the prefilter holds two expressions per
+ * leaf occurrence of the last level's expanded formula.
+ */
 const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooComplex> => {
   const { levels, slotCount } = input;
   const graph = internLeaves(input.edges, input.probes, levels);
