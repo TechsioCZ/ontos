@@ -417,15 +417,24 @@ continuation.
 (`commerce.search.preview.authorize`) receives a single-use receipt bound to the exact request; the storefront edge
 presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
 (Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
-`in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, the ids of that
-side's boost and bury rules Core added to its rank (`boosts`, `buries`), and each public match reason of the hit with
-the query words Core matched by it (for a code, the whole typed input, which is what Core probes codes with). For the
-rules, the Explain read alone asks Core to attribute adjustments (`include.adjustments`): the page statement is
-unchanged, and the details statement of the page rows also returns, per row, the indexes of the boosts and buries
-whose selector holds by the rank's own predicates (a facet value on a matched Variant path, a Product on the row; none
-for a protected current code, whose rank ignores them); the in-memory evaluator decides the same. Commerce Search
-compiles the rule of each index again from the same rules, instant and query and refuses the answer unless that is
-exactly the order Core ranked with. A shopper read never asks, and runs the same statements as without the feature.
+`in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
+match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what Core
+probes codes with). Merchandising rules are named only to a staff member who may also manage them: the staff read asks
+the access gate whether its caller may run `commerce.search.search-merchandising-draft.save` (no read discloses the
+rules, so that right is the one that covers their ids) and seals the answer into the receipt; only `allowed` names
+them, while a denial or a right to propose only leaves the answer exactly as without the feature, and a gate that
+cannot answer issues no receipt. For such a staff member `in_answer` also carries `merchandising`: the ids of that
+side's boost and bury rules that applied to the hit (`boosts`, `buries`: their selector matched it and Core summed
+their amounts into its rank) and `clamped`, true when those amounts summed beyond plus or minus 1,000,000, the limit
+Core ranks with, so some named rule did not change the rank. Applied is not moved: a pinned hit is ordered by its pin
+whatever applied to it. Only that Explain read asks Core to attribute adjustments (`include.adjustments`): the page
+statement is unchanged, and the details statement of the page rows also returns, per row, the indexes of the boosts
+and buries whose selector holds by the rank's own predicates (a facet value on a matched Variant path, a Product on
+the row; none for a protected current code, whose rank ignores them); the in-memory evaluator decides the same.
+Commerce Search resolves each index to the rule the same compilation of the order took it from, and refuses the
+answer when a hit lacks attribution or names an index that is no boost or bury of the order. Every other read,
+shopper or preview, never asks, and runs the same statements, with the same text and parameters, as without the
+feature.
 Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
 state scores, tiers, filters (preview takes none) or undisclosed matches. A field the query word only starts is stated
