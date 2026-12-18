@@ -526,6 +526,19 @@ export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
 export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
 export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
 
+/** A positive quantity of at most six decimal places, no larger than one order line takes. */
+const SourceOrderQuantitySchema = Schema.Finite.check(
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(MAX_QUANTITY),
+  Schema.makeFilter(
+    (quantity) =>
+      Option.exists(
+        BigDecimal.fromNumber(quantity),
+        (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
+      ) || 'A source quantity must have at most six decimal places',
+  ),
+);
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. Idempotent: the product id derives from catalogProductId, a replay changes nothing, and a
@@ -561,6 +574,12 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       /** The variant's labels per language, like the product's names: a label sets, `null` clears, absent keeps. */
       localized: Schema.optionalKey(SourceLocalizedVariantNamesSchema),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
+      /**
+       * The ERP's order multiple (Abra's indivisible quantity): a line must be a multiple of it and it is the minimum.
+       * `null`: the ERP states none (minimum 1, whole steps). Either way the ERP owns the variant's order rule from then
+       * on (`sourceOrderMultiple`); left out, the stored rule stays.
+       */
+      orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),

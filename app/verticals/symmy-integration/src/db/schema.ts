@@ -24,6 +24,7 @@ import type {
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { Schema } from 'effect';
+import type { SymmyVariantSalesTerms } from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import { symmyJobPrivacyExecutions } from './symmy-job-privacy-schema.ts';
 
@@ -53,6 +54,7 @@ export const SYMMY_INTEGRATION_TABLES = [
   'route_retention_policies',
   'sync_admission_attempts',
   'sync_admissions',
+  'variant_sales_terms',
 ] as const;
 
 export const symmyIntegrationSchema = pgSchema(SYMMY_INTEGRATION_SCHEMA_NAME);
@@ -305,6 +307,28 @@ export const symmyRoutePriceReadSources = symmyIntegrationSchema.table.withRLS(
       sql`char_length(${table.ownerModuleId}) between 1 and 120 and char_length(${table.sourceSystemRef}) between 1 and 200`,
     ),
     ...tenantRlsPolicies('symmy_route_price_read_sources_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * The sales terms the ERP states for one Catalog Variant through `products/batch` (see SymmyVariantSalesTermsSchema),
+ * merged term by term: a term a later admission states replaces the kept one (`null` included), a term it leaves out
+ * stays. Written with the admission of the products job that states them, and read by the Shell's copy into the shop,
+ * which owns the order rules these terms set. `jobId` is the admission that last stated any of them.
+ */
+export const symmyVariantSalesTerms = symmyIntegrationSchema.table.withRLS(
+  'variant_sales_terms',
+  {
+    jobId: uuid('job_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    terms: jsonb('terms').$type<SymmyVariantSalesTerms>().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    variantId: uuid('variant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.variantId], name: 'symmy_variant_sales_terms_pk' }),
+    check('symmy_variant_sales_terms_terms_ck', sql`jsonb_typeof(${table.terms}) = 'object'`),
+    ...tenantRlsPolicies('symmy_variant_sales_terms_tenant', table.tenantId),
   ],
 );
 
@@ -567,4 +591,5 @@ export const symmyIntegrationRelations = defineRelations({
   symmyRouteRetentionPolicies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
+  symmyVariantSalesTerms,
 });

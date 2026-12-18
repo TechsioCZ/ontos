@@ -123,6 +123,23 @@ it('maps accepted source figures and keeps the source timestamp in its wire form
   });
 });
 
+it('carries the ERP order multiple the integration kept: a number, null for none, nothing when never stated', () => {
+  const item = sourceItem();
+  const variantsOf = (orderMultiple?: string | null) =>
+    symmyUpsertSourceProductCommand(
+      item,
+      new Map([
+        [variantId, orderMultiple === undefined ? { priceNetMinor: 1234 } : { orderMultiple, priceNetMinor: 1234 }],
+      ]),
+    )?.variants;
+  expect(variantsOf('10')).toEqual([
+    { catalogVariantId: variantId, orderMultiple: 10, priceNetMinor: 1234, sku: 'ERP-V1' },
+  ]);
+  expect(variantsOf('0.25')?.[0]?.orderMultiple).toBe(0.25);
+  expect(variantsOf(null)?.[0]?.orderMultiple).toBeNull();
+  expect(variantsOf()?.[0]).not.toHaveProperty('orderMultiple');
+});
+
 it('carries Inventory observation times by position, not receipt time, Catalog time or display order', () => {
   const ref = (kind: string, resourceId: string) => ({
     moduleId: 'commerce.inventory',
@@ -510,6 +527,9 @@ const fixture = (blockFirst = false, refuseFirst = false, catalogPage = emptyCat
     }
     if (path.endsWith('/reads/external-price-source-scopes')) {
       return Promise.resolve(Response.json({ scopes: [] }));
+    }
+    if (path.endsWith('/reads/symmy-variant-sales-terms')) {
+      return Promise.resolve(Response.json({ items: [] }));
     }
     return Promise.resolve(Response.json({ detail: 'Unexpected copy fixture request' }, { status: 500 }));
   };

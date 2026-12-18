@@ -17,6 +17,8 @@ import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtim
 import type { SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
 import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/api/symmy-job-status/client';
+import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
+import { executeSymmyVariantSalesTermsWithAuthorization } from '@app/symmy-integration/api/symmy-variant-sales-terms/client';
 import {
   Array as EffectArray,
   BigDecimal,
@@ -48,7 +50,8 @@ import type { SymmyIngressAdmission } from './transport.ts';
 // Every product the ERP connector Symmy holds in main Catalog is mirrored into demo.merchandise as an ordinary row of
 // "Produkty" (and of the shop catalogue) with the mark "Importováno přes Symmy". The copy reads only the owners'
 // accepted current state, never a request body: Catalog's source product page, Pricing's CURRENT base (no-group) net
-// price of each Variant (catalog-page-prices) and Inventory's CURRENT on-hand (catalog-variant-on-hand-page), and
+// price of each Variant (catalog-page-prices), Inventory's CURRENT on-hand (catalog-variant-on-hand-page) and the sales
+// terms the ERP stated for each Variant, which the Symmy integration keeps (symmy-variant-sales-terms), and
 // writes through merchandise's source-catalog import (UpsertSourceProduct), which compares with the stored row: an
 // unchanged product changes nothing. It runs beside the Symmy API, never inside a response: a failing copy is logged
 // and retried by the next trigger, and no Symmy response, status code or job result depends on it.
@@ -58,6 +61,8 @@ import type { SymmyIngressAdmission } from './transport.ts';
 const LOG = '[symmy-merchandise-copy]';
 const PAGE = 100;
 const CATALOG_MODULE_ID = 'commerce.catalog';
+/** The Symmy integration's own reads (job status, kept sales terms) are proved for this audience. */
+const INTEGRATION_AUDIENCE = 'symmy-integration';
 const importOperation = {
   entrypointKey: 'demo.merchandise.import-source-catalog',
   moduleId: 'demo.merchandise',
@@ -80,6 +85,8 @@ export const symmySourceCode = (sourceRecordId: string): string =>
  * null price is one the shop cannot sell exactly (more than two decimals): the upsert takes the product off sale.
  */
 export interface SymmyVariantFigures {
+  /** The ERP's order multiple (decimal text), or null when it states none; absent when it stated nothing. */
+  readonly orderMultiple?: string | null;
   readonly priceNetMinor?: number | null;
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
@@ -241,8 +248,13 @@ export const symmyUpsertSourceProductCommand = (
       return undefined;
     }
     const catalogVariantId = variant.variantId;
-    const { priceNetMinor, stockObservations, stockOnHand } = figures.get(catalogVariantId) ?? {};
-    const fields = variantFieldsOf(item, variant, name, sku);
+    const { orderMultiple, priceNetMinor, stockObservations, stockOnHand } = figures.get(catalogVariantId) ?? {};
+    const named = variantFieldsOf(item, variant, name, sku);
+    // The ERP's order multiple; a decimal text of at most six places, which a number holds exactly enough to compare.
+    const fields =
+      orderMultiple === undefined
+        ? named
+        : { ...named, orderMultiple: orderMultiple === null ? null : Number(orderMultiple) };
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
     if (stockOnHand === undefined) {
       variants.push(priced);
@@ -490,11 +502,39 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
   return onHand;
 });
 
+/**
+ * The sales terms the ERP stated for each Variant of one page (`products/batch` `packaging`), as the Symmy integration
+ * keeps them, by Catalog Variant id: absent for a Variant it stated none for.
+ */
+const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(function* salesTermsPage(
+  admission: SymmyIngressAdmission,
+  variantIds: readonly string[],
+) {
+  const assertion = yield* acquireSymmyReadAssertion(admission, INTEGRATION_AUDIENCE);
+  const payload = yield* Schema.decodeUnknownEffect(SymmyVariantSalesTermsRequestSchema)({ variantIds });
+  const answer = yield* executeSymmyVariantSalesTermsWithAuthorization(
+    payload,
+    `Bearer ${Redacted.value(assertion.assertion)}`,
+    yield* newRequestIdentifier(admission),
+    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+  );
+  const terms = new Map<string, SymmyVariantFigures>();
+  for (const { salesTerms, variantId } of answer.items) {
+    if (salesTerms.orderMultiple !== undefined) {
+      terms.set(variantId, { orderMultiple: salesTerms.orderMultiple });
+    }
+  }
+  return terms;
+});
+
 const describe = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).slice(0, 400);
 
 /** An owner's refusal with its status and body (the refusal code), which an undeclared-status decode error drops. */
 type OwnerReadFailure = Effect.Error<
-  ReturnType<typeof readPriceKey> | ReturnType<typeof readPricePage> | ReturnType<typeof readOnHandPage>
+  | ReturnType<typeof readPriceKey>
+  | ReturnType<typeof readPricePage>
+  | ReturnType<typeof readOnHandPage>
+  | ReturnType<typeof readSalesTermsPage>
 >;
 const describeRefusal = (error: OwnerReadFailure) => {
   const cause = Cause.fail(error);
@@ -508,10 +548,11 @@ const describeRefusal = (error: OwnerReadFailure) => {
 };
 
 /**
- * The current price and on-hand of every Variant of the products, read page by page (a page's prices and on-hand at
- * once). A product whose price page failed is left out of the answer (`skipped`): it is not copied in this run
- * rather than sent without a price. Without a price key every product is copied without a price (the upsert keeps
- * stored prices); without an Inventory source, or when an on-hand page fails, its Variants' stock stays untouched.
+ * The current price, on-hand and ERP sales terms of every Variant of the products, read page by page (a page's three
+ * reads at once). A product whose price page failed is left out of the answer (`skipped`): it is not copied in this
+ * run rather than sent without a price. Without a price key every product is copied without a price (the upsert keeps
+ * stored prices); without an Inventory source, or when an on-hand page fails, its Variants' stock stays untouched;
+ * when a sales terms page fails, its Variants' order rules stay as the shop has them.
  */
 const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* collectFigures(
   admission: SymmyIngressAdmission,
@@ -532,7 +573,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
   const pages = yield* Effect.forEach(
     EffectArray.chunksOf(refs, VARIANT_PAGE),
     Effect.fn('SymmyMerchandiseCopy.figuresPage')(function* figuresPage(page) {
-      const [prices, onHand] = yield* Effect.all(
+      const [prices, onHand, terms] = yield* Effect.all(
         [
           key === null
             ? Effect.succeed(new Map<string, number | null>())
@@ -561,8 +602,19 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
                   ),
                 ),
               ),
+          readSalesTermsPage(
+            admission,
+            page.map(({ variantRef }) => variantRef.resourceId),
+          ).pipe(
+            Effect.catch((error) =>
+              describeRefusal(error).pipe(
+                Effect.flatMap((text) => Console.error(`${LOG} sales terms unreadable, order rules kept: ${text}`)),
+                Effect.as(null),
+              ),
+            ),
+          ),
         ],
-        { concurrency: 2 },
+        { concurrency: 3 },
       );
       if (prices === null) {
         for (const { productId } of page) {
@@ -574,6 +626,9 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       }
       for (const [variantId, stock] of onHand ?? []) {
         figures.set(variantId, { ...figures.get(variantId), ...stock });
+      }
+      for (const [variantId, term] of terms ?? []) {
+        figures.set(variantId, { ...figures.get(variantId), ...term });
       }
       return onHand !== null;
     }),
@@ -972,8 +1027,8 @@ const readJobSettled = Effect.fn('SymmyMerchandiseCopy.jobSettled')(function* jo
   }
   const payload = yield* Schema.decodeUnknownEffect(SymmyJobStatusRequestSchema)({ jobId: job.jobId });
   // The status read is the job poll's own (GET /jobs/{id}): the integration's unscoped assertion.
-  const assertion = yield* job.admission.acquireOwnerAssertion({ audience: 'symmy-integration' });
-  const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'symmy-integration');
+  const assertion = yield* job.admission.acquireOwnerAssertion({ audience: INTEGRATION_AUDIENCE });
+  const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, INTEGRATION_AUDIENCE);
   return yield* executeSymmyJobStatusWithAuthorization(
     payload,
     `Bearer ${Redacted.value(assertion.assertion)}`,

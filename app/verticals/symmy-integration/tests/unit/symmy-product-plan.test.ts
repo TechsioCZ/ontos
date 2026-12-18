@@ -21,6 +21,7 @@ import {
   buildSymmyProductPlan,
   provisionStockItemOperation,
   readinessOperations,
+  symmyProductVariantSalesTerms,
 } from '../../src/persistence/symmy-product-plan.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -694,6 +695,45 @@ const variantCreateOf = (effect: Effect_) =>
   );
 
 describe('Symmy product plan from the public rows', () => {
+  it.effect(
+    'keeps each stated sales term for the very Catalog Variant the plan creates, and plans no effect for it',
+    () =>
+      Effect.gen(function* salesTermsByVariant() {
+        const stated = rowsOf(
+          product({}, [
+            variant({ salesTerms: { orderMultiple: '10' } }),
+            variant({ salesTerms: { orderMultiple: null } }),
+            variant(),
+          ]),
+          product({}, [variant()]),
+        );
+        const plan = Option.getOrThrow(yield* build(stated));
+        const terms = yield* symmyProductVariantSalesTerms({ digest, rows: stated, tenantId });
+        const initial = created(plan)?.variantId;
+        const further = variantCreateOf(effectOf(plan, 'product-0-variant-1', 'variant-create'))?.payload.variantRef;
+        assert.isDefined(initial);
+        assert.isDefined(further);
+        expect(terms).toEqual([
+          { salesTerms: { orderMultiple: '10' }, variantId: initial },
+          { salesTerms: { orderMultiple: null }, variantId: further.resourceId },
+        ]);
+        // A term is no owner write: the same rows without terms plan exactly the same effects.
+        const unstated = rowsOf(product({}, [variant(), variant(), variant()]), product({}, [variant()]));
+        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
+        expect(encode(plan)).toEqual(encode(Option.getOrThrow(yield* build(unstated))));
+        expect(yield* symmyProductVariantSalesTerms({ digest, rows: unstated, tenantId })).toEqual([]);
+      }),
+  );
+
+  it('refuses a sales term that is not a positive decimal text', () => {
+    for (const orderMultiple of ['0', '-1', '1.0000001', '2000000', 5]) {
+      expect(Result.isFailure(decodeRows([product({}, [variant({ salesTerms: { orderMultiple } })])]))).toBe(true);
+    }
+    expect(Result.isSuccess(decodeRows([product({}, [variant({ salesTerms: { orderMultiple: '0.25' } })])]))).toBe(
+      true,
+    );
+  });
+
   it.effect('maps a plain product to one Product create with a derived initial variant', () =>
     Effect.gen(function* maps() {
       const plan = Option.getOrThrow(

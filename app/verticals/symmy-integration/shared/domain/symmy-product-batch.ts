@@ -74,6 +74,30 @@ const distinctIdentifiers = (
   rows: readonly { readonly identifier: { readonly type: string; readonly value: string } }[],
 ) => new Set(rows.map(({ identifier }) => `${identifier.type}\u0000${identifier.value}`)).size === rows.length;
 
+/** The largest order quantity the shop takes on one line, the bound of every quantity the ERP states. */
+const SYMMY_MAX_ORDER_QUANTITY = 1_000_000;
+
+/** A quantity the ERP states in the variant's unit: a positive decimal text of at most six places. */
+export const SymmyOrderQuantityTextSchema = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9]\d{0,6})(?:\.\d{1,6})?$/u),
+  Schema.makeFilter(
+    (text) =>
+      (Number(text) > 0 && Number(text) <= SYMMY_MAX_ORDER_QUANTITY) ||
+      `A quantity must be above 0 and at most ${String(SYMMY_MAX_ORDER_QUANTITY)}`,
+  ),
+);
+
+/**
+ * The sales terms the ERP owns on one variant. `orderMultiple` is the quantity a line must be a multiple of (Abra
+ * `storeunits.x_indivisiblequantity`); it is also the minimum. `null` states that the ERP holds none (any quantity
+ * from 1 in whole steps). A term left out is not stated: the shop keeps what it has.
+ */
+export const SymmyVariantSalesTermsSchema = Schema.Struct({
+  // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
+  orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
+});
+export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
+
 const SymmyProductVariantSchema = Schema.Struct({
   gtin: Schema.optionalKey(
     Schema.Struct({
@@ -85,6 +109,8 @@ const SymmyProductVariantSchema = Schema.Struct({
   identifier: Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
   localized: Schema.Array(SymmyProductLocalizedSchema),
   prices: Schema.Array(SymmyProductPriceSchema),
+  /** The ERP's sales terms of the variant, kept per Catalog Variant for the shop (no owner effect). */
+  salesTerms: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   /** The ERP item number, assigned as the Variant's SKU in Catalog. */
   sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
 });

@@ -150,3 +150,7 @@ export const nextTierKey = (tiers: readonly TierDraft[]): number => {
   }
   return next;
 };
+
+/** Why a minimum whose order rule the ERP owns (`sourceOrderMultiple`) is shown but cannot be edited here. */
+export const erpOrderMultipleHelp =
+  'Určuje ERP (Abra, nedělitelné množství): objednat lze jen násobky tohoto množství. Změňte ho v ERP.';

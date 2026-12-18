@@ -17,6 +17,7 @@ import { ACCEPTED_IMAGE_TYPES, MAX_SOURCE_IMAGE_BYTES } from './product-image-pr
 import { useImageSource } from './product-image-source.ts';
 import { PriceTierRows } from './product-sales-terms.tsx';
 import {
+  erpOrderMultipleHelp,
   nextTierKey,
   parseQuantityText,
   tiersAtMinimumNote,
@@ -481,12 +482,16 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           ))}
         </div>
         <variantsFields.rows.minimumQuantityText
-          disabled={disabled}
-          helpText={t(
-            draft.minimumIsStep === true
-              ? 'merchandise.quantity.minimumMultipleHelp'
-              : 'merchandise.quantity.legacyMinimumHelp',
-          )}
+          disabled={disabled || draft.minimumFromErp === true}
+          helpText={
+            draft.minimumFromErp === true
+              ? erpOrderMultipleHelp
+              : t(
+                  draft.minimumIsStep === true
+                    ? 'merchandise.quantity.minimumMultipleHelp'
+                    : 'merchandise.quantity.legacyMinimumHelp',
+                )
+          }
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
           label={t('merchandise.ui.minimumOrderQuantity')}

@@ -175,6 +175,12 @@ export const ProductVariantSchema = Schema.Struct({
   unit: Schema.optionalKey(Schema.String),
   /** Server-owned: the main Catalog variant a Symmy import maps here. A value a client sends is ignored. */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
+  /**
+   * Server-owned: the order multiple the ERP sets through Symmy (Abra's indivisible quantity; 1 when it states none).
+   * While present the ERP owns the order rule: `minimumQuantity` equals it and is the step (`MINIMUM_MULTIPLE`), and a
+   * staff edit keeps both. A value a client sends is ignored.
+   */
+  sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -364,6 +370,12 @@ export const ProductSchema = Schema.Struct({
   /** The main Catalog variant of a product imported with exactly one variant (no merchandise variants). */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
+   * Server-owned: the order multiple the ERP sets through Symmy for a product sold without variants (Abra's indivisible
+   * quantity; 1 when it states none). While present the ERP owns the order rule: `minimumQuantity` equals it and is the
+   * step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
+   */
+  sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
    */
@@ -430,6 +442,8 @@ export const VariantRecordSchema = Schema.Struct({
   unit: Schema.optionalKey(Schema.String),
   /** Storefront reads only: the main Catalog variant a variant linked through Symmy is priced by (customer prices). */
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
+  /** The ERP's order multiple when the ERP owns the variant's order rule (see ProductVariantSchema). */
+  sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
 });
 export type VariantRecord = typeof VariantRecordSchema.Type;
 

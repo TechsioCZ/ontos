@@ -33,6 +33,7 @@ import {
   tierRowsInvalid,
   tiersAtMinimum,
   tiersAtMinimumNote,
+  erpOrderMultipleHelp,
 } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
 import { fieldVerdict } from './product-form-validation.ts';
@@ -391,7 +392,8 @@ const SalesTermsFields = ({
         ) : (
           <div className="mt-200 grid grid-cols-1 gap-200 sm:grid-cols-2">
             <salesTermsForm.minimumText
-              disabled={disabled}
+              disabled={disabled || product.sourceOrderMultiple !== undefined}
+              {...(product.sourceOrderMultiple === undefined ? {} : { helpText: erpOrderMultipleHelp })}
               id="sales-minimum"
               inputMode="decimal"
               label={t(
