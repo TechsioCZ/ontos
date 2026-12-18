@@ -166,7 +166,7 @@ const checkout = (
           : { expectedUnitPriceMinor: expected, productId: 'unit', quantity },
       ],
       partyId: 'test-customer-party',
-      shippingMethod: 'ZASILKOVNA',
+      shippingMethod: 'PPL',
     },
     `order-${String(quantity)}`,
     tax,

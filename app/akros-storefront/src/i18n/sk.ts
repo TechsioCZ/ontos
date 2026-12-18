@@ -1233,6 +1233,7 @@ export const sk: Dictionary = {
       quantityRejected: (label: string) =>
         `${label}: množstvo nezodpovedá minimálnemu odberu alebo baleniu.`,
       shippingPriceChanged: (price: string) => `Cena dopravy sa zmenila na ${price}.`,
+      shippingUnavailable: "Zvolený spôsob dopravy nie je k dispozícii. Vyberte, prosím, iný.",
       stockShort: (label: string) => `${label}: požadované množstvo nie je na sklade.`,
       variantRequired: (label: string) => `${label}: vyberte konkrétny variant.`,
     },

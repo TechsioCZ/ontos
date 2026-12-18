@@ -463,6 +463,29 @@ describe("server cart quote", () => {
     expect(quote.totals).toBeNull();
     expect(quote.lineIssues[0]?.code).toBe("AVAILABILITY_UNKNOWN");
   });
+  it("refuses a shipping method the shop does not offer, as the owner's dry run answers it", async () => {
+    catalog = { products: [product({})], revision: 3 };
+    ownerAnswer = {
+      storefrontOrder: {
+        issues: [
+          {
+            code: "SHIPPING_UNAVAILABLE",
+            message: "Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.",
+          },
+        ],
+        outcome: "REJECTED",
+      },
+    };
+    const quote = await quoteInRequest(cart(10, 121), "CESKA_POSTA");
+    const [actionRequest] = actionRequests();
+    expect(await actionRequest.json()).toMatchObject({
+      command: { _tag: "PlaceStorefrontOrder", dryRun: true, shippingMethod: "CESKA_POSTA" },
+    });
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.totals).toBeNull();
+    expect(quote.issues).toEqual(["Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný."]);
+  });
+
   it("asks the owner for the request's market and keeps a not-offered line blocked", async () => {
     catalog = { products: [product({})], revision: 3 };
     ownerAnswer = {

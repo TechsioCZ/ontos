@@ -1236,6 +1236,8 @@ export const en: Dictionary = {
       quantityRejected: (label: string) =>
         `${label}: the quantity does not match the minimum order or package size.`,
       shippingPriceChanged: (price: string) => `The shipping price changed to ${price}.`,
+      shippingUnavailable:
+        "The chosen delivery method is not available. Please choose another one.",
       stockShort: (label: string) => `${label}: the requested quantity is not in stock.`,
       variantRequired: (label: string) => `${label}: choose a specific variant.`,
     },

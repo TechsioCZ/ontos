@@ -108,6 +108,8 @@ export const StorefrontIssueCodeSchema = Schema.Literals([
   'PAYMENT_UNAVAILABLE',
   /** The chosen payment does not go with the chosen shipping (cash at the store without pickup, cash on delivery with it). */
   'PAYMENT_SHIPPING_MISMATCH',
+  /** The chosen shipping method is not offered by this e-shop (its carriers and pickup, `offeredShippingMethodsOf`). */
+  'SHIPPING_UNAVAILABLE',
   /** A payment outcome or a new payment for an order that no longer waits for payment (cancelled): nothing is recorded. */
   'ORDER_NOT_PAYABLE',
   /** A new online payment of an order whose payment is already paid: no gateway session is opened. */

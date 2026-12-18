@@ -81,6 +81,7 @@ const fixedIssueText = (code: string, messages: Dictionary["server"]["cart"]): s
   ({
     MARKET_UNAVAILABLE: messages.marketUnavailable,
     PAYMENT_SHIPPING_MISMATCH: messages.paymentShippingMismatch,
+    SHIPPING_UNAVAILABLE: messages.shippingUnavailable,
   })[code];
 
 /** The issue in the market language; `line` is undefined when the issue names no known cart line. */

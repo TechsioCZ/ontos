@@ -126,7 +126,7 @@ const seeded = Effect.gen(function* seed() {
       deliveryAddress: { city: 'Brno', postalCode: '602 00', street: 'Ukázková 12' },
       lines: [{ expectedUnitPriceMinor: 25_804, productId: 'p1', quantity: 2, variantId: 'u1-v1' }],
       partyId: 'test-customer-party',
-      shippingMethod: 'ZASILKOVNA',
+      shippingMethod: 'PPL',
     },
     'order-1',
   );

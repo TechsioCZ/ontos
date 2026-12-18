@@ -15435,6 +15435,7 @@
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
             "SHIPPING_PRICE_CHANGED",
+            "SHIPPING_UNAVAILABLE",
             "TOTAL_CHANGED",
             "VARIANT_REQUIRED"
           ],

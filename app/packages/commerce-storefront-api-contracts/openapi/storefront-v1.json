@@ -34720,6 +34720,7 @@
                               "PAYMENT_PRICE_CHANGED",
                               "PAYMENT_UNAVAILABLE",
                               "PAYMENT_SHIPPING_MISMATCH",
+                              "SHIPPING_UNAVAILABLE",
                               "ORDER_NOT_PAYABLE",
                               "ORDER_ALREADY_PAID",
                               "TOTAL_CHANGED",

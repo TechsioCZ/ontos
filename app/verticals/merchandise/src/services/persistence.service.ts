@@ -101,6 +101,7 @@ import type {
   StockMovement,
   StorefrontPaymentMethod,
   ProfileCutting,
+  ShippingMethod,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
@@ -124,6 +125,7 @@ import {
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
+import { offeredShippingMethodsOf } from '../../shared/domain/storefront-shipping.ts';
 import {
   assignCategory,
   assignCategoryMemberships,
@@ -3049,23 +3051,17 @@ const offeredPaymentMethods = (demoCardGateway: boolean) =>
     ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const)
     : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const);
 
-/**
- * The carriers the checkout offers, then personal pickup at the e-shop's own single store (no pickup-point network:
- * the store is the company's own, so no location registry is needed).
- */
-const offeredShippingMethods = ['PPL', 'DPD', 'TOPTRANS', 'OSOBNI_ODBER'] as const;
-
-const checkoutPaymentMethods = (demoCardGateway: boolean) =>
+const checkoutPaymentMethods = (demoCardGateway: boolean, shippingOffer: readonly ShippingMethod[]) =>
   offeredPaymentMethods(demoCardGateway).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
-    shippingMethodIds: offeredShippingMethods.filter((shipping) => paymentFitsShipping(id, shipping)),
+    shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping)),
     title: storefrontPaymentMethods[id].label,
   }));
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
-const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
-  offeredShippingMethods.map((id) => ({
+const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>, shippingOffer: readonly ShippingMethod[]) =>
+  shippingOffer.map((id) => ({
     id,
     priceMinor: Option.match(pricing, {
       onNone: () => shippingMethods[id].grossPriceMinor,
@@ -3127,6 +3123,20 @@ const shippingIssueOf = (
         expectedUnitPriceMinor: value.expectedShippingPriceMinor,
         message: `Cena dopravy se změnila na ${money(priceMinor, currencyOf(market))}.`,
       };
+
+/** A storefront order names a shipping its e-shop does not offer (Česká pošta or Zásilkovna on AKROS): refused. */
+const checkedStorefrontShippingOffer = (
+  value: CommandOf<'PlaceStorefrontOrder'>,
+  input: MerchandiseCommandInput,
+  issues: StorefrontIssue[],
+): void => {
+  if (!offeredShippingMethodsOf(input.storefrontBrand).includes(value.shippingMethod)) {
+    issues.push({
+      code: 'SHIPPING_UNAVAILABLE',
+      message: 'Zvolený způsob dopravy není k dispozici. Vyberte prosím jiný.',
+    });
+  }
+};
 
 /**
  * The order's shipping, adding its issues: no rate from Tax (the order is refused, its totals carry no shipping VAT
@@ -3725,6 +3735,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     }),
     { concurrency: 1, discard: true },
   );
+  checkedStorefrontShippingOffer(value, input, issues);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const payment = checkedStorefrontPayment(value, market, input, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
@@ -4123,6 +4134,16 @@ const editedOrderAmounts = (existing: Order, edited: Order) => {
     : Effect.succeed({ ...edited, ...orderTotals(edited), pricesIncludeVat: false });
 };
 
+/** Why an order edit names a shipping that does not go with the order's payment (see `paymentFitsShipping`). */
+const PAYMENT_SHIPPING_MISMATCH_REASON =
+  'Zvolená doprava nejde s platbou objednávky: dobírka jen s dopravcem, platba v prodejně jen s osobním odběrem.';
+
+/** An edit naming a shipping that the order's payment cannot take (see `paymentFitsShipping`). */
+const shippingPaymentMismatch = (existing: Order, value: CommandOf<'EditOrder'>): boolean =>
+  value.shipping !== undefined &&
+  existing.payment !== undefined &&
+  !paymentFitsShipping(existing.payment.method, value.shipping.method);
+
 const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   state: MerchandiseState,
   value: CommandOf<'EditOrder'>,
@@ -4143,6 +4164,9 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   // Every editable field was exported; the ERP document is the order now. A refused order stays editable for its fix.
   if (Schema.is(OrderErpImportedSchema)(existing.erpImport)) {
     return yield* conflict(erpImportedOrderEditReason(existing.erpImport.documentNumber));
+  }
+  if (shippingPaymentMismatch(existing, value)) {
+    return yield* conflict(PAYMENT_SHIPPING_MISMATCH_REASON);
   }
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
@@ -5418,6 +5442,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         customerOrders === undefined
           ? storefrontResponse
           : { ...storefrontResponse, totalOrders: customerOrders.total };
+      const shippingOffer = offeredShippingMethodsOf(storefrontBrandOf(store.legalEntityId));
       const withCheckout =
         view.storefrontCheckout === true
           ? {
@@ -5425,8 +5450,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled),
-                shippingMethods: checkoutShippingMethods(market.scope.pricing),
+                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled, shippingOffer),
+                shippingMethods: checkoutShippingMethods(market.scope.pricing, shippingOffer),
               },
             }
           : withCustomerOrders;
