@@ -650,6 +650,7 @@ export const cs = {
       amount: "Částka k zaplacení",
       cancel: "Zrušit platbu",
       demo: "DEMO",
+      fail: "Platba selhala",
       intro:
         "Toto je testovací platební brána. Žádná skutečná platba ani platební karta se nepoužije.",
       note: "Platební údaje zde nezadáváte. Po potvrzení se výsledek odešle do OntOS a vrátíte se na přehled objednávky.",
@@ -1283,8 +1284,9 @@ export const cs = {
     },
     payment: {
       invalid: "Neplatný požadavek na platbu.",
-      notDue: "Tuto objednávku už nelze zaplatit online: je zaplacená nebo stornovaná.",
       notFound: "Objednávka nebyla nalezena.",
+      notPayable: "Tuto objednávku už nelze zaplatit online: je stornovaná nebo se neplatí kartou.",
+      paid: "Objednávka je už zaplacená. Další platba není potřeba.",
       unavailable: "Platba kartou není v tomto obchodě dostupná.",
     },
     productVariants: { invalid: "Neplatný produkt.", notFound: "Produkt nebyl nalezen." },

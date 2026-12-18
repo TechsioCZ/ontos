@@ -17,7 +17,10 @@ export const generateMetadata = async (): Promise<Metadata> => {
 
 const tokenDecoder = Schema.decodeUnknownOption(Schema.String.check(Schema.isMinLength(1)));
 
-/** The demo gateway, in the checkout's look: what is paid, one primary "pay" and one secondary "cancel". */
+/**
+ * The demo gateway, in the checkout's look: what is paid, one primary "pay", and the two ways a payment ends unpaid: the
+ * shopper cancels it, or the payment fails.
+ */
 const MockPaymentPage = async ({
   searchParams,
 }: {
@@ -77,7 +80,7 @@ const MockPaymentPage = async ({
           ) : (
             <form
               action="/api/ontos/payments/mock/complete"
-              className="grid gap-(--dimension-16) sm:grid-cols-2"
+              className="grid gap-(--dimension-16) sm:grid-cols-3"
               method="post"
             >
               <input name="token" type="hidden" value={token} />
@@ -102,6 +105,17 @@ const MockPaymentPage = async ({
                 value="CANCELLED"
               >
                 {copy.cancel}
+              </Button>
+              <Button
+                data-sf-checkout-action
+                name="outcome"
+                severity="secondary"
+                size="sm"
+                type="submit"
+                uppercase
+                value="FAILED"
+              >
+                {copy.fail}
               </Button>
             </form>
           )}

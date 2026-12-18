@@ -1220,6 +1220,140 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
   }),
 );
 
+/** The issue codes of a storefront answer. */
+const issueOf = (result: { storefrontOrder?: { issues: readonly { code: string }[] } }) =>
+  result.storefrontOrder?.issues.map((issue) => issue.code);
+
+it.effect('a card payment is opened again only for its own shopper until it is paid: cancel or fail, retry, pay', () =>
+  Effect.gen(function* startStorefrontPayment() {
+    const state = yield* seeded;
+    const clientRequestId = 'retry-request-0001';
+    const placed = yield* apply(state, guestOrder({ clientRequestId, paymentMethod: 'ONLINE_GATEWAY' }), 'retry-order');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const start = (
+      from: MerchandiseState,
+      proof: { clientRequestId?: string; customerAccountId?: string },
+      id: string,
+    ) => apply(from, { _tag: 'StartStorefrontPayment', orderId: order.id, ...proof }, id);
+    const record = (from: MerchandiseState, outcome: 'PAID' | 'FAILED' | 'CANCELLED', ref: string, id: string) =>
+      apply(
+        from,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome,
+          providerRef: `mock-00000000-0000-0000-0000-${ref}`,
+        },
+        id,
+      );
+
+    // The guest who holds the order's secret submission id gets what the gateway needs, and nothing is written.
+    const opened = yield* start(placed.state, { clientRequestId }, 'start-1');
+    expect(opened.storefrontOrder).toMatchObject({
+      orderId: order.id,
+      orderNumber: order.number,
+      outcome: 'PAYMENT_STARTED',
+      paymentStatus: 'PENDING',
+      totalMinor: order.totalMinor,
+    });
+    expect(opened.entityIds).toEqual([]);
+    expect(opened.state).toBe(placed.state);
+
+    // start -> cancel -> retry -> pay
+    const cancelled = yield* record(placed.state, 'CANCELLED', '000000000011', 'cancel-1');
+    const reopened = yield* start(cancelled.state, { clientRequestId }, 'start-2');
+    expect(reopened.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_STARTED', paymentStatus: 'CANCELLED' });
+    const paid = yield* record(reopened.state, 'PAID', '000000000012', 'pay-1');
+    expect(EffectArray.getUnsafe(paid.state.orders, 0).payment?.status).toBe('PAID');
+
+    // failed -> retry -> pay
+    const failed = yield* record(placed.state, 'FAILED', '000000000013', 'fail-1');
+    const afterFailure = yield* start(failed.state, { clientRequestId }, 'start-3');
+    expect(afterFailure.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_STARTED', paymentStatus: 'FAILED' });
+    const paidAfterFailure = yield* record(afterFailure.state, 'PAID', '000000000014', 'pay-2');
+    expect(EffectArray.getUnsafe(paidAfterFailure.state.orders, 0).payment?.status).toBe('PAID');
+
+    // A paid order opens no new payment, with its own reason.
+    const again = yield* start(paid.state, { clientRequestId }, 'start-paid');
+    expect(again.storefrontOrder).toMatchObject({ outcome: 'REJECTED' });
+    expect(issueOf(again)).toEqual(['ORDER_ALREADY_PAID']);
+    expect(again.state).toBe(paid.state);
+
+    // Another shopper's proof, or none, finds nothing.
+    for (const proof of [{ clientRequestId: 'retry-request-0002' }, { customerAccountId: 'customer-1' }, {}]) {
+      const foreign = yield* start(cancelled.state, proof, 'start-foreign');
+      expect(issueOf(foreign)).toEqual(['NOT_FOUND']);
+      expect(foreign.storefrontOrder).not.toHaveProperty('orderId');
+      expect(foreign.storefrontOrder).not.toHaveProperty('totalMinor');
+    }
+
+    // A cancelled order cannot be paid.
+    const staffCancelled = yield* apply(
+      cancelled.state,
+      { _tag: 'ChangeOrderStatus', id: order.id, status: 'CANCELLED' },
+      'cancel-order',
+    );
+    expect(issueOf(yield* start(staffCancelled.state, { clientRequestId }, 'start-cancelled'))).toEqual([
+      'ORDER_NOT_PAYABLE',
+    ]);
+
+    // Where the demo gateway is switched off, no payment is opened.
+    const switchedOff = yield* applyWithoutGateway(
+      cancelled.state,
+      { _tag: 'StartStorefrontPayment', clientRequestId, orderId: order.id },
+      'start-off',
+    );
+    expect(issueOf(switchedOff)).toEqual(['PAYMENT_UNAVAILABLE']);
+  }),
+);
+
+it.effect('a signed-in customer reopens the card payment of their own order only', () =>
+  Effect.gen(function* customerStartsPayment() {
+    const placed = yield* apply(
+      yield* seeded,
+      guestOrder({
+        clientRequestId: 'customer-retry-0001',
+        customerAccountId: 'customer-1',
+        paymentMethod: 'ONLINE_GATEWAY',
+      }),
+      'customer-retry-order',
+    );
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const own = yield* apply(
+      placed.state,
+      { _tag: 'StartStorefrontPayment', customerAccountId: 'customer-1', orderId: order.id },
+      'customer-start',
+    );
+    expect(own.storefrontOrder).toMatchObject({ orderId: order.id, outcome: 'PAYMENT_STARTED' });
+    const other = yield* apply(
+      placed.state,
+      { _tag: 'StartStorefrontPayment', customerAccountId: 'customer-2', orderId: order.id },
+      'customer-start-other',
+    );
+    expect(other.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['NOT_FOUND']);
+    // A cash on delivery order has no card payment to open.
+    const cash = yield* apply(
+      yield* seeded,
+      guestOrder({
+        clientRequestId: 'cash-retry-0001',
+        customerAccountId: 'customer-1',
+        paymentMethod: 'CASH_ON_DELIVERY',
+      }),
+      'cash-retry-order',
+    );
+    const cashStart = yield* apply(
+      cash.state,
+      {
+        _tag: 'StartStorefrontPayment',
+        customerAccountId: 'customer-1',
+        orderId: EffectArray.getUnsafe(cash.state.orders, 0).id,
+      },
+      'cash-start',
+    );
+    expect(cashStart.storefrontOrder?.issues.map((issue) => issue.code)).toEqual(['ORDER_NOT_PAYABLE']);
+  }),
+);
+
 type ErpImportResultInput = Extract<CommandInput, { _tag: 'RecordOrderErpImport' }>['result'];
 const refusal = (reason: string): ErpImportResultInput => ({ _tag: 'Rejected', reason });
 const document = (documentNumber: string): ErpImportResultInput => ({ _tag: 'Imported', documentNumber });
