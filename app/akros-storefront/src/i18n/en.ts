@@ -421,6 +421,8 @@ export const en: Dictionary = {
     quantity: "Quantity",
     quantityAdjusted: (quantity: string, unit: string) => `Adjusted to ${quantity} ${unit}`,
     quantityOf: (label: string) => `Quantity: ${label}`,
+    quantityPriceFrom: (quantity: string, unit: string) =>
+      `Quantity price from ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `In steps of ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Only ${quantity} ${unit} in stock.`,
     quote: {

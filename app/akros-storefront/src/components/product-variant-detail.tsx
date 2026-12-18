@@ -167,7 +167,12 @@ const VariantDetailBody = ({
                     {cs.product.from} {tier.minimumQuantity.toLocaleString(money.locale)}{" "}
                     {variant.unit}
                   </dt>
-                  <dd>{formatPrice(tier.priceMinor)}</dd>
+                  <dd>
+                    {formatPrice(tier.priceMinor)}
+                    <span className="sf-price-tiers__net">
+                      {formatPrice(tier.priceExcludingVatMinor)} {cs.product.excludingVat}
+                    </span>
+                  </dd>
                 </div>
               ))}
             </dl>

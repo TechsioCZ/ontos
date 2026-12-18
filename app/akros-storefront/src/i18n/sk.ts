@@ -420,6 +420,7 @@ export const sk: Dictionary = {
     quantity: "Množstvo",
     quantityAdjusted: (quantity: string, unit: string) => `Upravené na ${quantity} ${unit}`,
     quantityOf: (label: string) => `Množstvo: ${label}`,
+    quantityPriceFrom: (quantity: string, unit: string) => `Množstevná cena od ${quantity} ${unit}`,
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Na sklade je len ${quantity} ${unit}.`,
     quote: {

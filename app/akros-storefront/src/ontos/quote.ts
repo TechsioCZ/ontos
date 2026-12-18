@@ -393,15 +393,38 @@ const quantityIssues = (
   return issues;
 };
 
+/**
+ * The minimum quantity of the quantity break the line is charged at, when it is cheaper (net) than the item's base
+ * tier: the cart names it ("množstevní cena od 1 000 ks"). The base tier itself is no break.
+ */
+export const quantityBreakOf = (
+  tier: CatalogPriceTier | undefined,
+  tiers: readonly CatalogPriceTier[],
+): number | undefined => {
+  const [base] = tiers.toSorted((left, right) => left.minimumQuantity - right.minimumQuantity);
+  return tier !== undefined &&
+    base !== undefined &&
+    tier.minimumQuantity > base.minimumQuantity &&
+    tier.priceExcludingVatMinor < base.priceExcludingVatMinor
+    ? tier.minimumQuantity
+    : undefined;
+};
+
 const verifiedCartLine = (
   line: CartLine,
   product: CatalogProduct,
   variant: CatalogProductVariant | undefined,
   price: number,
   tier: CatalogPriceTier | undefined,
+  tiers: readonly CatalogPriceTier[],
 ): CartLine => {
   const item = variant ?? product;
-  const { unitWeightKg: _clientWeight, yourPrice: _clientYours, ...verifiedLine } = line;
+  const {
+    quantityPriceFrom: _clientBreak,
+    unitWeightKg: _clientWeight,
+    yourPrice: _clientYours,
+    ...verifiedLine
+  } = line;
   const result: CartLine = {
     ...verifiedLine,
     name: product.name,
@@ -421,6 +444,10 @@ const verifiedCartLine = (
   }
   if (item.customerPrice !== undefined) {
     result.yourPrice = true;
+  }
+  const breakFrom = quantityBreakOf(tier, tiers);
+  if (breakFrom !== undefined) {
+    result.quantityPriceFrom = breakFrom;
   }
   return result;
 };
@@ -465,7 +492,8 @@ const quoteLine = (
       priceChanged: false,
     };
   }
-  const [tier] = (variant?.priceTiers ?? product.detail.priceTiers)
+  const tiers = variant?.priceTiers ?? product.detail.priceTiers;
+  const [tier] = tiers
     .filter((candidate) => candidate.minimumQuantity <= line.quantity)
     .toSorted((left, right) => right.minimumQuantity - left.minimumQuantity);
   const price = tier?.priceMinor ?? item.priceMinor;
@@ -474,7 +502,7 @@ const quoteLine = (
       ...stockIssues(item, line, label, messages),
       ...quantityIssues(item, line, label, messages),
     ],
-    line: verifiedCartLine(line, product, variant, price, tier),
+    line: verifiedCartLine(line, product, variant, price, tier, tiers),
     // Net first: the net unit price is what the order is checked against; the gross shown follows it.
     priceChanged:
       line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price,
