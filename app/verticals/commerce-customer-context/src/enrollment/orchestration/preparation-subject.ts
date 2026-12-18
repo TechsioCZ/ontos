@@ -104,6 +104,11 @@ const rejected = (
  * throttle is a decision about this subject, so treating it as retryable would loop forever.
  */
 const CoreStatusCarrierSchema = Schema.Struct({ status: Schema.Finite });
+const CoreProblemSchema = Schema.Struct({
+  detail: Schema.String,
+  refusal: Schema.optionalKey(Schema.String),
+  status: Schema.Finite,
+});
 const isCoreDecision = (cause: ExternalIdentityClientError): boolean => {
   if (!Schema.is(CoreStatusCarrierSchema)(cause)) {
     return false;
@@ -112,10 +117,25 @@ const isCoreDecision = (cause: ExternalIdentityClientError): boolean => {
   return status >= 400 && status < 500 && status !== 429;
 };
 
+/**
+ * Core's own words for a refusal: its status, whether it refused the calling workload (the Commerce credential or its
+ * deployment grant, never the customer) and its fixed problem detail. They travel in the reason, so the failed
+ * Attempt and the log name the cause instead of a bare `attempt_invalid`.
+ */
+const coreAnswer = (cause: ExternalIdentityClientError): string => {
+  if (!Schema.is(CoreProblemSchema)(cause)) {
+    return '';
+  }
+  const refusedWorkload = cause.refusal === 'workload' ? ', the Commerce workload was refused' : '';
+  return ` (Core answered ${cause.status}${refusedWorkload}: ${cause.detail})`;
+};
+
 const coreFailure =
   (attempt: EnrollmentAttemptSnapshot, reason: string) =>
   (cause: ExternalIdentityClientError): CommerceEnrollmentAttemptError =>
-    isCoreDecision(cause) ? rejected(attempt, reason, cause) : unavailable(attempt, reason, cause);
+    isCoreDecision(cause)
+      ? rejected(attempt, `${reason}${coreAnswer(cause)}`, cause)
+      : unavailable(attempt, reason, cause);
 
 /** Deterministic, non-secret reference derived from the Attempt's own durable identity. */
 const attemptReference = (purpose: string, attempt: EnrollmentAttemptSnapshot): string =>

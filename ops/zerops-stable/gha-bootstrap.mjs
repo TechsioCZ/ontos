@@ -560,9 +560,13 @@ export const runSalesData = (input, { run = spawnSync } = {}) => {
   }
 };
 
-/** The Commerce portal's service principal in each tenant (scripts/demo/commerce-portal.mts) and its workloads. */
+/**
+ * The Commerce portal's service principal in each tenant (scripts/demo/commerce-portal.mts) and its one workload: it is
+ * the external identity provider's workload, never a storefront client (the Shell keeps a Principal that ever held
+ * `commerce.storefront-client` token-only and refuses its key on every external identity endpoint).
+ */
 export const COMMERCE_PORTAL_PRINCIPAL = 'commerce-portal';
-export const COMMERCE_PORTAL_WORKLOADS = Object.freeze(['commerce.storefront-client', 'core.identity-provider']);
+export const COMMERCE_PORTAL_WORKLOADS = Object.freeze(['core.identity-provider']);
 const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 /**
