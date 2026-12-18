@@ -100,17 +100,20 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
     expect(screen.getByLabelText("Continue").textContent).toBe("false");
     expect(screen.getByText(cs.cart.quote.checking)).not.toBeNull();
     await act(async () => {
-      // Past the old 9.75 s lifetime and the 8 s request timeout, with no answer.
+      // Past the old 9.75 s lifetime and the old 8 s browser timeout, with no answer: a slow owner is no failure.
       await setTimeout(10_200);
     });
     expect(screen.getByLabelText("Verified amount").textContent).toBe("121");
     expect(screen.getByLabelText("Status").textContent).toBe("ready");
-    expect(screen.getByLabelText("Continue").textContent).toBe("true");
-    expect(screen.getByText(cs.cart.quote.refreshFailed)).not.toBeNull();
+    expect(screen.getByLabelText("Continue").textContent).toBe("false");
+    expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
   } finally {
     held.resolve(null);
   }
   await network.idle();
+  // The newest check always ends in its answer.
+  await waitFor(() => expect(screen.getByLabelText("Continue").textContent).toBe("true"));
+  expect(screen.getByText(cs.cart.quote.verified)).not.toBeNull();
   mode = "fail";
   act(() => {
     window.dispatchEvent(new Event("focus"));

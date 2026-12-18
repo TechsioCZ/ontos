@@ -7,6 +7,7 @@ import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { CartNavigation } from "@/features/cart/cart-content";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
 import type { CartState } from "@/features/cart/cart-state";
+import { cs } from "@/i18n/cs";
 import { browserAt, serveHttp } from "../support/http";
 import { renderStorefront as render } from "../support/storefront";
 
@@ -138,15 +139,23 @@ const advance = async (ms: number) => {
   });
 };
 
-it("fails a quote request that never answers instead of checking forever, and retries it", async () => {
+const confirmed = (quoted: CartState) => ({
+  canCheckout: true,
+  cart: quoted,
+  issues: [],
+  priceChanged: false,
+  totals: { netMinor: 20_000, shippingMinor: null, totalMinor: 24_200, totalVatMinor: 4200 },
+});
+
+// Under parallel load STABLE took longer than the browser's old 8 s limit: the browser aborted its newest check, the
+// Shell logged the relayed read as "All fibers interrupted without error" (HTTP 499) and the shopper saw an outage.
+it("waits for a slow check instead of abandoning it as an outage, and shows its answer", async () => {
   const arrived = Promise.withResolvers<null>();
   const release = Promise.withResolvers<null>();
   network = await serveHttp(async () => {
-    if (network?.requests.length === 1) {
-      arrived.resolve(null);
-      await release.promise;
-    }
-    return Response.json({ canCheckout: true, cart, issues: [], priceChanged: false });
+    arrived.resolve(null);
+    await release.promise;
+    return Response.json(confirmed(cart));
   });
   browserAt(network.origin);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -163,18 +172,76 @@ it("fails a quote request that never answers instead of checking forever, and re
     fireEvent.click(screen.getByRole("button", { name: "Načíst" }));
     await advance(100);
     await arrived.promise;
+    // Past the old 8 s browser limit, with the check still waiting for its answer.
+    await advance(10_000);
     expect(screen.getByText("Ověřuji aktuální cenu a dostupnost v OntOS…")).toBeTruthy();
-    await advance(8000);
-    await settleBrowser();
-    expect(screen.getByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeTruthy();
+    expect(screen.queryByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>("button", next).disabled).toBe(true);
     vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", { name: "Zkusit znovu" }));
+    release.resolve(null);
+    await network.idle();
     await waitFor(() => expect(screen.getByRole("link", next)).toBeTruthy());
-    expect(network.requests).toHaveLength(2);
+    expect(network.requests).toHaveLength(1);
   } finally {
     release.resolve(null);
   }
+});
+
+const Requantify = () => {
+  const { dispatch } = useCart();
+  return (
+    <button
+      onClick={() =>
+        dispatch({
+          cart: { ...cart, lines: cart.lines.map((line) => ({ ...line, quantity: 400 })) },
+          type: "revalidate",
+        })
+      }
+      type="button"
+    >
+      Změnit množství
+    </button>
+  );
+};
+
+it("drops a check a newer cart replaced without an error, and shows the newest answer", async () => {
+  const firstArrived = Promise.withResolvers<null>();
+  const firstHeld = Promise.withResolvers<null>();
+  network = await serveHttp(async (request) => {
+    const { cart: posted }: { cart: CartState } = await request.json();
+    if (posted.lines[0]?.quantity === 200) {
+      firstArrived.resolve(null);
+      // The superseded check answers only after the newer one did, as the outage its abort became on STABLE.
+      await firstHeld.promise;
+      return Response.json({ message: "OntOS je nedostupný." }, { status: 503 });
+    }
+    return Response.json(confirmed(posted));
+  });
+  browserAt(network.origin);
+  const user = userEvent.setup();
+  render(
+    <CartProvider storage={null}>
+      <CartQuoteProvider>
+        <Harness />
+        <Requantify />
+        <CartNavigation />
+      </CartQuoteProvider>
+    </CartProvider>,
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Načíst" }));
+    await firstArrived.promise;
+    await user.click(screen.getByRole("button", { name: "Změnit množství" }));
+    // The browser aborted the superseded check.
+    await network.aborts[0];
+    await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
+  } finally {
+    firstHeld.resolve(null);
+  }
+  await network.idle();
+  expect(screen.getByRole("link", { name: "Vybrat dopravu a platbu" })).toBeTruthy();
+  expect(screen.queryByText(/Ceny a dostupnost se teď nepodařilo ověřit/u)).toBeNull();
+  expect(screen.queryByText(cs.cart.quote.refreshFailed)).toBeNull();
 });
 
 it("marks a blocked line with its unavailable state and names the variant", async () => {

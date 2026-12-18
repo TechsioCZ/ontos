@@ -46,9 +46,6 @@ export interface CartQuoteState {
   status: "checking" | "ready" | "error";
 }
 
-/** A quote request that has not answered by then failed: the shopper sees why and can retry. */
-const requestTimeout = 8000;
-
 interface VerifiedQuote {
   fingerprint: string;
   quote: Quote;
@@ -196,7 +193,8 @@ const subscribeCartQuote = ({
     const controller = new AbortController();
     active = controller;
     update({ checking: true });
-    const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
+    // Only a newer check (this subscription's end) aborts a request, and silently. The newest one waits for its answer:
+    // the cart route ends its own operation at its deadline with an outage answer, which the shopper can retry.
     try {
       const response = await fetch("/api/ontos/cart", {
         body: JSON.stringify({ cart, deliveryId, paymentMethodId }),
@@ -223,7 +221,6 @@ const subscribeCartQuote = ({
         settle({ error: quoteFailure });
       }
     } finally {
-      window.clearTimeout(timeout);
       active = null;
     }
   };
