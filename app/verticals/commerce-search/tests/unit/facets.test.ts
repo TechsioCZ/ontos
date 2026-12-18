@@ -7,7 +7,14 @@ import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.
 import { resolveLaneListing } from '../../src/query/listing-facets.ts';
 import { FacetDecimalInvalid, toCoreDecimal } from '../../src/facets/decimal.ts';
 import { facetMappingBinding, mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
-import { DiscoveryFacetInvalid, compileDiscoveryFilters, facetTermOf } from '../../src/facets/model.ts';
+import {
+  DiscoveryFacetInvalid,
+  compileDiscoveryFilters,
+  facetKeyOf,
+  facetTermOf,
+  groupFacetDictionary,
+} from '../../src/facets/model.ts';
+import type { DiscoveryFacetKey } from '../../src/facets/model.ts';
 
 type FixtureInput = typeof Schema.Unknown.Type;
 
@@ -698,3 +705,54 @@ it.effect('withholds conflicting unit revisions and mismatched terms and refuses
     ).toMatchObject({ code: 'commerce_search_unavailable' });
   }),
 );
+
+describe('facet dictionary grouping', () => {
+  const absentKey = { definitionRef: ref('attribute-definition', 'e'), kind: 'attribute' } as const;
+  const sizeKey = { definitionRef: sizeRef, kind: 'attribute' } as const;
+  const interleaved: readonly DiscoveryFacetKey[] = [
+    colorKey,
+    { kind: 'category' },
+    axisKey,
+    colorKey,
+    { kind: 'brand' },
+    sizeKey,
+    { kind: 'category' },
+    axisKey,
+    colorKey,
+    sizeKey,
+    { kind: 'brand' },
+    colorKey,
+  ];
+  const dictionary = interleaved.map((key, position) => ({ key, position }));
+  const facets = [...interleaved, absentKey].map(facetKeyOf);
+
+  it('gives every facet, present or absent, the same entries in the same order as a filter of the dictionary', () => {
+    const entriesOf = groupFacetDictionary(dictionary);
+    for (const facet of facets) {
+      const filtered = dictionary.filter(({ key }) => facetKeyOf(key) === facet);
+      const grouped = entriesOf(facet);
+      expect(grouped).toStrictEqual(filtered);
+      for (const [index, entry] of grouped.entries()) {
+        expect(entry).toBe(filtered[index]);
+      }
+    }
+    expect(entriesOf(facetKeyOf(absentKey))).toStrictEqual([]);
+  });
+
+  it('walks the dictionary once, on the first lookup, however many facets are looked up', () => {
+    let keyReads = 0;
+    const counted = dictionary.map(({ key, position }) => ({
+      get key() {
+        keyReads += 1;
+        return key;
+      },
+      position,
+    }));
+    const entriesOf = groupFacetDictionary(counted);
+    expect(keyReads).toBe(0);
+    for (const facet of [...facets, ...facets]) {
+      entriesOf(facet);
+    }
+    expect(keyReads).toBe(counted.length);
+  });
+});

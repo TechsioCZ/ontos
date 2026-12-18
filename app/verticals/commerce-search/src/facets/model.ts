@@ -49,6 +49,20 @@ const isAttributeKey = Schema.is(DiscoveryAttributeFacetKeySchema);
 export const facetKeyOf = (key: DiscoveryFacetKey): string =>
   isAttributeKey(key) ? `${key.kind}.${key.definitionRef.tenantId}.${key.definitionRef.resourceId}` : key.kind;
 
+/**
+ * Each facet's entries in dictionary order, or an empty list for a facet with no entry. The
+ * dictionary is walked once, on the first lookup; the groups live only as long as the lookup.
+ */
+export const groupFacetDictionary = <Entry extends { readonly key: DiscoveryFacetKey }>(
+  dictionary: readonly Entry[],
+): ((facet: string) => readonly Entry[]) => {
+  let groups: Map<string, Entry[]> | undefined;
+  return (facet) => {
+    groups ??= Map.groupBy(dictionary, ({ key }) => facetKeyOf(key));
+    return groups.get(facet) ?? [];
+  };
+};
+
 const ExactUnitSchema = Schema.Struct({
   dimension: Schema.String.check(
     Schema.isMinLength(1),

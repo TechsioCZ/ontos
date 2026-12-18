@@ -56,6 +56,7 @@ import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/config
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { DiscoveryFacetValueSchema, facetKeyOf, facetTermOf, facetUnitOf } from '../../src/facets/model.ts';
+import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../../src/facets/model.ts';
 import { facetOptionsOf } from '../../src/projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
@@ -962,6 +963,19 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.dualRoles === 'collection' ? [{ kind: categoryKind } as const, axisKey] : [axisKey, rangeKey];
   const dualRoleCounts = roleKeys().map((key) => ({ facet: facetKeyOf(key), kind: 'terms', limit: 3 }) as const);
   const compiledInputs: Effect.Success<ReturnType<typeof compileFixtureComplete>>[] = [];
+  let facetKeyReads = 0;
+  const countKeyReads = (
+    entries: readonly { readonly key: DiscoveryFacetKey; readonly value: DiscoveryFacetValue }[],
+  ): typeof entries =>
+    entries.map((entry) =>
+      Object.defineProperty({ ...entry }, 'key', {
+        enumerable: true,
+        get: () => {
+          facetKeyReads += 1;
+          return entry.key;
+        },
+      }),
+    );
   const makeQuery = (intent: DiscoveryIntent, total = true, group: 'CATEGORIES' | 'PRODUCTS' = 'PRODUCTS') => {
     const input = {
       group,
@@ -980,7 +994,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           facetValues:
             settings.facetEvidence === 'missing' || settings.range === 'unknown' || settings.axis === 'missing'
               ? []
-              : dictionary,
+              : countKeyReads(dictionary),
           metrics: {},
           protectedIdentityTerms: [],
         } as const;
@@ -1174,6 +1188,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     compiledInputs,
     cursors,
     expiresAt,
+    facetKeyReads: () => facetKeyReads,
     intent,
     invalidate,
     makeQuery,
@@ -1893,8 +1908,11 @@ describe('shared discovery pipeline', () => {
 
   it.effect('merges reordered equivalent role counts into one valid public group', () =>
     Effect.gen(function* checkEquivalentCounts() {
-      const { intent, run, steps } = yield* fixture({ dualRoles: 'equivalent' });
+      const { facetKeyReads, intent, run, steps } = yield* fixture({ dualRoles: 'equivalent' });
       const page = yield* run(intent);
+      // 4 entries grouped once, plus one read per released value (2 counts x 2 values).
+      // A filter of the whole dictionary per count would read 2 x 4 + 4 = 12.
+      expect(facetKeyReads()).toBe(8);
       expect(page).toMatchObject({
         counts: [{ values: [{ count: 2 }, { count: 2 }] }, { values: [{ count: 2 }, { count: 2 }] }],
         facets: [{ key: { kind: 'attribute' }, kind: 'values', values: [{ count: 2 }, { count: 2 }] }],

@@ -38,7 +38,7 @@ import type { FacetGroup, FacetKey } from '@app/commerce-search-contracts/domain
 import type { StorefrontListingFacets } from '@app/commerce-search-contracts/domain/storefront-search';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../configuration/policy/profile.ts';
-import { facetKeyOf, facetTermOf, facetUnitOf } from '../facets/model.ts';
+import { facetTermOf, facetUnitOf, groupFacetDictionary } from '../facets/model.ts';
 import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../facets/model.ts';
 import { discoveryLexicalScope, laneStructured } from '../projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';
@@ -142,7 +142,7 @@ interface ResolvedFacet {
 
 const resolveCount = Effect.fn('CommerceSearch.resolveReleaseCount')(function* resolveCount(
   aggregate: CoreSearchStructuredCount,
-  dictionary: FacetDictionary,
+  entriesOf: (facet: string) => FacetDictionary,
   scope: QueryContext['scope'],
 ) {
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
@@ -150,7 +150,7 @@ const resolveCount = Effect.fn('CommerceSearch.resolveReleaseCount')(function* r
   if (aggregate.kind === metricRange) {
     return [];
   }
-  const candidates = dictionary.filter(({ key }) => facetKeyOf(key) === aggregate.facet);
+  const candidates = entriesOf(aggregate.facet);
   if (aggregate.kind === 'terms') {
     if (aggregate.values.length === 0) {
       return [];
@@ -262,7 +262,8 @@ const resolveReleaseFacets = Effect.fnUntraced(function* resolveReleaseFacets(
   scope: QueryContext['scope'],
 ) {
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
-  const resolved = yield* Effect.forEach(counts, (aggregate) => resolveCount(aggregate, dictionary, scope), {
+  const entriesOf = groupFacetDictionary(dictionary);
+  const resolved = yield* Effect.forEach(counts, (aggregate) => resolveCount(aggregate, entriesOf, scope), {
     concurrency: 1,
   });
   const facets = normalizeFacets(resolved.flat());
