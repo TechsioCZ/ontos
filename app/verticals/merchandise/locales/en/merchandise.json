@@ -255,6 +255,8 @@
           "erpDocumentTotal": "amount {{total}}",
           "erpDocumentPaid": "paid {{paid}}",
           "erpDocumentVariableSymbol": "VS {{variableSymbol}}",
+          "erpDocumentDownload": "Download PDF ({{filename}})",
+          "erpDocumentDownloadFailed": "The PDF could not be downloaded. Try again.",
           "shipments": "Shipments",
           "shipmentShipped": "shipped {{shippedAt}}",
           "shipmentTrack": "Track shipment",

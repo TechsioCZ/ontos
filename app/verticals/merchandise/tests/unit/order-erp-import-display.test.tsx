@@ -160,7 +160,21 @@ const reported = orderOf({
   erpImport: { _tag: 'Imported', documentNumber: 'OPP-47/2025', reportedAt: firstRefused },
   erpState: {
     abraStatus: 'Expedováno',
-    documents: [{ kind: 'INVOICE', number: 'FV-12/2026', paidMinor: 456, totalMinor: 456 }],
+    documents: [
+      {
+        file: {
+          byteSize: 48,
+          contentSha256: 'a'.repeat(64),
+          filename: 'FV-12-2026.pdf',
+          mediaAssetId: '00000000-0000-4000-8000-0000000000f1',
+        },
+        kind: 'INVOICE',
+        number: 'FV-12/2026',
+        paidMinor: 456,
+        totalMinor: 456,
+      },
+      { kind: 'DELIVERY_NOTE', number: 'DL-3/2026' },
+    ],
     erpDocumentId: '1A00000101',
     observedAt: '2026-03-03T08:00:00Z',
     shipments: [{ carrier: 'PPL', trackingNumber: '40512345678', trackingUrl: 'https://www.ppl.cz/vyhledat?x=1' }],
@@ -180,6 +194,9 @@ it.live('the order detail shows what the ERP reported: its state, documents and 
       }),
     );
     expect(shown).toContain(`${czech('merchandise.pages.orders.detail.erpDocumentKind.INVOICE')} FV-12/2026`);
+    // Only a document whose PDF the ERP delivered offers its download.
+    const download = czech('merchandise.pages.orders.detail.erpDocumentDownload', { filename: 'FV-12-2026.pdf' });
+    expect(shown.split(download)).toHaveLength(2);
     expect(shown).toContain('40512345678');
     expect(shown).toContain(czech('merchandise.pages.orders.detail.shipmentTrack'));
   }),
