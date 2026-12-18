@@ -232,6 +232,64 @@ it.effect('shows a Product with no description and no Variants as exactly that',
   }),
 );
 
+// #1303: the page carries the Variant Axes the per-option selector needs, exactly as the API stated them
+it.effect("carries the Variant Axes and each Variant's value on them into the Product page", () =>
+  Effect.gen(function* axes() {
+    const axisId = uuid(30);
+    const oak = 'a'.repeat(64);
+    const ash = 'b'.repeat(64);
+    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
+      Effect.provide(
+        world(
+          [[product, 'cs', productPage]],
+          productOwner(
+            detail(10, [20, 21], {
+              variantAxes: [
+                {
+                  axisId,
+                  label: 'Dřevo',
+                  values: [
+                    { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
+                    { items: [{ kind: 'text' }], key: ash },
+                  ],
+                },
+              ],
+              variants: [
+                { axisValues: [{ axisId, key: oak }], variantId: uuid(20) },
+                { axisValues: [{ axisId, key: ash }], variantId: uuid(21) },
+              ],
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(view.product?.variantAxes).toEqual([
+      {
+        id: axisId,
+        label: 'Dřevo',
+        values: [
+          { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
+          { items: [{ kind: 'text' }], key: ash },
+        ],
+      },
+    ]);
+    expect(view.product?.variants.map(({ axisValues, id }) => ({ axisValues, id }))).toEqual([
+      { axisValues: [{ axisId, key: oak }], id: uuid(20) },
+      { axisValues: [{ axisId, key: ash }], id: uuid(21) },
+    ]);
+  }),
+);
+
+it.effect('states no Variant Axes for a Product the API states none for', () =>
+  Effect.gen(function* noAxes() {
+    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
+      Effect.provide(world([[product, 'cs', productPage]], productOwner(detail(10, [20])))),
+    );
+    expect(view.product?.variantAxes).toBeUndefined();
+    expect(view.product?.variants.every(({ axisValues }) => axisValues === undefined)).toBe(true);
+  }),
+);
+
 // C2-F07: the exact Variant of the link is the one preselected in the initial page, with its purchase facts
 it.effect('preselects the exact Variant of the link and reads its price as a total before tax', () =>
   Effect.gen(function* exact() {

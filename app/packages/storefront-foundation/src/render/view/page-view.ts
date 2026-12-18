@@ -166,7 +166,35 @@ export interface RenderBreadcrumb {
   readonly name: string;
 }
 
+/**
+ * One item of an axis value, as Catalog stated it. A `controlled` value's `label` is in the page's language or absent; a
+ * `measurement` is an amount in a unit symbol; a `text` has no stated language, so its words are never given.
+ */
+export type RenderVariantAxisItem =
+  | { readonly kind: 'controlled'; readonly label?: string | undefined; readonly valueId: string }
+  | { readonly amount: string; readonly kind: 'measurement'; readonly unit: string }
+  | { readonly kind: 'special'; readonly state: 'NONE' | 'NOT_APPLICABLE' | 'UNKNOWN' }
+  | { readonly kind: 'text' };
+
+/** One value of one axis; `key` tells it apart from the axis's other values. */
+export interface RenderVariantAxisValue {
+  readonly items: readonly RenderVariantAxisItem[];
+  readonly key: string;
+}
+
+/**
+ * One Variant Axis of the Product, in Catalog's order: its `label` in the page's language where there is one, and
+ * exactly the values the listed Variants carry on it, in the order they first carry them.
+ */
+export interface RenderVariantAxis {
+  readonly id: string;
+  readonly label?: string | undefined;
+  readonly values: readonly RenderVariantAxisValue[];
+}
+
 export interface RenderVariant {
+  /** The Variant's value on each of the Product's `variantAxes`, in their order; present exactly when they are. */
+  readonly axisValues?: readonly { readonly axisId: string; readonly key: string }[] | undefined;
   readonly id: string;
   readonly label?: string | undefined;
   /** What the price and the availability of the Variant are asked with; none means they cannot be asked. */
@@ -251,6 +279,11 @@ export interface RenderProduct {
   readonly purchase?: RenderPurchaseFacts | undefined;
   /** The scope every answer for this page is read for: the audience and the Market of the request that made it. */
   readonly purchaseScope: string;
+  /**
+   * The Variant Axes the listed Variants are told apart by, for choosing one option at a time; absent when the Product
+   * has none. The valid combinations are exactly those of `variants`.
+   */
+  readonly variantAxes?: readonly RenderVariantAxis[] | undefined;
   /** The query parameter of this deployment that names a Variant: a link or an ask for it is made with it. */
   readonly variantParameter: string;
   readonly variants: readonly RenderVariant[];

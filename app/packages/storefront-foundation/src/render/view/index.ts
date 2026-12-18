@@ -50,4 +50,7 @@ export type {
   RenderTableColumn,
   RenderTableRow,
   RenderVariant,
+  RenderVariantAxis,
+  RenderVariantAxisItem,
+  RenderVariantAxisValue,
 } from './page-view.ts';
