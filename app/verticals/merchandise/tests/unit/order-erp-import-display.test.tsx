@@ -4,7 +4,7 @@ import { text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { formatDateTime, formatMoney } from '@app/admin-ui';
 import { pinTestDocument } from '@app/shared-contracts/testing/http-double';
 import { DateTime, Duration, Effect, Schema } from 'effect';
-import { ERP_IMPORT_OVERDUE_AFTER } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import { createElement } from 'react';
 import { OrderSchema } from '../../shared/apis/records.ts';
 import type { Order } from '../../shared/apis/records.ts';

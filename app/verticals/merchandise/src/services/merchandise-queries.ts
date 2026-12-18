@@ -25,7 +25,6 @@ import {
   ProductIdReferenceSchema,
   CategoryNodeSchema,
   CatalogParameterSchema,
-  ERP_IMPORT_OVERDUE_AFTER,
   ProductVariantSchema,
   StorefrontVariantPreviewSchema,
   VariantIdSchema,
@@ -67,6 +66,7 @@ import {
 } from '@app/merchandise-storefront-contracts/localized-names';
 import { marketOfferPredicate, NO_CATALOG_MARKET } from './market-store.ts';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import type { CatalogMarketScope, StoredMarket } from './market-store.ts';
 import { productInMarketCurrency, searchVariantOffer } from './market-pricing.ts';
 import {

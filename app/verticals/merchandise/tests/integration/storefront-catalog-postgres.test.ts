@@ -2065,8 +2065,9 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
       const placed = yield* placeMarketOrder(fixture, { expectedUnitPriceMinor: 50, marketId: MARKET_ID });
       expect(placed.result?.outcome).toBe('PLACED');
       expect(placed.result?.shippingPriceMinor).toBe(3950);
-      // Goods 2 × 0,50 € net + 21 % = 1,21 €, plus the shipping's fixed 39,50 €.
-      expect(placed.result?.totalMinor).toBe(121 + 3950);
+      // One VAT at 21 % over every net: goods 2 × 0,50 € = 1,00 € plus the net in the 39,50 € tariff (32,64 €) is
+      // 33,64 €; VAT 7,06 € (7,0644 rounded half-up); total 40,70 €, 0,01 € below goods gross + tariff.
+      expect(placed.result?.totalMinor).toBe(4070);
       expect(placed.result?.market).toEqual({
         configured: true,
         currency: 'EUR',

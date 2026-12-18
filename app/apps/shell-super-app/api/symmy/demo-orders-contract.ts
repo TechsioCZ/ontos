@@ -13,7 +13,6 @@ import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/mark
 import {
   ErpDocumentNumberSchema,
   ErpImportRejectionReasonSchema,
-  OrderShippingSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordOrderErpImportActionErrors } from '@app/merchandise/apis/record-order-erp-import-action';
 import { Schema, Struct } from 'effect';
@@ -104,7 +103,7 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   pricesIncludeVat: Schema.Boolean,
   shipping: Schema.optionalKey(
     Schema.Struct({
-      ...OrderShippingSchema.fields,
+      ...orderFields.shipping.schema.fields,
       /** The net in the gross tariff: `priceMinor / (1 + vatRate / 100)`, rounded half-up. The ERP shipping row's net. */
       netMinor: amount,
     }),

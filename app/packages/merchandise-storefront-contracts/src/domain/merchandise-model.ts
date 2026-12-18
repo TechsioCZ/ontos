@@ -3,7 +3,7 @@
 // re-read the current product afterwards (brief requirement 7d).
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
-import { Duration, Option, Schema, SchemaTransformation } from 'effect';
+import { Option, Schema, SchemaGetter } from 'effect';
 import {
   FormerSlugsSchema,
   LocalizedNamesSchema,
@@ -688,11 +688,9 @@ export type OrderShipping = typeof OrderShippingSchema.Type;
 
 export const OrderContactSchema = Schema.Struct({
   /** Stored lower case, as accounts are: the ERP integrator matches a returning guest by this address. */
-  email: Schema.Trim.pipe(Schema.decode(SchemaTransformation.toLowerCase())).check(
-    Schema.isMinLength(3),
-    Schema.isMaxLength(200),
-    Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
-  ),
+  email: Schema.Trim.pipe(
+    Schema.decode({ decode: SchemaGetter.toLowerCase(), encode: SchemaGetter.passthrough() }),
+  ).check(Schema.isMinLength(3), Schema.isMaxLength(200), Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u)),
   name: TextSchema(200),
   phone: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(40))),
 });
@@ -739,12 +737,6 @@ export const OrderErpRejectedSchema = Schema.TaggedStruct('Rejected', {
 });
 export const OrderErpImportSchema = Schema.Union([OrderErpImportedSchema, OrderErpRejectedSchema]);
 export type OrderErpImport = typeof OrderErpImportSchema.Type;
-
-/**
- * An order the integrator has not reported for this long after it was placed waits on the ERP longer than its
- * pulls should take (two 15-minute ticks). Ours, not an AKROS time limit; staff list and filter share it.
- */
-export const ERP_IMPORT_OVERDUE_AFTER = Duration.minutes(30);
 
 /** The ERP's own id of a record (ABRA object id), the idempotency key of what the integrator reports. */
 export const ErpRecordIdSchema = TextSchema(80);

@@ -1,4 +1,4 @@
-import { ERP_IMPORT_OVERDUE_AFTER } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { ERP_IMPORT_OVERDUE_AFTER } from '../../../../../shared/domain/erp-import-overdue.ts';
 import { DateTime, Duration } from 'effect';
 import type { Order, RecordsResponse, RecordsView } from '../../../../../shared/apis/records.ts';
 
