@@ -447,6 +447,43 @@ describe("server cart quote", () => {
     });
   });
 
+  it("moves a line whose quantity reached a break to that break without asking to accept a new price", async () => {
+    catalog = { products: [product({})], revision: 3 };
+    // The line kept its base price when the shopper raised the quantity in the cart.
+    const quote = await quoteInRequest(cart(500, 121), "PPL");
+    expect(quote.priceChanged).toBe(false);
+    expect(quote.canCheckout).toBe(true);
+    expect(quote.cart.lines[0]).toMatchObject({
+      priceExcludingVatMinor: 90,
+      priceMinor: 109,
+      quantityPriceFrom: 500,
+    });
+    // OntOS checks the line at the break price it is charged, never the stale one.
+    const payload = await actionRequests()[0]?.json();
+    expect(payload.command.lines[0]).toMatchObject({ expectedUnitPriceMinor: 90, quantity: 500 });
+  });
+
+  it("still asks to accept a price the catalog no longer publishes", async () => {
+    catalog = {
+      products: [
+        product({
+          grossPriceMinor: 133,
+          priceMinor: 110,
+          priceTiers: [
+            { minimumQuantity: 1, priceExcludingVatMinor: 110, priceMinor: 133 },
+            { minimumQuantity: 500, priceExcludingVatMinor: 99, priceMinor: 120 },
+          ],
+        }),
+      ],
+      revision: 3,
+    };
+    const quote = await quoteInRequest(cart(500, 121));
+    expect(quote.priceChanged).toBe(true);
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.cart.lines[0]).toMatchObject({ priceExcludingVatMinor: 99, priceMinor: 120 });
+    expect(actionRequests()).toHaveLength(0);
+  });
+
   it("keeps the cart blocked when OntOS itself rejects a line", async () => {
     catalog = { products: [product({})], revision: 3 };
     ownerAnswer = {

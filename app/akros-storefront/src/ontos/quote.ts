@@ -511,9 +511,17 @@ const quoteLine = (
       ...quantityIssues(item, line, label, messages),
     ],
     line: verifiedCartLine(line, product, variant, price, tier, tiers),
-    // Net first: the net unit price is what the order is checked against; the gross shown follows it.
+    // Net first: the net unit price is what the order is checked against; the gross shown follows it. A line priced
+    // at another break of the same published tiers (its quantity changed in the cart) only moves to the break its
+    // quantity reaches: the catalog price did not change, so the shopper has nothing to accept.
     priceChanged:
-      line.priceExcludingVatMinor !== tier?.priceExcludingVatMinor || line.priceMinor !== price,
+      tier === undefined
+        ? line.priceExcludingVatMinor !== undefined || line.priceMinor !== price
+        : !tiers.some(
+            (candidate) =>
+              candidate.priceExcludingVatMinor === line.priceExcludingVatMinor &&
+              candidate.priceMinor === line.priceMinor,
+          ),
   };
 };
 
@@ -652,8 +660,9 @@ export const quoteCart = async <DeliveryId>(
       // Same lines the order will send; OntOS has the final word on availability and totals.
       const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
       const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
+      // The repriced lines: the owner checks the price each line is charged at its quantity.
       const { order, shippingIncluded } = await ownerDryRun(
-        cart,
+        { lines, version: 3 },
         snapshot,
         method,
         paymentMethod,
