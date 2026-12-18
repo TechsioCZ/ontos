@@ -6,7 +6,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
-import { MOVEMENT_PAGE_LIMIT, PRODUCT_DETAIL_PAGE_LIMIT } from '../../shared/apis/records.ts';
+import { MOVEMENT_PAGE_LIMIT } from '../../shared/apis/records.ts';
 import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
 import type {
   StorefrontCatalogQuery,
@@ -1155,6 +1155,53 @@ const verifySearchRevision = Effect.fn('MerchandiseQueries.verifySearchRevision'
  * With `market` (the catalog's resolved `marketId`) only that market's offer is listed and every price is in its
  * currency.
  */
+/** The offset of the next catalogue page when products remain after this one, else nothing. */
+const nextCatalogOffset = (offset: number, shown: number, total: number): number | undefined =>
+  shown > 0 && offset + shown < total ? offset + shown : undefined;
+
+/**
+ * One storefront catalogue page: a card or narrowed-variant page reads its rows in one statement; a detail page
+ * (no `variantIds`) holds `pageSize` products while their variants fit the budget, as staffProducts does — the rows
+ * are chosen by their variant counts first, and only the chosen products are read with their variants.
+ */
+const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* storefrontPage(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  input: {
+    readonly detail: boolean;
+    readonly fields: 'full' | 'card';
+    readonly filters: readonly (SQL | undefined)[];
+    readonly offset: number;
+    readonly orderBy: readonly SQL[];
+    readonly pageSize: number;
+  },
+) {
+  const listed = yield* productPage(db, scope, {
+    catalogHead: true,
+    filters: input.filters,
+    limit: input.pageSize,
+    offset: input.offset,
+    orderBy: input.orderBy,
+    variantCount: input.detail,
+    variantPreview: input.fields === 'card',
+    variants: input.fields === 'full' && !input.detail,
+    variantSummary: true,
+  });
+  const count = input.detail ? rowsWithinVariantBudget(listed.products, input.pageSize) : listed.products.length;
+  if (!input.detail || count === 0) {
+    return listed;
+  }
+  return yield* productPage(db, scope, {
+    catalogHead: true,
+    filters: input.filters,
+    limit: count,
+    offset: input.offset,
+    orderBy: input.orderBy,
+    variants: true,
+    variantSummary: true,
+  });
+});
+
 export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProducts')(function* storefrontProducts(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -1192,21 +1239,14 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const fields = catalog.fields ?? 'full';
   const requested = catalog.pageSize ?? DEFAULT_STOREFRONT_PAGE_SIZE;
   const pageSize =
-    fields === 'card'
-      ? requested
-      : Math.min(requested, catalog.variantIds === undefined ? PRODUCT_DETAIL_PAGE_LIMIT : CART_PAGE_LIMIT);
+    fields === 'full' && catalog.variantIds !== undefined ? Math.min(requested, CART_PAGE_LIMIT) : requested;
   const page = catalog.page ?? 1;
+  const offset = catalog.offset ?? (page - 1) * pageSize;
   const variantIds = catalog.variantIds === undefined ? undefined : new Set(catalog.variantIds);
-  const result = yield* productPage(db, scope, {
-    catalogHead: true,
-    filters,
-    limit: pageSize,
-    offset: (page - 1) * pageSize,
-    orderBy,
-    variantPreview: fields === 'card',
-    variants: fields === 'full',
-    variantSummary: true,
-  });
+  // A detail page (no `variantIds`) holds `pageSize` products while their variants fit the budget, as staffProducts
+  // does: the rows are chosen by their variant counts first, and only the chosen products are read with their variants.
+  const detail = fields === 'full' && catalog.variantIds === undefined;
+  const result = yield* storefrontPage(db, scope, { detail, fields, filters, offset, orderBy, pageSize });
   if (result.head === null) {
     return yield* new MerchandiseStoreFailure({ reason: 'The storefront catalog is not initialized' });
   }
@@ -1214,6 +1254,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   yield* verifySearchRevision(db, scope, result.head, needle, result.products.length);
   return {
     head: result.head,
+    nextOffset: nextCatalogOffset(offset, result.products.length, result.total),
     page,
     pageSize,
     products: result.products.map((record) => {

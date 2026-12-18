@@ -155,6 +155,7 @@ const parseCatalogRead = Schema.decodeUnknownSync(
         fields: Schema.optionalKey(Schema.String),
         includeCategories: Schema.optionalKey(Schema.Boolean),
         mode: Schema.optionalKey(Schema.String),
+        offset: Schema.optionalKey(Schema.Number),
         pageSize: Schema.optionalKey(Schema.Number),
         productIds: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
@@ -196,6 +197,26 @@ const marketCatalog = () => {
   };
 };
 
+// Extra products with 1, 2 or 3 variants in turn, every variant sellable.
+const extraProduct = (index: number) => {
+  const count = (index % 3) + 1;
+  return {
+    ...grouped,
+    id: `p-extra-${index}`,
+    slug: `extra-${index}`,
+    variantRecords: Array.from({ length: count }, (_, position) => ({
+      availability: "IN_STOCK",
+      grossPriceMinor: 121,
+      id: `e${index}-v${position}`,
+      name: `M${position}`,
+      priceMinor: 100,
+      sku: `E${index}V${position}`,
+      stockOnHand: 4,
+    })),
+    variantSummary: { ...grouped.variantSummary, count },
+  };
+};
+
 const merchandiseRecords = (catalog: CatalogRead) => {
   catalogReads.push(catalog);
   if (catalog.mode === "categories") {
@@ -206,13 +227,23 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     };
   }
   if (catalog.fields === "full") {
+    // The owner answers two products per page here; a real page is cut by the variant budget instead.
+    const all = [
+      { ...grouped, variantRecords },
+      standalone,
+      ...Array.from({ length: extraGroups }, (_, index) => extraProduct(index)),
+    ];
+    const offset = catalog.offset ?? 0;
+    const products = all.slice(offset, offset + 2);
+    const next = offset + products.length;
     return {
       market,
       page: 1,
-      pageSize: 2,
-      products: [{ ...grouped, variantRecords }],
+      pageSize: products.length,
+      products,
+      productsNextOffset: next < all.length ? next : undefined,
       revision: 1,
-      total: 1,
+      total: all.length,
     };
   }
   const extra = Array.from({ length: extraGroups }, (_, index) => ({
@@ -294,9 +325,9 @@ describe("feed route", () => {
     expect(streamed).toContain(
       "<ITEM_ID>p2</ITEM_ID><PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME><PRODUCT>Podložka &lt;M8&gt;</PRODUCT><URL>https://shop.test/cs/produkt/podlozka-m8</URL><PRICE_VAT>12.10</PRICE_VAT><CATEGORYTEXT>Šrouby</CATEGORYTEXT><DELIVERY_DATE></DELIVERY_DATE></SHOPITEM>",
     );
-    // Only the product with variants is read with its variant records.
+    // Both products come in one page of the variant-budget walk, which asks for the largest page the owner allows.
     expect(catalogReads.filter((read) => read.fields === "full")).toEqual([
-      expect.objectContaining({ pageSize: 1, productIds: ["p1"] }),
+      expect.objectContaining({ offset: 0, pageSize: 250 }),
     ]);
     const reads = catalogReads.length;
 
@@ -319,16 +350,21 @@ describe("feed route", () => {
     expect(catalogReads).toHaveLength(reads);
   });
 
-  it("reads products with variants two at a time, never more than two owner reads at once", async () => {
+  it("walks the catalogue page by page, reading on from each next offset, and lists every offer once", async () => {
     extraGroups = 7;
-    const response = await get("cs", "google.xml");
+    const response = await get("cs", "heureka.xml");
     const xml = await response.text();
-    expect(xml.match(/<item>/gu)).toHaveLength(3);
-    // The fixture answers every product read with p1, so the eight products with variants list p1's offers once.
+    const ids = [...xml.matchAll(/<ITEM_ID>(?<id>[^<]*)<\/ITEM_ID>/gu)].map(
+      (match) => match.groups?.id,
+    );
+    // v1 and v3 of p1, p2, then 1 + 2 + 3 + 1 + 2 + 3 + 1 variants of the seven extra products.
+    expect(ids).toHaveLength(16);
+    expect(new Set(ids).size).toBe(16);
     expect(
-      catalogReads.filter((read) => read.fields === "full").map((read) => read.productIds),
-    ).toHaveLength(4);
-    expect(mostReading).toBe(2);
+      catalogReads.filter((read) => read.fields === "full").map((read) => read.offset),
+    ).toEqual([0, 2, 4, 6, 8]);
+    // One owner read at a time for a walk: the next offset is known only from the page before.
+    expect(mostReading).toBe(1);
   });
 
   it("answers 404 for a market or a feed that does not exist", async () => {

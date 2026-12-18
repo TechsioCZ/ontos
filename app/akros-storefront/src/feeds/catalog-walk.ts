@@ -43,13 +43,22 @@ export interface FeedItem {
 
 /** Products a listing page reads; the owner's maximum (`StorefrontCatalogQuerySchema` pageSize). */
 const CARD_PAGE_SIZE = 250;
-/** Products a page with variant records holds (merchandise PRODUCT_DETAIL_PAGE_LIMIT). */
-const FULL_PAGE_SIZE = 2;
+/** Products a walk asks for per owner read: the owner's maximum; its variant budget ends a page sooner. */
+const WALK_PAGE_SIZE = 250;
 /**
  * Owner reads in flight for all feed walks of this process together. The gateway's work pool admits four owner reads
- * at a time for the whole storefront: a feed walk takes at most two, so shoppers always keep the other two.
+ * at a time for the whole storefront; a walk reads one page after another, so the walks of up to four markets at once
+ * use the pool's four slots.
  */
-export const FEED_READ_CONCURRENCY = 2;
+export const FEED_READ_CONCURRENCY = 4;
+
+export interface WalkTotals {
+  /** Offers written to the feeds (a product with variants counts once per sellable variant). */
+  items: number;
+  products: number;
+  /** Variant records the owner answered for the walk. */
+  variants: number;
+}
 
 let inFlight = 0;
 const queue: (() => void)[] = [];
@@ -201,11 +210,6 @@ const each = async <T>(tasks: readonly T[], work: (task: T) => Promise<void>) =>
   await Promise.all(Array.from({ length: Math.min(FEED_READ_CONCURRENCY, tasks.length) }, worker));
 };
 
-const pairs = (ids: readonly string[]) =>
-  Array.from({ length: Math.ceil(ids.length / FULL_PAGE_SIZE) }, (_, index) =>
-    ids.slice(index * FULL_PAGE_SIZE, (index + 1) * FULL_PAGE_SIZE),
-  );
-
 /** The market's category tree (published categories, names and slugs in the market language). */
 export const readCategories = async ({
   locale,
@@ -250,54 +254,55 @@ export const eachCardPage = async (
 };
 
 /**
- * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). Listing pages
- * (250 cards) cover the products without variants; only products with variants are read with their variant records,
- * two at a time (the owner's limit for records that can hold ~400 variants each).
+ * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). Each owner
+ * read answers products up to the variant budget with the offset of the next page, so the walk reads on from there:
+ * a full walk is one read per budget page (tens of reads for the whole catalogue), one after another.
  */
 export const walkCatalog = async (
   market: FeedMarket,
   emit: (items: FeedItem[]) => void,
-): Promise<{ items: number }> => {
+): Promise<WalkTotals> => {
   const { locale, marketId } = market;
   // Offset pages read while staff edit can repeat a product: every offer is listed once.
   const seen = new Set<string>();
-  const send = (batch: FeedItem[]) => {
-    const fresh = batch.filter((item) => !seen.has(item.id));
-    for (const item of fresh) {
-      seen.add(item.id);
-    }
-    if (fresh.length > 0) {
-      emit(fresh);
-    }
-  };
+  const totals: WalkTotals = { items: 0, products: 0, variants: 0 };
   const trailOf = trailsOf(await readCategories(market));
-  const grouped = new Set<string>();
-  await eachCardPage(market, (products) => {
-    for (const product of products) {
-      if (product.variantSummary.count > 0) {
-        grouped.add(product.id);
-      }
-    }
-    send(products.flatMap((product) => feedItemsOf(product, trailOf)));
-  });
-  await each(pairs([...grouped]), async (productIds) => {
-    const read = projectProducts(
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    const from: number = offset;
+    const page =
+      // oxlint-disable-next-line no-await-in-loop -- the next offset is known only from the page before
       await ownerRead(
         async (operation) =>
           await readCatalog(
             marketId,
-            {
-              fields: "full",
-              includeCategories: false,
-              pageSize: productIds.length,
-              productIds,
-            },
+            { fields: "full", includeCategories: false, offset: from, pageSize: WALK_PAGE_SIZE },
             operation,
           ),
-      ),
-      locale,
+      );
+    const read = projectProducts(page, locale);
+    const next = read.nextOffset;
+    if (next !== undefined && next <= from) {
+      throw new Error("A feed walk page did not advance");
+    }
+    const fresh: FeedItem[] = [];
+    for (const product of read.products) {
+      for (const item of feedItemsOf(product, trailOf)) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          fresh.push(item);
+        }
+      }
+    }
+    if (fresh.length > 0) {
+      emit(fresh);
+    }
+    totals.products += read.products.length;
+    totals.variants += read.products.reduce(
+      (sum, product) => sum + product.variantSummary.count,
+      0,
     );
-    send(read.products.flatMap((product) => feedItemsOf(product, trailOf)));
-  });
-  return { items: seen.size };
+    offset = next;
+  }
+  return { ...totals, items: seen.size };
 };
