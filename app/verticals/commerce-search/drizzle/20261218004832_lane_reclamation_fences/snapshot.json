@@ -907,6 +907,19 @@
       "table": "discovery_group_units"
     },
     {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "held_until",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_group_units"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,

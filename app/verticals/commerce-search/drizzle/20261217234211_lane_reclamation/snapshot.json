@@ -3,7 +3,7 @@
   "dialect": "postgres",
   "id": "dfa51712-2889-4f26-b4b6-b4aa6412b6a2",
   "prevIds": [
-    "0d7cae7c-7a4b-4f28-8579-7397b28984bc"
+    "f6d4d95e-6275-4caf-be4c-001b7544ff6b"
   ],
   "ddl": [
     {
@@ -902,6 +902,19 @@
       "generated": null,
       "identity": null,
       "name": "group_kind",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "discovery_group_units"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "held_until",
       "entityType": "columns",
       "schema": "commerce_search",
       "table": "discovery_group_units"

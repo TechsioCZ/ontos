@@ -873,10 +873,10 @@ describe('Commerce Search database contract', () => {
     );
   });
 
-  it('adds the reclamation of retired lanes after the group pointers, written by runner routines alone', () => {
+  it('adds the reclamation of retired lanes after the group unit gates, written by runner routines alone', () => {
     const folders = migrationFolders();
-    const [pointers, folder] = folders.slice(15, 17);
-    expect(pointers).toMatch(/_group_pointer_serving$/u);
+    const [gates, folder] = folders.slice(16, 18);
+    expect(gates).toMatch(/_group_unit_gates$/u);
     expect(folder).toMatch(/_lane_reclamation$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
     expect(
@@ -894,7 +894,7 @@ describe('Commerce Search database contract', () => {
     expect(installed).toContain(
       'CREATE FUNCTION commerce_search.commerce_search_write_lane_reclamation(uuid, uuid, text, uuid, jsonb, jsonb)\n',
     );
-    const predecessor = decodeSnapshot(snapshot(pointers));
+    const predecessor = decodeSnapshot(snapshot(gates));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
@@ -909,25 +909,9 @@ describe('Commerce Search database contract', () => {
     );
   });
 
-  it('recreates the runner attach with its configuration generation after the gates, without schema changes', () => {
-    const folders = migrationFolders();
-    expect(folders).toHaveLength(18);
-    const [gates, folder] = folders.slice(16, 18);
-    expect(gates).toMatch(/_group_unit_gates$/u);
-    expect(folder).toMatch(/_group_pointer_generation$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `${GROUP_POINTER_GENERATION_SQL}\n`,
-    );
-    const predecessor = decodeSnapshot(snapshot(gates));
-    const current = decodeSnapshot(snapshot(folder));
-    expect(current.prevIds).toEqual([predecessor.id]);
-    expect(current.ddl).toEqual(predecessor.ddl);
-  });
-
   it('fences and backs off the reclamation of retired lanes after it, recording each lane failure on the lane', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(18);
-    const [reclamation, folder] = folders.slice(16);
+    const [reclamation, folder] = folders.slice(17, 19);
     expect(reclamation).toMatch(/_lane_reclamation$/u);
     expect(folder).toMatch(/_lane_reclamation_fences$/u);
     expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
@@ -977,6 +961,21 @@ describe('Commerce Search database contract', () => {
         expect.objectContaining({ name: 'commerce_search_slice_lanes_reclaim_attempts_ck', table: 'slice_lanes' }),
       ]),
     );
+  });
+
+  it('recreates the runner attach with its configuration generation after the reclamation fences, without schema changes', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(20);
+    const [fences, folder] = folders.slice(18, 20);
+    expect(fences).toMatch(/_lane_reclamation_fences$/u);
+    expect(folder).toMatch(/_group_pointer_generation$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${GROUP_POINTER_GENERATION_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(fences));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {

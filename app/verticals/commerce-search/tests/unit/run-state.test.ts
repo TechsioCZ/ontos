@@ -665,11 +665,21 @@ describe('projection run state', () => {
     const finish = sqlFor('finishRun');
     expect(page).toMatch(scopedLock);
     expect(finish).toMatch(scopedLock);
+    // A run of a retired lane or slice records no page and no activation (#1703); abandoning stays its owner's to record.
+    const liveRunLane =
+      /EXISTS \(\s+SELECT 1 FROM commerce_search\.slice_lanes l\s+JOIN commerce_search\.discovery_slices s ON s\.tenant_id = l\.tenant_id AND s\.slice_id = l\.slice_id\s+WHERE l\.tenant_id = r\.tenant_id AND l\.lane_id = r\.lane_id AND l\.state <> 'RETIRED' AND s\.tenant_id = \$1 AND s\.selling_legal_entity_id = \$2 AND s\.state <> 'RETIRED'\s+\)/u
+        .source;
     expect(page).toMatch(
-      /RETURN QUERY\s+INSERT INTO commerce_search\.slice_run_pages[\s\S]*\) AND r\.run_id = \$3 AND r\.status = 'RUNNING' AND \$4 >= 0 AND \$7 >= 0\s+AND r\.lease_owner = \$8 AND r\.lease_expires_at > clock_timestamp\(\)\s+ON CONFLICT DO NOTHING\s+RETURNING true;/u,
+      new RegExp(
+        String.raw`RETURN QUERY\s+INSERT INTO commerce_search\.slice_run_pages[\s\S]*\) AND r\.run_id = \$3 AND r\.status = 'RUNNING' AND \$4 >= 0 AND \$7 >= 0\s+AND r\.lease_owner = \$8 AND r\.lease_expires_at > clock_timestamp\(\) AND ${liveRunLane}\s+ON CONFLICT DO NOTHING\s+RETURNING true;`,
+        'u',
+      ),
     );
     expect(finish).toMatch(
-      /RETURN QUERY\s+UPDATE commerce_search\.slice_runs r SET status = \$5[\s\S]*\) AND r\.run_id = \$3 AND r\.lease_owner = \$4\s+AND r\.lease_expires_at > clock_timestamp\(\) AND r\.status = 'RUNNING'\s+AND \$5 IN \('ACTIVATED', 'ABANDONED'\)\s+RETURNING true;/u,
+      new RegExp(
+        String.raw`RETURN QUERY\s+UPDATE commerce_search\.slice_runs r SET status = \$5[\s\S]*\) AND r\.run_id = \$3 AND r\.lease_owner = \$4\s+AND r\.lease_expires_at > clock_timestamp\(\) AND r\.status = 'RUNNING'\s+AND \(\$5 = 'ABANDONED' OR \(\$5 = 'ACTIVATED' AND ${liveRunLane}\)\)\s+RETURNING true;`,
+        'u',
+      ),
     );
   });
 

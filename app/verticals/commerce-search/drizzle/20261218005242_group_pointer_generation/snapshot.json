@@ -1,7 +1,7 @@
 {
   "id": "1b1dc400-f9da-4cc8-9737-eba6c255c431",
   "prevIds": [
-    "f6d4d95e-6275-4caf-be4c-001b7544ff6b"
+    "df46fa47-0a16-4114-9cb9-a6dce1afa553"
   ],
   "version": "8",
   "dialect": "postgres",
@@ -1713,6 +1713,58 @@
       "table": "slice_lanes"
     },
     {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_failed_attempts",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_failure",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclaim_retry_at",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reclamation",
+      "entityType": "columns",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": false,
@@ -2274,6 +2326,34 @@
       "method": "btree",
       "concurrently": false,
       "name": "commerce_search_slice_lanes_non_retired_uk",
+      "entityType": "indexes",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "slice_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"state\" = 'RETIRED' and (\"reclamation\" ->> 'state') is distinct from 'RECLAIMED'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "commerce_search_slice_lanes_reclaim_idx",
       "entityType": "indexes",
       "schema": "commerce_search",
       "table": "slice_lanes"
@@ -3163,6 +3243,20 @@
     {
       "value": "\"state\" in ('REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED')",
       "name": "commerce_search_slice_lanes_state_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "\"reclamation\" is null or (\"state\" = 'RETIRED' and jsonb_typeof(\"reclamation\") = 'object')",
+      "name": "commerce_search_slice_lanes_reclamation_ck",
+      "entityType": "checks",
+      "schema": "commerce_search",
+      "table": "slice_lanes"
+    },
+    {
+      "value": "(\"reclaim_failed_attempts\" = 0 and \"reclaim_failure\" is null and \"reclaim_retry_at\" is null) or (\n        \"reclaim_failed_attempts\" > 0 and \"reclaim_failure\" in ('CORE_REFUSED', 'MALFORMED_RECORD', 'UNAVAILABLE')\n        and \"reclaim_retry_at\" is not null and \"state\" = 'RETIRED')",
+      "name": "commerce_search_slice_lanes_reclaim_attempts_ck",
       "entityType": "checks",
       "schema": "commerce_search",
       "table": "slice_lanes"
