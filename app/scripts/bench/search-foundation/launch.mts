@@ -79,7 +79,7 @@ import type { AttemptOutcome } from './measure.mts';
  * The target database must be disposable: the benchmark tenant is left in place for the measure phase.
  */
 
-export class LaunchBenchmarkError extends Schema.TaggedError<LaunchBenchmarkError>()('LaunchBenchmarkError', {
+class LaunchBenchmarkError extends Schema.TaggedError<LaunchBenchmarkError>()('LaunchBenchmarkError', {
   reason: Schema.String,
 }) {
   override get message() {

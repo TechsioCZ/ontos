@@ -7,7 +7,7 @@ import {
   StorefrontSearchSuggestionsSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { PortalEndpoint, PortalPerson } from './customers.mts';
-import { exchange, problemOf } from './http.mts';
+import { exchange } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { StorefrontRoute } from './storefront.mts';
 
@@ -192,9 +192,6 @@ const occursIn = (text: string) => (value: string) => value.length > 0 && text.i
 
 /** Whether the answer names any of these values anywhere in its body, whatever the case. */
 export const mentions = (answer: Exchange, values: readonly string[]) => values.some(occursIn(fold(answer.body)));
-
-/** The status and problem code of a refusal, the only parts of it a check reports. */
-export const refusal = (answer: Exchange) => ({ code: problemOf(answer), status: answer.status });
 
 const comparable = (answer: Exchange) =>
   answer.body.replaceAll(/"correlationId":"[^"]*"/gu, '"correlationId":"request"');
