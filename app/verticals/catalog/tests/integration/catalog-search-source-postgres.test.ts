@@ -2022,7 +2022,24 @@ const AnalyzedPlanSchema = Schema.Tuple([
   }),
 ]);
 
-/** `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of one recorded statement, as the runtime role of its Tenant. */
+/** One node of a JSON plan: its type, the CTE it scans and its child plans, init plans and CTEs included. */
+interface PlanNode {
+  readonly 'CTE Name'?: string;
+  readonly 'Node Type': string;
+  readonly Plans?: readonly PlanNode[];
+}
+const PlanNodeSchema: Schema.Codec<PlanNode> = Schema.Struct({
+  'CTE Name': Schema.optionalKey(Schema.String),
+  'Node Type': Schema.String,
+  Plans: Schema.optionalKey(Schema.Array(Schema.suspend(() => PlanNodeSchema))),
+});
+const PlanTreeSchema = Schema.Tuple([Schema.Struct({ Plan: PlanNodeSchema })]);
+const planNodesOf = (node: PlanNode): readonly PlanNode[] => [node, ...(node.Plans ?? []).flatMap(planNodesOf)];
+
+/**
+ * `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` of one recorded statement, as the runtime role of its Tenant:
+ * every node of its plan.
+ */
 const explainAnalyze = Effect.fn('CatalogSearchSourcePostgres.explainAnalyze')(function* explainAnalyze(
   client: Client,
   tenant: string,
@@ -2038,7 +2055,9 @@ const explainAnalyze = Effect.fn('CatalogSearchSourcePostgres.explainAnalyze')(f
   );
   const plan = row?.[queryPlan] ?? expect.unreachable(`Expected the ${family} plan`);
   yield* Effect.logInfo(`catalog-search-source EXPLAIN (ANALYZE, BUFFERS) ${family}`, plan);
-  return yield* Schema.decodeUnknownEffect(AnalyzedPlanSchema)(plan);
+  yield* Schema.decodeUnknownEffect(AnalyzedPlanSchema)(plan);
+  const [tree] = yield* Schema.decodeUnknownEffect(PlanTreeSchema)(plan);
+  return planNodesOf(tree.Plan);
 });
 
 class RolledBackPlan extends Schema.TaggedError<RolledBackPlan>()('RolledBackPlan', { plan: Schema.String }) {}
@@ -2696,11 +2715,21 @@ it.live(
       expect(thirty.statements.map(familyOf)).toEqual(one.statements.map(familyOf));
       expect(rootThirty.statements.map(familyOf)).toEqual(rootOne.statements.map(familyOf));
       expect(rootThirty.statements.map(familyOf).filter((family) => family !== 'owner')).toEqual(factFamilies);
-      yield* Effect.forEach(
-        explainedFamilies,
-        (family) => explainAnalyze(runtimeClient, tenant, family, statementOf(rootThirty.statements, family)),
-        inOrder,
+      const plans = new Map(
+        yield* Effect.forEach(
+          explainedFamilies,
+          (family) =>
+            explainAnalyze(runtimeClient, tenant, family, statementOf(rootThirty.statements, family)).pipe(
+              Effect.map((nodes) => [family, nodes] as const),
+            ),
+          oneByOne,
+        ),
       );
+      // Both authority heads sets share the one Category walk, and each inlines `page_resources` as
+      // its own statement did: the closure is never materialised and rescanned once per Product.
+      const authorityPlan = plans.get('profile.authority') ?? expect.unreachable('Expected the authority plan');
+      expect(authorityPlan.filter((node) => node['Node Type'] === 'Recursive Union')).toHaveLength(1);
+      expect(authorityPlan.filter((node) => node['CTE Name'] === 'page_resources')).toEqual([]);
 
       // A representative ledger: many settled rows of this Tenant below the catch-up start.
       yield* Effect.forEach(

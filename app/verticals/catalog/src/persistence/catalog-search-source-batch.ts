@@ -438,7 +438,7 @@ const pageResources = (tenantId: string, productIds: readonly string[]) => {
     select pc.product_id, c.parent_category_id from page_categories pc
     join ${productCategories} c on (c.tenant_id, c.category_id) = (${tenant}, pc.category_id)
     where c.parent_category_id is not null
-  ), page_resources (product_id, resource_type, resource_id) as (
+  ), page_resources (product_id, resource_type, resource_id) as not materialized (
     select requested.product_id, ${DISCOVERY_PRODUCT_TYPE}::text, requested.product_id from unnest(${ids}) as requested(product_id)
     union all
     select b.product_id, ${brandType}::text, b.brand_id from ${productBrandAssignments} b
@@ -508,10 +508,11 @@ const selectedLabels = (tenantId: string, heads: string) => sql`
   left join ${discoveryLocalizedLabelRevisions} r on (r.tenant_id, r.label_id, r.revision) = (l.tenant_id, l.label_id, l.current_revision)`;
 
 /**
- * The page's grant and label facts as ONE statement: both heads sets walk the one page-resource
- * closure the statement defines, and each family's rows travel whole under its own name. A page
- * therefore walks its Category hierarchy and selects its authority heads once, not once per family,
- * and issues one round trip fewer.
+ * The page's grant and label facts as ONE statement, each family's rows under its own name. The
+ * Category walk (`page_categories`, a recursive CTE, which PostgreSQL always evaluates once) is shared
+ * by both heads sets. `page_resources` is read by both heads sets and is NOT MATERIALIZED, so each of
+ * them inlines it exactly as its own statement did before: the Product filter of each heads set reaches
+ * every branch of it instead of rescanning one materialised closure per Product.
  */
 export const catalogSearchAuthorityPageStatement = (
   tenantId: string,
