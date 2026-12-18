@@ -2,10 +2,14 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug propose-order-changes
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import type { ActionCoreError } from '@app/core-runtime';
 import { Effect, HttpApiMiddleware } from '@modern-js/bff-effect/effect-edge';
 import { Match, Schema } from 'effect';
-import { mapMerchandiseNotImplementedProblem } from '../shared/merchandise-action-problems.ts';
+import {
+  mapMerchandiseNotImplementedProblem,
+  mapMerchandiseOrderErpConflictProblem,
+} from '../shared/merchandise-action-problems.ts';
 import {
   ProposeOrderChangesActionAlreadyCommittedProblemSchema,
   ProposeOrderChangesActionAuthenticationProblemSchema,
@@ -179,6 +183,7 @@ const mapDomainProblem = (error: DomainError): ProposeOrderChangesActionProblem 
         mapDomainIdentity(merchandiseLifecycleConflictProblemByCode[failure.code]),
       MerchandiseNotFound: () => proposeOrderChangesActionProblem.notFound('merchandise_not_found'),
       MerchandiseNotImplemented: (failure) => mapMerchandiseNotImplementedProblem(failure),
+      MerchandiseOrderErpConflict: (failure) => mapMerchandiseOrderErpConflictProblem(failure),
       MerchandisePermissionDenied: () => proposeOrderChangesActionProblem.forbidden('merchandise_permission_denied'),
       MerchandisePersistenceUnavailable: () =>
         proposeOrderChangesActionProblem.unavailable('merchandise_persistence_unavailable'),

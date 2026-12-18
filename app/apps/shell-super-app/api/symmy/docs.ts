@@ -1,3 +1,4 @@
+import type { OrderErpConflictCode } from '@app/merchandise/contracts/record-order-erp-import';
 import { SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import type { SymmyRouteKey } from '@app/shared-contracts/symmy';
 import { HttpApi } from '@modern-js/bff-effect/effect-client';
@@ -91,7 +92,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | 400 | The body breaks the schema or a limit, for example more than 16 items in one request. |
 | 401 | \`x-api-key\` is missing or not valid. |
 | 403 | The key has no authority for this operation or selected company. On every route that answers with a job (\`202\`: customers, group customers, products, price lists, price list prices) a refused admission keeps the same \`status\`, \`title\` and \`detail\` and adds \`type: https://ontos.dev/problems/symmy-route-denied\` with the gate in \`reason\`; the item-result routes (groups, stock) answer the generic refusal without it. The gates: \`principal_not_allowed\`, \`route_not_enrolled\`, \`route_operation_not_enrolled\`, \`source_record_not_proven\`, \`request_outside_route\`, \`intake_plan_not_classifiable\`, \`privacy_subject_refused\` or \`privacy_use_refused\`. |
-| 409 | An idempotency key conflicts, or the native catalog revision changed. |
+| 409 | An idempotency key conflicts, or the native catalog revision changed. An order refusing an \`erp-import\` or \`erp-state\` report answers its rule in \`code\` and the conflicting values in \`detail\` (see those operations). |
 | 422 | A warehouse, unit or requested projection has no supported source mapping. |
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
@@ -295,6 +296,41 @@ interface DocumentedRoute {
     | typeof priceListsTag
     | typeof storefrontTag;
 }
+
+/** Every rule by which an order refuses an `erp-import` or `erp-state` report, by its 409 `code`. */
+const orderErpConflicts = {
+  order_erp_already_imported:
+    '`erp-import`: the order is already imported; another document number or `rejected` is refused. `detail` names the imported number.',
+  order_erp_cancel_after_shipped:
+    '`status: CANCELLED` for an order already `SHIPPED` or `DELIVERED`. `detail` names its status.',
+  order_erp_currency_mismatch: '`payment.currencyCode` differs from the order currency. `detail` names both.',
+  order_erp_document_id_mismatch:
+    '`erpDocument.id` differs from the id the document was first reported with. `detail` names both ids.',
+  order_erp_document_mismatch:
+    '`erpDocument.number` differs from the document number reported with `erp-import`. `detail` names both numbers.',
+  order_erp_not_imported:
+    'The order is not reported as imported yet, or its last `erp-import` report is `rejected`. Report the import first.',
+  order_erp_observed_at_conflict:
+    'The same `observedAt` as the stored report with different content. Send a new `observedAt`.',
+  order_erp_order_cancelled: 'The order is cancelled; any other status is refused. `detail` names the reported status.',
+  order_erp_paid_amount_decreased:
+    '`payment.paidMinor` lower than the amount already reported (a credit note is not accepted). `detail` names both.',
+  order_erp_payment_cancelled_order:
+    'A payment that would make a cancelled order paid. Settle it in ABRA (refund, credit note). `detail` names the amounts.',
+  order_erp_payment_card: '`payment` on a card order: the payment gateway owns it.',
+  order_erp_payment_missing: '`payment` on an order without a bank transfer or cash on delivery payment.',
+  order_erp_status_backwards: '`status` behind the order status; status never moves back. `detail` names both.',
+  order_erp_test_order: 'A status other than `CANCELLED` for a write-verification test order.',
+} satisfies Readonly<Record<OrderErpConflictCode, string>>;
+const orderErpConflictTable = `| \`code\` | Rule |
+| --- | --- |
+${Object.entries(orderErpConflicts)
+  .map(([code, rule]) => `| \`${code}\` | ${rule} |`)
+  .join('\n')}`;
+const orderErpConflictIntro = `A refused report answers \`409\` with \`type: https://ontos.dev/problems/order-erp-conflict\`, a stable
+\`code\` naming the rule and a one-sentence \`detail\` naming the rule and the conflicting values (no personal data).
+Branch on \`code\`, never on \`detail\`. A reused \`idempotency-key\` with another body answers \`409\` with
+\`code: action_request_hash_conflict\`.`;
 
 const queuedJob = { jobId: 'bea5c936-20ba-4570-99f4-1207c6472617', status: 'queued' };
 const testProductName = 'Šroub s půlkulatou hlavou M6×20';
@@ -509,14 +545,17 @@ This operation does not change the order or create an invoice.`,
   keeps when the order was first refused.
 
 Send every report with a new \`idempotency-key\`; reuse a key only to retry the same report after a timeout, lost
-response, \`429\` or \`503\`. A reused key with another body answers \`409\` like a conflicting report does.
+response, \`429\` or \`503\`.
 After a lost ERP answer, look the order up in the ERP by \`externalnumber\` = the order's \`number\` before importing it
 again.
 
-An imported order stays imported: a different document number or a later refusal answers \`409\`. An order outside the
-credential's company answers \`404\`. \`erp-import\` records only the import: it never changes the order's status,
-payment or stock. An imported order can no longer be edited in OntOS; a rejected one can. Report what ABRA holds
-afterwards, its status, payment, shipments and documents, with \`POST /orders/{id}/erp-state\`.`,
+An imported order stays imported: a different document number or a later refusal answers \`409\` with
+\`code: order_erp_already_imported\`. An order outside the credential's company answers \`404\`. \`erp-import\`
+records only the import: it never changes the order's status, payment or stock. An imported order can no longer be
+edited in OntOS; a rejected one can. Report what ABRA holds afterwards, its status, payment, shipments and documents,
+with \`POST /orders/{id}/erp-state\`.
+
+${orderErpConflictIntro}`,
     requestExamples: {
       imported: { summary: 'Imported into ABRA', value: { documentNumber: 'OPP-37/2025', outcome: 'imported' } },
       rejected: {
@@ -557,8 +596,11 @@ than the stored report. Neither \`unchanged\` nor \`stale\` changes anything. Th
 content answers \`409\`.
 
 Use a new \`idempotency-key\` per report, for example \`erp-state-<receivedorders id>-<objversion>\`; reuse it only to
-retry the same body. An order that is not imported, a different \`erpDocument\` or a refused change answers \`409\`
-with the reason. An order outside the credential's company answers \`404\`.`,
+retry the same body. An order outside the credential's company answers \`404\`.
+
+${orderErpConflictIntro}
+
+${orderErpConflictTable}`,
     requestExamples: {
       paid: {
         summary: 'Paid in full in ABRA',

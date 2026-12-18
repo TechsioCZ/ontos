@@ -10,7 +10,15 @@ import { mapCleanupDemoActionProblem } from '../../api/cleanup-demo-action-probl
 import { mapManageMarketsActionProblem } from '../../api/manage-markets-action-problems.ts';
 import { mapManageCatalogActionProblem } from '../../api/manage-catalog-action-problems.ts';
 import { mapApplyCommandActionProblem } from '../../api/apply-command-action-problems.ts';
-import { MerchandiseNotImplementedProblemSchema } from '../../shared/merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../../shared/merchandise-action-problems.ts';
+import { mapRecordOrderErpImportActionProblem } from '../../api/record-order-erp-import-action-problems.ts';
+import {
+  MerchandiseOrderErpConflict,
+  OrderErpConflictCodeSchema,
+} from '../../shared/errors/merchandise-order-erp-conflict.ts';
 import { MerchandiseNotImplemented } from '../../shared/errors/merchandise-not-implemented.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
@@ -156,3 +164,19 @@ for (const code of [
     expect(problem.detail).not.toContain(failure.reason);
   });
 }
+
+it('an ERP report refusal crosses the HTTP problem boundary with its rule code and its detail', () => {
+  for (const code of OrderErpConflictCodeSchema.literals) {
+    const reason = `The rule ${code} refuses OPP-48/2025 against OPP-47/2025.`;
+    const problem = mapRecordOrderErpImportActionProblem(new MerchandiseOrderErpConflict({ code, reason }));
+    expect(Schema.is(MerchandiseOrderErpConflictProblemSchema)(problem)).toBe(true);
+    expect(problem).toMatchObject({
+      code,
+      detail: reason,
+      status: 409,
+      title: 'Order ERP report conflict',
+      type: 'https://ontos.dev/problems/order-erp-conflict',
+    });
+  }
+  expect(Schema.resolveAnnotationsKey(MerchandiseOrderErpConflictProblemSchema)?.httpApiStatus).toBe(409);
+});

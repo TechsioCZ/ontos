@@ -23,6 +23,7 @@ import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
 import { MerchandiseNotFound } from '../errors/merchandise-not-found.ts';
 import { MerchandiseLifecycleConflict } from '../errors/merchandise-lifecycle-conflict.ts';
+import { MerchandiseOrderErpConflict } from '../errors/merchandise-order-erp-conflict.ts';
 import { MerchandiseRevisionConflict } from '../errors/merchandise-revision-conflict.ts';
 import { MerchandisePersistenceUnavailable } from '../errors/merchandise-persistence-unavailable.ts';
 import { MerchandiseReferenceUnavailable } from '../errors/merchandise-reference-unavailable.ts';
@@ -671,6 +672,7 @@ export const MerchandiseErrorSchema = Schema.Union([
   MerchandiseScopeMismatch,
   MerchandiseNotFound,
   MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
   MerchandiseRevisionConflict,
   MerchandisePersistenceUnavailable,
   MerchandiseReferenceUnavailable,
@@ -682,6 +684,7 @@ export type MerchandiseError = typeof MerchandiseErrorSchema.Type;
 export { MerchandiseScopeMismatch } from '../errors/merchandise-scope-mismatch.ts';
 export { MerchandiseNotFound } from '../errors/merchandise-not-found.ts';
 export { MerchandiseLifecycleConflict } from '../errors/merchandise-lifecycle-conflict.ts';
+export { MerchandiseOrderErpConflict } from '../errors/merchandise-order-erp-conflict.ts';
 export { MerchandiseRevisionConflict } from '../errors/merchandise-revision-conflict.ts';
 export { MerchandisePersistenceUnavailable } from '../errors/merchandise-persistence-unavailable.ts';
 export { MerchandiseReferenceUnavailable } from '../errors/merchandise-reference-unavailable.ts';

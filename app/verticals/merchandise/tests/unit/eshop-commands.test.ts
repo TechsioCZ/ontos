@@ -1,6 +1,12 @@
 import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
+import {
+  MerchandiseCommandSchema,
+  MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
+} from '../../shared/actions/apply-command.ts';
+import type { MerchandiseError } from '../../shared/actions/apply-command.ts';
+import type { OrderErpConflictCode } from '../../shared/errors/merchandise-order-erp-conflict.ts';
 import { StorefrontOrderResultSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contracts/storefront-records';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
@@ -26,6 +32,11 @@ const t0 = DateTime.makeUnsafe('2026-10-19T10:00:00Z');
 const empty: MerchandiseState = { movements: [], orders: [], products: [] };
 const decodeCommand = Schema.decodeUnknownSync(MerchandiseCommandSchema);
 const isConflict = Schema.is(MerchandiseLifecycleConflict);
+/** The ERP report refusal: the rule's stable code and the one sentence naming it and the conflicting values. */
+const expectErpRefusal = (failure: MerchandiseError, code: OrderErpConflictCode, reason: string) => {
+  expect(Schema.is(MerchandiseOrderErpConflict)(failure)).toBe(true);
+  expect(failure).toMatchObject({ code, reason });
+};
 type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 
 /** The DEV demo: its deployment offers the demo card gateway. */
@@ -1259,9 +1270,16 @@ it.effect('the ERP integrator report is stored on the order: refused since the f
     const row = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, importedOrder);
     expect((yield* decodeOrderDocument(row.document)).erpImport).toEqual(importedReport);
     expect((yield* report(imported.state, document('OPP-47/2025'))).state).toBe(imported.state);
-    for (const result of [document('OPP-48/2025'), refusal(reason)]) {
-      expect(isConflict(yield* report(imported.state, result).pipe(Effect.flip))).toBe(true);
-    }
+    expectErpRefusal(
+      yield* report(imported.state, document('OPP-48/2025')).pipe(Effect.flip),
+      'order_erp_already_imported',
+      'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as ERP document OPP-48/2025.',
+    );
+    expectErpRefusal(
+      yield* report(imported.state, refusal(reason)).pipe(Effect.flip),
+      'order_erp_already_imported',
+      'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as rejected.',
+    );
   }),
 );
 
@@ -1435,12 +1453,18 @@ it.effect('the ERP state moves an imported order forward, skipping steps, and ne
     expect(stale.erpState).toMatchObject({ outcome: 'stale', status: 'SHIPPED' });
     expect(stale.state).toBe(shipped.state);
     // A newer report behind the order's status is refused, so is a cancel of a shipped order.
-    for (const status of ['CONFIRMED', 'CANCELLED'] as const) {
-      const back = yield* reportState(shipped.state, order.id, stateReport('2026-10-19T12:00:00Z', { status })).pipe(
-        Effect.flip,
-      );
-      expect(isConflict(back)).toBe(true);
-    }
+    const back = (status: 'CANCELLED' | 'CONFIRMED') =>
+      reportState(shipped.state, order.id, stateReport('2026-10-19T12:00:00Z', { status })).pipe(Effect.flip);
+    expectErpRefusal(
+      yield* back('CONFIRMED'),
+      'order_erp_status_backwards',
+      'The ERP reports status CONFIRMED but the order is already SHIPPED; the status never moves back.',
+    );
+    expectErpRefusal(
+      yield* back('CANCELLED'),
+      'order_erp_cancel_after_shipped',
+      'The ERP reports status CANCELLED but the order is already SHIPPED; a shipped order cannot be cancelled.',
+    );
     // Shipments and documents are replaced as a whole when sent, kept when left out.
     const invoiced = yield* reportState(
       shipped.state,
@@ -1474,7 +1498,11 @@ it.effect('the ERP state moves an imported order forward, skipping steps, and ne
       order.id,
       stateReport('2026-10-19T12:00:00Z', { abraStatus: 'Uzavřeno' }),
     ).pipe(Effect.flip);
-    expect(isConflict(sameInstant)).toBe(true);
+    expectErpRefusal(
+      sameInstant,
+      'order_erp_observed_at_conflict',
+      'A report observed at 2026-10-19T12:00:00.000Z is already stored with different content; send a new observedAt.',
+    );
   }),
 );
 
@@ -1487,13 +1515,41 @@ it.effect('the ERP state of an order not imported, or imported as another docume
       order.id,
       stateReport('2026-10-19T11:00:00Z', { status: 'CONFIRMED' }),
     ).pipe(Effect.flip);
-    expect(isConflict(waiting)).toBe(true);
+    expectErpRefusal(
+      waiting,
+      'order_erp_not_imported',
+      'The order has not been reported as imported yet; report its import first.',
+    );
+    const rejected = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: order.id, result: refusal('Chybí IČO') },
+      'erp-rejected',
+    );
+    expectErpRefusal(
+      yield* reportState(rejected.state, order.id, stateReport('2026-10-19T11:00:00Z')).pipe(Effect.flip),
+      'order_erp_not_imported',
+      'The order was last reported as rejected by the ERP, not imported; report its import first.',
+    );
     const { order: imported, state } = yield* importedOrder();
     const other = yield* reportState(state, imported.id, {
       ...stateReport('2026-10-19T11:00:00Z'),
       erpDocument: { id: '2A00000101', number: 'OPP-48/2025' },
     }).pipe(Effect.flip);
-    expect(isConflict(other)).toBe(true);
+    expectErpRefusal(
+      other,
+      'order_erp_document_mismatch',
+      'The order was imported as ERP document OPP-47/2025, not OPP-48/2025.',
+    );
+    const stated = yield* reportState(state, imported.id, stateReport('2026-10-19T11:00:00Z'));
+    const otherId = yield* reportState(stated.state, imported.id, {
+      ...stateReport('2026-10-19T12:00:00Z'),
+      erpDocument: { id: '2A00000102', number: ERP_DOCUMENT.number },
+    }).pipe(Effect.flip);
+    expectErpRefusal(
+      otherId,
+      'order_erp_document_id_mismatch',
+      'ERP document OPP-47/2025 was reported with ERP id 2A00000101, not 2A00000102.',
+    );
   }),
 );
 
@@ -1510,7 +1566,21 @@ it.effect('an ERP cancel returns the order stock', () =>
       order.id,
       stateReport('2026-10-19T12:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
     ).pipe(Effect.flip);
-    expect(isConflict(paidAfterCancel)).toBe(true);
+    expectErpRefusal(
+      paidAfterCancel,
+      'order_erp_payment_cancelled_order',
+      'The ERP reports paidMinor 65701 of the 65701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
+    );
+    const revived = yield* reportState(
+      cancelled.state,
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { status: 'CONFIRMED' }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      revived,
+      'order_erp_order_cancelled',
+      'The order is CANCELLED and stays cancelled; the ERP reports status CONFIRMED.',
+    );
   }),
 );
 
@@ -1559,13 +1629,21 @@ it.effect('the ERP paid amount pays a bank-transfer order only in full and never
       order.id,
       stateReport('2026-10-19T13:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 10_000 } }),
     ).pipe(Effect.flip);
-    expect(isConflict(lower)).toBe(true);
+    expectErpRefusal(
+      lower,
+      'order_erp_paid_amount_decreased',
+      'The ERP reports paidMinor 10000, lower than the paidMinor 65701 already reported; a paid amount never decreases.',
+    );
     const otherCurrency = yield* reportState(
       state,
       order.id,
       stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'EUR', paidMinor: 65_701 } }),
     ).pipe(Effect.flip);
-    expect(isConflict(otherCurrency)).toBe(true);
+    expectErpRefusal(
+      otherCurrency,
+      'order_erp_currency_mismatch',
+      'The ERP payment is in EUR but the order is in CZK.',
+    );
   }),
 );
 
@@ -1577,7 +1655,28 @@ it.effect('the ERP never records a card payment: the gateway owns it', () =>
       order.id,
       stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
     ).pipe(Effect.flip);
-    expect(isConflict(refused)).toBe(true);
+    expectErpRefusal(
+      refused,
+      'order_erp_payment_card',
+      'The order is paid by card through the payment gateway, so the ERP payment is not recorded.',
+    );
+  }),
+);
+
+it.effect('the ERP never records a payment on an order without a bank transfer or cash on delivery payment', () =>
+  Effect.gen(function* erpWithoutPayment() {
+    const { order, state } = yield* importedOrder();
+    const { payment: _payment, ...unpaid } = EffectArray.getUnsafe(state.orders, 0);
+    const refused = yield* reportState(
+      { ...state, orders: [unpaid] },
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+    ).pipe(Effect.flip);
+    expectErpRefusal(
+      refused,
+      'order_erp_payment_missing',
+      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+    );
   }),
 );
 

@@ -28,6 +28,7 @@ import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 
 import {
   MerchandiseLifecycleConflict,
+  MerchandiseOrderErpConflict,
   MerchandisePermissionDenied,
   MerchandisePersistenceUnavailable,
   MerchandiseReferenceUnavailable,
@@ -299,7 +300,7 @@ export interface MerchandiseChange {
 }
 
 /** Errors command logic raises from the state alone. Persistence adds its own around this. */
-export type MerchandiseCommandError = MerchandiseLifecycleConflict | MerchandiseNotFound;
+export type MerchandiseCommandError = MerchandiseLifecycleConflict | MerchandiseOrderErpConflict | MerchandiseNotFound;
 
 /**
  * The company's VAT as one command sees it: `book` is what Tax answered for this command (absent when Tax could not be
@@ -3296,7 +3297,7 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
 type ErpImportResult = Exclude<CommandOf<'RecordOrderErpImport'>['result'], { readonly _tag: 'StateReported' }>;
 type ImportedReport = typeof OrderErpImportedSchema.Type;
 type RejectedReport = typeof OrderErpRejectedSchema.Type;
-type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseLifecycleConflict>;
+type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseOrderErpConflict>;
 
 const erpImportUnchanged: ErpImportChange = Effect.succeed(Option.none());
 const erpImportChanged = (report: OrderErpImport): ErpImportChange => Effect.succeed(Option.some(report));
@@ -3308,15 +3309,25 @@ const firstErpImport = (result: ErpImportResult, now: DateTime.Utc): OrderErpImp
     Match.exhaustive,
   );
 
+const alreadyImported = (imported: ImportedReport, reported: string): ErpImportChange =>
+  Effect.fail(
+    new MerchandiseOrderErpConflict({
+      code: 'order_erp_already_imported',
+      reason: `The order is already imported as ERP document ${imported.documentNumber} and cannot be reported again ${reported}.`,
+    }),
+  );
+
 /** An imported order stays under its one ERP document: the same report again is a no-op, any other a conflict. */
 const afterImported = (imported: ImportedReport, result: ErpImportResult): ErpImportChange =>
   Match.value(result).pipe(
-    Match.tag('Imported', ({ documentNumber }) => documentNumber === imported.documentNumber),
-    Match.tag('Rejected', () => false),
+    Match.tag('Imported', ({ documentNumber }) =>
+      documentNumber === imported.documentNumber
+        ? erpImportUnchanged
+        : alreadyImported(imported, `as ERP document ${documentNumber}`),
+    ),
+    Match.tag('Rejected', () => alreadyImported(imported, 'as rejected')),
     Match.exhaustive,
-  )
-    ? erpImportUnchanged
-    : Effect.fail(conflict(`Objednávka už je v ERP jako doklad ${imported.documentNumber}`));
+  );
 
 /** A refused order keeps when it was first refused while the refusals go on; the same reason again is a no-op. */
 const afterRejected = (rejected: RejectedReport, result: ErpImportResult, now: DateTime.Utc): ErpImportChange =>
@@ -3430,7 +3441,10 @@ const recordOrderErpState = Effect.fn('Merchandise.recordOrderErpState')(functio
   input: MerchandiseCommandInput,
 ) {
   if (report.status !== undefined && report.status !== 'CANCELLED' && isCutPilotOrder(order)) {
-    return yield* conflict('Objednávka testovacího řezání je určena pouze k ověření zápisu.');
+    return yield* new MerchandiseOrderErpConflict({
+      code: 'order_erp_test_order',
+      reason: `The order is a write-verification test order, which the ERP may only cancel; it reports status ${report.status}.`,
+    });
   }
   const decision = yield* orderErpStateOf(order, report, input.now);
   const entityIds = [yield* entityIdOf(order.id)];

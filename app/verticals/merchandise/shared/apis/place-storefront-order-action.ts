@@ -2,12 +2,16 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug place-storefront-order
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { MerchandiseNotImplementedProblemSchema } from '../merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../merchandise-action-problems.ts';
 import {
   PlaceStorefrontOrderPayloadSchema,
   PlaceStorefrontOrderResultSchema,
@@ -114,6 +118,7 @@ export const PlaceStorefrontOrderActionInternalProblemSchema = makeProblemDetail
 
 export type PlaceStorefrontOrderActionProblem =
   | typeof MerchandiseNotImplementedProblemSchema.Type
+  | typeof MerchandiseOrderErpConflictProblemSchema.Type
   | typeof PlaceStorefrontOrderActionInvalidProblemSchema.Type
   | typeof PlaceStorefrontOrderActionAuthenticationProblemSchema.Type
   | typeof PlaceStorefrontOrderActionForbiddenProblemSchema.Type
@@ -133,6 +138,7 @@ export class PlaceStorefrontOrderActionSchemaErrorMiddleware extends HttpApiMidd
 
 const actionErrors = [
   MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
   PlaceStorefrontOrderActionInvalidProblemSchema,
   PlaceStorefrontOrderActionAuthenticationProblemSchema,
   PlaceStorefrontOrderActionForbiddenProblemSchema,

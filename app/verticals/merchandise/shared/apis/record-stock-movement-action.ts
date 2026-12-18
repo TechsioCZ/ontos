@@ -2,12 +2,16 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug record-stock-movement
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { MerchandiseNotImplementedProblemSchema } from '../merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../merchandise-action-problems.ts';
 import { RecordStockMovementPayloadSchema, RecordStockMovementResultSchema } from '../actions/record-stock-movement.ts';
 
 export { RecordStockMovementPayloadSchema } from '../actions/record-stock-movement.ts';
@@ -111,6 +115,7 @@ export const RecordStockMovementActionInternalProblemSchema = makeProblemDetails
 
 export type RecordStockMovementActionProblem =
   | typeof MerchandiseNotImplementedProblemSchema.Type
+  | typeof MerchandiseOrderErpConflictProblemSchema.Type
   | typeof RecordStockMovementActionInvalidProblemSchema.Type
   | typeof RecordStockMovementActionAuthenticationProblemSchema.Type
   | typeof RecordStockMovementActionForbiddenProblemSchema.Type
@@ -130,6 +135,7 @@ export class RecordStockMovementActionSchemaErrorMiddleware extends HttpApiMiddl
 
 const actionErrors = [
   MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
   RecordStockMovementActionInvalidProblemSchema,
   RecordStockMovementActionAuthenticationProblemSchema,
   RecordStockMovementActionForbiddenProblemSchema,

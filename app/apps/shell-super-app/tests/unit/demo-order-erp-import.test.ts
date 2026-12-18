@@ -1,8 +1,10 @@
 import { assert, expect, it } from 'effect-rstest';
 import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { RecordOrderErpImportPayloadSchema } from '@app/merchandise/contracts/record-order-erp-import';
-import { RecordOrderErpImportActionConflictProblemSchema } from '@app/merchandise/apis/record-order-erp-import-action';
+import {
+  MerchandiseOrderErpConflictProblemSchema,
+  RecordOrderErpImportPayloadSchema,
+} from '@app/merchandise/contracts/record-order-erp-import';
 import { symmyDemoCatalogOwnerOperation } from '../../api/symmy/demo-catalog.ts';
 import type { SymmyDemoCatalogContext } from '../../api/symmy/demo-catalog.ts';
 import {
@@ -99,28 +101,27 @@ it.effect('a report reaches the dedicated owner action with a fresh company asse
   }),
 );
 
+const alreadyImported = MerchandiseOrderErpConflictProblemSchema.make({
+  code: 'order_erp_already_imported',
+  detail:
+    'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as ERP document OPP-48/2025.',
+  status: 409,
+  title: 'Order ERP report conflict',
+  type: 'https://ontos.dev/problems/order-erp-conflict',
+});
 const ownerConflict: typeof globalThis.fetch = () =>
   Promise.resolve(
-    Response.json(
-      RecordOrderErpImportActionConflictProblemSchema.make({
-        code: 'merchandise_lifecycle_conflict',
-        detail: 'Objednávka už je v ERP jako doklad OPP-47/2025',
-        status: 409,
-        title: 'Conflict',
-        type: 'https://ontos.dev/problems/merchandise-lifecycle-conflict',
-      }),
-      { headers: { 'content-type': 'application/problem+json' }, status: 409 },
-    ),
+    Response.json(alreadyImported, { headers: { 'content-type': 'application/problem+json' }, status: 409 }),
   );
 
-it.effect('an imported order reported under another document stays the owner conflict, never a fake success', () =>
+it.effect('an imported order reported under another document stays the owner conflict with its rule code', () =>
   Effect.gen(function* conflict() {
     const error = yield* executeSymmyDemoOrderErpImport(
       context,
       orderId,
       decodeRequest({ documentNumber: 'OPP-48/2025', outcome: 'imported' }),
     ).pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, ownerConflict));
-    assert.equal(Predicate.isTagged(error, 'RecordOrderErpImportActionConflictProblem'), true);
+    assert.deepEqual(error, alreadyImported);
   }),
 );
 

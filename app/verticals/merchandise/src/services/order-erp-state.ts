@@ -2,7 +2,7 @@
  * What one ERP state report (RecordOrderErpImport `StateReported`) does to an imported order, decided from the order
  * alone. The ERP moves an order forward and may skip steps (NEW → SHIPPED), so the staff transition table does not
  * apply; it never moves an order back. The ERP's paid amount is the only writer of PAID for bank transfer and cash on
- * delivery; card payments belong to the gateway. A report the order cannot take fails with a lifecycle conflict.
+ * delivery; card payments belong to the gateway. A report the order cannot take fails with the rule it breaks.
  */
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -20,8 +20,9 @@ import type {
   OrderPaymentErp,
   OrderStatus,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
+import { MerchandiseOrderErpConflict } from '../../shared/actions/apply-command.ts';
 import type { OrderErpStateReport } from '../../shared/actions/apply-command.ts';
+import type { OrderErpConflictCode } from '../../shared/errors/merchandise-order-erp-conflict.ts';
 
 /** Forward order of the states; CANCELLED stands apart and is reachable until the order is shipped. */
 const statusRank = {
@@ -59,8 +60,9 @@ export const OrderErpStateDecisionSchema = Schema.Union([
 ]);
 export type OrderErpStateDecision = typeof OrderErpStateDecisionSchema.Type;
 
-const refuse = (reason: string) =>
-  Effect.fail(new MerchandiseLifecycleConflict({ code: 'merchandise_lifecycle_conflict', reason }));
+/** One English sentence naming the rule and the conflicting values; never personal data. */
+const refuse = (code: OrderErpConflictCode, reason: string) =>
+  Effect.fail(new MerchandiseOrderErpConflict({ code, reason }));
 
 type Mutable<Value> = { -readonly [Key in keyof Value]: Value[Key] };
 /** The ERP view being assembled, optional fields added only when present. */
@@ -95,18 +97,30 @@ const contentOf = ({ observedAt: _observedAt, ...content }: OrderErpState) => co
 /** The report names the ERP document the order was imported as, under the ERP id it was first reported with. */
 const requireImportedDocument = (order: Order, report: OrderErpStateReport) =>
   Option.match(Option.fromUndefinedOr(order.erpImport), {
-    onNone: () => refuse('Objednávka zatím není v ERP importovaná; nejdřív nahlaste její import.'),
+    onNone: () =>
+      refuse('order_erp_not_imported', 'The order has not been reported as imported yet; report its import first.'),
     onSome: (reported) =>
       Match.value(reported).pipe(
-        Match.tag('Rejected', () => refuse('ERP objednávku odmítlo; nejdřív nahlaste její import.')),
+        Match.tag('Rejected', () =>
+          refuse(
+            'order_erp_not_imported',
+            'The order was last reported as rejected by the ERP, not imported; report its import first.',
+          ),
+        ),
         Match.tag('Imported', ({ documentNumber }) => {
           if (documentNumber !== report.erpDocument.number) {
-            return refuse(`Objednávka je v ERP jako doklad ${documentNumber}, ne ${report.erpDocument.number}.`);
+            return refuse(
+              'order_erp_document_mismatch',
+              `The order was imported as ERP document ${documentNumber}, not ${report.erpDocument.number}.`,
+            );
           }
           const storedId = order.erpState?.erpDocumentId;
           return storedId === undefined || storedId === report.erpDocument.id
             ? Effect.void
-            : refuse(`Doklad ${documentNumber} má v ERP id ${storedId}, ne ${report.erpDocument.id}.`);
+            : refuse(
+                'order_erp_document_id_mismatch',
+                `ERP document ${documentNumber} was reported with ERP id ${storedId}, not ${report.erpDocument.id}.`,
+              );
         }),
         Match.exhaustive,
       ),
@@ -118,13 +132,22 @@ const statusChange = (current: OrderStatus, reported: OrderStatus | undefined) =
     return Effect.succeed(Option.none<OrderStatus>());
   }
   if (current === 'CANCELLED') {
-    return refuse(`Objednávka je v OntOS stornovaná; ERP hlásí stav ${reported}.`);
+    return refuse(
+      'order_erp_order_cancelled',
+      `The order is CANCELLED and stays cancelled; the ERP reports status ${reported}.`,
+    );
   }
   if (reported === 'CANCELLED' && statusRank[current] >= statusRank.SHIPPED) {
-    return refuse(`Objednávka je už ve stavu ${current}; odeslanou objednávku nelze z ERP stornovat.`);
+    return refuse(
+      'order_erp_cancel_after_shipped',
+      `The ERP reports status CANCELLED but the order is already ${current}; a shipped order cannot be cancelled.`,
+    );
   }
   if (reported !== 'CANCELLED' && statusRank[reported] < statusRank[current]) {
-    return refuse(`ERP hlásí stav ${reported}, objednávka je už ve stavu ${current}; stav se nevrací zpět.`);
+    return refuse(
+      'order_erp_status_backwards',
+      `The ERP reports status ${reported} but the order is already ${current}; the status never moves back.`,
+    );
   }
   return Effect.succeed(Option.some(reported));
 };
@@ -135,17 +158,29 @@ type PaymentReport = NonNullable<OrderErpStateReport['payment']>;
 const offlinePayment = (order: Order, paid: PaymentReport) => {
   const { payment } = order;
   if (payment === undefined) {
-    return refuse('Objednávka nemá platbu převodem ani dobírkou; ERP úhradu nelze přiřadit.');
+    return refuse(
+      'order_erp_payment_missing',
+      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+    );
   }
   if (payment.method === 'ONLINE_GATEWAY') {
-    return refuse('Platbu kartou eviduje platební brána; ERP ji nemění.');
+    return refuse(
+      'order_erp_payment_card',
+      'The order is paid by card through the payment gateway, so the ERP payment is not recorded.',
+    );
   }
   const currency = orderCurrency(order);
   if (paid.currencyCode !== currency) {
-    return refuse(`Úhrada je v ${paid.currencyCode}, objednávka v ${currency}.`);
+    return refuse(
+      'order_erp_currency_mismatch',
+      `The ERP payment is in ${paid.currencyCode} but the order is in ${currency}.`,
+    );
   }
   if (payment.erp !== undefined && paid.paidMinor < payment.erp.paidMinor) {
-    return refuse('ERP hlásí nižší úhradu, než OntOS už eviduje; snížení úhrady (dobropis) OntOS nepřijímá.');
+    return refuse(
+      'order_erp_paid_amount_decreased',
+      `The ERP reports paidMinor ${paid.paidMinor}, lower than the paidMinor ${payment.erp.paidMinor} already reported; a paid amount never decreases.`,
+    );
   }
   return Effect.succeed(payment);
 };
@@ -189,7 +224,10 @@ const paymentChange = Effect.fn('Merchandise.orderErpPaymentChange')(function* p
   const before = payment.status ?? 'UNPAID';
   const after = erp.paidMinor >= order.totalMinor ? 'PAID' : before;
   if (after === 'PAID' && before !== 'PAID' && finalStatus === 'CANCELLED') {
-    return yield* refuse('Stornovaná objednávka se nestane zaplacenou; úhradu vyřešte v ERP (vrácení, dobropis).');
+    return yield* refuse(
+      'order_erp_payment_cancelled_order',
+      `The ERP reports paidMinor ${erp.paidMinor} of the ${order.totalMinor} order total but the order is CANCELLED; a cancelled order never becomes paid.`,
+    );
   }
   return Option.some({ after, before, payment: { ...payment, erp, status: after, updatedAt: now } });
 });
@@ -219,7 +257,10 @@ export const orderErpStateOf = Effect.fn('Merchandise.orderErpStateOf')(function
     return OrderErpStateUnchangedSchema.make({});
   }
   if (DateTime.Equivalence(report.observedAt, stored.observedAt)) {
-    return yield* refuse('Jiný obsah se stejným okamžikem čtení ERP (observedAt); pošlete nový observedAt.');
+    return yield* refuse(
+      'order_erp_observed_at_conflict',
+      `A report observed at ${DateTime.formatIso(report.observedAt)} is already stored with different content; send a new observedAt.`,
+    );
   }
   return OrderErpStateApplySchema.make({ erpState, payment, status });
 });
