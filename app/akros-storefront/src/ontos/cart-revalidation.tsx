@@ -14,7 +14,7 @@ import {
   formatQuantity,
 } from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
-import { useDictionary, useFormatPrice } from "./market-context";
+import { useDictionary, useFormatPrice, useStorePathname } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
 import { isCartQuote } from "./cart-quote";
 import type { Quote, QuoteLineIssue } from "./cart-quote";
@@ -22,8 +22,13 @@ import type { Quote, QuoteLineIssue } from "./cart-quote";
 export interface CartQuoteState {
   /** Short reason shown next to a disabled continue action. */
   blockedReason: string;
-  /** true only when OntOS confirmed the exact cart (price, availability, quantities and totals). */
+  /**
+   * true only when OntOS confirmed the exact cart (price, availability, quantities and totals) and no newer check of it
+   * is on its way: while one is, the shopper waits for its answer instead of acting on the previous one.
+   */
   canContinue: boolean;
+  /** A quote of the current cart, delivery and payment is on its way; `quote` is still the previous answer. */
+  checking: boolean;
   /** false until the cart is loaded and for an empty cart: nothing to verify, nothing blocked. */
   enabled: boolean;
   /** Why the latest verification failed. With a quote, that quote stays shown: it is the last one OntOS confirmed. */
@@ -108,24 +113,30 @@ interface QuotedScope {
 /** Takes a fresh `/api/ontos/cart` answer for that scope; anything that is not a quote is ignored. */
 export type ReceiveCartQuote = (scope: QuotedScope, quote: Quote) => void;
 
+const scopeFingerprint = ({ cart, deliveryId, paymentMethodId }: QuotedScope) =>
+  JSON.stringify({ cart, deliveryId, paymentMethodId });
+
+/** Where a quote goes: the shown answer, and the cart it refreshed, which OntOS has just answered for. */
+interface QuoteSink {
+  dispatch: ReturnType<typeof useCart>["dispatch"];
+  /** The refreshed cart this answer already covers: its subscription needs no check of its own. */
+  handOver: (fingerprint: string) => void;
+  update: (snapshot: Partial<QuoteSnapshot>) => void;
+}
+
 /** Shows a quote and takes its refreshed sales limits (or accepted cart) into the cart. */
 const applyQuote = (
   { cart, deliveryId, paymentMethodId }: QuotedScope,
   quote: Quote,
-  update: (snapshot: Partial<QuoteSnapshot>) => void,
-  dispatch: ReturnType<typeof useCart>["dispatch"],
+  { dispatch, handOver, update }: QuoteSink,
 ) => {
   // A rejected quote refreshes limits, never quantities or unaccepted prices.
   const nextCart = refreshSalesLimits(cart, quote);
-  update({
-    error: "",
-    verified: {
-      fingerprint: JSON.stringify({ cart: nextCart, deliveryId, paymentMethodId }),
-      quote,
-    },
-  });
+  const fingerprint = scopeFingerprint({ cart: nextCart, deliveryId, paymentMethodId });
+  update({ error: "", verified: { fingerprint, quote } });
   if (JSON.stringify(nextCart) !== JSON.stringify(cart)) {
     // The updated cart starts its own subscription.
+    handOver(fingerprint);
     dispatch({ cart: nextCart, type: "revalidate" });
   }
 };
@@ -137,32 +148,46 @@ interface QuoteScope {
   enabled: boolean;
   paymentMethodId: ReturnType<typeof useCheckoutPaymentMethodId>;
   quoteFailure: string;
+  /** The checkout step the shopper is on: entering another one checks the cart again. */
+  step: string;
 }
 
 interface QuoteSnapshot {
+  /** The current scope is waiting for its quote: one is in flight, or due as soon as the tab is visible. */
+  checking: boolean;
   error: string;
   verified: VerifiedQuote | null;
 }
 
-interface QuoteSubscription extends QuoteScope {
-  update: (snapshot: Partial<QuoteSnapshot>) => void;
+interface QuoteSubscription extends QuoteScope, QuoteSink {
+  /** false when the scope's answer was just handed over: only a return to the tab checks it again. */
+  checkNow: boolean;
 }
 
 /**
  * A single cart's request and browser listeners share one cancellation lifetime. The cart is verified when it (or the
- * chosen delivery and payment) changes and when the shopper returns to the tab; the order verifies it again when sent.
+ * chosen delivery and payment) changes, when the shopper enters a checkout step and when they return to the tab; the
+ * order verifies it again when sent. From the start of a check until its answer the scope is `checking`, so nothing
+ * acts on the previous answer meanwhile.
  */
 const subscribeCartQuote = ({
   cart,
+  checkNow,
   deliveryId,
   dispatch,
   enabled,
+  handOver,
   paymentMethodId,
   quoteFailure,
   update,
 }: QuoteSubscription) => {
+  let disposed = false;
   let active: AbortController | null = null;
   let timer: number | undefined;
+  // The answer and the end of the check are one change: no render sees the answer still checking.
+  const settle = (snapshot: Partial<QuoteSnapshot>) => {
+    update({ ...snapshot, checking: false });
+  };
   const load = async () => {
     if (active || document.visibilityState === "hidden") {
       return;
@@ -170,6 +195,7 @@ const subscribeCartQuote = ({
     window.clearTimeout(timer);
     const controller = new AbortController();
     active = controller;
+    update({ checking: true });
     const timeout = window.setTimeout(() => controller.abort(), requestTimeout);
     try {
       const response = await fetch("/api/ontos/cart", {
@@ -180,17 +206,21 @@ const subscribeCartQuote = ({
         signal: controller.signal,
       });
       const body: unknown = await response.json();
-      if (active === null) {
+      if (disposed) {
         return;
       }
       if (response.ok && isCartQuote(body)) {
-        applyQuote({ cart, deliveryId, paymentMethodId }, body, update, dispatch);
+        applyQuote({ cart, deliveryId, paymentMethodId }, body, {
+          dispatch,
+          handOver,
+          update: settle,
+        });
       } else {
-        update({ error: quoteFailure });
+        settle({ error: quoteFailure });
       }
     } catch {
-      if (active !== null) {
-        update({ error: quoteFailure });
+      if (!disposed) {
+        settle({ error: quoteFailure });
       }
     } finally {
       window.clearTimeout(timeout);
@@ -201,13 +231,16 @@ const subscribeCartQuote = ({
     void load();
   };
   if (enabled) {
-    timer = window.setTimeout(() => {
-      void load();
-    }, 100);
+    if (checkNow) {
+      timer = window.setTimeout(() => {
+        void load();
+      }, 100);
+    }
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
   }
   return () => {
+    disposed = true;
     const current = active;
     active = null;
     current?.abort();
@@ -219,7 +252,7 @@ const subscribeCartQuote = ({
 
 /** The newest answer stays until a newer one replaces it: a request in flight or a failed one never blanks prices. */
 const createQuoteStore = (initial?: QuoteSnapshot) => {
-  const initialSnapshot = initial ?? { error: "", verified: null };
+  const initialSnapshot = initial ?? { checking: false, error: "", verified: null };
   let snapshot = initialSnapshot;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<QuoteSnapshot>) => {
@@ -229,15 +262,25 @@ const createQuoteStore = (initial?: QuoteSnapshot) => {
     }
   };
   let dispatch: QuoteScope["dispatch"] | null = null;
+  let handedOver: string | null = null;
+  let step: string | null = null;
+  const handOver = (fingerprint: string) => {
+    handedOver = fingerprint;
+  };
   const attach = (scope: QuoteScope) => {
     ({ dispatch } = scope);
-    // A new cart (or retry) starts over: an earlier failure is not this request's answer.
-    update({ error: "" });
-    return subscribeCartQuote({ ...scope, update });
+    // A cart an answer just refreshed on this step is that answer's cart; any other cart, step (or a retry) is
+    // checked now.
+    const checkNow = scope.step !== step || handedOver !== scopeFingerprint(scope);
+    ({ step } = scope);
+    handedOver = null;
+    // An earlier failure is not this scope's answer, and while its check is due the previous answer lets nobody on.
+    update({ checking: scope.enabled && checkNow, error: "" });
+    return subscribeCartQuote({ ...scope, checkNow, handOver, update });
   };
   const receive: ReceiveCartQuote = (scope, quote) => {
     if (dispatch !== null) {
-      applyQuote(scope, quote, update, dispatch);
+      applyQuote(scope, quote, { dispatch, handOver, update });
     }
   };
   const subscribe = (listener: () => void) => {
@@ -265,9 +308,11 @@ const useCartQuoteValue = (): CartQuoteState => {
   );
   const deliveryId = useCheckoutDeliveryId();
   const paymentMethodId = useCheckoutPaymentMethodId();
-  const fingerprint = JSON.stringify({ cart, deliveryId, paymentMethodId });
+  const fingerprint = scopeFingerprint({ cart, deliveryId, paymentMethodId });
+  // Entering a checkout step (the recap above all) checks the cart again: the shopper decides on what OntOS says now.
+  const step = useStorePathname();
   const [store, setStore] = useState(createQuoteStore);
-  const { error, verified } = useSyncExternalStore(
+  const { checking, error, verified } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
     store.getServerSnapshot,
@@ -281,18 +326,20 @@ const useCartQuoteValue = (): CartQuoteState => {
         enabled: enabled && !pendingCut,
         paymentMethodId,
         quoteFailure,
+        step,
       }),
-    [cart, deliveryId, dispatch, enabled, paymentMethodId, pendingCut, quoteFailure, store],
+    [cart, deliveryId, dispatch, enabled, paymentMethodId, pendingCut, quoteFailure, step, store],
   );
   const quote = !pendingCut && verified?.fingerprint === fingerprint ? verified.quote : null;
   const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;
   const status = getQuoteStatus(quote, currentError);
-  const canContinue = !enabled || quote?.canCheckout === true;
+  const canContinue = !enabled || (!checking && quote?.canCheckout === true);
   return {
     blockedReason: pendingCut
       ? currentError
-      : getBlockedReason(canContinue, status, quote, cs.cart.quote.blocked),
+      : getBlockedReason(canContinue, checking ? "checking" : status, quote, cs.cart.quote.blocked),
     canContinue,
+    checking: enabled && checking,
     enabled,
     error: currentError,
     lastQuote: verified?.quote ?? null,
@@ -387,16 +434,18 @@ const QuoteStatus = ({ checking }: { checking: boolean }) => {
 };
 
 const QuoteDetails = ({
+  checking,
   error,
   quote,
   retry,
-}: Pick<CartQuoteState, "error" | "retry"> & { quote: Quote }) => {
+}: Pick<CartQuoteState, "checking" | "error" | "retry"> & { quote: Quote }) => {
   const cs = useDictionary();
   let confirmation: ReactNode = null;
   if (quote.priceChanged) {
     confirmation = <QuotePriceChanges quote={quote} />;
   } else if (quote.canCheckout) {
-    confirmation = <QuoteStatus checking={false} />;
+    // The previous confirmation is not claimed while the cart is being checked again.
+    confirmation = <QuoteStatus checking={checking} />;
   } else if (quote.issues.length === 0) {
     confirmation = (
       <div className="grid gap-3" role="alert">
@@ -432,7 +481,7 @@ export const CartRevalidation = () => {
   if (!cart.lines.length || !state) {
     return null;
   }
-  const { error, quote, retry, status } = state;
+  const { checking, error, quote, retry, status } = state;
   let content: ReactNode = null;
   if (status === "error") {
     content = (
@@ -449,7 +498,7 @@ export const CartRevalidation = () => {
   } else if (quote) {
     content = (
       <>
-        <QuoteDetails error={error} quote={quote} retry={retry} />
+        <QuoteDetails checking={checking} error={error} quote={quote} retry={retry} />
         {error !== "" && quote.canCheckout && (
           <div className="grid gap-3" data-sf-cart-quote-refresh="failed">
             <p>{cs.cart.quote.refreshFailed}</p>

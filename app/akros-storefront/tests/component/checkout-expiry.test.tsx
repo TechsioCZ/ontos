@@ -1,5 +1,5 @@
 import "../support/browser";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import "next/dist/client/app-bootstrap";
 import { Schema } from "effect";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
@@ -236,6 +236,14 @@ const continueReasons = () =>
       return element?.textContent ?? "";
     })
     .join(" | ");
+/** Yields real I/O turns (virtual timers stand still) until the continue action is enabled or the turns run out. */
+const untilEnabled = async (turns: number): Promise<void> => {
+  if (turns === 0 || continueButton()?.disabled !== true) {
+    return;
+  }
+  await act(async () => await setImmediate());
+  await untilEnabled(turns - 1);
+};
 const carrier = () => screen.queryByRole("radio", { name: /PPL/u });
 /** Virtual time only; real HTTP keeps running between timer advances. */
 const passExpiry = () => {
@@ -345,10 +353,12 @@ describe("step 2 shipping and payment options", () => {
       await passExpiry();
       await refocus();
       await shipping.call(1).arrived.promise;
-      // The refresh has not answered 10 s after the list arrived: the shown options stay usable.
+      // The refresh has not answered 10 s after the list arrived: the shown options stay usable once the cart, which
+      // the return to the tab checks again too, is confirmed.
       expect(carrier()).not.toBeNull();
       expect(screen.queryByText(methodsCopy.loading)).toBeNull();
       expect(screen.queryByText(methodsCopy.paymentLoading)).toBeNull();
+      await untilEnabled(500);
       expect(continueButton()?.disabled).toBe(false);
       shipping.call(1).reply.resolve(new Response(null, { status: 503 }));
       await network.idle();
