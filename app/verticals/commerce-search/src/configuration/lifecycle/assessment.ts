@@ -331,12 +331,16 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
   const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
     Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
   );
-  const wanted = yield* groupUnitsOfOptions({
-    analyzer: evidence.profileAnalyzer,
-    installed: input.capabilities,
-    options: policy.options,
-    scope: evidence.scope,
-  }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
+  // A policy that cannot go live (an unmatchable group, a missing capability) needs no group unit.
+  const wanted =
+    policyProblems.length > 0
+      ? []
+      : yield* groupUnitsOfOptions({
+          analyzer: evidence.profileAnalyzer,
+          installed: input.capabilities,
+          options: policy.options,
+          scope: evidence.scope,
+        }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
   if (lanes === null || wanted === null) {
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
