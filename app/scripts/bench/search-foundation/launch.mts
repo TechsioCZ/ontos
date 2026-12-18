@@ -281,103 +281,114 @@ const countGeneration = Effect.fn('SearchLaunch.countGeneration')(function* coun
   return { counted: counted ?? { codes: 0, products: 0, variants: 0 }, engineTotal: browse.total };
 });
 
-/** Begin, stage every page and activate one generation; then count it. One authority scope per generation. */
-const buildGeneration = (
+/**
+ * One Core Search write under a freshly installed composition authority. Core admits a worker write only while that
+ * authority is unexpired, and the fixture's lease lasts an hour, less than staging a launch-size generation can take on
+ * a runner; so every transaction takes its own lease, as every delivery of the projection runner is admitted anew.
+ */
+const underAuthority = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+  Effect.scoped(installSearchTestAuthority().pipe(Effect.andThen(write)));
+
+/** Begin, stage every page and activate one generation; then count it. */
+const buildGeneration = Effect.fn('SearchLaunch.buildGeneration')(function* buildGeneration(
   admin: CoreDatabase['Service'],
   stores: LaunchStores,
   setup: LaunchSetup,
   scale: LaunchScale,
   generation: (typeof GENERATIONS)[number],
   activeRevision: string,
-) =>
-  Effect.scoped(
-    Effect.gen(function* stageGeneration() {
-      yield* installSearchTestAuthority();
-      const { context, unit } = setup;
-      const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: '0' };
-      const { generationKey } = generation;
-      const pages = launchPageCount(scale, STAGE_PAGE);
-      const started = performance.now();
-      yield* stores.projection
-        .rebuildGeneration(
-          {
-            ...unit,
-            ...fence,
-            expectedDocumentCount: scale.products,
-            generationKey,
-            kind: 'begin',
-            rebuildVersion: generation.rebuildVersion,
-          },
-          context,
-        )
-        .pipe(Effect.mapError(failed(`Core refused to begin the ${generation.label}`)));
-      let last: { readonly activeRevision: string; readonly digest: string; readonly documentCount: number } | null =
-        null;
-      for (let page = 0; page < pages; page += 1) {
-        last = yield* stores.projection
-          .rebuildGeneration(
-            {
-              ...unit,
-              documents: launchPage(scale, page, STAGE_PAGE).map((product) => documentOf(unit, product)),
-              generationKey,
-              kind: 'stage',
-              page,
-            },
-            context,
-          )
-          .pipe(Effect.mapError(failed(`Core refused page ${String(page)} of the ${generation.label}`)));
-        if (page % 40 === 39) {
-          yield* Console.log(
-            `${generation.label}: ${String(page + 1)}/${String(pages)} pages in ${((performance.now() - started) / 1000).toFixed(0)} s`,
-          );
-        }
-      }
-      if (last === null) {
-        return yield* new LaunchBenchmarkError({ reason: 'the corpus is empty' });
-      }
-      const activated = yield* stores.projection
-        .rebuildGeneration(
-          {
-            ...unit,
-            ...fence,
-            coverage: { basis: 'owner-current' },
-            expectedDigest: last.digest,
-            expectedDocumentCount: last.documentCount,
-            generationKey,
-            kind: 'activate',
-          },
-          context,
-        )
-        .pipe(Effect.mapError(failed(`Core refused to activate the ${generation.label}`)));
-      const durationMs = performance.now() - started;
-      const { counted, engineTotal } = yield* countGeneration(admin, stores, setup, generationKey);
-      return {
-        activeRevision: activated.activeRevision,
-        check: { ...counted, durationMs, engineTotal, label: generation.label, pages } satisfies LaunchGenerationCheck,
-      };
-    }),
+) {
+  const { context, unit } = setup;
+  const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: '0' };
+  const { generationKey } = generation;
+  const pages = launchPageCount(scale, STAGE_PAGE);
+  const started = performance.now();
+  yield* underAuthority(
+    stores.projection
+      .rebuildGeneration(
+        {
+          ...unit,
+          ...fence,
+          expectedDocumentCount: scale.products,
+          generationKey,
+          kind: 'begin',
+          rebuildVersion: generation.rebuildVersion,
+        },
+        context,
+      )
+      .pipe(Effect.mapError(failed(`Core refused to begin the ${generation.label}`))),
   );
+  let last: { readonly activeRevision: string; readonly digest: string; readonly documentCount: number } | null = null;
+  for (let page = 0; page < pages; page += 1) {
+    last = yield* underAuthority(
+      stores.projection
+        .rebuildGeneration(
+          {
+            ...unit,
+            documents: launchPage(scale, page, STAGE_PAGE).map((product) => documentOf(unit, product)),
+            generationKey,
+            kind: 'stage',
+            page,
+          },
+          context,
+        )
+        .pipe(Effect.mapError(failed(`Core refused page ${String(page)} of the ${generation.label}`))),
+    );
+    if (page % 40 === 39) {
+      yield* Console.log(
+        `${generation.label}: ${String(page + 1)}/${String(pages)} pages in ${((performance.now() - started) / 1000).toFixed(0)} s`,
+      );
+    }
+  }
+  if (last === null) {
+    return yield* new LaunchBenchmarkError({ reason: 'the corpus is empty' });
+  }
+  const activated = yield* underAuthority(
+    stores.projection
+      .rebuildGeneration(
+        {
+          ...unit,
+          ...fence,
+          coverage: { basis: 'owner-current' },
+          expectedDigest: last.digest,
+          expectedDocumentCount: last.documentCount,
+          generationKey,
+          kind: 'activate',
+        },
+        context,
+      )
+      .pipe(Effect.mapError(failed(`Core refused to activate the ${generation.label}`))),
+  );
+  const durationMs = performance.now() - started;
+  const { counted, engineTotal } = yield* countGeneration(admin, stores, setup, generationKey);
+  return {
+    activeRevision: activated.activeRevision,
+    check: { ...counted, durationMs, engineTotal, label: generation.label, pages } satisfies LaunchGenerationCheck,
+  };
+});
 
 /** Deletes the replaced generation in Core's bounded batches, then refreshes the planner statistics. */
-const retireSuperseded = (admin: CoreDatabase['Service'], stores: LaunchStores, setup: LaunchSetup) =>
-  Effect.scoped(
-    Effect.gen(function* retire() {
-      yield* installSearchTestAuthority();
-      let retired = 0;
-      let done = false;
-      while (!done) {
-        const batch = yield* stores.structured
-          .retireGenerations({ maxRows: 10_000, unit: setup.unit }, setup.context)
-          .pipe(Effect.mapError(failed('Core refused to retire the replaced generation')));
-        retired += batch.deletedRows;
-        ({ done } = batch);
-      }
-      yield* admin.executor
-        .execute(sql`analyze`, 'objects')
-        .pipe(Effect.mapError(failed('the planner statistics cannot be refreshed')));
-      yield* Console.log(`retired ${String(retired)} rows of the replaced generation; statistics refreshed`);
-    }),
-  );
+const retireSuperseded = Effect.fn('SearchLaunch.retireSuperseded')(function* retireSuperseded(
+  admin: CoreDatabase['Service'],
+  stores: LaunchStores,
+  setup: LaunchSetup,
+) {
+  let retired = 0;
+  let done = false;
+  while (!done) {
+    const batch = yield* underAuthority(
+      stores.structured
+        .retireGenerations({ maxRows: 10_000, unit: setup.unit }, setup.context)
+        .pipe(Effect.mapError(failed('Core refused to retire the replaced generation'))),
+    );
+    retired += batch.deletedRows;
+    ({ done } = batch);
+  }
+  yield* admin.executor
+    .execute(sql`analyze`, 'objects')
+    .pipe(Effect.mapError(failed('the planner statistics cannot be refreshed')));
+  yield* Console.log(`retired ${String(retired)} rows of the replaced generation; statistics refreshed`);
+});
 
 const GenerationCheckSchema = Schema.Struct({
   codes: Schema.Number,
