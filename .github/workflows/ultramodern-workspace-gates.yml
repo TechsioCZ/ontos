@@ -240,7 +240,7 @@ jobs:
             ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
             inputs.base-ref == 'demo/sales-crm' && (steps.selection.outputs.mode || steps.changes.outputs.mode) == 'full' }}
         run: |
-          if [[ "$RELEASABLE" == true ]]; then shards='[0,1,2]'; else shards='[]'; fi
+          if [[ "$RELEASABLE" == true ]]; then shards='[0,1,2,3,4,5,6]'; else shards='[]'; fi
           echo "shards=$shards" >>"$GITHUB_OUTPUT"
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
@@ -1459,23 +1459,22 @@ jobs:
   # proof (ci-plan's stageUnits) builds them here and Workspace gates requires them, so every run that can prove a
   # release carries them; the release takes them from that run by identity (scripts/zerops/reuse-shard-units.sh
   # take-units) instead of rebuilding them, and only that run's jobs can upload into it. The Shell builds alone in
-  # shard 0; the modules are dealt over the two build lanes of shards 1-2 by their measured build seconds
-  # (scripts/zerops/build-shard-units.mts: about 620 s a lane). Three shards take exactly the three runners lint frees
-  # (about +400 s), so the run holds no more runners at once than before, and they end (about +1100 s) before the
-  # slowest owner row.
+  # shard 0; the modules are dealt over the two build lanes of shards 1-6 by their measured build seconds
+  # (scripts/zerops/build-shard-units.mts: at most about 245 s a lane, real builds run up to 1.6x that). They start
+  # with the plan, not after lint, so they end (about +10 min) well before the slowest owner row.
   stage-units:
     name: Build STABLE units (shard ${{ matrix.shard }})
-    needs: [ci-plan, format-and-lint]
-    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.format-and-lint.result == 'success' && needs.ci-plan.outputs.stageUnits != '[]' }}
+    needs: [ci-plan]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.ci-plan.outputs.stageUnits != '[]' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}
     env:
       # Must equal the number of shards ci-plan's stageUnits lists.
-      SHARDS: 3
+      SHARDS: 7
       BUILD_JOBS: '2'
       # The build environment app/zerops.yaml declares for STABLE (scripts/zerops/build-environment.sh); every unit's
       # identity hashes it, so the release's identity step declares the same.

@@ -696,6 +696,10 @@ it('releases only a CI-proven commit on the trunk and marks the attempt before a
     '^[0-9a-f]{40}$',
     'compare/$GITHUB_SHA...$sha',
     'identical | behind) ;;',
+    // A commit from before this release workflow would run scripts that check the head's proof, not its own.
+    'contents/$workflow?ref=$GITHUB_SHA',
+    'contents/$workflow?ref=$sha',
+    '[ "$head_blob" != "$release_blob" ]',
     'echo "RELEASE_SHA=$sha" >>"$GITHUB_ENV"',
   ]) {
     expect(steps[release]?.run, part).toContain(part);
@@ -793,6 +797,10 @@ it('takes the app units from the exact run that proved the release, by identity,
   expect(steps[take]?.run).toContain(
     'reuse-shard-units.sh take-units "$RUNNER_TEMP/zerops-unit-identities" \\\n  "$RUNNER_TEMP/proven-units" "$RUNNER_TEMP/dists"',
   );
+  // A unit the proven run lacks refuses the release before any mutation; nothing falls back to a Zerops build.
+  expect(steps[download]?.['continue-on-error']).toBeUndefined();
+  expect(steps[take]?.run).toContain('if [ -s "$missing" ]; then');
+  expect(steps[take]?.run).toContain('exit 1');
   // The proving run built them with the release's declared build environment, so the identities agree.
   const gates = Schema.decodeUnknownSync(
     Schema.Struct({
