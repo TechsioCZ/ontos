@@ -549,8 +549,9 @@ export const en: Dictionary = {
       paymentEmpty: "OntOS offers no payment method for this market right now. Your cart is kept.",
       paymentLoading: "Loading payment methods from OntOS…",
       paymentMethodLabel: "Payment method",
-      paymentNote:
-        "The chosen payment method is saved with the order. Card payment opens a test payment gateway; do not enter any payment details here.",
+      /** Shown only while the card gateway is offered. */
+      cardNote: "Card payment opens a test payment gateway; do not enter any payment details here.",
+      paymentNote: "The chosen payment method is saved with the order.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
       retry: "Try again",
@@ -701,8 +702,9 @@ export const en: Dictionary = {
         `You are ordering without an account. We will send the confirmation and status updates to ${email}.`,
       netPending: "Calculated by OntOS once the cart is verified",
       netPrice: "Price excl. VAT",
-      ontosNote:
-        "The order will be saved to OntOS. Card payment redirects you to a test payment gateway.",
+      /** Shown only for a card payment. */
+      cardNote: "Card payment redirects you to a test payment gateway.",
+      ontosNote: "The order will be saved to OntOS.",
       opening: "The order is placed, opening the confirmation…",
       sending: "Sending to OntOS…",
       submit: "Place order",

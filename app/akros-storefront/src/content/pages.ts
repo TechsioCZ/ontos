@@ -202,6 +202,8 @@ export const claimsCopy: PerLocale<{ intro: (name: string) => string; title: str
 
 /** Doprava a platba (delivery and payment) page. */
 export const shippingCopy: PerLocale<{
+  /** Shown only while the card gateway is offered. */
+  cardText: string;
   metadataTitle: string;
   methodNote: string;
   methodsHeading: string;
@@ -214,6 +216,8 @@ export const shippingCopy: PerLocale<{
   title: string;
 }> = {
   cs: {
+    cardText:
+      "Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
     metadataTitle: "Doprava a platba",
     methodNote: "Aktuální ceník OntOS. Termín doručení ani rezervace dopravce nejsou dostupné.",
     methodsHeading: "Způsoby dopravy",
@@ -221,11 +225,13 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žádný způsob platby není dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Způsob platby vyberete v košíku. Bankovní převod a dobírka se evidují jako neuhrazené do potvrzení úhrady. Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
+      "Způsob platby vyberete v košíku. Bankovní převod, dobírka a platba v prodejně se evidují jako neuhrazené, dokud úhradu nepotvrdí náš účetní systém.",
     paymentWith: "Jen s dopravou:",
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
+    cardText:
+      "Card payment opens a test payment gateway where no real payment details are entered.",
     metadataTitle: "Delivery and payment",
     methodNote:
       "Current price list from OntOS. Delivery dates and carrier bookings are not available.",
@@ -234,11 +240,13 @@ export const shippingCopy: PerLocale<{
     noPayment: "No payment method is available.",
     paymentHeading: "Payment",
     paymentText:
-      "Choose the payment method in the checkout. Bank transfer and cash on delivery are recorded as unpaid until payment is confirmed. Card payment opens a test payment gateway where no real payment details are entered.",
+      "Choose the payment method in the checkout. Bank transfer, cash on delivery and cash at the store are recorded as unpaid until our accounting system confirms the payment.",
     paymentWith: "Only with:",
     title: "Delivery and payment information",
   },
   sk: {
+    cardText:
+      "Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
     metadataTitle: "Doprava a platba",
     methodNote:
       "Aktuálny cenník z OntOS. Termín doručenia ani rezervácia dopravcu nie sú dostupné.",
@@ -247,7 +255,7 @@ export const shippingCopy: PerLocale<{
     noPayment: "Žiadny spôsob platby nie je dostupný.",
     paymentHeading: "Platba",
     paymentText:
-      "Spôsob platby vyberiete v košíku. Bankový prevod a dobierka sa evidujú ako neuhradené do potvrdenia úhrady. Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
+      "Spôsob platby vyberiete v košíku. Bankový prevod, dobierka a platba v predajni sa evidujú ako neuhradené, kým úhradu nepotvrdí náš účtovný systém.",
     paymentWith: "Len s dopravou:",
     title: "Informácie o doprave a možnostiach platby",
   },

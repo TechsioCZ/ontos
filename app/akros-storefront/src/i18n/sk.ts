@@ -549,8 +549,10 @@ export const sk: Dictionary = {
         "OntOS pre tento trh teraz neponúka žiadny spôsob platby. Košík zostáva zachovaný.",
       paymentLoading: "Načítavam spôsoby platby z OntOS…",
       paymentMethodLabel: "Spôsob platby",
-      paymentNote:
-        "Zvolený spôsob platby sa uloží k objednávke. Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
+      /** Shown only while the card gateway is offered. */
+      cardNote:
+        "Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
+      paymentNote: "Zvolený spôsob platby sa uloží k objednávke.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
       retry: retryLabel,
@@ -702,8 +704,9 @@ export const sk: Dictionary = {
         `Objednávate bez registrácie. Potvrdenie a zmeny stavu pošleme na ${email}.`,
       netPending: "Vypočíta OntOS po overení košíka",
       netPrice: "Cena bez DPH",
-      ontosNote:
-        "Objednávka bude uložená do OntOS. Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      /** Shown only for a card payment. */
+      cardNote: "Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      ontosNote: "Objednávka bude uložená do OntOS.",
       opening: "Objednávka je prijatá, otváram potvrdenie…",
       sending: "Odosielam do OntOS…",
       submit: "Odoslať objednávku",

@@ -547,8 +547,10 @@ export const cs = {
         "OntOS pro tento trh teď nenabízí žádný způsob platby. Košík zůstává zachovaný.",
       paymentLoading: "Načítám způsoby platby z OntOS…",
       paymentMethodLabel: "Způsob platby",
-      paymentNote:
-        "Zvolený způsob platby se uloží k objednávce. U platby kartou se otevře testovací platební brána; platební údaje zde nezadáváte.",
+      /** Shown only while the card gateway is offered. */
+      cardNote:
+        "U platby kartou se otevře testovací platební brána; platební údaje zde nezadáváte.",
+      paymentNote: "Zvolený způsob platby se uloží k objednávce.",
       paymentTitle: "Platba",
       priceNote: "Cena podle aktuálního ceníku OntOS",
       retry: retryLabel,
@@ -700,8 +702,9 @@ export const cs = {
         `Objednáváte bez registrace. Potvrzení a změny stavu pošleme na ${email}.`,
       netPending: "Spočítá OntOS po ověření košíku",
       netPrice: "Cena bez DPH",
-      ontosNote:
-        "Objednávka bude uložena do OntOS. U platby kartou budete přesměrováni do testovací platební brány.",
+      /** Shown only for a card payment. */
+      cardNote: "U platby kartou budete přesměrováni do testovací platební brány.",
+      ontosNote: "Objednávka bude uložena do OntOS.",
       opening: "Objednávka je přijatá, otevírám potvrzení…",
       sending: "Odesílám do OntOS…",
       submit: "Odeslat objednávku",
