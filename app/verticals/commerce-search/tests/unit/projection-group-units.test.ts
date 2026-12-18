@@ -41,6 +41,7 @@ import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
+import { PublishedSearchChangesRowSchema } from '@app/content-contracts/published-search-documents';
 import { catalogOf, categoryIdOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
@@ -189,6 +190,79 @@ describe('Category group unit', () => {
         const skipped = yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'revize'), scope);
         expect(skipped.total).toBe(0);
       }),
+  );
+
+  /*
+   * C12 review points 3 and 6: an owner with nothing to publish for the group still gives the storefront a unit that
+   * serves, empty, so it never holds a lane's promotion back. That is also the Tenant whose Content module is not
+   * active: Content's runner reads answer its Tenant under Content's tenant RLS only, with no module check, so they
+   * answer empty there rather than refusing.
+   */
+  it.effect('an owner with no public Category or published Content gives an empty unit that serves', () =>
+    Effect.gen(function* emptyUnits() {
+      const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+      const emptyOwners: GroupOwnerReads = {
+        categoryChanges: () =>
+          Effect.succeed(Schema.decodeUnknownSync(PublicCategoryChangesRowSchema)(changesAnswer({ sourceEpoch: '3' }))),
+        categoryDocuments: () => Effect.succeed([]),
+        contentChanges: () =>
+          Effect.succeed(
+            Schema.decodeUnknownSync(PublishedSearchChangesRowSchema)({
+              more: false,
+              position: '3',
+              restart: false,
+              uses: [],
+              watermark: '3',
+            }),
+          ),
+        contentDocuments: () => Effect.succeed([]),
+      };
+      for (const group of ['CATEGORIES', 'CONTENT'] as const) {
+        const profile = yield* discoveryStructuredProfile({
+          analyzer: { kind: 'none' },
+          group,
+          language: 'cs',
+          metrics: [],
+          options,
+        });
+        const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
+          analyzerIdentity: 'none',
+          build: {},
+          coreActiveRevision: null,
+          coreInvalidationRevision: null,
+          coveredAtMs: null,
+          coveredPosition: null,
+          groupKind: group,
+          incarnation: null,
+          languageTag: 'cs',
+          nextEdgeMs: null,
+          profile,
+          profileFingerprint: 'profile',
+          skippedCount: 0,
+          state: 'REQUESTED',
+          storefrontAppId,
+          unitId,
+        });
+        const { registration, unit } = yield* groupRegistration(row, tenantId);
+        const binding = yield* Effect.fromNullishOr(
+          Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+        );
+        const projection = makeInMemoryCoreSearchProjectionStore([registration]);
+        const seller = sellerOf(row);
+        const ports: GroupBuildPorts = {
+          context: worker,
+          leased: (work) => work({ owners: emptyOwners, state: seller.state }),
+          newId: Effect.succeed('50000000-0000-4000-8000-000000000003'),
+          storeFor: () => Effect.succeed({ binding, projection, unit }),
+        };
+        expect(
+          yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({ pending: false });
+        expect(seller.writes, group).toEqual(['checkpoint', 'checkpoint', 'serve:3', 'attach', 'retire']);
+        expect(seller.current(), group).toMatchObject({ coveredPosition: Option.some('3'), state: 'SERVING' });
+        expect((yield* projection.readGenerationForWorker(unit, worker)).activeRevision, group).not.toBe('0');
+      }
+    }),
   );
 
   it.effect('stops at the deadline with the checkpoint kept, and continues from it at the next turn', () =>

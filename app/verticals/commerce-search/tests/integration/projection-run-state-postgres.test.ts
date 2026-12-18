@@ -90,6 +90,11 @@ const queued = (kind: 'RECONCILE' | 'RECOVER') => ({
   request: { kind, languageTag: 'cs', marketId: 'sample-market', storefrontAppId: 'sample-store' },
   requestId: crypto.randomUUID(),
 });
+/** The serving lane and Category pointer of one slice, as the storefront would read them. */
+const slicePointers = (admin: PgClient.PgClient, tenant: string, slice: string) =>
+  admin<{ category: string | null; lane: string | null }>`select category_unit_id::text as category,
+    serving_lane_id::text as lane
+    from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
 const scope = <A, E, R>(client: PgClient.PgClient, tenant: string, seller: string, use: Effect.Effect<A, E, R>) =>
   client.withTransaction(
     client`select set_config('ontos.tenant_id', ${tenant}, true),
@@ -2026,10 +2031,7 @@ it.live('promotes a lane only with serving group units, moves a pointer in attac
           laneId: lane,
         }),
       );
-    const pointer = () =>
-      admin<{ category: string | null; lane: string | null }>`select category_unit_id::text as category,
-        serving_lane_id::text as lane
-        from commerce_search.discovery_slices where tenant_id = ${tenant} and slice_id = ${slice}`;
+    const pointer = () => slicePointers(admin, tenant, slice);
 
     // The lane waits while the unit it needs is only requested; then it serves together with its pointer.
     expect(yield* units((state) => state.requestUnit(current, currentUnit))).toBe(true);
@@ -2086,6 +2088,110 @@ it.live('promotes a lane only with serving group units, moves a pointer in attac
     expect(yield* ops.retire(slice)).toEqual(applied);
     expect(yield* pointer()).toEqual([{ category: null, lane: null }]);
     expect(yield* units((state) => state.retireUnits([]))).toEqual([lastUnit]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+/*
+ * C12 review points 2 and 6. The first deploy: a slice that served before the gates keeps its lane, with no pointer,
+ * while its unit builds, and gets the pointer once the unit serves. Its sealed successor waits for the unit; a seal
+ * that passes during the wait is never promoted, even once the unit serves: the runner's next request retires it, and
+ * the fresh lane promotes with its pointer.
+ */
+it.live('keeps a slice that served before the gates, and rebuilds a successor whose seal passed while it waited', () =>
+  Effect.gen(function* firstDeployProof() {
+    const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
+    const governed = yield* governedRoutines(connections, tenant);
+    const seller = crypto.randomUUID();
+    const slice = crypto.randomUUID();
+    const ops = laneOperations(first, seller);
+    expect(yield* ops.enroll(slice)).toEqual([{ sliceId: slice }]);
+    expect(yield* runner(first, seller, owner)).toEqual(applied);
+    const groupProfile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+      analyzer: { kind: 'none' },
+      exactTitle: true,
+      formatVersion: 2,
+      language: 'cs',
+      metrics: [],
+      roles: [{ key: 'c', typo: false, weightClass: 'A' }],
+    });
+    const wanted: DesiredGroupUnit = {
+      analyzerIdentity: 'none',
+      group: 'CATEGORIES',
+      languageTag: 'cs',
+      profile: groupProfile,
+      profileFingerprint: coreSearchStructuredProfileFingerprint(groupProfile),
+      storefrontAppId: 'sample-store',
+    };
+    const unitId = crypto.randomUUID();
+    const units = <A, E>(work: (state: GroupUnitState) => Effect.Effect<A, E>) =>
+      governed(seller, (invoker) => work(groupUnitState(invoker, owner)));
+    const promote = (lane: string, attributeRoleBindings: Readonly<Record<string, string>>) =>
+      governed(seller, (invoker) =>
+        leasedState(invoker).promoteLane({
+          attributeRoleBindings,
+          expectedConfigurationGeneration: 0,
+          expectedProfileFingerprint: profile,
+          groupUnits: [wanted],
+          laneId: lane,
+        }),
+      );
+    const serving = () => slicePointers(admin, tenant, slice);
+    const laneState = (lane: string) =>
+      admin<{ state: string }>`select state from commerce_search.slice_lanes
+        where tenant_id = ${tenant} and lane_id = ${lane}`;
+    const sealed = Effect.fnUntraced(function* sealed(lane: string, binding: string) {
+      expect(yield* ops.request(slice, lane, binding)).toEqual(applied);
+      expect(yield* claim(first, seller, lane, lane, owner)).toEqual([{ runId: lane }]);
+      expect(yield* ops.seal(lane, binding, owner, 0, lane)).toEqual(applied);
+    });
+
+    // Before the gates a lane promoted with no group unit asked for: the slice serves with no pointer.
+    const before = crypto.randomUUID();
+    yield* sealed(before, emptyBinding);
+    expect(yield* ops.promote(before, emptyBinding)).toEqual(applied);
+    expect(yield* serving()).toEqual([{ category: null, lane: before }]);
+    // After the deploy the unit is requested: the slice keeps serving its lane while the unit builds.
+    expect(yield* units((state) => state.requestUnit(wanted, unitId))).toBe(true);
+    expect(yield* units((state) => state.attachUnits([wanted], 0))).toEqual([]);
+    expect(yield* serving()).toEqual([{ category: null, lane: before }]);
+
+    // A sealed successor waits for the unit; the slice keeps serving the lane it has.
+    const waiting = crypto.randomUUID();
+    yield* sealed(waiting, bind(definitionA));
+    expect(yield* promote(waiting, { [role]: definitionA })).toEqual([]);
+    expect(yield* laneState(waiting)).toEqual([{ state: 'VERIFIED' }]);
+    expect(yield* serving()).toEqual([{ category: null, lane: before }]);
+
+    // The seal passes during the wait; the unit then serves and the serving slice gets its pointer.
+    yield* admin`update commerce_search.slice_lanes set valid_until = clock_timestamp()
+      where tenant_id = ${tenant} and lane_id = ${waiting}`;
+    yield* units((state) =>
+      state.serveUnit(
+        unitId,
+        {
+          coreActiveRevision: '1',
+          coreInvalidationRevision: '1',
+          coveredAtMs: DateTime.toEpochMillis(DateTime.makeUnsafe('2026-12-17T12:00:00.000Z')),
+          coveredPosition: '0',
+          nextEdgeMs: Option.none(),
+        },
+        Option.none(),
+        0,
+      ),
+    );
+    expect(yield* units((state) => state.attachUnits([wanted], 0))).toEqual([slice]);
+    expect(yield* serving()).toEqual([{ category: unitId, lane: before }]);
+    // The expired lane is never promoted, although its unit serves.
+    expect(yield* promote(waiting, { [role]: definitionA })).toEqual([]);
+    expect(yield* serving()).toEqual([{ category: unitId, lane: before }]);
+
+    // The runner's next claim requests the lane again: the stale one retires, the fresh one promotes with its pointer.
+    const fresh = crypto.randomUUID();
+    yield* sealed(fresh, bind(definitionA));
+    expect(yield* laneState(waiting)).toEqual([{ state: 'RETIRED' }]);
+    expect(yield* promote(fresh, { [role]: definitionA })).toEqual(applied);
+    expect(yield* serving()).toEqual([{ category: unitId, lane: fresh }]);
+    expect(yield* laneState(before)).toEqual([{ state: 'RETIRED' }]);
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
