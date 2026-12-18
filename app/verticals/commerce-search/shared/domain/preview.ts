@@ -9,6 +9,7 @@ import {
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Schema } from 'effect';
 import { ConfigurationRecordIdSchema } from '../actions/save-search-configuration-draft.ts';
+import { MerchandisingRuleIdSchema } from '../configuration/merchandising.ts';
 
 export { STOREFRONT_SEARCH_PARSE_OPTIONS as PREVIEW_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
 
@@ -43,6 +44,10 @@ const side = Schema.Struct({
 const explained = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('not_in_answer') }),
   Schema.Struct({
+    /** Boost rules of this side's configuration that Core added to the hit's rank, in the order Core applied them. */
+    boosts: Schema.Array(MerchandisingRuleIdSchema),
+    /** Bury rules of this side's configuration that Core subtracted from the hit's rank, likewise. */
+    buries: Schema.Array(MerchandisingRuleIdSchema),
     kind: Schema.Literal('in_answer'),
     /** The hit's public match reasons in answer order, each with the query words Core matched by it. */
     matches: Schema.Array(

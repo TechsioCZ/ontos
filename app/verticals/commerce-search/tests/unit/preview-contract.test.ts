@@ -1,4 +1,4 @@
-import { Option, Redacted, Schema } from 'effect';
+import { Option, Redacted, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import {
   GuestPreviewRequestSchema,
@@ -78,7 +78,14 @@ describe('governed preview contracts', () => {
       Option.isNone(staff({ ...request, explain: { ...productRef, resourceType: 'commerce.catalog.variant' } })),
     ).toBe(true);
     const reason = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'typo' };
-    const shown = { kind: 'in_answer', matches: [{ queryTerms: ['tabel'], reason }], pinned: false, position: 3 };
+    const shown = {
+      boosts: ['summer-lift'],
+      buries: [],
+      kind: 'in_answer',
+      matches: [{ queryTerms: ['tabel'], reason }],
+      pinned: false,
+      position: 3,
+    };
     const absent = { kind: 'not_in_answer' };
     const explanation = { kind: 'explanation', live: shown, proposed: absent };
     expect(Option.isSome(result(explanation))).toBe(true);
@@ -86,6 +93,8 @@ describe('governed preview contracts', () => {
       { ...explanation, live: { ...shown, position: 0 } },
       { ...explanation, live: { ...shown, position: 25 } },
       { ...explanation, live: { ...shown, score: 1 } },
+      { ...explanation, live: { ...shown, boosts: [''] } },
+      { ...explanation, live: Struct.omit(shown, ['buries']) },
       { ...explanation, proposed: { ...absent, reason: 'hidden' } },
       {
         ...explanation,

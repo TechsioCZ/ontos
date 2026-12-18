@@ -21,7 +21,10 @@ import {
   CoreSearchStructuredStore,
   coreSearchStructuredCursorAfter,
 } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
+import type {
+  CoreSearchStructuredHit,
+  CoreSearchStructuredPageRequestInput,
+} from '@app/core-runtime/search/structured/contracts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -496,25 +499,25 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         const resourceId = requests.length === 1 ? id('4') : id('5');
         const ref = { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId };
         const key = { rowId: resourceId };
+        const hit = {
+          codeMatches: [],
+          document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
+            archived: false,
+            facets: [],
+            metadata: [],
+            ref,
+            title: 'Table',
+          }),
+          key,
+          matchedMembers: [],
+          pinned: false,
+          protected: false,
+        } satisfies CoreSearchStructuredHit;
         return {
           basis,
           counts: [],
-          hits: [
-            {
-              codeMatches: [],
-              document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-                archived: false,
-                facets: [],
-                metadata: [],
-                ref,
-                title: 'Table',
-              }),
-              key,
-              matchedMembers: [],
-              pinned: false,
-              protected: false,
-            },
-          ],
+          // As Core: the boosts and buries of the hit only when the read asks for them.
+          hits: [input.include.adjustments === true ? { ...hit, adjustments: [] } : hit],
           next: coreSearchStructuredCursorAfter(basis, key),
           total: requests.length + 24,
         };
@@ -667,12 +670,18 @@ describe('Guest configuration preview', () => {
     }),
   );
 
-  it.effect('explains a Product from the two released pages with exactly the reads of the comparison', () =>
+  it.effect('explains a Product from the two released pages with the reads of the comparison and its attribution', () =>
     Effect.gen(function* explain() {
       const compared = yield* fixture();
       yield* compared.run();
+      // A comparison never asks Core for the boosts and buries of its hits.
+      expect(compared.requests.some(({ include }) => 'adjustments' in include)).toBe(false);
+      const attributed = compared.requests.map((request) => ({
+        ...request,
+        include: { ...request.include, adjustments: true },
+      }));
       const absent = { kind: 'not_in_answer' } as const;
-      const first = { kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
+      const first = { boosts: [], buries: [], kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
       const cases = [
         [productRef(id('4')), { live: first, proposed: absent }],
         [productRef(id('5')), { live: absent, proposed: first }],
@@ -685,7 +694,8 @@ describe('Guest configuration preview', () => {
         expect(yield* test.run()).toEqual({ kind: 'explanation', ...sides });
         expect(test.steps).toEqual(compared.steps);
         expect(test.configurationReads).toEqual(compared.configurationReads);
-        expect(test.requests).toEqual(compared.requests);
+        // The same Core reads, each also asking which boosts and buries its hits ranked with.
+        expect(test.requests).toEqual(attributed);
       }
     }),
   );

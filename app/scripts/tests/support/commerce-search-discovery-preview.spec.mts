@@ -26,6 +26,8 @@ export const previewResults = (input: Input) => {
     kind: 'explanation',
     live: absent,
     proposed: {
+      boosts: [],
+      buries: [],
       kind: 'in_answer',
       matches: [
         { queryTerms: ['Potah'], reason: title('direct') },

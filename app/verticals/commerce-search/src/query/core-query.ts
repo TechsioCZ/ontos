@@ -2,6 +2,7 @@ import { tokenizeLexicalText } from '@app/core-runtime/search/lexical/text';
 import {
   CoreSearchStructuredPageRequestSchema,
   coreSearchStableDigest,
+  coreSearchStableJson,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredPageRequest,
@@ -109,7 +110,6 @@ type Mutable<A> = { -readonly [Key in keyof A]: A[Key] };
 type RankInput = Mutable<Parameters<typeof rankAdjustments>[0]>;
 type SortInput = Mutable<Parameters<typeof resolveDiscoveryOrder>[0]>;
 type PageInput = Mutable<CoreSearchStructuredPageRequestInput>;
-type CoreSearchStructuredOrderAdjustments = Extract<PageInput['order'], { readonly kind: 'relevance' }>['adjustments'];
 
 const priceFacet = 'PRICE';
 const availabilityFacet = 'AVAILABILITY';
@@ -328,12 +328,11 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
   return { counts: counts.flat(), filters };
 });
 
-const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
-  { group, merchandising, now, policy }: BuildCoreQueryInput,
+/** The merchandising of a relevance order: its adjustments and, by index, the rule each was compiled from. */
+const rankedMerchandising = Effect.fnUntraced(function* rankedMerchandising(
+  { group, merchandising, now, policy: { scope } }: BuildCoreQueryInput,
   query: string | undefined,
 ) {
-  const { options, scope } = policy;
-  let adjustments: CoreSearchStructuredOrderAdjustments = [];
   if (group === 'PRODUCTS' && merchandising !== undefined) {
     const rankInput: RankInput = {
       languageTag: scope.languageTag,
@@ -346,8 +345,20 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     if (query !== undefined) {
       rankInput.query = query;
     }
-    adjustments = (yield* rankAdjustments(rankInput).pipe(Effect.mapError(unavailableCoreQuery))) ?? [];
+    const ranked = yield* rankAdjustments(rankInput).pipe(Effect.mapError(unavailableCoreQuery));
+    if (ranked !== undefined) {
+      return ranked;
+    }
   }
+  return { adjustments: [], ruleIds: [] };
+});
+
+const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
+  input: BuildCoreQueryInput,
+  query: string | undefined,
+) {
+  const { options } = input.policy;
+  const { adjustments } = yield* rankedMerchandising(input, query);
   return {
     adjustments,
     classWeights: options.classWeights,
@@ -355,6 +366,29 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     priorities: lexicalTierOrder(options.tierOrder),
   } satisfies CoreSearchStructuredPageRequestInput['order'];
 });
+
+/**
+ * The kind and merchandising rule id of each adjustment of the order `buildCoreQuery` built `request` with from
+ * `input`, by index: compiled again from the same rules, instant, language and query, and refused unless that compiles
+ * to exactly the adjustments `request` ranks with. An order without adjustments names none.
+ */
+export const coreQueryAdjustmentRules = Effect.fn('CommerceSearch.coreQueryAdjustmentRules')(
+  function* coreQueryAdjustmentRules(input: BuildCoreQueryInput, request: CoreSearchStructuredPageRequest) {
+    const { intent } = input;
+    const { order } = request;
+    if (order.kind !== 'relevance' || order.adjustments.length === 0) {
+      return [];
+    }
+    const ranked = yield* rankedMerchandising(input, intent.purpose === 'text' ? intent.query : undefined);
+    if (coreSearchStableJson(ranked.adjustments) !== coreSearchStableJson(order.adjustments)) {
+      return yield* unavailableCoreQuery();
+    }
+    return order.adjustments.flatMap(({ kind }, index) => {
+      const ruleId = ranked.ruleIds[index];
+      return ruleId === undefined ? [] : [{ kind, ruleId }];
+    });
+  },
+);
 
 const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* textEvidence(input: BuildCoreQueryInput) {
   const { group, intent, lexicalPlan, policy } = input;

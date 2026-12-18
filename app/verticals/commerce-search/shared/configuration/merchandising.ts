@@ -21,12 +21,13 @@ const TermSelectorSchema = Schema.Union([
 ]);
 export type MerchandisingTermSelector = typeof TermSelectorSchema.Type;
 const SelectorSchema = Schema.Union([ProductSelectorSchema, TermSelectorSchema]);
+export const MerchandisingRuleIdSchema = text.pipe(Schema.brand('MerchandisingRuleId'));
 const fields = {
   condition: Schema.optionalKey(
     Schema.Struct({ languageTag: SearchLanguageTagSchema, manuallyAuthoredText: conditionText }),
   ),
   endsAt: Schema.optionalKey(epochMillis),
-  id: text.pipe(Schema.brand('MerchandisingRuleId')),
+  id: MerchandisingRuleIdSchema,
   priority: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
   revision: text,
   startsAt: Schema.optionalKey(epochMillis),

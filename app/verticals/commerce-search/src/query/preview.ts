@@ -48,6 +48,8 @@ const products = 'PRODUCTS';
 const serving = 'SERVING';
 const verified = 'VERIFIED';
 const emptyQuery = 'empty_query';
+const compared = { matchedMembers: 0, total: true };
+const explained = { adjustments: true, matchedMembers: 0, total: true } as const;
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const denied = () => new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Discovery denied' });
 
@@ -255,9 +257,11 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
         Effect.fail(failure.reason === 'owner_denied' ? denied() : unavailable()),
       ),
     );
+  const { explain } = request;
   const input = {
     group: products,
-    include: { matchedMembers: 0, total: true },
+    // Only Explain asks Core which boosts and buries each hit ranked with.
+    include: explain === undefined ? compared : explained,
     intent,
     pageSize: 24,
     resolveTerms: (discovery: DiscoveryContext, configuration: EffectiveSearchConfiguration) =>
@@ -301,19 +305,20 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   ) {
     return yield* unavailable();
   }
-  const { explain } = request;
   if (explain === undefined) {
     return { kind: 'comparison', live, proposed } as const;
   }
-  // Explain reads nothing more: both sides come from the pages just released, whatever the Product is.
+  // Explain reads nothing more: both sides come from the pages just released and the orders they were ranked with.
+  const explainSide = (observation: typeof baseline, side: typeof live) =>
+    explainProduct(
+      observation.page.hits,
+      { adjustmentRules: observation.adjustmentRules, query: intent.query, slots: observation.slots },
+      side.productRefs,
+      explain,
+    );
   return {
     kind: 'explanation',
-    live: explainProduct(baseline.page.hits, { query: intent.query, slots: baseline.slots }, live.productRefs, explain),
-    proposed: explainProduct(
-      candidate.page.hits,
-      { query: intent.query, slots: candidate.slots },
-      proposed.productRefs,
-      explain,
-    ),
+    live: yield* explainSide(baseline, live),
+    proposed: yield* explainSide(candidate, proposed),
   } as const;
 });

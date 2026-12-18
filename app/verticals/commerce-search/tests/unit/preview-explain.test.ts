@@ -11,7 +11,7 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { evaluateStructuredPage } from '@app/core-runtime/search/structured/evaluate';
 import { countTypoTerms, typoIndexKeys } from '@app/core-runtime/search/structured/typo';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { DateTime, Effect, Option, Result, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
@@ -25,9 +25,10 @@ import {
   discoveryMemberKey,
   discoveryTextFactSource,
 } from '../../src/projection/document/evidence.ts';
-import { buildCoreQuery } from '../../src/query/core-query.ts';
+import { buildCoreQuery, coreQueryAdjustmentRules } from '../../src/query/core-query.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
 import { explainProduct, publicReasons } from '../../src/query/listing.ts';
+import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -108,8 +109,36 @@ const textField = (
   text,
 });
 
+const productSelector = (digit: string) => ({ kind: 'PRODUCT', ref: productRef(digit) });
+const pinRule = (digit: string) => ({
+  id: 'pin-first',
+  kind: 'PIN',
+  position: 1,
+  priority: 1,
+  revision: '1',
+  selector: productSelector(digit),
+});
+interface RuleTerms {
+  readonly condition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
+  readonly endsAt?: number;
+  readonly priority?: number;
+}
+const scoreRule = (id: string, kind: 'BOOST' | 'BURY', digit: string, extra: RuleTerms = {}) => ({
+  amount: 1_000_000,
+  id,
+  kind,
+  priority: 1,
+  revision: '1',
+  selector: productSelector(digit),
+  ...extra,
+});
+
 /** The storefront's own lexical plan, Core query, Core index and Core evaluation, then Explain over that page. */
-const explain = Effect.fnUntraced(function* explain(query: string, products: readonly Product[], pin?: string) {
+const explain = Effect.fnUntraced(function* explain(
+  query: string,
+  products: readonly Product[],
+  rules: readonly unknown[] = [],
+) {
   const intent = yield* decodeFullSearch({ languageTag, query });
   const lexicalPlan = yield* planLexical(
     query,
@@ -124,26 +153,11 @@ const explain = Effect.fnUntraced(function* explain(query: string, products: rea
     options: policy.options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
-  const merchandising =
-    pin === undefined
-      ? undefined
-      : yield* validateMerchandising({
-          rules: [
-            {
-              id: 'pin-first',
-              kind: 'PIN',
-              position: 1,
-              priority: 1,
-              revision: '1',
-              selector: { kind: 'PRODUCT', ref: productRef(pin) },
-            },
-          ],
-          tenantId,
-        });
+  const merchandising = rules.length === 0 ? undefined : yield* validateMerchandising({ rules, tenantId });
   const input = {
     binding: { configGeneration: 'c1', laneId: 'lane1', lexiconRevision: 'l1', sealDigest: 'seal1' },
     group,
-    include: { matchedMembers: 0, total: true },
+    include: { adjustments: true, matchedMembers: 0, total: true },
     intent,
     lexicalPlan,
     metrics: {},
@@ -158,7 +172,9 @@ const explain = Effect.fnUntraced(function* explain(query: string, products: rea
       tenantId,
     },
   } as const;
-  const request = yield* buildCoreQuery(merchandising === undefined ? input : { ...input, merchandising });
+  const plan = merchandising === undefined ? input : { ...input, merchandising };
+  const request = yield* buildCoreQuery(plan);
+  const adjustmentRules = Option.some(yield* coreQueryAdjustmentRules(plan, request));
   const lexicalScope = request.lexical?.request.scope;
   if (lexicalScope === undefined || lexicalPlan.kind !== 'lexical') {
     throw new Error('Expected a lexical query');
@@ -241,7 +257,9 @@ const explain = Effect.fnUntraced(function* explain(query: string, products: rea
   const { slots } = lexicalPlan.request;
   const productRefs = hits.map(({ document }) => productRef(document.ref.resourceId.slice(-1)));
   return {
-    of: (target: ReturnType<typeof productRef>) => explainProduct(hits, { query, slots }, productRefs, target),
+    hits,
+    of: (target: ReturnType<typeof productRef>) =>
+      explainProduct(hits, { adjustmentRules, query, slots }, productRefs, target),
     storefrontReasons: hits.map(
       (hit) =>
         publicReasons(
@@ -276,7 +294,9 @@ describe('Explain of a preview answer', () => {
         ['5', 'typo'],
       ] as const;
       for (const [index, [digit, mechanism]] of expected.entries()) {
-        expect(page.of(productRef(digit))).toEqual({
+        expect(yield* page.of(productRef(digit))).toEqual({
+          boosts: [],
+          buries: [],
           kind: 'in_answer',
           matches: [{ queryTerms: ['stena'], reason: text('PRODUCT_TITLE', mechanism) }],
           pinned: false,
@@ -292,9 +312,11 @@ describe('Explain of a preview answer', () => {
         { description: 'panel', digit: '1', title: 'stena' },
         { digit: '2', title: 'stena panel' },
       ]);
-      const first = page.of(productRef('1'));
-      const second = page.of(productRef('2'));
+      const first = yield* page.of(productRef('1'));
+      const second = yield* page.of(productRef('2'));
       expect(first).toEqual({
+        boosts: [],
+        buries: [],
         kind: 'in_answer',
         matches: [
           { queryTerms: ['stena'], reason: text('PRODUCT_TITLE', 'direct') },
@@ -304,6 +326,8 @@ describe('Explain of a preview answer', () => {
         position: 2,
       });
       expect(second).toEqual({
+        boosts: [],
+        buries: [],
         kind: 'in_answer',
         matches: [{ queryTerms: ['stena', 'panel'], reason: text('PRODUCT_TITLE', 'exact_title') }],
         pinned: false,
@@ -321,7 +345,9 @@ describe('Explain of a preview answer', () => {
         { description: 'sten', digit: '1', title: 'stenarium' },
         { digit: '2', title: 'stenarium' },
       ]);
-      expect(page.of(productRef('1'))).toEqual({
+      expect(yield* page.of(productRef('1'))).toEqual({
+        boosts: [],
+        buries: [],
         kind: 'in_answer',
         matches: [
           { queryTerms: ['sten'], reason: text('PRODUCT_TITLE', 'prefix') },
@@ -330,11 +356,11 @@ describe('Explain of a preview answer', () => {
         pinned: false,
         position: 1,
       });
-      expect(page.of(productRef('2'))).toMatchObject({
+      expect(yield* page.of(productRef('2'))).toMatchObject({
         matches: [{ queryTerms: ['sten'], reason: text('PRODUCT_TITLE', 'prefix') }],
       });
       expect(
-        [page.of(productRef('1')), page.of(productRef('2'))].map(
+        [yield* page.of(productRef('1')), yield* page.of(productRef('2'))].map(
           (hit) => hit.kind === 'in_answer' && hit.matches.map(({ reason }) => reason),
         ),
       ).toEqual(page.storefrontReasons);
@@ -348,7 +374,9 @@ describe('Explain of a preview answer', () => {
         { digit: '1', title: sku },
         { code: true, digit: '2', title: 'Zinc' },
       ]);
-      expect(coded.of(productRef('2'))).toEqual({
+      expect(yield* coded.of(productRef('2'))).toEqual({
+        boosts: [],
+        buries: [],
         kind: 'in_answer',
         matches: [
           {
@@ -365,11 +393,62 @@ describe('Explain of a preview answer', () => {
           { digit: '1', title: 'stena' },
           { digit: '2', title: 'stexa' },
         ],
-        '2',
+        [pinRule('2')],
       );
-      expect(pinned.of(productRef('2'))).toMatchObject({ kind: 'in_answer', pinned: true, position: 1 });
-      expect(pinned.of(productRef('1'))).toMatchObject({ kind: 'in_answer', pinned: false, position: 2 });
+      expect(yield* pinned.of(productRef('2'))).toMatchObject({ kind: 'in_answer', pinned: true, position: 1 });
+      expect(yield* pinned.of(productRef('1'))).toMatchObject({ kind: 'in_answer', pinned: false, position: 2 });
     }),
+  );
+
+  it.effect('names the boost and bury rules Core ranked each hit with, and no rule it did not apply', () =>
+    Effect.gen(function* merchandising() {
+      const products = [
+        { digit: '1', title: 'stena' },
+        { digit: '2', title: 'stena panel' },
+        { digit: '3', title: 'stena drzak' },
+      ];
+      const page = yield* explain('stena', products, [
+        scoreRule('lift', 'BOOST', '3'),
+        scoreRule('sink', 'BURY', '1'),
+        // Applies to another query only, and ended at the instant of the read: Core ranks with neither.
+        scoreRule('other-query', 'BOOST', '2', { condition: { languageTag, manuallyAuthoredText: 'panel' } }),
+        scoreRule('ended', 'BOOST', '2', { endsAt: 1000, priority: 2 }),
+      ]);
+      expect(yield* page.of(productRef('3'))).toMatchObject({ boosts: ['lift'], buries: [], position: 1 });
+      expect(yield* page.of(productRef('2'))).toMatchObject({ boosts: [], buries: [], position: 2 });
+      // The exact title is buried below both direct matches.
+      expect(yield* page.of(productRef('1'))).toMatchObject({ boosts: [], buries: ['sink'], position: 3 });
+      // Each name resolves exactly the adjustment Core reports for the hit, no more and no fewer.
+      expect(page.hits.map(({ adjustments }) => adjustments)).toEqual([[0], [], [1]]);
+      // A Product the page does not hold is not explained, whatever rule names it.
+      expect(yield* page.of(productRef('9'))).toEqual({ kind: 'not_in_answer' });
+    }),
+  );
+
+  it.effect(
+    'names no boost for the protected code hit, whose rank ignores it, and refuses a page without attribution',
+    () =>
+      Effect.gen(function* protectedHit() {
+        const coded = yield* explain(
+          sku.toLowerCase(),
+          [
+            { digit: '1', title: sku },
+            { code: true, digit: '2', title: 'Zinc' },
+          ],
+          [scoreRule('lift-coded', 'BOOST', '2'), scoreRule('lift-title', 'BOOST', '1')],
+        );
+        expect(yield* coded.of(productRef('2'))).toMatchObject({ boosts: [], buries: [], position: 1 });
+        expect(yield* coded.of(productRef('1'))).toMatchObject({ boosts: ['lift-title'], buries: [], position: 2 });
+        // A hit that carries no attribution is never explained as unmerchandised.
+        const unattributed = coded.hits.map((hit) => Struct.omit(hit, ['adjustments']));
+        const refused = yield* explainProduct(
+          unattributed,
+          { adjustmentRules: Option.some([]), query: sku, slots: [] },
+          unattributed.map(({ document }) => productRef(document.ref.resourceId.slice(-1))),
+          productRef('1'),
+        ).pipe(Effect.flip);
+        expect(Schema.is(QueryUnavailable)(refused)).toBe(true);
+      }),
   );
 
   it.effect('answers the same for every Product outside the page, whatever it is', () =>
@@ -380,7 +459,7 @@ describe('Explain of a preview answer', () => {
       ]);
       // An unmatched Product, an unknown one and one of another tenant are all simply not in the answer.
       const foreign = { ...productRef('1'), tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
-      expect([page.of(productRef('2')), page.of(productRef('9')), page.of(foreign)]).toEqual([
+      expect([yield* page.of(productRef('2')), yield* page.of(productRef('9')), yield* page.of(foreign)]).toEqual([
         { kind: 'not_in_answer' },
         { kind: 'not_in_answer' },
         { kind: 'not_in_answer' },

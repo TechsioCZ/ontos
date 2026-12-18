@@ -58,6 +58,8 @@ import type { StorefrontListingRequestSchema } from '@app/commerce-search-contra
 
 export const productGroup = 'PRODUCTS';
 const DIRECT = 'direct';
+const BOOST = 'boost';
+const BURY = 'bury';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
 const decodeHit = Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS);
 
@@ -171,22 +173,56 @@ export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly stri
 type ProductRef = (typeof DiscoveryProductHitSchema.Type)['identity']['productRef'];
 
 /**
- * Where one Product stands in a released page and which of its public reasons matched which query
- * words, read from the same Core evidence as the page's match reasons. It reads nothing; a Product
- * absent from the page is `not_in_answer` whatever the reason. `query` is the text the page was
- * asked for: a text reason names its slot's words, a code reason the whole input it was probed by.
+ * The merchandising rules whose boosts and buries Core added to the rank of one hit: the adjustments the hit names,
+ * each resolved to the rule of this page's own order (`Observation['adjustmentRules']`). A hit that names none, or an
+ * adjustment the order does not hold, is never explained.
  */
-export const explainProduct = (
+const appliedRules = (hit: CoreSearchStructuredHit, rules: Option.Option.Value<Observation['adjustmentRules']>) => {
+  if (hit.adjustments === undefined) {
+    return Option.none();
+  }
+  const resolved = hit.adjustments.flatMap((index) => {
+    const rule = rules[index];
+    return rule === undefined ? [] : [rule];
+  });
+  return resolved.length === hit.adjustments.length
+    ? Option.some({
+        boosts: resolved.flatMap(({ kind, ruleId }) => (kind === BOOST ? [ruleId] : [])),
+        buries: resolved.flatMap(({ kind, ruleId }) => (kind === BURY ? [ruleId] : [])),
+      })
+    : Option.none();
+};
+
+/**
+ * Where one Product stands in a released page, which of its public reasons matched which query words and which
+ * merchandising rules boosted or buried it, read from the same Core evidence as the page's match reasons and from the
+ * order the page was ranked with. It reads nothing; a Product absent from the page is `not_in_answer` whatever the
+ * reason. `query` is the text the page was asked for: a text reason names its slot's words, a code reason the whole
+ * input it was probed by.
+ */
+export const explainProduct = Effect.fnUntraced(function* explainProduct(
   hits: readonly CoreSearchStructuredHit[],
-  { query, slots }: { readonly query: string; readonly slots: Observation['slots'] },
+  {
+    adjustmentRules,
+    query,
+    slots,
+  }: {
+    readonly adjustmentRules: Observation['adjustmentRules'];
+    readonly query: string;
+    readonly slots: Observation['slots'];
+  },
   productRefs: readonly ProductRef[],
   target: ProductRef,
-) => {
+) {
   const key = discoveryRefKey(target);
   const index = productRefs.findIndex((ref) => discoveryRefKey(ref) === key);
   const hit = hits.find(({ document }) => discoveryRefKey(document.ref) === key);
   if (index === -1 || hit === undefined) {
     return { kind: 'not_in_answer' } as const;
+  }
+  const rules = adjustmentRules.pipe(Option.flatMap((named) => appliedRules(hit, named)));
+  if (Option.isNone(rules)) {
+    return yield* unavailableCoreQuery();
   }
   const words = slots.map(({ alternatives }) => alternatives.map(({ text }) => text));
   // Core matches a code against the whole trimmed input (`detectCodes`), never against one word of it.
@@ -204,12 +240,13 @@ export const explainProduct = (
     }
   }
   return {
+    ...rules.value,
     kind: 'in_answer',
     matches: [...matches.values()].map(({ queryTerms, reason }) => ({ queryTerms: [...new Set(queryTerms)], reason })),
     pinned: hit.pinned,
     position: index + 1,
   } as const;
-};
+});
 
 export const assembleProducts: (
   observation: Observation,

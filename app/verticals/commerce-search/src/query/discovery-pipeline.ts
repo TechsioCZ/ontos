@@ -45,7 +45,7 @@ import { readEffectiveConfiguration } from './configuration.ts';
 import type { ConfigurationSelector, EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
 import { withDiscoveryContext } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
-import { buildCoreQuery, unavailableCounts } from './core-query.ts';
+import { buildCoreQuery, coreQueryAdjustmentRules, unavailableCounts } from './core-query.ts';
 import type { BuildCoreQueryInput } from './core-query.ts';
 import { CursorKeyring } from './cursor-keyring.ts';
 import { DiscoveryReadStores } from './lane-store.ts';
@@ -394,6 +394,11 @@ const hasAttributeFilters = (intent: BuildCoreQueryInput['intent']) =>
   intent.kind === 'listing' && (intent.filters?.attributes?.length ?? 0) > 0;
 
 interface VerifiedPageObservation {
+  /**
+   * Some exactly when the read included adjustments: by index, the kind and merchandising rule id of each adjustment
+   * of the order the page was ranked with, which `CoreSearchStructuredHit.adjustments` names by that index.
+   */
+  readonly adjustmentRules: Option.Option<Effect.Success<ReturnType<typeof coreQueryAdjustmentRules>>>;
   readonly completeInput?: CompleteInput;
   readonly continuation: boolean;
   readonly evidence: DiscoveryReleaseEvidence;
@@ -1194,6 +1199,16 @@ const pricingForPage = (
 /** Only an admitted Retail question that asked for one-unit prices releases the customer's own prices. */
 const releasesRetailPrices = (context: QueryContext) => context.retail?.pricing !== undefined;
 
+/** Only a staff explanation asks Core which adjustments each hit ranked with; no other read names their rules. */
+const explainedAdjustmentRules = (
+  include: DiscoveryQueryInput<never, never>['include'],
+  plan: BuildCoreQueryInput,
+  request: Effect.Success<ReturnType<typeof buildCoreQuery>>,
+) =>
+  include.adjustments === true
+    ? coreQueryAdjustmentRules(plan, request).pipe(Effect.map(Option.some))
+    : Effect.succeedNone;
+
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
   bound: DiscoveryQueryBinding,
@@ -1258,6 +1273,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   if (request.pageSize > 24) {
     return yield* invalidCoreQuery();
   }
+  const adjustmentRules = yield* explainedAdjustmentRules(include, plan, request);
   const requestDigest = coreSearchStableDigest(request);
   const pageRequest = open === undefined ? request : { ...request, after: yield* open(requestDigest) };
   const completeInput =
@@ -1320,6 +1336,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     return yield* unavailable();
   }
   const baseObservation = {
+    adjustmentRules,
     continuation,
     evidence,
     hasAttributeFilters: hasAttributeFilters(intent),
