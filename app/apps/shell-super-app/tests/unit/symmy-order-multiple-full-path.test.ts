@@ -14,11 +14,10 @@ import { assert, expect, it } from 'effect-rstest';
 import {
   ApplyUpsertSourceProductCommandSchema,
   MerchandiseCommandSchema,
-} from '../../../../verticals/merchandise/shared/actions/apply-command.ts';
-import type { MerchandiseState } from '../../../../verticals/merchandise/shared/apis/records.ts';
-import { evolveMerchandiseState } from '../../../../verticals/merchandise/src/services/persistence.service.ts';
-import { TEST_TAX } from '../../../../verticals/merchandise/tests/support/tax-fixtures.ts';
-import { symmyProductVariantSalesTerms } from '../../../../verticals/symmy-integration/src/persistence/symmy-product-plan.ts';
+} from '@app/merchandise/contracts/apply-command';
+import type { MerchandiseState } from '@app/merchandise/contracts/records';
+import { evolveMerchandiseState, TEST_TAX } from '@app/merchandise/testing/state-evolution';
+import { symmyProductVariantSalesTerms } from '@app/symmy-integration/testing/variant-sales-terms';
 import { copySymmyProductsToMerchandise } from '../../api/symmy/merchandise-copy.ts';
 import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
 import { SymmyProductsBatchRequestSchema } from '../../api/symmy/products-batch-request-contract.ts';

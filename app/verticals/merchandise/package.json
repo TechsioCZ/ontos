@@ -32,7 +32,8 @@
     "./contracts/import-source-catalog": "./shared/actions/import-source-catalog.ts",
     "./apis/record-order-erp-import-action": "./shared/apis/record-order-erp-import-action.ts",
     "./apis/record-order-erp-import-action/client": "./src/api/record-order-erp-import-action-client.ts",
-    "./contracts/record-order-erp-import": "./shared/actions/record-order-erp-import.ts"
+    "./contracts/record-order-erp-import": "./shared/actions/record-order-erp-import.ts",
+    "./testing/state-evolution": "./tests/support/state-evolution.ts"
   },
   "scripts": {
     "build": "pnpm --dir ../.. exec ultramodern-create ultramodern routes-generate --app merchandise --manifest-only && modern build --deploy-target node && node ../../scripts/check-remote-ui-kit.mts dist && node ../../scripts/generate-ontos-module-contract.mts --vertical merchandise --target dist && pnpm --dir ../.. exec ultramodern-create ultramodern public-surface --app merchandise --target dist && modern deploy --skip-build --deploy-target node",
