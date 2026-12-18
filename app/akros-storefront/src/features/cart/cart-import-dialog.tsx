@@ -9,7 +9,7 @@ import { toaster } from "@techsio/ui-kit/molecules/toast";
 import type { Dictionary } from "@/i18n";
 import type { CartImportStatus } from "@/ontos/cart-import";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import { CART_FILE_MAX_ROWS, parseCsv } from "./cart-file";
+import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv } from "./cart-file";
 import type { CartFileParse } from "./cart-file";
 import { useCart } from "./cart-provider";
 import { addCartItems } from "./cart-state";
@@ -60,7 +60,7 @@ export const CartImportDialog = () => {
 
   const read = async (selected: File) => {
     setState({ kind: "checking" });
-    const file = parseCsv(await selected.text());
+    const file = parseCsv(decodeCartFile(await selected.arrayBuffer()));
     if (!file.rows.length) {
       setState({ kind: "failed", message: copy.emptyFile });
       return;
