@@ -196,16 +196,17 @@ interface Extremes {
   readonly min?: string;
 }
 
-const evaluateFormula = (formula: LeafFormula, bits: readonly boolean[]): boolean => {
+/** The formula over leaf truths; a leaf is asked only when the formula still depends on it. */
+const evaluateFormula = (formula: LeafFormula, holds: (leaf: number) => boolean): boolean => {
   if (formula.kind === KIND_LEAF) {
-    return bits[formula.index] ?? false;
+    return holds(formula.index);
   }
   if (!(ITEMS_KEY in formula)) {
     return formula.kind === KIND_TRUE;
   }
   return formula.kind === KIND_AND
-    ? formula.items.every((item) => evaluateFormula(item, bits))
-    : formula.items.some((item) => evaluateFormula(item, bits));
+    ? formula.items.every((item) => evaluateFormula(item, holds))
+    : formula.items.some((item) => evaluateFormula(item, holds));
 };
 
 const aboveMinimum = (value: string, bound: ResolvedBound | undefined): boolean => {
@@ -296,7 +297,9 @@ const pathStates = (
     const leafBits = compiled.leaves.map(
       (leaf, index) => documentBits[index] === true || (lexemes !== null && evaluateNormalTsQuery(leaf, lexemes)),
     );
-    const level = compiled.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, leafBits));
+    const level = compiled.tierFormulas.findIndex(({ formula }) =>
+      evaluateFormula(formula, (leaf) => leafBits[leaf] === true),
+    );
     const textLevel = level === -1 ? null : level;
     const own = codes.filter(incident(member));
     const currentCode = own.some((code) => code.state === CURRENT);
@@ -761,6 +764,20 @@ const exactTitleHolds = (
   compiled.queryKey !== null &&
   document.titleKey === compiled.queryKey;
 
+/**
+ * Whether a hit ranked `tier` may have a visible title equal to the query that its tier does not
+ * show: only where the order ranks the exact title below `tier`. Where the order ranks it above,
+ * its own exact-title test on the stored title key has already failed for every hit not ranked
+ * `exact_title`, and nothing decides otherwise.
+ */
+export const structuredExactTitleBelow = (
+  compiled: CompiledStructuredQuery,
+  tier: CoreSearchTierMechanism | undefined,
+): boolean => {
+  const priorities = compiled.order.kind === RELEVANCE ? compiled.order.priorities : CORE_SEARCH_TIER_MECHANISMS;
+  return tier !== undefined && priorities.indexOf(EXACT_TITLE) > priorities.indexOf(tier);
+};
+
 /** Best of exact title, historical code and the lexical mechanism, in the order's priorities. */
 const bestTier = (
   snapshot: StructuredScopeSnapshot,
@@ -896,9 +913,9 @@ const withinSpan = (vector: LexemeVector, span: StructuredRoleSpan): LexemeVecto
   return restricted;
 };
 
-const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: readonly boolean[]): boolean => {
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: (leaf: number) => boolean): boolean => {
   const leaf = edge.leaves[level] ?? null;
-  return leaf !== null && holds[leaf] === true;
+  return leaf !== null && holds(leaf);
 };
 
 type FieldOccurrenceTarget = Extract<CoreSearchStructuredOccurrence['target'], { readonly kind: 'field' }>;
@@ -973,63 +990,114 @@ export const structuredSlotEvidence = (
   return prefixRoles.length === 0 ? { mechanism, roles } : { mechanism, prefixRoles, roles };
 };
 
-/** The leaf graph slot evidence is stated on, its level, and which of its leaves hold on the evidence path. */
+/** The visible text of one level of a path: each role span as its own vector, restricted once. */
+export type StructuredSpanTexts = readonly { readonly role: string; readonly vector: LexemeVector }[];
+
+/** The role spans of `vector`, each restricted to its own positions; none for a level without text. */
+export const structuredSpanTexts = (
+  vector: LexemeVector | null,
+  spans: readonly StructuredRoleSpan[],
+): StructuredSpanTexts =>
+  vector === null ? [] : spans.map((span) => ({ role: span.role, vector: withinSpan(vector, span) }));
+
+/**
+ * Ordinals of the members a field occurrence the caller sees is recorded on: the members whose
+ * text attests a reason (`CoreSearchFactSourceSchema`: a value without a source is never one).
+ */
+export const structuredAttestedMembers = (
+  occurrences: readonly CoreSearchStructuredOccurrence[] | undefined,
+): ReadonlySet<number> =>
+  new Set(
+    (occurrences ?? []).flatMap(({ members, target }) =>
+      target.kind === 'field' && target.level === 'member' ? [members.from] : [],
+    ),
+  );
+
+/** The graph slot evidence is stated on: its level, which of its leaves hold, and on which roles. */
 export interface StructuredEvidenceGraph {
   readonly edges: readonly StructuredCompiledEdge[];
-  readonly holds: readonly boolean[];
+  readonly holds: (leaf: number) => boolean;
   readonly leaves: readonly TsQueryNode[];
   readonly level: number;
+  /** The visible roles of the stated path whose span satisfies a leaf, product roles first. */
+  readonly satisfiedBy: (leaf: TsQueryNode) => ReadonlySet<string>;
   readonly tierFormulas: CompiledStructuredQuery['tierFormulas'];
 }
 
+const satisfiedOn =
+  (texts: StructuredSpanTexts) =>
+  (leaf: TsQueryNode): ReadonlySet<string> =>
+    new Set(texts.flatMap(({ role, vector }) => (evaluateNormalTsQuery(leaf, vector) ? [role] : [])));
+
+/** Whether a leaf holds inside some span of `texts`; each leaf is evaluated once, when first asked. */
+const leafHoldsOn = (leaves: readonly TsQueryNode[], texts: StructuredSpanTexts): ((leaf: number) => boolean) => {
+  const known = new Map<number, boolean>();
+  return (index) => {
+    const cached = known.get(index);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const leaf = leaves[index];
+    const holds = leaf !== undefined && texts.some(({ vector }) => evaluateNormalTsQuery(leaf, vector));
+    known.set(index, holds);
+    return holds;
+  };
+};
+
 /**
- * The graph the slots of a hit whose evidence path is at `level` with leaf `bits` are stated on:
- * the compiled graph itself, or its `statedGraph` at the lowest level whose formula holds, a leaf
- * holding where `satisfiedBy` names a visible role of the path. Undefined when no stated level
- * holds on that text.
+ * The graph the slots of a hit are stated on. With the lexical levels in Core order (no
+ * `statedGraph`) it is the compiled graph on the evidence path, at the hit's best level with the
+ * leaf bits it was ranked by. Otherwise it is the stated graph on the candidate path whose text
+ * reaches the lowest stated level, the first in ordinal order among equals: the most specific
+ * reason that holds on any candidate, whichever level ranked the hit. `candidates` are the member
+ * texts of the matched paths a reason may be stated on, in ordinal order, the evidence path's
+ * among them; each is read with the product text. A leaf holds where it holds inside one visible
+ * role span. Each leaf is evaluated at most once on the product and once on a member, only when a
+ * formula still depends on it, and no level at or below the best one found is evaluated again.
+ * Undefined when no stated level holds on any candidate.
  */
 export const structuredEvidenceGraph = (
   compiled: CompiledStructuredQuery,
-  level: number,
-  bits: readonly boolean[],
-  satisfiedBy: (leaf: TsQueryNode) => ReadonlySet<string>,
+  product: StructuredSpanTexts,
+  evidence: { readonly bits: readonly boolean[]; readonly level: number; readonly member: StructuredSpanTexts },
+  candidates: () => readonly StructuredSpanTexts[],
 ): StructuredEvidenceGraph | undefined => {
   const stated = compiled.statedGraph;
   if (stated === undefined) {
-    return { edges: compiled.edges, holds: bits, leaves: compiled.leaves, level, tierFormulas: compiled.tierFormulas };
+    return {
+      edges: compiled.edges,
+      holds: (leaf) => evidence.bits[leaf] === true,
+      leaves: compiled.leaves,
+      level: evidence.level,
+      satisfiedBy: satisfiedOn([...product, ...evidence.member]),
+      tierFormulas: compiled.tierFormulas,
+    };
   }
-  const holds = stated.leaves.map((leaf) => satisfiedBy(leaf).size > 0);
-  const statedLevel = stated.tierFormulas.findIndex(({ formula }) => evaluateFormula(formula, holds));
-  return statedLevel === -1 ? undefined : { ...stated, holds, level: statedLevel };
+  const onProduct = leafHoldsOn(stated.leaves, product);
+  let best: StructuredEvidenceGraph | undefined;
+  for (const member of candidates()) {
+    const onMember = leafHoldsOn(stated.leaves, member);
+    const holds = (leaf: number): boolean => onProduct(leaf) || onMember(leaf);
+    const below = best?.level ?? stated.tierFormulas.length;
+    const level = stated.tierFormulas.slice(0, below).findIndex(({ formula }) => evaluateFormula(formula, holds));
+    if (level !== -1) {
+      best = { ...stated, holds, level, satisfiedBy: satisfiedOn([...product, ...member]) };
+    }
+    if (best?.level === 0) {
+      break;
+    }
+  }
+  return best;
 };
-
-/** The roles of the document vector and of the path member's vector whose span satisfies a leaf. */
-const pathSatisfiedBy =
-  (document: StructuredIndexDocument, path: PathState) =>
-  (node: TsQueryNode): ReadonlySet<string> => {
-    const satisfied = new Set<string>();
-    for (const span of document.roleSpans) {
-      if (evaluateNormalTsQuery(node, withinSpan(document.full, span))) {
-        satisfied.add(span.role);
-      }
-    }
-    const { lexemes } = path.member;
-    for (const span of lexemes === null ? [] : path.member.roleSpans) {
-      if (lexemes !== null && evaluateNormalTsQuery(node, withinSpan(lexemes, span))) {
-        satisfied.add(span.role);
-      }
-    }
-    return satisfied;
-  };
 
 const edgeEvidence = (
   snapshot: StructuredScopeSnapshot,
   graph: StructuredEvidenceGraph,
   ranked: RankedEntry,
-  satisfiedBy: (node: TsQueryNode) => ReadonlySet<string>,
   edge: StructuredCompiledEdge,
 ): CoreSearchStructuredSlotEvidence | undefined => {
   const { document } = ranked.entry;
+  const { satisfiedBy } = graph;
   const level = graph.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, graph.holds));
   const leafIndex = edge.leaves[level] ?? null;
   const leaf = leafIndex === null ? undefined : graph.leaves[leafIndex];
@@ -1086,9 +1154,13 @@ export const structuredMemberContributesText = (
   return reachable.get(count) === true;
 };
 
+const memberSpanTexts = ({ lexemes, roleSpans }: StructuredIndexMember): StructuredSpanTexts =>
+  structuredSpanTexts(lexemes, roleSpans);
+
 /**
- * Slot evidence on the lowest-ordinal matched path that reaches the hit's best lexical level,
- * stated on its evidence graph (`structuredEvidenceGraph`).
+ * Slot evidence on the evidence graph (`structuredEvidenceGraph`) of the lowest-ordinal matched
+ * path that reaches the hit's best lexical level. A reason may also be stated on every matched
+ * path whose member a field occurrence the caller sees is recorded on.
  */
 const slotEvidence = (
   snapshot: StructuredScopeSnapshot,
@@ -1099,8 +1171,18 @@ const slotEvidence = (
   if (ranked.textLevel === null || path === undefined) {
     return undefined;
   }
-  const satisfiedBy = pathSatisfiedBy(ranked.entry.document, path);
-  const graph = structuredEvidenceGraph(compiled, ranked.textLevel, path.leafBits, satisfiedBy);
+  const { document } = ranked.entry;
+  const graph = structuredEvidenceGraph(
+    compiled,
+    structuredSpanTexts(document.full, document.roleSpans),
+    { bits: path.leafBits, level: ranked.textLevel, member: memberSpanTexts(path.member) },
+    () => {
+      const attested = structuredAttestedMembers(document.occurrences);
+      return ranked.matched.flatMap((candidate) =>
+        candidate === path || attested.has(candidate.member.ordinal) ? [memberSpanTexts(candidate.member)] : [],
+      );
+    },
+  );
   if (graph === undefined) {
     return undefined;
   }
@@ -1122,7 +1204,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(snapshot, graph, ranked, satisfiedBy, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(snapshot, graph, ranked, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -1253,7 +1335,7 @@ const hitOf = (
   if (ranked.tier !== undefined) {
     hit.tier = ranked.tier;
   }
-  if (ranked.tier !== EXACT_TITLE && exactTitleHolds(snapshot, compiled, ranked.entry.document)) {
+  if (structuredExactTitleBelow(compiled, ranked.tier) && exactTitleHolds(snapshot, compiled, ranked.entry.document)) {
     hit.exactTitle = true;
   }
   return hit;

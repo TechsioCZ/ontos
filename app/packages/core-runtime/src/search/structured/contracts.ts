@@ -1016,8 +1016,8 @@ export interface CoreSearchStructuredHit {
   readonly document: CoreSearchProjectionHit;
   /**
    * Present when the visible title equals the query (`profile.exactTitle`) but the order ranks the
-   * hit by another tier. A `tier` of `exact_title` implies it; `coreSearchStructuredExactTitle`
-   * reads both.
+   * hit by a tier it ranks above the exact title (`structuredExactTitleBelow`). A `tier` of
+   * `exact_title` implies it; `coreSearchStructuredExactTitle` reads both.
    */
   readonly exactTitle?: true;
   /** A different matched member contributes its own text to a complete lexical match, before member capping. */
@@ -1045,10 +1045,12 @@ export interface CoreSearchStructuredHit {
   /**
    * Text evidence, present exactly when the hit satisfies a lexical tier formula: one entry per
    * `lexical.request.slots` entry, in slot order, for the edges of one coherent path through the
-   * query (a multi-slot synonym edge repeats on each slot it covers). It is taken on the first
-   * matched member that reaches the hit's best lexical level. Its mechanisms follow the Core tier
-   * order whatever order ranked the hit: a slot states the most specific mechanism that holds.
-   * Weight classes are scoring data and are not evidence.
+   * query (a multi-slot synonym edge repeats on each slot it covers). Under the Core tier order it
+   * is taken on the first matched member that reaches the hit's best lexical level. Under any other
+   * order it states what the Core order would: the most specific mechanism that holds on the
+   * visible text of a matched member, the evidence member or one a caller-visible field occurrence
+   * is recorded on, whichever member the order ranked the hit by. Weight classes are scoring data
+   * and are not evidence.
    */
   readonly slots?: readonly CoreSearchStructuredSlotEvidence[];
   /** Best ordinary tier of the hit; absent in browse. */

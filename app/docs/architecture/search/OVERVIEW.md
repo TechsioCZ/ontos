@@ -425,7 +425,8 @@ state boosts or buries (Core does not attribute score adjustments to a hit), sco
 none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
 ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`). A shop's tier order ranks but never
 changes a stated reason: Core states the most specific one that holds, exact title, whole word, word start, morphology,
-synonym, typo, whatever tier ranked the hit.
+synonym, typo, whatever tier ranked the hit, and on whichever Variant the caller sees it holds, not only on the Variant
+the order ranked the hit by. A Variant's text states a reason only through its fact sources, as every reason does.
 
 ### Groups and live policy decisions on the fast path
 
