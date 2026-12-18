@@ -85,11 +85,13 @@ import {
 import type { CuttingDraft, VariantDetailDraft, VariantDraft } from './product-variants-form.ts';
 import {
   czkText,
+  orderModeOf,
   parseCzkText,
   parseQuantityText,
   priceTiersOf,
   tierDraftsOf,
   tierRowsInvalid,
+  variantOrderModeOf,
   variantTiersShown,
 } from './product-sales-terms-draft.ts';
 
@@ -145,8 +147,8 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   flags: { isAction: false, isNew: false, isRecommended: false, isSale: false },
   imageSrc: '',
   minimumFromErp: false,
-  minimumIsStep: false,
   minimumQuantityText: '',
+  orderQuantityMode: 'LEGACY_PACKAGES',
   originalPriceText: '',
   packageFromErp: false,
   packageQuantityText: '',
@@ -202,8 +204,8 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
   },
   imageSrc: variant.imageSrc ?? '',
   minimumFromErp: variant.sourceOrderMultiple !== undefined,
-  minimumIsStep: variant.orderQuantityMode === 'MINIMUM_MULTIPLE',
   minimumQuantityText: optionalText(variant.minimumQuantity),
+  orderQuantityMode: orderModeOf(variant.orderQuantityMode),
   originalPriceText:
     variant.originalPriceMinor === undefined || variant.originalPriceMinor === 0
       ? ''
@@ -745,6 +747,10 @@ const withVariantDetails = (kept: ProductVariant | EditableVariant, draft: Varia
   const minimum = parseQuantityText(draft.minimumQuantityText);
   if (minimum !== null) {
     variant.minimumQuantity = minimum;
+  }
+  const orderQuantityMode = variantOrderModeOf(draft, kept.orderQuantityMode);
+  if (orderQuantityMode !== undefined) {
+    variant.orderQuantityMode = orderQuantityMode;
   }
   const packageQuantity = parseQuantityText(draft.packageQuantityText);
   if (packageQuantity !== null) {

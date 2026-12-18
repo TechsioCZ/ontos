@@ -9,6 +9,7 @@ import {
   FormRoot,
   NumberTextSchema,
   NumericField,
+  RadioField,
   SwitchField,
   TextAreaField,
   TextField,
@@ -22,9 +23,9 @@ import { Atom } from 'effect/reactivity';
 import type { FC, ReactNode } from 'react';
 import { jsx } from 'react/jsx-runtime';
 import { VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { OrderQuantityMode, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import { TierDraftSchema, parseCzkText } from './product-sales-terms-draft.ts';
+import { TierDraftSchema, orderModeOf, parseCzkText } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
 
 export interface VariantParameterDraft {
@@ -60,8 +61,8 @@ export interface VariantDetailDraft {
   readonly imageSrc: string;
   /** The ERP owns the order rule (`sourceOrderMultiple`): the minimum is shown, never edited. */
   readonly minimumFromErp?: boolean;
-  readonly minimumIsStep?: boolean;
   readonly minimumQuantityText: string;
+  readonly orderQuantityMode?: OrderQuantityMode;
   readonly originalPriceText: string;
   /** The ERP owns the pack (`sourcePackaging`): it is shown, never edited. */
   readonly packageFromErp?: boolean;
@@ -113,9 +114,9 @@ const VariantRowSchema = Schema.Struct({
   isSale: Schema.Boolean,
   key: Schema.String,
   minimumFromErp: Schema.Boolean,
-  minimumIsStep: Schema.Boolean,
   minimumQuantityText: Schema.String,
   name: Schema.String,
+  orderQuantityMode: Schema.String,
   originalPriceText: Schema.String,
   packageFromErp: Schema.Boolean,
   packageQuantityText: Schema.String,
@@ -147,9 +148,9 @@ const variantsForm = FormReact.make(
         isSale: SwitchField,
         key: unrenderedField<string>(),
         minimumFromErp: unrenderedField<boolean>(),
-        minimumIsStep: unrenderedField<boolean>(),
         minimumQuantityText: TextField,
         name: TextField,
+        orderQuantityMode: RadioField,
         originalPriceText: TextField,
         packageFromErp: unrenderedField<boolean>(),
         packageQuantityText: TextField,
@@ -181,9 +182,9 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   isSale: draft.flags.isSale,
   key: draft.key,
   minimumFromErp: draft.minimumFromErp === true,
-  minimumIsStep: draft.minimumIsStep === true,
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
+  orderQuantityMode: orderModeOf(draft.orderQuantityMode),
   originalPriceText: draft.originalPriceText,
   packageFromErp: draft.packageFromErp === true,
   packageQuantityText: draft.packageQuantityText,
@@ -206,9 +207,9 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     imageSrc: row.imageSrc,
     key: row.key,
     minimumFromErp: row.minimumFromErp,
-    minimumIsStep: row.minimumIsStep,
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,
+    orderQuantityMode: orderModeOf(row.orderQuantityMode),
     originalPriceText: row.originalPriceText,
     packageFromErp: row.packageFromErp,
     packageQuantityText: row.packageQuantityText,
@@ -241,6 +242,7 @@ type InputProps = FormReact.ExtractExtraProps<typeof TextField>;
 type TextareaProps = FormReact.ExtractExtraProps<typeof TextAreaField>;
 type NumericProps = FormReact.ExtractExtraProps<typeof NumericField>;
 type SwitchProps = FormReact.ExtractExtraProps<typeof SwitchField>;
+type RadioProps = FormReact.ExtractExtraProps<typeof RadioField>;
 
 /**
  * The inputs of the tab: the list's search box and the inputs of a variant's row, which render inside the row's
@@ -258,6 +260,7 @@ export const variantsFields: {
     readonly Item: FC<{ readonly children: ReactNode; readonly index: number }>;
     readonly minimumQuantityText: FC<InputProps>;
     readonly name: FC<InputProps>;
+    readonly orderQuantityMode: FC<RadioProps>;
     readonly originalPriceText: FC<InputProps>;
     readonly packageQuantityText: FC<InputProps>;
     readonly parameters: FC<TextLensProps<VariantParameters>>;
