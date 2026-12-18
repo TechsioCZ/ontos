@@ -1,5 +1,5 @@
 import { AdmitSymmyJobPayloadSchema } from '@app/symmy-integration/api/admit-symmy-job-action';
-import { Effect, Schema } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
@@ -289,12 +289,12 @@ describe('Symmy products batch public mapping', () => {
   it('refuses an order multiple that is not a positive decimal text of at most six places', () => {
     const decode = Schema.decodeUnknownResult(SymmyProductsBatchRequestSchema, { onExcessProperty: 'error' });
     for (const orderMultiple of ['10', '0.5', '2.000001', '1000000', null]) {
-      expect(decode(packagedBody({ orderMultiple }))._tag).toBe('Success');
+      expect(Result.isSuccess(decode(packagedBody({ orderMultiple })))).toBe(true);
     }
     for (const orderMultiple of ['0', '-10', '1.0000001', '1000001', '1e3', ' 10', 10]) {
-      expect(decode(packagedBody({ orderMultiple }))._tag).toBe('Failure');
+      expect(Result.isFailure(decode(packagedBody({ orderMultiple })))).toBe(true);
     }
-    expect(decode(packagedBody({ orderMultiple: '10', unknown: 1 }))._tag).toBe('Failure');
+    expect(Result.isFailure(decode(packagedBody({ orderMultiple: '10', unknown: 1 })))).toBe(true);
   });
 
   it.effect('never carries a price list ref, a contract version or a reason', () =>
