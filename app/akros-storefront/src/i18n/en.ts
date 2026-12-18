@@ -746,6 +746,7 @@ export const en: Dictionary = {
       deliveryUnconfirmed:
         "OntOS did not confirm the selected shipping method; choose one of the current shipping options.",
       pending: "We will show the VAT and the amount excl. VAT once OntOS confirms the whole cart.",
+      updating: "Updating the amounts from OntOS…",
     },
     unconfirmed: {
       checking: "Verifying in OntOS…",

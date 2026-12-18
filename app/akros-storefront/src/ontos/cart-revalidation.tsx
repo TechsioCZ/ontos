@@ -28,6 +28,11 @@ export interface CartQuoteState {
   enabled: boolean;
   /** Why the latest verification failed. With a quote, that quote stays shown: it is the last one OntOS confirmed. */
   error: string;
+  /**
+   * The newest quote OntOS answered, also for an earlier cart, delivery or payment: its amounts stay shown (as
+   * updating) while the current scope is checked. Never a confirmation of the current scope (`quote` is).
+   */
+  lastQuote: Quote | null;
   lineIssues: (productId: string, variantId?: string) => QuoteLineIssue[];
   quote: Quote | null;
   /** Shows a quote the order check read itself (for example new prices to accept). */
@@ -290,6 +295,7 @@ const useCartQuoteValue = (): CartQuoteState => {
     canContinue,
     enabled,
     error: currentError,
+    lastQuote: verified?.quote ?? null,
     lineIssues: (productId, variantId) =>
       (quote?.lineIssues ?? []).filter(
         (issue) =>

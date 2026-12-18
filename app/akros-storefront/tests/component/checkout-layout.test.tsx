@@ -189,9 +189,16 @@ const expectSameLine = (
   expect(current.input).toBe(previous.input);
   expect(current.input.value).toBe(String(quantity));
 };
-const expectUnverifiedCart = (originalSummary: HTMLElement) => {
+/** `lastTotal`: the summary keeps the last confirmed total (marked as updating) while a new quote is fetched. */
+const expectUnverifiedCart = (originalSummary: HTMLElement, lastTotal?: string) => {
   expect(getSummary()).toBe(originalSummary);
-  expect(originalSummary.textContent).not.toContain("Kč");
+  if (lastTotal === undefined) {
+    expect(originalSummary.textContent).not.toContain("Kč");
+  } else {
+    expect(originalSummary.getAttribute("aria-busy")).toBe("true");
+    expect(originalSummary.textContent).toContain(`Celkem s DPH${lastTotal}`);
+    expect(originalSummary.textContent).not.toContain("—");
+  }
   expect(screen.getByRole("table").textContent).not.toContain("Kč");
   expect(screen.queryByRole("link", chooseDelivery)).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", chooseDelivery).disabled).toBe(true);
@@ -215,13 +222,13 @@ describe("checkout cart composition", () => {
     const untouched = cartControls("Matice");
     expect(originalSummary.textContent).toContain("38 Kč");
     expect(edited.row.textContent).toContain("30 Kč");
-    const changeQuantity = async (action: string, quantity: number) => {
+    const changeQuantity = async (action: string, quantity: number, lastTotal: string) => {
       const release = holdQuote();
       await user.click(screen.getByRole("button", { name: `${action} množství: Vrut` }));
       await waitFor(() => expect(pendingQuote?.cart?.lines[1]?.quantity).toBe(quantity));
       expectSameLine("Vrut", edited, quantity);
       expectSameLine("Matice", untouched, 4);
-      expectUnverifiedCart(originalSummary);
+      expectUnverifiedCart(originalSummary, lastTotal);
       release();
       await screen.findByRole("link", chooseDelivery);
       expectSameLine("Vrut", edited, quantity);
@@ -230,8 +237,8 @@ describe("checkout cart composition", () => {
       expect(getSummary()).toBe(originalSummary);
       expect(originalSummary.textContent).toContain(`${quantity + 8} Kč`);
     };
-    await changeQuantity("Zvýšit", 31);
-    await changeQuantity("Snížit", 30);
+    await changeQuantity("Zvýšit", 31, "38 Kč");
+    await changeQuantity("Snížit", 30, "39 Kč");
   });
 
   it("keeps the surviving row and summary through removal, failed quote and retry", async () => {
@@ -250,16 +257,17 @@ describe("checkout cart composition", () => {
     );
     expect(removed.row.isConnected).toBe(false);
     expectSameLine("Vrut", survivor, 30);
-    expectUnverifiedCart(originalSummary);
+    expectUnverifiedCart(originalSummary, "38 Kč");
     release(503);
     const retry = await screen.findByRole("button", { name: "Zkusit znovu" });
     expectSameLine("Vrut", survivor, 30);
+    // A failed quote confirms nothing: no amounts until OntOS answers again.
     expectUnverifiedCart(originalSummary);
     const recover = holdQuote();
     await user.click(retry);
     await waitFor(() => expect(pendingQuote?.cart?.lines).toHaveLength(1));
     expectSameLine("Vrut", survivor, 30);
-    expectUnverifiedCart(originalSummary);
+    expectUnverifiedCart(originalSummary, "38 Kč");
     recover();
     await screen.findByRole("link", chooseDelivery);
     expectSameLine("Vrut", survivor, 30);
@@ -385,7 +393,10 @@ describe("checkout cart composition", () => {
     expect(addressActions()).toHaveLength(2);
     expect(addressActions().every((button) => button.disabled)).toBe(true);
     expect(getSummary()).toBe(originalSummary);
-    expect(originalSummary.textContent).not.toContain("Kč");
+    // The last confirmed amounts stay, marked as updating, while continuing stays blocked.
+    expect(originalSummary.getAttribute("aria-busy")).toBe("true");
+    expect(originalSummary.textContent).toContain("Celkem s DPH30 Kč");
+    expect(originalSummary.textContent).not.toContain("—");
     release();
     await waitFor(() => expect(addressActions().some((button) => !button.disabled)).toBe(true));
     expect(carrier.isConnected).toBe(true);

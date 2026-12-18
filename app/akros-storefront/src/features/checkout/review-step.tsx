@@ -22,12 +22,12 @@ import {
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
-import { useServerTotals } from "./server-totals";
+import { showsAmounts, useServerTotals } from "./server-totals";
 import { placedOrderHref } from "./placed-order";
 
-const ReviewPaymentFee = ({ priceMinor, verified }: { priceMinor: number; verified: boolean }) => {
+const ReviewPaymentFee = ({ priceMinor, shown }: { priceMinor: number; shown: boolean }) => {
   const money = useMoney();
-  if (!verified || priceMinor <= 0) {
+  if (!shown || priceMinor <= 0) {
     return null;
   }
   return <> · {formatPrice(priceMinor, money)}</>;
@@ -105,9 +105,9 @@ const ReviewNote = ({ note, title }: { note: string; title: string }) =>
     </section>
   );
 
-/** An amount the owner verified, or a dash while it is not (or not computable). */
-const verifiedAmount = (verified: boolean, minor: number | null, money: MoneyFormat) =>
-  verified && minor !== null ? formatPrice(minor, money) : "—";
+/** An amount the owner confirmed (now or, while it updates, last), or a dash while there is none. */
+const shownAmount = (shown: boolean, minor: number | null, money: MoneyFormat) =>
+  shown && minor !== null ? formatPrice(minor, money) : "—";
 
 export const ReviewStep = () => {
   const money = useMoney();
@@ -132,23 +132,25 @@ export const ReviewStep = () => {
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
   const { totals } = server;
   const quote = useCartQuote();
+  // The order needs the owner's quote of exactly this cart; the last confirmed amounts stay shown while it updates.
   const verified = server.status === "ready";
+  const shown = showsAmounts(server.status);
   const delivery = getDelivery(draft, methods);
   const payment = getPayment(draft, paymentMethods);
   const shippingPrice = () => {
-    if (!verified || totals.shipping === null) {
+    if (!shown || totals.shipping === null) {
       return "—";
     }
     return totals.shipping === 0 ? checkout.delivery.free : formatPrice(totals.shipping, money);
   };
   const netPrice = () => {
-    if (!verified) {
+    if (!shown) {
       return "—";
     }
     return totals.net === null ? copy.netPending : formatPrice(totals.net, money);
   };
   const vatAmount = () => {
-    if (!verified) {
+    if (!shown) {
       return "—";
     }
     return totals.vat === null ? copy.netPending : formatPrice(totals.vat, money);
@@ -195,7 +197,7 @@ export const ReviewStep = () => {
         <CartItemsTable showHeader />
         <TermsChange />
         <dl
-          aria-busy={server.status === "checking"}
+          aria-busy={server.status === "checking" || server.status === "updating"}
           className="sf-checkout-compact-copy divide-y divide-(--color-border-primary) border-b border-(--color-border-primary)"
         >
           <div className="sf-checkout-review-detail">
@@ -220,7 +222,7 @@ export const ReviewStep = () => {
               {payment === undefined
                 ? checkout.delivery.noOnlinePayment
                 : methodName(checkout.methods, "payment", payment.id, payment.title)}
-              <ReviewPaymentFee priceMinor={totals.payment} verified={verified} />
+              <ReviewPaymentFee priceMinor={totals.payment} shown={shown} />
             </dd>
           </div>
           <div className="sf-checkout-review-detail">
@@ -237,7 +239,7 @@ export const ReviewStep = () => {
               aria-live="polite"
               className="min-w-[min(100%,8ch)] text-right text-(length:--sf-checkout-body-size) font-extrabold"
             >
-              {verifiedAmount(verified, totals.total, money)}
+              {shownAmount(shown, totals.total, money)}
             </dd>
           </div>
         </dl>

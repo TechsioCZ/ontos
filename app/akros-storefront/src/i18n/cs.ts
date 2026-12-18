@@ -745,6 +745,7 @@ export const cs = {
       deliveryUnconfirmed:
         "Zvolený způsob dopravy OntOS nepotvrdil; vyberte dopravu z aktuální nabídky.",
       pending: "DPH a cenu bez daně ukážeme, až OntOS potvrdí celý košík.",
+      updating: "Aktualizuji částky podle OntOS…",
     },
     unconfirmed: {
       checking: "Ověřuji v OntOS…",

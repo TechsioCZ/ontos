@@ -747,6 +747,7 @@ export const sk: Dictionary = {
       deliveryUnconfirmed:
         "Zvolený spôsob dopravy OntOS nepotvrdil; vyberte dopravu z aktuálnej ponuky.",
       pending: "DPH a cenu bez DPH zobrazíme, až keď OntOS potvrdí celý košík.",
+      updating: "Aktualizujem sumy podľa OntOS…",
     },
     unconfirmed: {
       checking: "Overujem v OntOS…",
