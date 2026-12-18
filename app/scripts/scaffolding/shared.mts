@@ -1428,6 +1428,27 @@ const ownerSource = (source: string): OwnerSource => {
   return { program: parsed.program, source, valid: parsed.errors.length === 0 };
 };
 
+/** Runtime declarations at module scope only; comments and nested declarations cannot define a host hook. */
+export const definesModuleValue = (source: string, name: string): boolean => {
+  const parsed = ownerSource(source);
+  return (
+    parsed.valid &&
+    parsed.program.body.some((statement) => {
+      const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+      if (declaration?.type === 'FunctionDeclaration') {
+        return declaration.id?.name === name && declaration.body !== null;
+      }
+      return (
+        declaration?.type === 'VariableDeclaration' &&
+        declaration.kind === 'const' &&
+        declaration.declarations.some(
+          (entry) => entry.id.type === 'Identifier' && entry.id.name === name && entry.init !== null,
+        )
+      );
+    })
+  );
+};
+
 const ownerImport = (source: OwnerSource, binding: string, specifier: string, allowTypeOnly = false): boolean =>
   source.program.body.filter(
     (statement) =>

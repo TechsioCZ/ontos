@@ -7,6 +7,7 @@ import { readAndPatch } from '../module-api/core-read.mts';
 import {
   createOrAcceptGeneratedMutationEffect,
   ensureUniqueMutationPaths,
+  definesModuleValue,
   requireCanonicalSlug,
   raiseScaffoldFailure,
   requireCoreModuleKey,
@@ -327,11 +328,28 @@ const planCoreActionHttpScaffold = Effect.fn('CoreActionHttpScaffold.plan')(func
     if (!/^[A-Za-z][A-Za-z0-9]*$/u.test(principalResolver)) {
       return yield* scaffoldFailure('--principal-resolver must name a host-owned function');
     }
+    const localBindings = [
+      'handlers',
+      'headers',
+      'payload',
+      'request',
+      'resolved',
+      'idempotencyKey',
+      'correlationId',
+      'runtime',
+      `execute${toPascalCase(action)}CoreAction`,
+      `coreAction${toPascalCase(action)}GroupLive`,
+      `coreAction${toPascalCase(action)}Problem`,
+      `coreAction${toPascalCase(action)}HandlersLive`,
+    ];
+    if (localBindings.includes(principalResolver)) {
+      return yield* scaffoldFailure('--principal-resolver must not shadow a generated handler binding');
+    }
     const source = yield* readText(
       resolveContainedPath(workspaceRoot, 'apps', 'shell-super-app', 'api', 'index.ts'),
       'host root',
     );
-    if (!new RegExp(`(?:const|function) ${principalResolver}\\b`, 'u').test(source)) {
+    if (!definesModuleValue(source, principalResolver)) {
       return yield* scaffoldFailure(`api/index.ts does not define ${principalResolver}`);
     }
   }

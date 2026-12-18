@@ -236,7 +236,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect(sealedAt).not.toBeNull();
               // The same PUT again after success: the same identity, no second confirmation, nothing rewritten.
               const replay = yield* putBytes(edge, uploader, id, bytes);
-              expect(replay.status).toBe(200);
+              observeOutcome(ctx, 'identical byte replay', 200, replay.status);
               expect(JSON.parse(textOf(replay.bytes))).toMatchObject({
                 byteSize: bytes.byteLength,
                 contentSha256: digestOf(bytes),
@@ -276,7 +276,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               expect(proxy.injected().map(({ fault }) => fault)).toContain('drop-answer-after-commit');
               proxy.setRules([]);
               // Success only because the stored bytes were read back and proved to be the declared ones: one asset.
-              expect(answered.status).toBe(200);
+              observeOutcome(ctx, 'write with lost provider answer', 200, answered.status);
               expect(yield* rowsOf(world)).toHaveLength(1);
               expect((yield* rowOf(world, id))?.processing_status).toBe('ready');
               expect((yield* downloadOf(edge, reader, id)).bytes).toEqual(bytes);
@@ -310,7 +310,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const lost = yield* putBytes(edge, uploader, id, bytes);
               expect(proxy.injected().length).toBeGreaterThan(1);
               // Never a success: a typed, retryable non-success, and the asset is not usable.
-              expect(lost.status).toBe(503);
+              observeOutcome(ctx, 'uncertain write', 503, lost.status);
               expect(textOf(lost.bytes)).not.toMatch(/ready|contentSha256|storage|s3:/u);
               expect((yield* rowOf(world, id))?.processing_status).toBe('uploaded');
               proxy.setRules([]);

@@ -135,6 +135,23 @@ it('does not verify a Core Media run whose green cases kept no fingerprint or no
       }),
     });
     expect(observedCoreMediaEvidence([run(['pass']), unrecorded]).status).toBe(UNVERIFIED);
+    const partlyRecorded = run(['pass'], {
+      declared: [silent],
+      report: Option.some({
+        files: [
+          {
+            results: [
+              { fullName: 'observed sibling', meta: { coreMediaEvidence: [content, outcome] }, status: 'pass' },
+              { fullName: 'silent case', status: 'pass' },
+            ],
+            status: 'pass',
+            testPath: `tests/integration/${name}`,
+          },
+        ],
+        status: 'pass',
+      }),
+    });
+    expect(observedCoreMediaEvidence([partlyRecorded]).status).toBe(UNVERIFIED);
   }
 });
 

@@ -409,3 +409,40 @@ it.effect('Core ACTION authentication resolver refuses missing and injected host
     }),
   ),
 );
+
+it.effect('Core ACTION resolvers reject generated local names, nested declarations and comments without writes', () =>
+  fixture((root) =>
+    Effect.gen(function* resolverDeclarations() {
+      const serverPath = path.join(root, SERVER);
+      const original = yield* read(root, SERVER);
+      yield* Effect.promise(() =>
+        writeFile(
+          serverPath,
+          `${original 
+            }\n// const commentResolver = () => undefined;\nfunction resolverContainer() { const nestedResolver = () => undefined; }\n`,
+        ),
+      );
+      const before = yield* readAll(root, roots);
+      for (const name of [
+        'resolved',
+        'request',
+        'payload',
+        'headers',
+        'runtime',
+        'idempotencyKey',
+        'correlationId',
+        'handlers',
+        'executeUploadAssetCoreAction',
+        'coreActionUploadAssetGroupLive',
+        'coreActionUploadAssetProblem',
+        'coreActionUploadAssetHandlersLive',
+      ]) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/generated handler binding/u);
+      }
+      for (const name of ['nestedResolver', 'commentResolver']) {
+        expect(yield* refusalOf(root, [...coreFlags, PRINCIPAL_RESOLVER, name])).toMatch(/does not define/u);
+      }
+      expect(yield* readAll(root, roots)).toEqual(before);
+    }),
+  ),
+);

@@ -79,3 +79,29 @@ controls; those cases were added. The person-key control additionally grants its
 and confirm rights and uses matching user provenance, preventing an unrelated denial from masking
 the machine-only ingress boundary. Runtime testing additionally identified the need to provide the
 existing module-credential configuration to the three ingress handlers.
+
+## Review follow-up after 451c321
+
+- Principal resolver validation now reads actual module-scope declarations rather than matching
+  source text. It refuses generated handler bindings, including the `resolved` temporal-dead-zone
+  collision and names shadowed by handler parameters or later local declarations.
+- Default-value proofs have a shared traversal budget. The new owner-group provider path verifies
+  local Layer origins instead of accepting any immutable constructor result; the existing native
+  managed Effect boundary and valid owner compositions remain supported.
+- Every case in a designated observing file now requires observations. The reporter rejects a silent
+  case even when a sibling provides both observation kinds. Previously silent acceptance cases now
+  retain their observed outcomes; generic Content evidence remains unchanged.
+- The three changed Shell integration suites passed 18/18 with zero skips, using real local
+  PostgreSQL, SpiceDB and MinIO. Their actual JSON report passes `observedCoreMediaEvidence`, with
+  9 content observations and 28 outcomes. This is emulator evidence, not a real-provider proof.
+- Focused generator tests passed 13/13, and proof-record tests passed 9/9. The full generation
+  suite passed 286/286 across 18 files, and workspace typechecking passed. Exact-head CI results
+  belong to the PR.
+- Follow-up analyzer validation: 599 focused cases and all 5,344 cases across 35 lint-rule files
+  passed; analyzer typecheck and scoped typed lint (zero warnings/errors) passed. Native managed Effect programs remain the existing boundary,
+  while eager local, destructuring and imported-factory acquisition controls remain blocking.
+- The later local rebuild at 451c321 reached the Shell runtime-contract step and failed its
+  compiled/current release identity comparison; it is not counted as another successful build.
+  The earlier successful build and composed proof above retain their exact recorded revision.
+- CI's failed checkout jobs and Lean Core comparison-base fetch reported GitHub connection,
+  interrupted pack or HTTP 503 errors. No application or check was weakened to bypass those failures.

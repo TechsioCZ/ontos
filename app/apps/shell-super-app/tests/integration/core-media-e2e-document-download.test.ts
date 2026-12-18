@@ -456,7 +456,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
                 // The credential of a live service principal in the platform tenant, not the asset's, is served.
                 const served = yield* fetchWith('live');
-                expect(served.status).toBe(200);
+                observeOutcome(ctx, 'live Catalog credential download', 200, served.status);
                 expect(served.bytes).toEqual(content);
                 // A key with no Core principal or binding at all is not a credential of anyone.
                 expect((yield* fetchWith('unbound')).status).toBe(403);

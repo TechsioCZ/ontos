@@ -154,7 +154,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
             const bytes = bytesOf('capabilities are separate');
             const id = yield* readyAsset(world, edge, bytes, 'separate-1');
             expect((yield* downloadOf(edge, downloadOnly, id)).bytes).toEqual(bytes);
-            expect((yield* metadataOf(edge, downloadOnly, id)).status).toBe(403);
+            observeOutcome(
+              ctx,
+              'metadata for download-only caller',
+              403,
+              (yield* metadataOf(edge, downloadOnly, id)).status,
+            );
             // The rename capability reads and downloads nothing.
             expect((yield* metadataOf(edge, renamer, id)).status).toBe(403);
             expect((yield* downloadOf(edge, renamer, id)).status).toBe(403);
@@ -322,7 +327,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
 
               expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(200);
               yield* world.revoke(grant.incarnationId);
-              expect((yield* putBytes(edge, uploader, id, bytes)).status).toBe(403);
+              observeOutcome(
+                ctx,
+                'byte replay after revocation',
+                403,
+                (yield* putBytes(edge, uploader, id, bytes)).status,
+              );
               expect(yield* rowOf(world, id)).toEqual(sealed);
             }),
           ),
@@ -383,7 +393,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               injection.engine.setDown(false);
               // Whether or not any byte reached the store (decision 5 accepts bytes before confirm is decided), a
               // missing decision is a retryable refusal: nothing is sealed and nothing is closed.
-              expect(put.status).toBe(503);
+              observeOutcome(ctx, 'byte upload during engine partition', 503, put.status);
               expect(yield* rowOf(world, id)).toMatchObject({ processing_status: 'uploaded', sealed_at: null });
 
               const recovered = yield* untilStatus(world, putBytes(edge, uploader, id, bytes), 200);
@@ -414,8 +424,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const reserved = yield* reserveOverHttp(edge, uploader, bytes, { idempotencyKey: 'engine-reserve' });
               const renamed = yield* renameOverHttp(edge, renamer, id, 'Renamed.pdf', 'engine-rename');
               injection.engine.setDown(false);
-              expect(reserved.status).toBe(503);
-              expect(renamed.status).toBe(503);
+              observeOutcome(ctx, 'reserve during engine partition', 503, reserved.status);
+              observeOutcome(ctx, 'rename during engine partition', 503, renamed.status);
               expect(yield* rowsOf(world)).toHaveLength(1);
               expect(yield* rowOf(world, id)).toEqual(sealed);
 
@@ -455,7 +465,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 '8d0e5b0e-2c61-4f43-a5a3-5f7b3c0d9a11',
                 world.tenantId,
               );
-              expect(crossTenant.status).toBe(404);
+              observeOutcome(ctx, 'metadata with foreign principal', 404, crossTenant.status);
               expect(problemOf(crossTenant)).toBe(problemOf(unknown));
               const crossCurrent = yield* currentOf(world, foreignOwner, [refOf(world.tenantId, a)]);
               expect(crossCurrent.entries.map(({ kind }) => kind)).toEqual(['ABSENT']);
@@ -491,7 +501,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               const b = yield* readyAsset(world, edge, second, 'earlier-b');
               expect(b).not.toBe(a);
               // The later bytes aimed at the earlier asset are a conflict, never an overwrite.
-              expect((yield* putBytes(edge, uploader, a, second)).status).toBe(409);
+              observeOutcome(
+                ctx,
+                'new bytes aimed at earlier asset',
+                409,
+                (yield* putBytes(edge, uploader, a, second)).status,
+              );
               expect((yield* putBytes(edge, uploader, b, first)).status).toBe(409);
 
               expect(yield* rowOf(world, a)).toEqual(rowA);

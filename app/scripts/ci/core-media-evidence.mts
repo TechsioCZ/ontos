@@ -200,14 +200,14 @@ const OBSERVING_FILES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The Core Media record: green cases that kept no fingerprint or no outcome prove nothing its reader can check. The
- * Content record reuses the verdicts of coreMediaEvidence, whose suites keep no observations.
+ * Every case in a designated file must keep observations, and the complete run needs both fingerprints and outcomes.
+ * Content reuses the generic verdicts of coreMediaEvidence; its suites promise no Core Media observations.
  */
 export const observedCoreMediaEvidence = (runs: readonly RunInput[]) => {
   const evidence = coreMediaEvidence(runs);
   const silent = evidence.runs
     .flatMap((run) => run.files)
-    .some(({ file, tests }) => OBSERVING_FILES.has(file) && tests.every((test) => test.evidence.length === 0));
+    .some(({ file, tests }) => OBSERVING_FILES.has(file) && tests.some((test) => test.evidence.length === 0));
   const unread = silent || evidence.totals.contentObservations === 0 || evidence.totals.outcomeObservations === 0;
   return unread ? { ...evidence, status: verdictOf([evidence.status, NOT_VERIFIED]) } : evidence;
 };

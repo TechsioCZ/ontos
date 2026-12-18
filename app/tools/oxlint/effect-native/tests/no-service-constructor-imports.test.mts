@@ -20,6 +20,10 @@ import { withTemporaryWorkspace } from './temporary-workspace.mts';
 const nativeEffectImport = "import { Effect } from 'effect';";
 const nativeEdgeLayerImport = "import { Layer } from '@modern-js/bff-effect/effect-edge';";
 const nativeBffHandlerComposition = 'const handlers = Layer.mergeAll(group).pipe(Layer.provide(group), Layer.orDie);';
+const emptyProviderDeclaration = 'const dependency = Layer.mergeAll();';
+const importedProviderDeclaration =
+  "import { makeProvider } from './layer-factory.ts'; const dependency = makeProvider();";
+const emptySiblingDeclaration = 'const defaultSibling = {};';
 const bootstrapFilename = 'bootstrap.ts';
 const privacyCompletionProcess = 'verticals/privacy/tests/support/privacy-completion-http.ts';
 const processImports = "import { NodeRuntime } from '@effect/platform-node'; import { Effect } from 'effect';";
@@ -2866,6 +2870,145 @@ describe('proves scoped native owner handler pipelines with configuration-only d
   inspectBffCases([
     { expected: 0, name: 'bff-scoped-owner-handler-configuration', source: scopedOwnerGroupBffSource },
     {
+      expected: 0,
+      name: 'bff-scoped-native-provider-factory',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const makeProvider = () => Layer.mergeAll(); const dependency = makeProvider();',
+      ),
+    },
+    {
+      expected: 0,
+      name: 'bff-scoped-native-provider-pipeline-alias',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const nativeLayer = Layer.mergeAll(); const dependency = nativeLayer.pipe(Layer.provide(Layer.mergeAll()));',
+      ),
+    },
+    {
+      expected: 0,
+      name: 'bff-scoped-native-provider-conditional',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const dependency = true ? Layer.mergeAll() : Layer.empty;',
+      ),
+    },
+    {
+      expected: 0,
+      files: {
+        'api/layer-factory.ts': "export { makeProvider } from './layer-owner.ts';",
+        'api/layer-owner.ts': "import { Layer } from 'effect'; export const makeProvider = () => Layer.mergeAll();",
+      },
+      name: 'bff-scoped-native-provider-reexport',
+      source: scopedOwnerGroupBffSource.replace(emptyProviderDeclaration, importedProviderDeclaration),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-nested-constructor-alias',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const acquired = makeContextualService(); const dependency = Layer.mergeAll(acquired);',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-eager-factory-statement',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const makeProvider = () => { makeContextualService(); return Layer.mergeAll(); }; const dependency = makeProvider();',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-eager-factory-variable',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const makeProvider = () => { const hidden = makeContextualService(); return Layer.mergeAll(); }; const dependency = makeProvider();',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-factory-destructuring-acquisition',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const makeProvider = () => { const { hidden = makeContextualService() } = {}; return Layer.mergeAll(); }; const dependency = makeProvider();',
+      ),
+    },
+    {
+      expected: 0,
+      name: 'bff-scoped-provider-native-effect-program',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const dependency = Layer.effect(Service, Effect.gen(function* () { return {}; }));',
+      ),
+    },
+    {
+      expected: 1,
+      files: {
+        'api/layer-factory.ts':
+          "import { Layer } from 'effect'; export const makeProvider = () => { const hidden = makeContextualService(); return Layer.mergeAll(); };",
+      },
+      name: 'bff-scoped-provider-imported-eager-acquisition',
+      source: scopedOwnerGroupBffSource.replace(emptyProviderDeclaration, importedProviderDeclaration),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-value-cycle',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const first = second; const second = first; const dependency = Layer.mergeAll(first);',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-factory-cycle',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const makeProvider = () => Layer.mergeAll(makeProvider()); const dependency = makeProvider();',
+      ),
+    },
+    {
+      expected: 1,
+      files: {
+        'api/layer-factory.ts': "export { makeProvider } from './layer-owner.ts';",
+        'api/layer-owner.ts': "export { makeProvider } from './layer-factory.ts';",
+      },
+      name: 'bff-scoped-provider-reexport-cycle',
+      source: scopedOwnerGroupBffSource.replace(emptyProviderDeclaration, importedProviderDeclaration),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-provider-work-budget',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        [
+          'const providerLevel0 = Layer.mergeAll();',
+          ...Array.from({ length: 10 }, (_, index) => {
+            const references = Array.from({ length: 8 }, () => `providerLevel${index}`).join(',');
+            return `const providerLevel${index + 1} = Layer.mergeAll(${references});`;
+          }),
+          'const dependency = providerLevel10;',
+        ].join(' '),
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-const-constructor-provider',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const dependency = makeContextualService();',
+      ),
+    },
+    {
+      expected: 1,
+      name: 'bff-scoped-owner-handler-aliased-constructor-provider',
+      source: scopedOwnerGroupBffSource.replace(
+        emptyProviderDeclaration,
+        'const acquired = makeContextualService(); const dependency = acquired;',
+      ),
+    },
+
+    {
       expected: 1,
       name: 'bff-scoped-owner-handler-private-channel',
       source: scopedOwnerGroupBffSource.replace('Layer.Layer<never>', 'Layer.Layer<never, unknown, PrivateService>'),
@@ -2977,6 +3120,22 @@ describe('proves actual parameterized owner BFF composition without admitting co
     { expected: 0, name: 'bff-injected-immutable-sibling-default', source: immutableSiblingBffSource },
     {
       expected: 1,
+      name: 'bff-injected-default-work-budget',
+      source: immutableSiblingBffSource.replace(
+        emptySiblingDeclaration,
+        [
+          'const defaultLevel0 = {};',
+          ...Array.from({ length: 10 }, (_, index) => {
+            const references = Array.from({ length: 8 }, () => `defaultLevel${index}`).join(',');
+            return `const defaultLevel${index + 1} = [${references}];`;
+          }),
+          'const defaultSibling = defaultLevel10;',
+        ].join(' '),
+      ),
+    },
+
+    {
+      expected: 1,
       name: 'bff-injected-unused-sibling-constructor',
       source: immutableSiblingBffSource.replace(
         'privateLayer = defaultSibling',
@@ -2987,7 +3146,7 @@ describe('proves actual parameterized owner BFF composition without admitting co
       expected: 1,
       name: 'bff-injected-unused-sibling-value-acquisition',
       source: immutableSiblingBffSource.replace(
-        'const defaultSibling = {};',
+        emptySiblingDeclaration,
         'const defaultSibling = makeContextualService();',
       ),
     },
@@ -2995,7 +3154,7 @@ describe('proves actual parameterized owner BFF composition without admitting co
       expected: 1,
       name: 'bff-injected-unused-sibling-aliased-constructor',
       source: immutableSiblingBffSource
-        .replace('const defaultSibling = {};', 'const defaultSibling = makeContextualService;')
+        .replace(emptySiblingDeclaration, 'const defaultSibling = makeContextualService;')
         .replace('privateLayer = defaultSibling', 'privateLayer = defaultSibling()'),
     },
     { expected: 0, name: 'bff-injected-nested-layers', source: injectedBffFactorySource },
