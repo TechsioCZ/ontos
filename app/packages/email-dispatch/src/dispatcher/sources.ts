@@ -2,7 +2,7 @@
 // dispatcher's sole cross-tenant read). Content is read here, only inside inDeliveryScope (RLS) and only for those ids.
 import { PgClient } from '@effect/sql-pg';
 import { Effect, Match, Schema } from 'effect';
-import type { AgendaRecipientInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
+import type { AgendaRecipientInput, AkrosOrderInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   DEMO_TENANT_ID,
@@ -133,6 +133,33 @@ export const readAkrosOrders = Effect.fn('EmailSources.readAkrosOrders')(functio
   return yield* Effect.forEach(rows, (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.order), {
     concurrency: 1,
   });
+});
+
+const MarketLocalesSchema = Schema.Struct({
+  supportedLocales: Schema.NonEmptyArray(Schema.String),
+});
+
+/** A storefront order's Market the scope's company does not sell in: its e-mails' language cannot be known. */
+export class OrderMarketUnknown extends Schema.TaggedError<OrderMarketUnknown>()('OrderMarketUnknown', {
+  marketCode: Schema.String,
+}) {}
+
+/**
+ * Call inside inDeliveryScope(scope). The primary locale (`supportedLocales[0]`, the storefront's path locale) of a
+ * Market the scope's company sells in, read through the Market Catalog's own seller-scoped `list_markets`.
+ */
+export const readMarketPrimaryLocale = Effect.fn('EmailSources.readMarketPrimaryLocale')(function* readLocale(
+  scope: DeliveryScope,
+  market: Pick<NonNullable<AkrosOrderInput['market']>, 'marketCode' | 'marketId'>,
+) {
+  const sql = yield* PgClient.PgClient;
+  const [row] = yield* sql<{ readonly payload: unknown }>`
+    select payload from commerce_market_catalog.list_markets(${scope.tenantId}::uuid, null, ${market.marketId}::uuid, 1)`;
+  if (row === undefined) {
+    return yield* new OrderMarketUnknown({ marketCode: market.marketCode });
+  }
+  const definition = yield* Schema.decodeUnknownEffect(MarketLocalesSchema)(row.payload);
+  return definition.supportedLocales[0];
 });
 
 /** Call inside inDeliveryScope(scope). */
