@@ -906,7 +906,9 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
 - \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it, for example \`"ks"\`, \`"m"\`,
   \`"kg"\`, \`"l"\`, \`"bal"\`, \`"pár"\` or \`"sada"\`. \`"St."\` is an alias of \`"ks"\`. The shop takes the variant's unit from
   it. A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
-  \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has.
+  \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has. While ABRA sends a
+  unit, staff see it read-only, and the shop shows it on the product page, in the cart, on the order and in the order
+  export (\`lines[].unit\`) in place of a storefront unit staff entered.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
