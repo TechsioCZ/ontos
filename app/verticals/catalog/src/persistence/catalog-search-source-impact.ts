@@ -79,26 +79,55 @@ const instantSource = sql`"catalog"."search_source_basis"() as basis
   cross join (select date_trunc('milliseconds', clock_timestamp()) as at) as read_instant`;
 
 /**
- * The Products assigned to a Category `roots` selects or to any Category below one, distinct and unordered. The ONE
- * subtree walk of Catalog's Search impact reads (IMPACT_SINCE and IMPACTED), the same walk as the Guest search
- * fence's catch-up drop list: it reads the subtree in the reader's snapshot, and a Product that left the subtree
- * after the marker, or a Category moved out of it, wrote a later ledger entry of its own. `roots` is a query of
- * Category ids and may refer to the enclosing statement.
+ * An array of the distinct Products assigned to a Category `roots` selects or to any Category below one, together
+ * with the Products `named` selects, ascending, holding at most `limit + 1` ids. At most `limit` ids are the whole
+ * set; `limit + 1` ids say only that the set is larger, and which ones they are is then arbitrary. The ONE subtree
+ * walk of Catalog's Search impact reads (IMPACT_SINCE and IMPACTED), the same walk as the Guest search fence's
+ * catch-up drop list: it reads the subtree in the reader's snapshot, and a Product that left the subtree after the
+ * marker, or a Category moved out of it, wrote a later ledger entry of its own. `roots` and `named` are queries of
+ * one id column and may refer to the enclosing statement.
+ *
+ * The statement stops reading at the `limit + 1`-th distinct Product and sorts only the ids it kept. Expected plan:
+ * - `subtree` walks down from the roots through `catalog_product_categories_parent_idx` (tenant_id,
+ *   parent_category_id); it grows with the subtree's Categories, never with their Products. UNION stops cycles.
+ * - `reached` is a recursive query whose recursive term reads nothing (`where false`). Its Recursive Union keeps a
+ *   hash of the ids already seen and hands on each new one as soon as the scan below produces it: the
+ *   deduplication neither sorts nor reads ahead. Below it, the assignments of the subtree are read per Category
+ *   through `catalog_product_category_assignments_category_idx` (tenant_id, category_id), in a nested loop over
+ *   `subtree` or a hash semi-join on its Category set, then the `named` rows.
+ * - PostgreSQL evaluates a WITH query only as far as its parent fetches, so the `limit` above the CTE scan ends the
+ *   assignment scan at the `limit + 1`-th distinct Product, however large the subtree is.
+ * - The outer `order by` sorts those at most `limit + 1` ids: a set within the limit is read whole and answered in
+ *   one deterministic order.
+ * Both tables keep their explicit Tenant filter and their forced row-level security.
  */
-export const categorySubtreeProductIds = (tenantId: string, roots: SQL) => sql`with recursive subtree(category_id) as (
-        ${roots}
-        union
-        select c.category_id from ${productCategories} c
-        join subtree s on c.tenant_id = ${tenantId}::uuid and c.parent_category_id = s.category_id
-      )
-      select distinct a.product_id from ${productCategoryAssignments} a
-      where a.tenant_id = ${tenantId}::uuid and a.category_id in (select s.category_id from subtree s)`;
+export const boundedSubtreeProductIds = (tenantId: string, roots: SQL, limit: number, named?: SQL) => {
+  const namedRows = named === undefined ? sql`` : sql` union all ${named}`;
+  return sql`array(
+        select bounded.product_id from (
+          with recursive subtree(category_id) as (
+            ${roots}
+            union
+            select c.category_id from ${productCategories} c
+            join subtree s on c.tenant_id = ${tenantId}::uuid and c.parent_category_id = s.category_id
+          ), reached(product_id) as (
+            (select a.product_id from ${productCategoryAssignments} a
+            where a.tenant_id = ${tenantId}::uuid and a.category_id in (select s.category_id from subtree s)${namedRows})
+            union
+            select r.product_id from reached r where false
+          )
+          select r.product_id from reached r limit ${limit + 1}
+        ) bounded
+        order by bounded.product_id
+      )::text[]`;
+};
+
+/** The Category a ledger row `l` of the impact statement names. */
+const ledgerRowCategory = sql`select l.shared_id`;
 
 /** The subtree Products of the Category a ledger row `l` names, ascending, at most one more than the keyed limit. */
-const categorySubtreeProducts = (tenantId: string) => sql`select to_jsonb(array(
-        select p.product_id from (${categorySubtreeProductIds(tenantId, sql`select l.shared_id`)}) p
-        order by p.product_id limit ${CATALOG_SEARCH_KEYED_IMPACT_LIMIT + 1}
-      )::text[])`;
+const categorySubtreeProducts = (tenantId: string) =>
+  sql`select to_jsonb(${boundedSubtreeProductIds(tenantId, ledgerRowCategory, CATALOG_SEARCH_KEYED_IMPACT_LIMIT)})`;
 
 const ledgerStatement = (tenantId: string, { afterImpactSeq, basis, limit }: CatalogSearchImpactsRead) => {
   const { incarnation, inventoryEpoch, nextBoundary, sourceEpoch } = catalogSearchBasisColumns(

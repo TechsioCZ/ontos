@@ -94,10 +94,12 @@ const existsBehind =
   /exists\( select 1 from "catalog"\."products" p where p\.tenant_id = \$(?<tenant>\d+)::uuid(?: and p\.product_id > \$(?<edge>\d+)::uuid)? \)/u;
 const listingRange =
   /array\( select p\.product_id from "catalog"\."products" p where p\.tenant_id = \$(?<tenant>\d+)::uuid(?: and p\.product_id > \$(?<after>\d+)::uuid)? and p\.product_id <= \$(?<through>\d+)::uuid order by p\.product_id limit \$(?<limit>\d+) \) = \$(?<ids>\d+)::uuid\[\]/u;
+/** The PRODUCT impacts of the range, read behind the subtree assignments, and the bound on the distinct ids kept. */
 const impactRange =
-  /array\( select changed\.product_id from \( select i\.product_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'PRODUCT' union \(with recursive /u;
+  /union all select i\.product_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'PRODUCT'\) union select r\.product_id from reached r where false \) select r\.product_id from reached r limit \$(?<limit>\d+) \) bounded order by bounded\.product_id \)::text\[\]/u;
+/** The Category-keyed shared impacts of the range, the subtree walk below them and its assignments. */
 const keyedRange =
-  /\(with recursive subtree\(category_id\) as \( select i\.shared_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' and i\.shared_kind = 'CATEGORY' union select c\.category_id from "catalog"\."product_categories" c join subtree s on c\.tenant_id = \$(?<categories>\d+)::uuid and c\.parent_category_id = s\.category_id \) select distinct a\.product_id from "catalog"\."product_category_assignments" a where a\.tenant_id = \$(?<assignments>\d+)::uuid and a\.category_id in \(select s\.category_id from subtree s\)\) \) changed order by changed\.product_id limit \$(?<limit>\d+) \)::text\[\]/u;
+  /array\( select bounded\.product_id from \( with recursive subtree\(category_id\) as \( select i\.shared_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' and i\.shared_kind = 'CATEGORY' union select c\.category_id from "catalog"\."product_categories" c join subtree s on c\.tenant_id = \$(?<categories>\d+)::uuid and c\.parent_category_id = s\.category_id \), reached\(product_id\) as \( \(select a\.product_id from "catalog"\."product_category_assignments" a where a\.tenant_id = \$(?<assignments>\d+)::uuid and a\.category_id in \(select s\.category_id from subtree s\) union all select i\.product_id /u;
 const sharedRange =
   /, exists\( select 1 from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' and i\.shared_kind is distinct from 'CATEGORY' \) from /u;
 const crossedBoundary =
@@ -173,16 +175,18 @@ const impactedColumns = (
   const roots = inside(keyed).flatMap(({ kind, sharedId, sharedKind }) =>
     kind === 'SHARED_FAMILY' && sharedKind === 'CATEGORY' && sharedId !== undefined ? [sharedId] : [],
   );
+  // Like the statement: the first distinct ids in scan order (subtree assignments, then PRODUCT impacts) up to the
+  // bound, and only those sorted. Past the limit which ids are kept is arbitrary; only their count is read.
   const productIds = [
     ...new Set([
+      ...subtreeProducts(hierarchy, roots),
       ...inside(range).flatMap(({ kind, productId }) =>
         kind === 'PRODUCT' && productId !== undefined ? [productId] : [],
       ),
-      ...subtreeProducts(hierarchy, roots),
     ]),
   ]
-    .toSorted()
-    .slice(0, boundCount(params, keyed, 'limit'));
+    .slice(0, boundCount(params, range, 'limit'))
+    .toSorted();
   return [
     previousEdge !== undefined && previousEdge <= readInstant,
     productIds,

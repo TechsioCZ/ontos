@@ -169,11 +169,27 @@ const encodeValues = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(Catalog
 const encodeCodes = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchCodeSchema)));
 const encodePackages = Schema.encodeEffect(Schema.toCodecJson(Schema.Array(CatalogSearchPackageSchema)));
 const encodeBrand = Schema.encodeUnknownEffect(Schema.toCodecJson(CatalogSearchCandidateSchema.fields.brand));
+/**
+ * A category label as the classification digest reads it: text, locale and uses. The revision that approved
+ * them is not part of the public classification, so re-approving the same label leaves the digest equal (the
+ * document still carries the revision in its category field, so it is rewritten all the same).
+ */
+const classifiedLabel = Schema.optionalKey(
+  Schema.Struct({
+    locale: CatalogSearchGrantedTextSchema.fields.locale,
+    text: CatalogSearchGrantedTextSchema.fields.text,
+    uses: CatalogSearchGrantedTextSchema.fields.uses,
+  }),
+);
 const encodeAncestor = Schema.encodeEffect(
-  Schema.toCodecJson(CatalogSearchPublicClassificationSchema.fields.ancestors.value),
+  Schema.toCodecJson(
+    Schema.Struct({ ...CatalogSearchPublicClassificationSchema.fields.ancestors.value.fields, label: classifiedLabel }),
+  ),
 );
 const encodeDirect = Schema.encodeEffect(
-  Schema.toCodecJson(CatalogSearchPublicClassificationSchema.fields.direct.value),
+  Schema.toCodecJson(
+    Schema.Struct({ ...CatalogSearchPublicClassificationSchema.fields.direct.value.fields, label: classifiedLabel }),
+  ),
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -1348,14 +1364,15 @@ const byCategoryId = (left: { readonly resourceId: string }, right: { readonly r
 
 const sortedUses = (uses: CatalogSearchPublicUses): CatalogSearchPublicUses => uses.toSorted(compareText);
 const labelOf = (label: CatalogSearchPublicClassification['direct'][number]['label']) =>
-  label === undefined ? {} : { label: { ...label, uses: sortedUses(label.uses) } };
+  label === undefined ? {} : { label: { locale: label.locale, text: label.text, uses: sortedUses(label.uses) } };
 
 /**
  * The Product's own public classification in one spelling: every use set, label use set, via set,
  * direct list and ancestor list in canonical order. Two Products, or two reads of one Product, with
  * equal public classifications spell it identically, so the family digest moves exactly when that
- * classification does: a rename, move, retirement, grant or use change of a Category the Product
- * reaches, or its own assignment. Nothing tenant-wide is part of it.
+ * classification does: a rename, move, grant or use change of a Category the Product reaches, a
+ * label's text, locale or uses, or its own assignment. Nothing tenant-wide is part of it, and neither
+ * is a label's approval revision.
  */
 const publishedClassification = Effect.fn('Catalog.encodeCatalogSearchClassification')(
   function* publishedClassification({ ancestors, direct }: CatalogSearchPublicClassification) {

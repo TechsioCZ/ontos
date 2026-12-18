@@ -853,6 +853,36 @@ const measuredAxis = (sourceVariantId?: string) => {
   return { facet, run, unit, variantId };
 };
 
+/** Products 1 and 3 sit in Category 1, Product 2 in Category 2, Product 4 in none; every label is granted. */
+const ownClassificationPage = (
+  labels: readonly [string, string],
+  fence: { assignments: number; hierarchy: number },
+  revisions: readonly [number, number] = [1, 1],
+) => {
+  const families = labelledCategories(2);
+  return read(
+    root(),
+    sourceFixture({
+      closure: {
+        [product(1)]: categorized(product(1), 1),
+        [product(2)]: categorized(product(2), 2).slice(1),
+        [product(3)]: categorized(product(3), 1),
+      },
+      families: {
+        ...families,
+        'classifications.fence': [fence],
+        'profile.labels': families['profile.labels'].map((label, index) => ({
+          ...label,
+          label: labels[index],
+          revision: revisions[index],
+        })),
+      },
+      inventory: [titled(1), titled(2), titled(3), titled(4)],
+    }),
+  ).pipe(Effect.map((response) => pageOf(response).rows.map(candidateOf)));
+};
+const unmovedFence = { assignments: 1, hierarchy: 1 };
+
 describe('catalog search source batch reader', () => {
   it.effect('answers an empty inventory with an empty SUFFIX_EXHAUSTED page and no set statement', () =>
     Effect.gen(function* empty() {
@@ -1389,28 +1419,7 @@ describe('catalog search source batch reader', () => {
 
   it.effect('digests only the Product own public classification, whatever else moves in the hierarchy', () =>
     Effect.gen(function* ownClassification() {
-      // Products 1 and 3 sit in Category 1, Product 2 in Category 2, Product 4 in none.
-      const closure = {
-        [product(1)]: categorized(product(1), 1),
-        [product(2)]: categorized(product(2), 2).slice(1),
-        [product(3)]: categorized(product(3), 1),
-      };
-      const pageWith = (labels: readonly [string, string], fence: { assignments: number; hierarchy: number }) => {
-        const families = labelledCategories(2);
-        return read(
-          root(),
-          sourceFixture({
-            closure,
-            families: {
-              ...families,
-              'classifications.fence': [fence],
-              'profile.labels': families['profile.labels'].map((label, index) => ({ ...label, label: labels[index] })),
-            },
-            inventory: [titled(1), titled(2), titled(3), titled(4)],
-          }),
-        ).pipe(Effect.map((response) => pageOf(response).rows.map(candidateOf)));
-      };
-      const before = yield* pageWith(['Nářadí', 'Zahrada'], { assignments: 1, hierarchy: 1 });
+      const before = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence);
       const [one, two, three, bare] = before.map(({ vector }) => vector.classification);
       expect([one?.state, two?.state, three?.state, bare?.state]).toEqual([
         'PRESENT',
@@ -1423,15 +1432,35 @@ describe('catalog search source batch reader', () => {
       expect(two?.digest).not.toBe(one?.digest);
       // A sibling Category renamed while the tenant-wide counters moved: only its own Product changes,
       // and every other candidate stays byte-identical, its document digest included.
-      const sibling = yield* pageWith(['Nářadí', 'Zahrádka'], { assignments: 7, hierarchy: 9 });
+      const sibling = yield* ownClassificationPage(['Nářadí', 'Zahrádka'], { assignments: 7, hierarchy: 9 });
       expect([sibling[0], sibling[2], sibling[3]]).toEqual([before[0], before[2], before[3]]);
       expect(sibling[1]?.vector.classification.digest).not.toBe(two?.digest);
       expect(sibling[1]?.docDigest).not.toBe(before[1]?.docDigest);
       // Its own Category renamed: the Product's classification digest moves.
-      const own = yield* pageWith(['Kladiva', 'Zahrada'], { assignments: 1, hierarchy: 1 });
+      const own = yield* ownClassificationPage(['Kladiva', 'Zahrada'], unmovedFence);
       expect(own[0]?.vector.classification.digest).not.toBe(one?.digest);
       expect(own[0]?.vector.classification).toEqual(own[2]?.vector.classification);
       expect(own[1]).toEqual(before[1]);
+    }),
+  );
+
+  it.effect('keeps the classification digest when a label is approved again with the same text', () =>
+    Effect.gen(function* reapprovedLabel() {
+      const before = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence);
+      // Category 1's label approved again with the same text, locale and uses: the public classification is
+      // unchanged and so is every digest. Only the label revision the document's category field carries moves,
+      // so the documents of Category 1 are rewritten all the same.
+      const reapproved = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence, [2, 1]);
+      expect(reapproved.map(({ vector }) => vector.classification)).toEqual(
+        before.map(({ vector }) => vector.classification),
+      );
+      const [first, second, third, bare] = reapproved;
+      expect([before[0], first].map((row) => row?.categories.direct[0]?.label?.revision)).toEqual([1, 2]);
+      expect([first?.docDigest === before[0]?.docDigest, third?.docDigest === before[2]?.docDigest]).toEqual([
+        false,
+        false,
+      ]);
+      expect([second, bare]).toEqual([before[1], before[3]]);
     }),
   );
 

@@ -16,7 +16,7 @@ import { Effect, Option, Schema } from 'effect';
 
 import { productInventoryEpochs, products, searchSourceImpacts } from '../database/schema.ts';
 import { catalogSearchBasisColumns, decodeCatalogSearchBasisRow } from './catalog-search-currentness.ts';
-import { categorySubtreeProductIds } from './catalog-search-source-impact.ts';
+import { boundedSubtreeProductIds } from './catalog-search-source-impact.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -159,14 +159,15 @@ export const readDiscoveryImpacted = (
       : sql<boolean>`${previousBasis.nextBoundary}::text collate "C" <= to_char(read_instant.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
   const keyedCategories = sql`select i.shared_id from ${searchSourceImpacts} i
     where ${range} and i.impact_kind = 'SHARED_FAMILY' and i.shared_kind = 'CATEGORY'`;
-  const productIds = sql<readonly string[]>`array(
-    select changed.product_id from (
-      select i.product_id from ${searchSourceImpacts} i where ${range} and i.impact_kind = 'PRODUCT'
-      union
-      (${categorySubtreeProductIds(tenantId, keyedCategories)})
-    ) changed
-    order by changed.product_id limit ${DISCOVERY_IMPACTED_PRODUCT_LIMIT + 1}
-  )::text[]`;
+  const changedProducts = sql`select i.product_id from ${searchSourceImpacts} i
+    where ${range} and i.impact_kind = 'PRODUCT'`;
+  // Reads at most one Product past the limit, never the whole subtree; see `boundedSubtreeProductIds`.
+  const productIds = sql<readonly string[]>`${boundedSubtreeProductIds(
+    tenantId,
+    keyedCategories,
+    DISCOVERY_IMPACTED_PRODUCT_LIMIT,
+    changedProducts,
+  )}`;
   const shared = sql<boolean>`exists(
     select 1 from ${searchSourceImpacts} i
     where ${range} and i.impact_kind = 'SHARED_FAMILY' and i.shared_kind is distinct from 'CATEGORY'
