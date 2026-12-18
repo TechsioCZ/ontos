@@ -547,6 +547,10 @@ This operation does not change the order or create an invoice.`,
   and field where known, for example \`Položka SKU 10799700035025: množství 2 ks není násobkem nedělitelného množství
   10 ks (storeunits.x_indivisiblequantity)\`. Report every failed attempt: the same reason again changes nothing, OntOS
   keeps when the order was first refused.
+- Optional \`lines\` on a \`rejected\` report: the refused order lines, at most 50, each with the exported \`sku\` of the line,
+  a \`code\` (\`QUANTITY_NOT_MULTIPLE\`, \`UNKNOWN_ITEM\`, \`PRICE_MISMATCH\` or \`OTHER\`) and optional \`detail\`,
+  \`orderedQuantity\` and \`requiredMultiple\` as text. Staff see each refused line highlighted in the order with its reason.
+  A report without \`lines\` works as before.
 
 Send every report with a new \`idempotency-key\`; reuse a key only to retry the same report after a timeout, lost
 response, \`429\` or \`503\`.
@@ -568,6 +572,23 @@ ${orderErpConflictIntro}`,
           outcome: 'rejected',
           reason:
             'Položka SKU 10799700035025: množství 2 ks není násobkem nedělitelného množství 10 ks (storeunits.x_indivisiblequantity)',
+        },
+      },
+      rejectedWithLines: {
+        summary: 'Refused by ABRA, with the refused line',
+        value: {
+          lines: [
+            {
+              code: 'QUANTITY_NOT_MULTIPLE',
+              detail: 'objednáno 2 ks, prodává se jen po 10 ks',
+              orderedQuantity: '2',
+              requiredMultiple: '10',
+              sku: '10056200030000',
+            },
+          ],
+          outcome: 'rejected',
+          reason:
+            'Položka SKU 10056200030000: množství 2 ks není násobkem nedělitelného množství 10 ks (storeunits.x_indivisiblequantity)',
         },
       },
     },

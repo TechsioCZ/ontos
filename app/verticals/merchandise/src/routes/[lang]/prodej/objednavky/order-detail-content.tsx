@@ -22,6 +22,8 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { OrderErpImportedSchema, orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
+  ErpImportRejectedLine,
+  ErpImportRejectedLineCode,
   OrderErpDocument,
   OrderErpShipment,
   OrderErpState,
@@ -40,7 +42,14 @@ import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
-import { erpWaitAge, erpWaitAgeText, orderErpOverdue, orderWaitsForErp } from './order-erp-import.ts';
+import {
+  erpWaitAge,
+  erpWaitAgeText,
+  orderErpOverdue,
+  orderWaitsForErp,
+  refusalOfSku,
+  refusedLinesOf,
+} from './order-erp-import.ts';
 import {
   historyActorLabel,
   historyKindKeys,
@@ -881,6 +890,29 @@ export interface OrderDetailContentProps {
   readonly revision: number;
 }
 
+const refusedLineLabelKey = {
+  OTHER: 'merchandise.pages.orders.erpImport.lineCodes.other',
+  PRICE_MISMATCH: 'merchandise.pages.orders.erpImport.lineCodes.priceMismatch',
+  QUANTITY_NOT_MULTIPLE: 'merchandise.pages.orders.erpImport.lineCodes.quantityNotMultiple',
+  UNKNOWN_ITEM: 'merchandise.pages.orders.erpImport.lineCodes.unknownItem',
+} as const satisfies Record<ErpImportRejectedLineCode, string>;
+
+/** One refused line as staff read it: its code in words, then the ERP's own detail. */
+const refusedLineText = (refusal: ErpImportRejectedLine, t: Translate) => {
+  const label = t(refusedLineLabelKey[refusal.code]);
+  return refusal.detail === undefined ? label : `${label}: ${refusal.detail}`;
+};
+
+/** What staff do next: the quantity step when the ERP named the multiple, otherwise the generic step. */
+const refusalHintText = (order: Order, refused: readonly ErpImportRejectedLine[], t: Translate) => {
+  const quantity = refused.find((line) => line.code === 'QUANTITY_NOT_MULTIPLE' && line.requiredMultiple !== undefined);
+  if (quantity === undefined) {
+    return t('merchandise.pages.orders.erpImport.hintGeneric');
+  }
+  const unit = order.lines.find((line) => line.sku === quantity.sku)?.unit ?? 'ks';
+  return t('merchandise.pages.orders.erpImport.hintQuantity', { multiple: `${quantity.requiredMultiple} ${unit}` });
+};
+
 /** One order: workflow, customer, delivery, lines, totals and audited history; editable until the hand-over. */
 export const OrderDetailContent = ({
   brand,
@@ -918,6 +950,7 @@ export const OrderDetailContent = ({
   const gross = order.pricesIncludeVat === true;
   // Staff who could edit this order otherwise learn why they cannot: the ERP holds it now.
   const importedByErp = isImportedByErp(order.erpImport) ? order.erpImport : undefined;
+  const refusedLines = refusedLinesOf(order);
   const editLockedByErp =
     canEditOrders && !editing && isOrderEditable({ status: order.status }) ? importedByErp : undefined;
 
@@ -1030,46 +1063,67 @@ export const OrderDetailContent = ({
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {order.lines.map((line) => (
-              <Table.Row key={`${line.productId}|${line.variantId ?? ''}`}>
-                <Table.Cell>
-                  <div className="flex min-w-0 flex-col">
-                    <span className="font-medium">{line.productName}</span>
-                    <span className="text-fg-secondary text-xs">
-                      {line.variantName === undefined ? line.sku : `${line.variantName} · ${line.sku}`}
-                    </span>
-                    {line.cut !== undefined && (
+            {order.lines.map((line) => {
+              const refusal = refusalOfSku(refusedLines, line.sku);
+              return (
+                <Table.Row
+                  className={refusal === undefined ? undefined : 'bg-danger-light'}
+                  data-erp-refused={refusal === undefined ? undefined : refusal.code}
+                  key={`${line.productId}|${line.variantId ?? ''}`}
+                >
+                  <Table.Cell>
+                    <div className="flex min-w-0 flex-col">
+                      <span className="font-medium">{line.productName}</span>
                       <span className="text-fg-secondary text-xs">
-                        {line.cut.pieceCount} × {line.cut.cutLengthMm} mm
+                        {line.variantName === undefined ? line.sku : `${line.variantName} · ${line.sku}`}
                       </span>
-                    )}
-                    {line.customerGroupPrice !== undefined && (
-                      <span className="text-fg-secondary text-xs" data-customer-group-price="">
-                        {t('merchandise.pages.orders.detail.customerGroupPrice', {
-                          price: formatMoney(line.customerGroupPrice.netMinor, orderCurrency(order)),
-                        })}
-                      </span>
-                    )}
-                  </div>
-                </Table.Cell>
-                <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {line.unit === undefined
-                    ? formatNumber(line.quantity)
-                    : `${formatNumber(line.quantity)} ${line.unit}`}
-                </Table.Cell>
-                <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {formatMoney(line.unitPriceMinor, orderCurrency(order))}
-                </Table.Cell>
-                <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {taxLabels.line(line.taxClassificationCode, line.vatRate)}
-                </Table.Cell>
-                <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                  {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
-                </Table.Cell>
-              </Table.Row>
-            ))}
+                      {line.cut !== undefined && (
+                        <span className="text-fg-secondary text-xs">
+                          {line.cut.pieceCount} × {line.cut.cutLengthMm} mm
+                        </span>
+                      )}
+                      {line.customerGroupPrice !== undefined && (
+                        <span className="text-fg-secondary text-xs" data-customer-group-price="">
+                          {t('merchandise.pages.orders.detail.customerGroupPrice', {
+                            price: formatMoney(line.customerGroupPrice.netMinor, orderCurrency(order)),
+                          })}
+                        </span>
+                      )}
+                      {refusal !== undefined && (
+                        <span data-erp-refusal="">
+                          <StatusText showIcon status="error">
+                            {refusedLineText(refusal, t)}
+                          </StatusText>
+                        </span>
+                      )}
+                    </div>
+                  </Table.Cell>
+                  <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
+                    {line.unit === undefined
+                      ? formatNumber(line.quantity)
+                      : `${formatNumber(line.quantity)} ${line.unit}`}
+                  </Table.Cell>
+                  <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
+                    {formatMoney(line.unitPriceMinor, orderCurrency(order))}
+                  </Table.Cell>
+                  <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
+                    {taxLabels.line(line.taxClassificationCode, line.vatRate)}
+                  </Table.Cell>
+                  <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
+                    {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
+                  </Table.Cell>
+                </Table.Row>
+              );
+            })}
           </Table.Body>
         </Table>
+        {refusedLines.length > 0 && (
+          <div className="p-200">
+            <StatusText showIcon status="error">
+              {refusalHintText(order, refusedLines, t)}
+            </StatusText>
+          </div>
+        )}
       </SectionCard>
       <DetailList items={orderTotalsItems(order, t)} />
       {storefront && <OrderEmailDeliveries orderCreatedAt={DateTime.formatIso(order.createdAt)} orderId={order.id} />}

@@ -742,16 +742,41 @@ export const OrderBillingCompanySchema = Schema.Struct({
 /** The integrator's own explanation why the ERP refused the order. */
 export const ErpImportRejectionReasonSchema = TextSchema(1000);
 
+/** Why the ERP refused one order line: a closed set, so staff know what to change. */
+export const ErpImportRejectedLineCodeSchema = Schema.Literals([
+  'QUANTITY_NOT_MULTIPLE',
+  'UNKNOWN_ITEM',
+  'PRICE_MISMATCH',
+  'OTHER',
+]);
+export type ErpImportRejectedLineCode = typeof ErpImportRejectedLineCodeSchema.Type;
+
+/** One refused order line, by the order line's `sku`; only the sku and the code are required. */
+export const ErpImportRejectedLineSchema = Schema.Struct({
+  code: ErpImportRejectedLineCodeSchema,
+  detail: Schema.optionalKey(TextSchema(500)),
+  orderedQuantity: Schema.optionalKey(TextSchema(40)),
+  requiredMultiple: Schema.optionalKey(TextSchema(40)),
+  sku: TextSchema(64),
+});
+export type ErpImportRejectedLine = typeof ErpImportRejectedLineSchema.Type;
+/** The refused lines of one report: at most 50, and absent when the ERP names none. */
+export const ErpImportRejectedLinesSchema = Schema.Array(ErpImportRejectedLineSchema).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(50),
+);
+
 /**
  * What the ERP integrator last reported about importing the order. Absent: nothing reported yet, the order waits.
  * `rejectedSince` is the first rejection of the current failure streak; repeated reports keep it, and a new reason
- * replaces the old one.
+ * or new lines replace the old ones.
  */
 export const OrderErpImportedSchema = Schema.TaggedStruct('Imported', {
   documentNumber: ErpDocumentNumberSchema,
   reportedAt: Schema.DateTimeUtcFromString,
 });
 export const OrderErpRejectedSchema = Schema.TaggedStruct('Rejected', {
+  lines: Schema.optionalKey(ErpImportRejectedLinesSchema),
   reason: ErpImportRejectionReasonSchema,
   rejectedSince: Schema.DateTimeUtcFromString,
 });

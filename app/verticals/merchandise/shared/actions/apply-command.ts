@@ -39,6 +39,7 @@ import {
   EntityIdSchema,
   ErpAbraStatusSchema,
   ErpDocumentNumberSchema,
+  ErpImportRejectedLinesSchema,
   ErpImportRejectionReasonSchema,
   ErpRecordIdSchema,
   ImageRefSchema,
@@ -474,7 +475,10 @@ export const ApplyRecordOrderErpImportCommandSchema = Schema.TaggedStruct('Recor
   orderId: OrderIdSchema,
   result: Schema.Union([
     Schema.TaggedStruct('Imported', { documentNumber: ErpDocumentNumberSchema }),
-    Schema.TaggedStruct('Rejected', { reason: ErpImportRejectionReasonSchema }),
+    Schema.TaggedStruct('Rejected', {
+      lines: Schema.optionalKey(ErpImportRejectedLinesSchema),
+      reason: ErpImportRejectionReasonSchema,
+    }),
     OrderErpStateReportSchema,
   ]),
 });

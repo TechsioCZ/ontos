@@ -1835,3 +1835,46 @@ it.effect('an order the ERP imported is no longer edited in OntOS; a refused one
     expect(EffectArray.getUnsafe(edited.state.orders, 0).note).toBe('Opraveno');
   }),
 );
+
+it.effect('a refusal names its refused lines; the same lines again change nothing, other lines are a new refusal', () =>
+  Effect.gen(function* erpRefusedLines() {
+    const state = yield* seeded;
+    const placed = yield* apply(state, guestOrder({ clientRequestId: 'erp-request-lines' }), 'erp-order-lines');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    const t1 = DateTime.makeUnsafe('2026-10-19T10:15:00Z');
+    const report = (from: MerchandiseState, result: ErpImportResultInput, now = t0) =>
+      evolveMerchandiseState(from, decodeCommand({ _tag: 'RecordOrderErpImport', orderId: order.id, result }), {
+        actor,
+        now,
+        resourceId: 'erp-report-lines',
+        tax: TEST_TAX,
+      });
+    const reason = 'Položka SKU ERP-SKU-1: množství 2 ks není násobkem nedělitelného množství 10 ks';
+    const lines = [
+      {
+        code: 'QUANTITY_NOT_MULTIPLE',
+        detail: 'objednáno 2 ks, prodává se jen po 10 ks',
+        orderedQuantity: '2',
+        requiredMultiple: '10',
+        sku: 'ERP-SKU-1',
+      },
+    ] as const;
+    const refused = yield* report(placed.state, { _tag: 'Rejected', lines, reason });
+    expect(EffectArray.getUnsafe(refused.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ lines, reason, rejectedSince: t0 }),
+    );
+    // The integrator retries the same refusal on every pull: nothing changes.
+    expect((yield* report(refused.state, { _tag: 'Rejected', lines, reason }, t1)).state).toBe(refused.state);
+    // Other lines for the same reason are a new refusal; the first refusal time is kept.
+    const otherLines = [{ code: 'UNKNOWN_ITEM', sku: 'ERP-SKU-1' }] as const;
+    const changed = yield* report(refused.state, { _tag: 'Rejected', lines: otherLines, reason }, t1);
+    expect(EffectArray.getUnsafe(changed.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ lines: otherLines, reason, rejectedSince: t0 }),
+    );
+    // A refusal that names no lines drops the stored lines and keeps the refusal as before.
+    const plain = yield* report(changed.state, refusal(reason), t1);
+    expect(EffectArray.getUnsafe(plain.state.orders, 0).erpImport).toEqual(
+      OrderErpRejectedSchema.make({ reason, rejectedSince: t0 }),
+    );
+  }),
+);

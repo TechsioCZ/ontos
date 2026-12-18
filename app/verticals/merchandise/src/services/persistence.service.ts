@@ -70,6 +70,7 @@ import {
   EntityIdSchema,
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
+  ErpImportRejectedLinesSchema,
   OrderIdSchema,
   OrderLineSchema,
   PartyIdSchema,
@@ -3452,10 +3453,24 @@ type ErpImportChange = Effect.Effect<Option.Option<OrderErpImport>, MerchandiseO
 const erpImportUnchanged: ErpImportChange = Effect.succeed(Option.none());
 const erpImportChanged = (report: OrderErpImport): ErpImportChange => Effect.succeed(Option.some(report));
 
+type RefusalResult = Extract<ErpImportResult, { readonly _tag: 'Rejected' }>;
+type RefusedLines = NonNullable<RejectedReport['lines']>;
+const refusedLinesEquivalence = Schema.toEquivalence(ErpImportRejectedLinesSchema);
+
+/** The same refused lines: absent on both sides, or equal on both. */
+const sameRefusedLines = (stored: RefusedLines | undefined, next: RefusedLines | undefined): boolean =>
+  stored === undefined || next === undefined ? stored === next : refusedLinesEquivalence(stored, next);
+
+/** A refusal as stored: its lines only when the ERP named them. */
+const refusalImport = (rejectedSince: DateTime.Utc, refusal: RefusalResult): RejectedReport =>
+  refusal.lines === undefined
+    ? OrderErpRejectedSchema.make({ reason: refusal.reason, rejectedSince })
+    : OrderErpRejectedSchema.make({ lines: refusal.lines, reason: refusal.reason, rejectedSince });
+
 const firstErpImport = (result: ErpImportResult, now: DateTime.Utc): OrderErpImport =>
   Match.value(result).pipe(
     Match.tag('Imported', ({ documentNumber }) => OrderErpImportedSchema.make({ documentNumber, reportedAt: now })),
-    Match.tag('Rejected', ({ reason }) => OrderErpRejectedSchema.make({ reason, rejectedSince: now })),
+    Match.tag('Rejected', (refusal) => refusalImport(now, refusal)),
     Match.exhaustive,
   );
 
@@ -3479,12 +3494,14 @@ const afterImported = (imported: ImportedReport, result: ErpImportResult): ErpIm
     Match.exhaustive,
   );
 
-/** A refused order keeps when it was first refused while the refusals go on; the same reason again is a no-op. */
+/** A refused order keeps when it was first refused while the refusals go on; the same reason and lines are a no-op. */
 const afterRejected = (rejected: RejectedReport, result: ErpImportResult, now: DateTime.Utc): ErpImportChange =>
   Match.value(result).pipe(
     Match.tag('Imported', (imported) => erpImportChanged(firstErpImport(imported, now))),
-    Match.tag('Rejected', ({ reason }) =>
-      reason === rejected.reason ? erpImportUnchanged : erpImportChanged({ ...rejected, reason }),
+    Match.tag('Rejected', (refusal) =>
+      refusal.reason === rejected.reason && sameRefusedLines(refusal.lines, rejected.lines)
+        ? erpImportUnchanged
+        : erpImportChanged(refusalImport(rejected.rejectedSince, refusal)),
     ),
     Match.exhaustive,
   );

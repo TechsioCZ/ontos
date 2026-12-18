@@ -12,6 +12,7 @@ import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details'
 import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   ErpDocumentNumberSchema,
+  ErpImportRejectedLinesSchema,
   ErpImportRejectionReasonSchema,
   OrderStatusSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -213,7 +214,11 @@ export const SymmyDemoOrderResponseSchema = Schema.Struct({ order: SymmyDemoOrde
 /** What the ERP did with one exported order: its document number, or the ERP's own reason for refusing it. */
 export const SymmyDemoOrderErpImportRequestSchema = Schema.Union([
   Schema.Struct({ documentNumber: ErpDocumentNumberSchema, outcome: Schema.Literal('imported') }),
-  Schema.Struct({ outcome: Schema.Literal('rejected'), reason: ErpImportRejectionReasonSchema }),
+  Schema.Struct({
+    lines: Schema.optionalKey(ErpImportRejectedLinesSchema),
+    outcome: Schema.Literal('rejected'),
+    reason: ErpImportRejectionReasonSchema,
+  }),
 ]);
 export type SymmyDemoOrderErpImportRequest = typeof SymmyDemoOrderErpImportRequestSchema.Type;
 export const SymmyDemoOrderErpImportResponseSchema = Schema.Struct({
@@ -225,6 +230,14 @@ export const SymmyDemoOrderErpImportResponseSchema = Schema.Struct({
 export const SymmyDemoOrderErpImportErrors = [...symmyWriteOptions.error, ...recordOrderErpImportActionErrors];
 
 /** The owner command for one report; the order's ERP state is its own, so no catalog revision applies. */
+/** A refusal as the owner command takes it: its lines only when the report names them. */
+const refusedResult = (
+  request: Extract<SymmyDemoOrderErpImportRequest, { readonly outcome: 'rejected' }>,
+): { readonly _tag: 'Rejected'; readonly lines?: NonNullable<typeof request.lines>; readonly reason: string } => {
+  const result = { _tag: 'Rejected' as const, reason: request.reason };
+  return request.lines === undefined ? result : { ...result, lines: request.lines };
+};
+
 export const symmyDemoOrderErpImportCommand = (orderId: string, request: SymmyDemoOrderErpImportRequest) => ({
   command: {
     _tag: 'RecordOrderErpImport' as const,
@@ -232,7 +245,7 @@ export const symmyDemoOrderErpImportCommand = (orderId: string, request: SymmyDe
     result:
       request.outcome === 'imported'
         ? { _tag: 'Imported' as const, documentNumber: request.documentNumber }
-        : { _tag: 'Rejected' as const, reason: request.reason },
+        : refusedResult(request),
   },
   expectedRevision: 0,
 });
