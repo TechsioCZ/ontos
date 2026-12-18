@@ -669,9 +669,19 @@ body {
   text-align: start;
 }
 
+/* A card stacks the rule, packs and note above its full-width add button. */
+.sf-quantity[data-layout="stack"] .sf-quantity__buy {
+  order: 1;
+  width: 100%;
+}
+
 .sf-quantity[data-layout="cart"] {
   justify-items: center;
   text-align: center;
+}
+
+.sf-quantity[data-layout="cart"] .sf-quantity__fix {
+  min-width: calc(var(--dimension-96) * 2);
 }
 
 .sf-quantity[data-layout="cart"] .sf-quantity__meta {
@@ -917,6 +927,17 @@ body {
   text-align: start;
 }
 
+/* A row turned card: stepper and buy button share its full width. */
+@container sf-variants (width < 1000px) {
+  .sf-variant-table__purchase-cell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sf-variant-table__purchase-cell .sf-quantity {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 .sf-variant-purchase .sf-pagination {
   margin-block-start: 0;
 }
@@ -1019,7 +1040,6 @@ body {
   .sf-variant-pager button {
     @apply cursor-pointer pagination-press font-pagination data-selected:font-pagination-current focus-visible:outline-(style:--default-ring-style) focus-visible:outline-(length:--default-ring-width) focus-visible:outline-pagination-ring focus-visible:outline-offset-(length:--default-ring-offset) border-(length:--border-pagination-width) rounded-pagination border-pagination-border-base disabled:text-pagination-fg-disabled disabled:bg-pagination-bg-disabled disabled:cursor-not-allowed disabled:border-pagination-border-disabled data-selected:border-pagination-border-active data-selected:bg-pagination-bg-active data-selected:text-pagination-fg-filled-active not-disabled:hover:border-pagination-border-hover not-disabled:hover:bg-pagination-bg-hover not-disabled:hover:text-pagination-fg-filled-active;
   }
-
 }
 
 .sf-product-card__name-link {

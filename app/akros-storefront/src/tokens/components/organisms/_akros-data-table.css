@@ -65,14 +65,6 @@
     --text-numeric-input-sm: var(--text-base);
   }
 
-  .sf-variant-table__purchase-cell {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .sf-variant-table__purchase-cell .sf-quantity {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
   .sf-variant-table__purchase-cell .sf-quantity__buy {
     --height-form-control-sm: var(--dimension-48);
     --padding-button-sm: var(--dimension-2) var(--dimension-6);

@@ -372,7 +372,7 @@ export const OrderQuantityField = ({
           value={value}
         />
       )}
-      {rule.pack !== undefined && !unavailable && (
+      {rule.pack !== undefined && !unavailable && fix === undefined && (
         <QuantityPacks
           current={current}
           format={format}

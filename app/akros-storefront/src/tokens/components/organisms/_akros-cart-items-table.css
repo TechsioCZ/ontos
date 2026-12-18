@@ -82,6 +82,11 @@
   font-size: var(--text-sm);
 }
 
+/* The cart's tall stepper size stays on the stepper; the fix and pack buttons keep the ordinary small size. */
+[data-sf-cart-line-quantity] :is(.sf-quantity__fix, .sf-quantity__packs) {
+  --height-form-control-sm: var(--dimension-36);
+}
+
 @utility sf-cart-row-content {
   @apply flex items-center;
 
