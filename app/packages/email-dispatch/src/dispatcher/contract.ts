@@ -25,6 +25,7 @@ export const EmailDeliveryEventSchema = Schema.Literals([
   'SHIPPED',
   'DELIVERED',
   'CANCELLED',
+  'ERP_DOCUMENT',
   'PAYMENT_REMINDER',
   'AGENDA_NOTIFICATION',
   'INQUIRY_RECEIVED',
@@ -139,6 +140,7 @@ export const emailEventLabels = {
   CANCELLED: 'Stornovaná',
   CONFIRMED: 'Zpracovává se',
   DELIVERED: 'Dokončená',
+  ERP_DOCUMENT: 'Doklad z ERP',
   INQUIRY_RECEIVED: 'Nový dotaz z e-shopu',
   ORDER_CREATED: 'Přijetí objednávky',
   PAYMENT_REMINDER: 'Upomínka k úhradě',
@@ -172,9 +174,29 @@ export const AkrosOrderPaymentMethodSchema = Schema.Literals([
 ]);
 export type AkrosOrderPaymentMethod = typeof AkrosOrderPaymentMethodSchema.Type;
 
+/** The kinds of ERP documents of an order (merchandise `OrderErpDocumentKindSchema`). */
+export const AkrosOrderDocumentKindSchema = Schema.Literals([
+  'DEPOSIT_INVOICE',
+  'INVOICE',
+  'CREDIT_NOTE',
+  'DELIVERY_NOTE',
+]);
+export type AkrosOrderDocumentKind = typeof AkrosOrderDocumentKindSchema.Type;
+
+/** An ERP document of the order as merchandise stores it; `file` once the integrator delivered its PDF. */
+export const AkrosOrderDocumentSchema = Schema.Struct({
+  file: Schema.optionalKey(Schema.Struct({ filename: Schema.String })),
+  issuedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  kind: AkrosOrderDocumentKindSchema,
+  number: Schema.String,
+});
+export type AkrosOrderDocument = typeof AkrosOrderDocumentSchema.Encoded;
+
 /** Minimal read shape of a persisted AKROS order (demo_merchandise.orders document, encoded form). */
 export const AkrosOrderInputSchema = Schema.Struct({
   channel: Schema.optionalKey(Schema.String),
+  /** The order's secret submission id: the proof its documents are downloaded with from the e-mail. */
+  clientRequestId: Schema.optionalKey(Schema.String.pipe(Schema.brand('EmailOrderClientRequestId'))),
   contact: Schema.optionalKey(
     Schema.Struct({
       email: Schema.RedactedFromValue(Schema.String),
@@ -193,6 +215,13 @@ export const AkrosOrderInputSchema = Schema.Struct({
   ),
   demo: Schema.optionalKey(Schema.Boolean),
   demoCleanup: Schema.optionalKey(Schema.Struct({ at: Schema.DateTimeUtcFromString })),
+  /** What the ERP reported: its documents, each e-mailed once when its PDF arrives. */
+  erpState: Schema.optionalKey(
+    Schema.Struct({
+      documents: Schema.optionalKey(Schema.Array(AkrosOrderDocumentSchema)),
+      observedAt: Schema.DateTimeUtcFromString,
+    }),
+  ),
   history: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

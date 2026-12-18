@@ -1,6 +1,6 @@
 import { amountRuleOf, lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
-import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
+import type { AgendaNotificationInput, AkrosOrderDocument, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
@@ -189,6 +189,59 @@ export const akrosOrderEmail = (
     `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
     `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
+  return {
+    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    subject,
+    text,
+  };
+};
+
+/**
+ * Where the shopper downloads one ERP document of the order: the storefront's document route with the order's secret
+ * submission id as the proof, so the link works without signing in (akros-storefront `orderDocumentHref`).
+ */
+export const orderDocumentUrl = (
+  storefrontUrl: string,
+  order: Pick<AkrosOrderInput, 'id'>,
+  document: Pick<AkrosOrderDocument, 'kind' | 'number'>,
+  proof: string,
+): string =>
+  `${storefrontUrl.endsWith('/') ? storefrontUrl.slice(0, -1) : storefrontUrl}/api/ontos/orders/${encodeURIComponent(order.id)}/documents/${encodeURIComponent(
+    `${document.kind}~${document.number}`,
+  )}?proof=${encodeURIComponent(proof)}`;
+
+/** The e-mail of one ERP document whose PDF arrived, wholly in `language`, with its download link. */
+export const akrosOrderDocumentEmail = (
+  order: AkrosOrderInput,
+  document: AkrosOrderDocument,
+  options: {
+    readonly downloadUrl: string;
+    readonly language: OrderEmailLanguage;
+    readonly storefrontName?: 'AKROS' | 'ŠroubShop';
+    readonly storefrontUrl: string;
+  },
+): RenderedEmail => {
+  const copy = orderEmailCopy[options.language];
+  const brand = options.storefrontName ?? 'ŠroubShop';
+  const name = `${copy.document.kinds[document.kind]} ${document.number}`;
+  const subject = copy.document.subject(brand, name, order.number);
+  const lead = copy.document.lead(order.number, name);
+  const { downloadUrl, storefrontUrl } = options;
+  const text = [
+    copy.greeting,
+    lead,
+    `${copy.document.download}: ${downloadUrl}`,
+    `${copy.regards}\n${copy.team(brand)}`,
+    `${copy.demoNote}\n${copy.shop(brand)}: ${storefrontUrl}`,
+  ].join('\n\n');
+  const body =
+    `<p>${escapeHtml(copy.greeting)}</p>` +
+    `<p>${escapeHtml(lead)}</p>` +
+    `<p><a href="${escapeHtml(downloadUrl)}" style="font-weight:bold">${escapeHtml(copy.document.download)}: ${escapeHtml(name)}</a></p>` +
+    `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
+  const footer =
+    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
+    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
   return {
     html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
     subject,

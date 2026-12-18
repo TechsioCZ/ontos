@@ -2,7 +2,7 @@
 // method code, as the storefront names them (akros-storefront i18n `checkout.methods`): the order stores Czech labels
 // for staff and the ERP, which a Slovak or English shopper must not read.
 import { Schema } from 'effect';
-import type { AkrosOrderPaymentMethod, AkrosOrderShippingMethod } from './contract.ts';
+import type { AkrosOrderDocumentKind, AkrosOrderPaymentMethod, AkrosOrderShippingMethod } from './contract.ts';
 import type { AkrosOrderEmailEvent as Event } from './templates.ts';
 
 /** The languages order e-mails are written in: those of the storefront's dictionaries. */
@@ -14,6 +14,13 @@ export interface OrderEmailCopy {
   readonly currentStatus: string;
   readonly deliveryAddress: string;
   readonly demoNote: string;
+  /** The e-mail sent once per ERP document of the order when its PDF arrives. */
+  readonly document: {
+    readonly download: string;
+    readonly kinds: Readonly<Record<AkrosOrderDocumentKind, string>>;
+    readonly lead: (orderNumber: string, document: string) => string;
+    readonly subject: (brand: string, document: string, orderNumber: string) => string;
+  };
   readonly greeting: string;
   readonly inclVat: string;
   readonly item: string;
@@ -50,6 +57,18 @@ const cs: OrderEmailCopy = {
   demoNote:
     'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
     'nepředává dopravci ani nedoručuje a nic se neplatí.',
+  document: {
+    download: 'Stáhnout PDF',
+    kinds: {
+      CREDIT_NOTE: 'Dobropis',
+      DELIVERY_NOTE: 'Dodací list',
+      DEPOSIT_INVOICE: 'Zálohová faktura',
+      INVOICE: 'Faktura',
+    },
+    lead: (orderNumber, document) =>
+      `K vaší objednávce č. ${orderNumber} je připraven doklad ${document}. Stáhnete si ho v PDF odkazem níže.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávce ${orderNumber}`,
+  },
   greeting: 'Dobrý den,',
   inclVat: 'vč. DPH',
   item: 'Položka',
@@ -108,6 +127,18 @@ const sk: OrderEmailCopy = {
   demoNote:
     'Ukážkové prostredie OntOS (DEMO): tento e-mail bol skutočne odoslaný cez SMTP, ale tovar sa nevychystáva, ' +
     'neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
+  document: {
+    download: 'Stiahnuť PDF',
+    kinds: {
+      CREDIT_NOTE: 'Dobropis',
+      DELIVERY_NOTE: 'Dodací list',
+      DEPOSIT_INVOICE: 'Zálohová faktúra',
+      INVOICE: 'Faktúra',
+    },
+    lead: (orderNumber, document) =>
+      `K vašej objednávke č. ${orderNumber} je pripravený doklad ${document}. Stiahnete si ho v PDF odkazom nižšie.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávke ${orderNumber}`,
+  },
   greeting: 'Dobrý deň,',
   inclVat: 's DPH',
   item: 'Položka',
@@ -166,6 +197,18 @@ const en: OrderEmailCopy = {
   demoNote:
     'OntOS demo environment (DEMO): this e-mail was really sent over SMTP, but no goods are picked, handed to a ' +
     'carrier or delivered, and nothing is charged.',
+  document: {
+    download: 'Download PDF',
+    kinds: {
+      CREDIT_NOTE: 'Credit note',
+      DELIVERY_NOTE: 'Delivery note',
+      DEPOSIT_INVOICE: 'Advance invoice',
+      INVOICE: 'Invoice',
+    },
+    lead: (orderNumber, document) =>
+      `The document ${document} for your order no. ${orderNumber} is ready. Download it as a PDF with the link below.`,
+    subject: (brand, document, orderNumber) => `${brand} – ${document} for order ${orderNumber}`,
+  },
   greeting: 'Hello,',
   inclVat: 'incl. VAT',
   item: 'Item',

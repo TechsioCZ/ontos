@@ -88,7 +88,7 @@ export interface ParsedDeliveryId {
   readonly subjectId: string;
 }
 
-/** `akros-order:<order id>:<event>`, `rent-reminder:<id>`, `facility-agenda:<principal id>:<batch instant>`. */
+/** `akros-order:<order id>:<event>` (an ERP document: `<event>` = `ERP_DOCUMENT:<kind>:<number>`), `rent-reminder:<id>`, `facility-agenda:<principal id>:<batch instant>`. */
 export const parseDeliveryId = (deliveryId: string): ParsedDeliveryId | null => {
   const separator = deliveryId.indexOf(':');
   const source = deliveryId.slice(0, separator);
@@ -104,8 +104,10 @@ export const parseDeliveryId = (deliveryId: string): ParsedDeliveryId | null => 
       source: kind,
       subjectId: rest,
     })),
+    // `<order id>:<event>`; an ERP document's event names its kind and number (`ERP_DOCUMENT:<kind>:<number>`).
     Match.when('akros-order', (kind) => {
-      const end = rest.lastIndexOf(':');
+      const document = rest.indexOf(':ERP_DOCUMENT:');
+      const end = document === -1 ? rest.lastIndexOf(':') : document;
       return end <= 0 ? null : { source: kind, subjectId: rest.slice(0, end) };
     }),
     Match.when('facility-agenda', (kind) => {
