@@ -136,11 +136,29 @@ it.effect('gives every stored version, an overwrite included, a fresh technical 
   }),
 );
 
-it.effect('exposes no delete or revision operation on the port', () =>
+it.effect('has one way to remove bytes, the erase of one key, and no delete or revision operation', () =>
   Effect.gen(function* surface() {
     const storage = yield* makeInMemoryObjectStorage();
-    // `providerId` is the provider's identity, not an operation: the operations stay get, put and stat only.
-    expect(Object.keys(storage.service).toSorted()).toEqual(['get', 'providerId', 'put', 'stat']);
+    // `providerId` is the provider's identity, not an operation: the operations are erase, get, put and stat only.
+    expect(Object.keys(storage.service).toSorted()).toEqual(['erase', 'get', 'providerId', 'put', 'stat']);
+  }),
+);
+
+it.effect('erases the one key it was handed, records the call, and takes an injected fault', () =>
+  Effect.gen(function* eraseOne() {
+    const storage = yield* makeInMemoryObjectStorage();
+    yield* storage.service.put({ body, contentType: 'x/y', key: key(assetA) });
+    yield* storage.service.put({ body, contentType: 'x/y', key: key(assetB) });
+    const faulty = yield* withObjectStorageFaults([{ failure: failures.timeout, operation: 'erase', times: 1 }]).pipe(
+      Effect.provideService(ObjectStorage, storage.service),
+    );
+    expect(yield* Effect.flip(faulty.erase(key(assetA)))).toBe(failures.timeout);
+    expect(yield* storage.peek(key(assetA))).toEqual(Option.some(bytes));
+    expect(yield* faulty.erase(key(assetA))).toEqual({ kind: 'erased' });
+    expect(yield* faulty.erase(key(assetA))).toEqual({ kind: 'erased' });
+    expect(yield* storage.peek(key(assetA))).toEqual(Option.none());
+    expect(yield* storage.peek(key(assetB))).toEqual(Option.some(bytes));
+    expect((yield* storage.calls).filter(({ operation }) => operation === 'erase')).toHaveLength(2);
   }),
 );
 

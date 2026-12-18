@@ -7,7 +7,13 @@ import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
-import { MediaAssetNotFound, MediaContentConflict, MediaNotReady, MediaUnavailable } from '../../media/errors.ts';
+import {
+  MediaAssetNotFound,
+  MediaContentConflict,
+  MediaContentErased,
+  MediaNotReady,
+  MediaUnavailable,
+} from '../../media/errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef } from '../../media/identity.ts';
 import {
   ProvenMediaIntegrityFinding,
@@ -55,6 +61,7 @@ const IntegrityAuditEvidenceSchema = Schema.Struct({
 const MediaIntegrityRecordFailureSchema = Schema.Union([
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
   MediaNotReady,
   MediaUnavailable,
 ]);
@@ -79,7 +86,7 @@ const handleRecordAssetIntegrityFailure = Effect.fn('RecordAssetIntegrityFailure
   ) {
     const { finding, repository } = context.services;
     const mediaAssetId = yield* resolveMediaAssetRef(payload.mediaAssetRef, context.scope.tenantId);
-    const asset = yield* repository.find(mediaAssetId);
+    const asset = yield* repository.findPresent(mediaAssetId);
     yield* context.recordDataAccess({
       accessKind: 'read',
       queryHash: queryHashOf(context.scope.tenantId, mediaAssetId),

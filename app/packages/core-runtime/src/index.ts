@@ -1116,6 +1116,7 @@ export { grantPublicUseAction } from './modules/actions/grant-public-use.action.
 export { recordAssetIntegrityFailureAction } from './modules/actions/record-asset-integrity-failure.action.ts';
 export { recordSupportImpersonationAction } from './modules/actions/record-support-impersonation.action.ts';
 export { renameDisplayFilenameAction } from './modules/actions/rename-display-filename.action.ts';
+export { requestAssetDisposalAction } from './modules/actions/request-asset-disposal.action.ts';
 export { reservePrincipalBindingAction } from './modules/actions/reserve-principal-binding.action.ts';
 export { revokePublicUseAction } from './modules/actions/revoke-public-use.action.ts';
 export { saveTenantThemeAction } from './modules/actions/save-tenant-theme.action.ts';

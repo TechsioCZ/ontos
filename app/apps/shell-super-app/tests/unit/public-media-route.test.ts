@@ -42,6 +42,7 @@ const answer = Effect.fn('PublicMediaRouteTest.answer')(function* answer(method:
   yield* storage.service.put({ body: Stream.make(bytes), contentType: 'image/png', key: storageKey });
   const asset = {
     byteSize: BigInt(bytes.byteLength),
+    contentDisposalRequestedAt: null,
     contentSha256: 'a'.repeat(64),
     mimeType: 'image/png',
     processingStatus: 'ready',

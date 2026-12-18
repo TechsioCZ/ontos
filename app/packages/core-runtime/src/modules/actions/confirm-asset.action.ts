@@ -11,6 +11,7 @@ import { defineAction } from '../../actions/definition.ts';
 import {
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaNotReady,
@@ -54,6 +55,7 @@ type ConfirmAssetContext = ActionHandlerContext<typeof domainEvents, ConfirmAsse
 const MediaConfirmFailureSchema = Schema.Union([
   MediaAssetNotFound,
   MediaContentConflict,
+  MediaContentErased,
   MediaIngestUncertain,
   MediaIntegrityFailed,
   MediaNotReady,
@@ -85,7 +87,7 @@ const handleConfirmAsset = Effect.fn('ConfirmAssetAction.handle')(function* hand
 ) {
   const { repository, verification } = context.services;
   const mediaAssetId = yield* resolveMediaAssetRef(payload.mediaAssetRef, context.scope.tenantId);
-  const asset = yield* repository.find(mediaAssetId);
+  const asset = yield* repository.findPresent(mediaAssetId);
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: queryHashOf(context.scope.tenantId, mediaAssetId),

@@ -112,11 +112,38 @@ export interface ObjectBody {
 }
 
 /**
- * The provider seam of Core Media. It deliberately has no delete and no overwrite-in-place of a confirmed
- * object: which key may be written again is the Media Asset row's decision, not the provider's. No provider SDK
- * is imported here; the real adapter implements this port in its own lane.
+ * What the provider proved about one erase.
+ *
+ * - `erased`: a read back found nothing under exactly this key: no object, no version, no delete marker and no
+ *   unfinished upload. It is the only success.
+ * - `partial`: the read back still finds something and nothing refused: the provider accepted a removal and kept
+ *   content, or a write arrived meanwhile.
+ * - `blocked`: the provider refused (Object Lock, retention, legal hold or access) and content may remain.
+ * - `indeterminate`: a removal was sent and whether the content is gone could not be established, which includes a
+ *   removal that was never answered and may still be carried out.
+ *
+ * The effect fails only when the provider answered every removal it was sent with a technical failure or none could
+ * be sent: nothing was removed.
+ */
+export type EraseResult =
+  | { readonly kind: 'erased' }
+  | { readonly kind: 'partial' }
+  | { readonly kind: 'blocked' }
+  | { readonly kind: 'indeterminate' };
+
+/**
+ * The provider seam of Core Media. It deliberately has no overwrite-in-place of a confirmed object: which key may be
+ * written again is the Media Asset row's decision, not the provider's. The one way to remove bytes is `erase` of one
+ * key, which is for the content disposal of that asset (ADR-0042) and nothing else. No provider SDK is imported here;
+ * the real adapter implements this port in its own lane.
  */
 export interface ObjectStorageService {
+  /**
+   * Removes everything stored under exactly this key and reads back to prove it. Never a bucket, a prefix or another
+   * key. Safe to repeat: a key with nothing under it is `erased`. A write still in flight may commit after the read
+   * back, so the caller that lets a write outlive the erase has to erase again.
+   */
+  readonly erase: (key: MediaStorageKey) => Effect.Effect<EraseResult, ObjectStorageFailure>;
   /** Opens the stored object as a stream with its stat, or fails with the typed provider failure. */
   readonly get: (key: MediaStorageKey) => Effect.Effect<ObjectBody, ObjectStorageFailure>;
   /**
@@ -158,6 +185,7 @@ const notConfigured = () =>
  * The reserve Action refuses on it, so no asset is ever recorded against it.
  */
 export const unconfiguredObjectStorage: ObjectStorageService = {
+  erase: notConfigured,
   get: notConfigured,
   providerId: 'core-media-unconfigured',
   put: notConfigured,

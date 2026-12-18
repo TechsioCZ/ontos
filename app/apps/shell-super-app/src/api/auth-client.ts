@@ -137,6 +137,7 @@ import type {
   ShellReloadRequiredProblem,
   ShellInternalProblem,
   IdentityProblem,
+  ShellContentErasedProblem,
   ApiKeyIssueResponse,
   ApiKeyLifecycleResponse,
   ChangePrincipalStatusPayload,
@@ -246,6 +247,8 @@ export type ShellSearchSuggestionsClientError = Exclude<ShellSearchClientError, 
 export type ShellResourceClientError = ShellTargetClientError;
 
 export type IdentityClientError = IdentityProblem | HttpClientError.HttpClientError | Schema.SchemaError;
+/** An Action that writes against a Media Asset may also answer that its content was disposed of. */
+export type MediaActionClientError = IdentityClientError | ShellContentErasedProblem;
 
 export interface IdentityClientOptions extends ShellAuthenticationClientOptions {
   readonly idempotencyKey: string;
@@ -557,7 +560,7 @@ export const executeTenantTheme = (
 export const executeRenameDisplayFilename = (
   payload: RenameDisplayFilenamePayload,
   options: IdentityClientOptions,
-): Effect.Effect<RenameDisplayFilenameResult, IdentityClientError> =>
+): Effect.Effect<RenameDisplayFilenameResult, MediaActionClientError> =>
   encodeRenameDisplayFilenamePayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -573,7 +576,7 @@ export const executeRenameDisplayFilename = (
 export const executeConfirmAsset = (
   payload: ConfirmAssetPayload,
   options: IdentityClientOptions,
-): Effect.Effect<ConfirmAssetResult, IdentityClientError> =>
+): Effect.Effect<ConfirmAssetResult, MediaActionClientError> =>
   encodeConfirmAssetPayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -649,7 +652,7 @@ export const executeChangeDocumentLink = (
 export const executeGrantPublicUse = (
   payload: GrantPublicUsePayload,
   options: IdentityClientOptions,
-): Effect.Effect<GrantPublicUseResult, IdentityClientError> =>
+): Effect.Effect<GrantPublicUseResult, MediaActionClientError> =>
   encodeGrantPublicUsePayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>

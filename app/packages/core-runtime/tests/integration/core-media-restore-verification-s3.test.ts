@@ -50,6 +50,7 @@ const rowOf = (
   sealed: { readonly bytes: Uint8Array; readonly versionRef: string | null },
 ): RestoredMediaAssetRow => ({
   byteSize: BigInt(sealed.bytes.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(sealed.bytes),
   mediaAssetId: identity.mediaAssetId,
   processingStatus: 'ready',

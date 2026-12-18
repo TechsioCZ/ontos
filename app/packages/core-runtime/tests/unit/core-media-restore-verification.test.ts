@@ -27,6 +27,7 @@ const PROVIDER = 'in-memory-test-double';
 
 const rowOf = (overrides: Partial<RestoredMediaAssetRow> = {}): RestoredMediaAssetRow => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   mediaAssetId: assetId,
   processingStatus: 'ready',
@@ -61,7 +62,9 @@ it.effect(
       // Nothing but a stat, then a read (whose own consistency check stats again): no put beyond the fixture, no delete.
       expect(yield* callsAfterSetup(storage)).toEqual(['stat', 'get', 'stat']);
       expect(Object.keys(storage.service).toSorted()).toEqual(
-        ['get', 'maximumObjectBytes', 'providerId', 'put', 'stat'].filter((name) => name in storage.service).toSorted(),
+        ['erase', 'get', 'maximumObjectBytes', 'providerId', 'put', 'stat']
+          .filter((name) => name in storage.service)
+          .toSorted(),
       );
     }),
 );
