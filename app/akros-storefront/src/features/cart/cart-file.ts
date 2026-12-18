@@ -134,6 +134,18 @@ const quantityOf = (value: string) => {
 };
 
 /**
+ * Decodes an uploaded file: UTF-8 when the bytes are valid UTF-8 (our export, modern tools), otherwise windows-1250,
+ * the encoding Czech and Slovak Excel ("CSV (oddělený středníkem)") and ABRA exports write by default.
+ */
+export const decodeCartFile = (bytes: ArrayBuffer | Uint8Array): string => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1250").decode(bytes);
+  }
+};
+
+/**
  * Reads an order list: a code column and a quantity column. A header row is optional and may name the columns in
  * Czech, Slovak or English (an exported cart reads back as is); without one, the code is the first column and the
  * quantity the second. Dependency-free; accepts a BOM, CRLF or LF, quotes, `;`/tab/`,` and a decimal comma.

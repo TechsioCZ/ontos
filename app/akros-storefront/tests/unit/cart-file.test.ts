@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CART_FILE_MAX_ROWS, parseCsv, toCsv } from "@/features/cart/cart-file";
+import { CART_FILE_MAX_ROWS, decodeCartFile, parseCsv, toCsv } from "@/features/cart/cart-file";
 import { cs } from "@/i18n/cs";
 
 describe("cart CSV export", () => {
@@ -59,6 +59,22 @@ describe("cart CSV import", () => {
     const file = 'poznámka;Množství;KÓD\r\n"dva\r\nřádky";2,5;X1\r\n';
     expect(parseCsv(file).rows).toStrictEqual([{ code: "X1", quantity: 2.5, row: 2 }]);
     expect(parseCsv("sku\tqty\nY\t4\n").rows).toStrictEqual([{ code: "Y", quantity: 4, row: 2 }]);
+  });
+
+  it("decodes a windows-1250 file that Czech Excel saved, and UTF-8 as UTF-8", () => {
+    const file = "kód;název;množství;jednotka\r\nA1;Šroub;100;ks\r\n";
+    // The same text as Czech Excel saves it: windows-1250, one byte per letter.
+    const cp1250 = Uint8Array.from(
+      file,
+      (char) => ({ á: 0xe1, í: 0xed, ó: 0xf3, Š: 0x8a, ž: 0x9e })[char] ?? char.codePointAt(0) ?? 0,
+    );
+    const decoded = decodeCartFile(cp1250);
+    expect(decoded).toBe(file);
+    expect(parseCsv(decoded)).toMatchObject({
+      invalid: [],
+      rows: [{ code: "A1", quantity: 100, row: 2 }],
+    });
+    expect(decodeCartFile(new TextEncoder().encode(`\uFEFF${file}`))).toBe(file);
   });
 
   it("reads at most the row cap", () => {
