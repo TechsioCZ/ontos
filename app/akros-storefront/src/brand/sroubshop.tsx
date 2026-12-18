@@ -3,7 +3,6 @@
 import "server-only";
 import { ContentGallery } from "@/components/content-gallery";
 import StoreLink from "@/components/store-link";
-import { blogArticles } from "@/content/editorial";
 import type { Brand, GalleryImage } from "./types";
 
 const FASTENER_WAREHOUSE = "/storefront/content/about-fastener-warehouse.png";
@@ -351,15 +350,6 @@ export const sroubshop: Brand = {
   name: NAME,
   pages: {
     about: { cs: aboutCs, en: aboutEn, sk: aboutSk },
-    blog: {
-      articles: blogArticles([
-        RAILING,
-        "/storefront/content/blog-torque.png",
-        "/storefront/content/blog-news.png",
-        "/storefront/content/blog-photovoltaics.png",
-      ]),
-      featuredImage: "/storefront/content/blog-featured.png",
-    },
     branches: [
       {
         address: {
