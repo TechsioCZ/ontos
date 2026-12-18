@@ -255,6 +255,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
       head and an alias that finds nothing.
 
     At the end every text Product the run made ACTIVE is retired in Catalog (`cleanup` phase), whatever happened.
+    A Product whose SKU an owner refused after activation is among them, but no check uses it.
 
 14. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
     and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill

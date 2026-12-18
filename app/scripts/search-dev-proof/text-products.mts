@@ -67,6 +67,9 @@ export interface TextProductsInput {
   readonly timeout: Duration.Duration;
 }
 
+/** What the owner Actions of the run need: its id and demo-owner's session. */
+type OwnerInput = Pick<TextProductsInput, 'runId' | 'session'>;
+
 const ref = (session: StaffSession, resourceType: string, resourceId: string) => ({
   moduleId: CATALOG_MODULE,
   resourceId,
@@ -75,7 +78,7 @@ const ref = (session: StaffSession, resourceType: string, resourceId: string) =>
 });
 
 /** The Variant's SKU and the guest grants that let a Guest find and see it as that Variant's current code. */
-const assignSku = (input: TextProductsInput, spec: TextProductSpec, variantId: string, sku: string) =>
+const assignSku = (input: OwnerInput, spec: TextProductSpec, variantId: string, sku: string) =>
   Effect.gen(function* codes() {
     const run = { runId: input.runId };
     const evidenceRefs = [`${OWNER_ACTOR}:${input.runId}`];
@@ -144,8 +147,8 @@ const assignSku = (input: TextProductsInput, spec: TextProductSpec, variantId: s
     );
   });
 
-/** Creates, names and activates one Product, then gives it its SKU; FAIL with the owner's refusal answers none. */
-const createTextProduct = (input: TextProductsInput, spec: TextProductSpec) =>
+/** Creates, names and activates one Product; FAIL with the owner's refusal answers none. */
+const activateTextProduct = (input: OwnerInput, spec: TextProductSpec) =>
   ownerStep(
     PHASE,
     `create and activate product "${spec.name}"`,
@@ -196,18 +199,46 @@ const createTextProduct = (input: TextProductsInput, spec: TextProductSpec) =>
         { runId: input.runId, session },
         { productId: product.productId, revision, step: `text ${spec.key}`, variantId: product.variantId },
       );
-      if (spec.sku !== undefined) {
-        yield* assignSku(input, spec, product.variantId, spec.sku);
-      }
       return product;
     }),
     (product) => ({ productId: product.productId, variantId: product.variantId }),
   );
 
-/** Creates and activates every Product; those an owner refused are absent and their FAIL is recorded. */
-export const createTextProducts = (input: TextProductsInput, specs: readonly TextProductSpec[]) =>
-  Effect.forEach(specs, (spec) => createTextProduct(input, spec), { concurrency: 1 }).pipe(
-    Effect.map((created) => created.flatMap((product) => Option.toArray(product))),
+/** The run's text Products: every one the run made ACTIVE (all retired at the end), and those the checks may use. */
+export interface TextProducts {
+  readonly active: readonly TextProduct[];
+  readonly usable: readonly TextProduct[];
+}
+
+/**
+ * Creates and activates every Product, then gives each its SKU when it has one. A Product an owner refused before it
+ * was ACTIVE is absent; one whose SKU was refused stays among the active ones, so it is still retired, but no check
+ * uses it. Every refusal is recorded as its step's FAIL.
+ */
+export const createTextProducts = (input: OwnerInput, specs: readonly TextProductSpec[]) =>
+  Effect.forEach(
+    specs,
+    (spec) =>
+      Effect.gen(function* create() {
+        const product = yield* activateTextProduct(input, spec);
+        if (Option.isNone(product) || spec.sku === undefined) {
+          return { product, usable: Option.isSome(product) };
+        }
+        const { sku } = spec;
+        const coded = yield* ownerStep(
+          PHASE,
+          `give product "${spec.name}" its SKU`,
+          assignSku(input, spec, product.value.variantId, sku),
+          () => ({ productId: product.value.productId, sku }),
+        );
+        return { product, usable: Option.isSome(coded) };
+      }),
+    { concurrency: 1 },
+  ).pipe(
+    Effect.map((created): TextProducts => ({
+      active: created.flatMap(({ product }) => Option.toArray(product)),
+      usable: created.flatMap(({ product, usable }) => (usable ? Option.toArray(product) : [])),
+    })),
   );
 
 /**
@@ -265,10 +296,7 @@ export const serveTextProducts = (input: TextProductsInput, products: readonly T
   });
 
 /** Retires every Product the run made ACTIVE, so no run Product stays on the storefront. */
-export const retireTextProducts = (
-  input: Pick<TextProductsInput, 'runId' | 'session'>,
-  products: readonly TextProduct[],
-) =>
+export const retireTextProducts = (input: OwnerInput, products: readonly TextProduct[]) =>
   Effect.forEach(
     products,
     (product) =>

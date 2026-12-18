@@ -138,7 +138,7 @@ export const runTextProof = (input: TextProofInput) =>
     const context: TextContext = { input, owner, products, switches };
     yield* Effect.acquireUseRelease(
       createTextProducts(products, textProductSpecs(input.token)),
-      (created) => runChecks(context, created),
-      (created) => retireTextProducts(products, created),
+      (created) => runChecks(context, created.usable),
+      (created) => retireTextProducts(products, created.active),
     );
   });
