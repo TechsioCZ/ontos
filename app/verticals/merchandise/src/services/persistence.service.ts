@@ -5856,12 +5856,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     /**
      * The records read's transaction step: database queries only; rights come from {@link merchandiseRecordsGrants}
      * and the company's rates from Tax ({@link prepareReadTaxRates}), both prepared before it.
-     * `detailLimit` lifts the 2-product cap of variant-carrying pages for in-process callers (agent review).
      */
     const records = Effect.fn('Merchandise.records')(function* records(
       request: RecordsRequest,
       readPrepared: RecordsPrepared,
-      options: { readonly detailLimit?: number } = {},
     ) {
       const { grants, tax } = readPrepared;
       const view = request.view ?? {};
@@ -5894,7 +5892,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       const [staffPage, shop] = yield* Effect.all(
         [
-          staffProducts(transaction, store, view, storefront, options).pipe(Effect.mapError(unavailable)),
+          staffProducts(transaction, store, view, storefront).pipe(Effect.mapError(unavailable)),
           productStorefrontOf(legalEntityId, {
             akros: AKROS_STOREFRONT_ORIGIN,
             shop: SHOP_STOREFRONT_ORIGIN,
@@ -5937,15 +5935,18 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ...ledger,
         orders: [...orderList.orders],
         products: [...page.products],
+        productsTruncatedByBudget: page.truncatedByBudget,
         revision: head.revision,
         symmyProductCount: totals.symmyProductCount,
         totalProducts: page.total,
       } satisfies RecordsResponse;
       // Staff only: the storefront answer never carries how many orders the ERP integrator reported.
+      const pagedResponse =
+        page.nextOffset === undefined ? staffResponse : { ...staffResponse, productsNextOffset: page.nextOffset };
       const withErpReports: RecordsResponse =
         'erpReportedOrderCount' in totals
-          ? { ...staffResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
-          : staffResponse;
+          ? { ...pagedResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
+          : pagedResponse;
       const withSettings =
         view.storefrontCatalogSettings === true
           ? { ...withErpReports, storefrontCatalogSettings: head.storefrontCatalogSettings }
