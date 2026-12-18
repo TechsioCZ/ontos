@@ -85,7 +85,7 @@ import {
   readCatalogSearchClassificationClosure,
 } from './catalog-search-classifications.ts';
 import type { CategoryPublicationSource, ClassificationStatementRunner } from './catalog-search-classifications.ts';
-import { assembleCatalogSearchCodes, catalogSearchCodeStatements } from './catalog-search-code-facts.ts';
+import { assembleCatalogSearchCodes, catalogSearchCodePageStatement } from './catalog-search-code-facts.ts';
 import type { CatalogSearchCodeRow, CatalogSearchSkuRow } from './catalog-search-code-facts.ts';
 import { captureCatalogSearchReadInstant, readCatalogSearchBasis } from './catalog-search-currentness.ts';
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
@@ -969,15 +969,20 @@ interface PageAuthorityFamilies {
   readonly labels: readonly unknown[];
 }
 
+/** The two code families the one page statement carries, under the names the statement uses. */
+interface CatalogSearchCodeFamilies {
+  readonly gtins: readonly CatalogSearchCodeRow[];
+  readonly skus: readonly CatalogSearchSkuRow[];
+}
+
 interface FactRows {
   readonly closure: readonly unknown[];
+  readonly codes: CatalogSearchCodeFamilies;
   readonly fence: readonly unknown[];
   readonly grants: readonly unknown[];
-  readonly gtins: readonly CatalogSearchCodeRow[];
   readonly labels: readonly unknown[];
   readonly members: CatalogSearchMemberRows;
   readonly productIds: readonly string[];
-  readonly skus: readonly CatalogSearchSkuRow[];
   readonly values: CatalogSearchValueRows;
 }
 
@@ -1011,7 +1016,6 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
     ),
   );
   const page = { asOf: at, locale, productIds, tenantId };
-  const code = catalogSearchCodeStatements({ productIds, tenantId });
   const classificationPage = { productIds, tenantId };
   // The fence lock comes first; the bounded closure statements run after it on the same executor.
   const [fence, closure] = yield* Effect.all(
@@ -1031,7 +1035,15 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   );
   const families = yield* Effect.all(
     {
-      gtins: sourceRows<CatalogSearchCodeRow>(executor, 'codes.gtins', code.gtins),
+      codes: sourceFamilies<CatalogSearchCodeFamilies>(
+        executor,
+        'codes',
+        catalogSearchCodePageStatement({ productIds, tenantId }),
+      ).pipe(
+        Effect.flatMap((codeFamilies) =>
+          codeFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(codeFamilies),
+        ),
+      ),
       members: sourceFamilies<CatalogSearchMemberRows>(
         executor,
         'members',
@@ -1041,7 +1053,6 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
           memberFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(memberFamilies),
         ),
       ),
-      skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
       values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)).pipe(
         Effect.flatMap((valueFamilies) =>
           valueFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(valueFamilies),
@@ -1076,8 +1087,8 @@ interface PageFacts {
 }
 
 const familyCodes = (rows: FactRows): readonly FamilyCodeRow[] => [
-  ...rows.skus.map((row): FamilyCodeRow => ({ ...row, family: sku })),
-  ...rows.gtins.map((row): FamilyCodeRow => ({ ...row, family: gtin })),
+  ...rows.codes.skus.map((row): FamilyCodeRow => ({ ...row, family: sku })),
+  ...rows.codes.gtins.map((row): FamilyCodeRow => ({ ...row, family: gtin })),
 ];
 
 const publishMembers = (context: MemberContext, verifiedProducts: readonly MemberProduct[]) =>
@@ -1112,10 +1123,10 @@ const assembleCodes = Effect.fn('Catalog.assembleCatalogSearchSourceCodes')(func
   const uses = new Map(decided.map(({ decision, row }) => [codeKey(row.family, row), decision.uses] as const));
   const assembled = yield* assembleCatalogSearchCodes({
     grant: (family, row) => Option.getOrUndefined(publicUses(uses.get(codeKey(family, row)) ?? [])),
-    gtins: rows.gtins,
+    gtins: rows.codes.gtins,
     members: publishedMembers,
     productIds: rows.productIds,
-    skus: rows.skus,
+    skus: rows.codes.skus,
     tenantId: context.tenantId,
   }).pipe(Effect.mapError(inconsistent));
   const byProduct = Map.groupBy(

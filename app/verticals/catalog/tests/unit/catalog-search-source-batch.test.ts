@@ -132,6 +132,8 @@ const scopedRows = (sql: string) => {
   return sql.includes('current_user') ? [{ role }] : [];
 };
 const failure = () => new SqlError({ reason: new UnknownError({ cause: injectedFault }) });
+/** The families of the one page statement that reads every code fact of a page. */
+const codeFamilies = ['gtins', 'skus'] as const;
 /** The families of the one page statement that reads every member fact of a page. */
 const memberFamilies = ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'] as const;
 /** The families of the one page statement that reads every value fact of a page. */
@@ -383,6 +385,10 @@ const sourceFixture = (script: Script = {}) => {
     if (classification !== undefined) {
       return classification;
     }
+    if (family === 'codes') {
+      // The one page statement of the code facts answers every family under its own name.
+      return [Object.fromEntries(codeFamilies.map((name) => [name, familyRows(`codes.${name}`, params, text)]))];
+    }
     if (family === 'members') {
       // The one page statement of the member facts answers every family under its own name.
       return [Object.fromEntries(memberFamilies.map((name) => [name, familyRows(`members.${name}`, params, text)]))];
@@ -502,9 +508,8 @@ const factFamilies = [
   'profile.authority',
   'classifications.fence',
   'classifications.direct',
-  'codes.gtins',
+  'codes',
   'members',
-  'codes.skus',
   'values',
 ];
 const wireBytes = (response: CatalogSearchSourceResponse) =>
@@ -1017,10 +1022,10 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
-      // 12 statements per page however many Products it carries: the authority, the seven member and
-      // the seven value families of a page are each read by one statement that carries them all, so a
-      // fill of 3,334 pages issues 40,008 statements.
-      expect(one.owned).toHaveLength(12);
+      // 11 statements per page however many Products it carries: the authority, code, member and
+      // value families of a page are each read by one statement that carries all of them, so a fill of
+      // 3,334 pages issues 36,674 statements.
+      expect(one.owned).toHaveLength(11);
       expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
     }),
   );
