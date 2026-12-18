@@ -169,7 +169,7 @@ const utf8Bytes = (text: string): number => {
 };
 
 /** What the normal form of a node is and costs, without building it. */
-interface TsQuerySummary {
+export interface TsQuerySummary {
   /** An `or` whose operands are all lexemes or exclusions: valid as one phrase operand. */
   readonly alternativesOnly: boolean;
   readonly kind: TsQueryNode['kind'];
@@ -244,11 +244,17 @@ const summarizePhrase = (
   return parts.length === 0 ? TRUE_SUMMARY : combineSummaries(KIND_PHRASE, parts, false);
 };
 
+/** Summaries of nodes measured so far; a summary never depends on the scope prefix. */
+export type TsQuerySummaryCache = Map<TsQueryNode, TsQuerySummary>;
+
 /**
  * Summary of the normal form `simplifyTsQuery` gives, computed once per distinct node object: a
  * graph whose alternatives share a suffix costs its number of nodes, not the size of its expansion.
  */
-const summarizeTsQuery = (node: TsQueryNode, done = new Map<TsQueryNode, TsQuerySummary>()): TsQuerySummary => {
+const summarizeTsQuery = (
+  node: TsQueryNode,
+  done: TsQuerySummaryCache = new Map<TsQueryNode, TsQuerySummary>(),
+): TsQuerySummary => {
   const summarize = (current: TsQueryNode): TsQuerySummary => {
     const known = done.get(current);
     if (known !== undefined) {
@@ -347,8 +353,8 @@ export interface TsQueryBudget {
  * evaluated: a query with `storageBytes > TSQUERY_MAX_STORAGE_BYTES` cannot be cast to tsquery
  * and is `LexicalTooComplex`, although `evaluateTsQuery` would still answer.
  */
-export const measureTsQuery = (node: TsQueryNode, prefix = ''): TsQueryBudget => {
-  const summary = summarizeTsQuery(node);
+export const measureTsQuery = (node: TsQueryNode, prefix = '', summaries?: TsQuerySummaryCache): TsQueryBudget => {
+  const summary = summarizeTsQuery(node, summaries);
   const constant = summary.kind === KIND_TRUE || summary.kind === KIND_FALSE;
   const operands = constant ? CONSTANT_OPERANDS : summary.operands;
   const textBytes = constant ? CONSTANT_OPERANDS * utf8Bytes(STRUCTURED_CONSTANT_LEXEME) : summary.textBytes;

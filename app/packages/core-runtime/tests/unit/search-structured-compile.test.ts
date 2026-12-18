@@ -1246,3 +1246,23 @@ it.effect('shares one leaf for every expression that is equal in every part', ()
     expect(new Set(compiled.leaves.map((leaf) => coreSearchStableJson(leaf))).size).toBe(2);
   }),
 );
+
+it.effect('restricts a leaf once for every score query that covers it', () =>
+  Effect.gen(function* sharedRestrictedLeaf() {
+    // The synonym edge `led tv` to `televizor` spans slots 0 and 1, so both slots' score queries
+    // contain its leaf; the same restriction of that leaf must be one node.
+    const compiled = yield* compile({ lexical: lexicalOf('led tv', { morphology: true, rules: [tvRule] }) });
+    const firstWeightOperands = (slot: number, level: number): readonly TsQueryNode[] => {
+      const query = compiled.scoreQueries[slot]?.[level]?.[0];
+      return query !== undefined && query.kind === 'or' ? query.items : [];
+    };
+    const atSynonymLevel = 2;
+    const slotZero = firstWeightOperands(0, atSynonymLevel);
+    const slotOne = firstWeightOperands(1, atSynonymLevel);
+    // Slot 0 carries edge 0 and the synonym edge, slot 1 edge 1 and the synonym edge, in edge order.
+    expect(slotZero).toHaveLength(4);
+    expect(slotOne).toHaveLength(4);
+    expect(slotZero[2]).toBe(slotOne[2]);
+    expect(slotZero[3]).toBe(slotOne[3]);
+  }),
+);
