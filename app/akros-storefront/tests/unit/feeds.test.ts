@@ -1,0 +1,300 @@
+// @vitest-environment node
+import { gunzipSync } from "node:zlib";
+import { Schema } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeedItem } from "@/feeds/catalog-walk";
+import type { FeedContext } from "@/feeds/feed-format";
+import { googleItem } from "@/feeds/google";
+import { heurekaItem } from "@/feeds/heureka";
+import { zboziItem } from "@/feeds/zbozi";
+import { xmlText } from "@/feeds/feed-format";
+import { serveHttp } from "../support/http";
+import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+
+const context: FeedContext = {
+  brandName: "AKROS",
+  channelDescription: "Spojovací materiál",
+  currency: "EUR",
+  locale: "sk",
+  origin: "https://shop.test",
+};
+const variant: FeedItem = {
+  brand: "Würth & syn",
+  categoryTrail: ["Šrouby", "Šrouby DIN 933"],
+  currency: "EUR",
+  description: "Nerezový šroub\n\nA2",
+  groupId: "p1",
+  id: "item-7904",
+  imageSrc: "/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111",
+  inStock: true,
+  path: "/produkt/sroub-din-933-a2?variantDetail=item-7904",
+  priceMinor: 12_345,
+  productName: "Šroub DIN 933 A2",
+  sku: "933A2M6",
+  stockCount: 20,
+  title: "Šroub DIN 933 A2 M6 x 20",
+};
+
+describe("feed serializers", () => {
+  it("escapes XML text and drops characters XML cannot carry", () => {
+    expect(xmlText(`a<b>&"c'\u0001d`)).toBe("a&lt;b&gt;&amp;&quot;c&apos;d");
+  });
+
+  it("writes a Heureka SHOPITEM with the gross price, the market URL and the group", () => {
+    expect(heurekaItem(variant, context)).toBe(
+      [
+        "<SHOPITEM>",
+        "<ITEM_ID>item-7904</ITEM_ID>",
+        "<PRODUCTNAME>Šroub DIN 933 A2 M6 x 20</PRODUCTNAME>",
+        "<PRODUCT>Šroub DIN 933 A2 M6 x 20</PRODUCT>",
+        "<DESCRIPTION>Nerezový šroub A2</DESCRIPTION>",
+        "<URL>https://shop.test/sk/produkt/sroub-din-933-a2?variantDetail=item-7904</URL>",
+        "<IMGURL>https://shop.test/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111</IMGURL>",
+        "<PRICE_VAT>123.45</PRICE_VAT>",
+        "<MANUFACTURER>Würth &amp; syn</MANUFACTURER>",
+        "<CATEGORYTEXT>Šrouby | Šrouby DIN 933</CATEGORYTEXT>",
+        "<DELIVERY_DATE>0</DELIVERY_DATE>",
+        "<ITEMGROUP_ID>p1</ITEMGROUP_ID>",
+        "</SHOPITEM>\n",
+      ].join(""),
+    );
+  });
+
+  it("leaves out an item Heureka cannot identify and says nothing of an unknown delivery", () => {
+    expect(heurekaItem({ ...variant, id: "x".repeat(37) }, context)).toBe("");
+    expect(heurekaItem({ ...variant, inStock: false }, context)).toContain(
+      "<DELIVERY_DATE></DELIVERY_DATE>",
+    );
+  });
+
+  it("writes Zboží.cz delivery as -1 when out of stock", () => {
+    expect(zboziItem({ ...variant, inStock: false }, context)).toContain(
+      "<DELIVERY_DATE>-1</DELIVERY_DATE>",
+    );
+  });
+
+  it("writes a Google item with the market currency, availability and no identifiers", () => {
+    const item = googleItem({ ...variant, inStock: false }, context);
+    expect(item).toContain("<g:price>123.45 EUR</g:price>");
+    expect(item).toContain("<g:availability>out_of_stock</g:availability>");
+    expect(item).toContain("<g:identifier_exists>no</g:identifier_exists>");
+    expect(item).toContain("<g:item_group_id>p1</g:item_group_id>");
+    expect(item).toContain("<g:product_type>Šrouby &gt; Šrouby DIN 933</g:product_type>");
+    expect(item).toContain(
+      "<g:link>https://shop.test/sk/produkt/sroub-din-933-a2?variantDetail=item-7904</g:link>",
+    );
+  });
+});
+
+// Full path: the route resolves the market, walks the owner's catalogue and serves the built feed from memory.
+const marketId = "71000000-0000-4000-8000-000000000025";
+const legalEntityId = "71000000-0000-4000-8000-000000000024";
+const market = { configured: true, currency: "CZK", marketCode: "CZ", marketId };
+const categories = [
+  { id: "c1", name: "Šrouby", parentId: null, position: 1, slug: "srouby" },
+  { id: "c2", name: "Šrouby DIN 933", parentId: "c1", position: 1, slug: "din-933" },
+];
+const grouped = {
+  active: true,
+  availability: "IN_STOCK",
+  brand: "AKROS",
+  categoryId: "c2",
+  currency: "CZK",
+  grossPriceMinor: 121,
+  id: "p1",
+  imageSrc: "/akros/products/product-02.jpg",
+  name: "Šroub DIN 933 A2",
+  published: true,
+  sku: "933A2",
+  slug: "sroub-din-933-a2",
+  variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 20, units: ["ks"] },
+};
+const standalone = {
+  active: true,
+  availability: "OUT_OF_STOCK",
+  categoryId: "c1",
+  currency: "CZK",
+  currentPriceMinor: 1000,
+  grossPriceMinor: 1210,
+  id: "p2",
+  imageSrc: "/akros/products/image-unavailable.svg",
+  name: "Podložka <M8>",
+  published: true,
+  sku: "PODL8",
+  slug: "podlozka-m8",
+  stockOnHand: 0,
+};
+const variantRecords = [
+  {
+    availability: "IN_STOCK",
+    grossPriceMinor: 121,
+    id: "v1",
+    name: "M6 x 20",
+    priceMinor: 100,
+    sku: "933A2M6",
+    stockOnHand: 20,
+  },
+  // No price: stays out of every feed.
+  { availability: "IN_STOCK", id: "v2", name: "M8 x 20", sku: "933A2M8", stockOnHand: 5 },
+  {
+    availability: "OUT_OF_STOCK",
+    grossPriceMinor: 254,
+    id: "v3",
+    name: "M10 x 20",
+    priceMinor: 210,
+    sku: "933A2M10",
+    stockOnHand: 0,
+  },
+];
+
+const parseCatalogRead = Schema.decodeUnknownSync(
+  Schema.Struct({
+    view: Schema.Struct({
+      storefrontCatalog: Schema.Struct({
+        fields: Schema.optionalKey(Schema.String),
+        includeCategories: Schema.optionalKey(Schema.Boolean),
+        mode: Schema.optionalKey(Schema.String),
+        pageSize: Schema.optionalKey(Schema.Number),
+        productIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    }),
+  }),
+);
+type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalog"];
+let catalogReads: CatalogRead[];
+let network: Awaited<ReturnType<typeof serveHttp>>;
+
+const marketCatalog = () => {
+  const marketRef = { resourceId: marketId };
+  const sellingLegalEntityRef = { resourceId: legalEntityId };
+  const effectivePeriod = { startsAt: "2020-01-01T00:00:00Z" };
+  return {
+    associations: [
+      {
+        channel: "B2C",
+        effectivePeriod,
+        marketRef,
+        sellingLegalEntityRef,
+        storefrontRef: { appId: "akros-storefront", tenantId: "feed-test-tenant" },
+      },
+    ],
+    markets: [
+      {
+        effectivePeriod,
+        lifecycle: "ACTIVE",
+        marketCode: "CZ",
+        marketRef,
+        sellingLegalEntityRef,
+        supportedLocales: ["cs-CZ"],
+      },
+    ],
+  };
+};
+
+const merchandiseRecords = (catalog: CatalogRead) => {
+  catalogReads.push(catalog);
+  if (catalog.mode === "categories") {
+    return {
+      categories: catalog.includeCategories === true ? categories : [],
+      market,
+      products: [],
+    };
+  }
+  if (catalog.fields === "full") {
+    return {
+      market,
+      page: 1,
+      pageSize: 2,
+      products: [{ ...grouped, variantRecords }],
+      revision: 1,
+      total: 1,
+    };
+  }
+  return { market, page: 1, pageSize: 250, products: [grouped, standalone], revision: 1, total: 2 };
+};
+
+beforeEach(async () => {
+  vi.resetModules();
+  catalogReads = [];
+  network = await serveHttp(
+    ownerDouble((owner) =>
+      Response.json(
+        owner.owner === "commerce-market-catalog"
+          ? marketCatalog()
+          : merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
+      ),
+    ),
+  );
+  vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  stubStorefrontClient();
+  vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
+  vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
+});
+
+afterEach(async () => {
+  try {
+    await network.idle();
+  } finally {
+    await network.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+const get = async (locale: string, feed: string, headers: Record<string, string> = {}) => {
+  const route = await import("@/app/api/feeds/[market]/[feed]/route");
+  return await route.GET(
+    new Request(`https://shop.test/api/feeds/${locale}/${feed}`, { headers }),
+    { params: Promise.resolve({ feed, market: locale }) },
+  );
+};
+
+describe("feed route", () => {
+  it("serves the Czech Heureka feed of every sellable offer and then serves it from memory", async () => {
+    const first = await get("cs", "heureka.xml");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("content-type")).toBe("application/xml; charset=utf-8");
+    const streamed = await first.text();
+    expect(streamed.startsWith('<?xml version="1.0" encoding="utf-8"?>\n<SHOP>\n')).toBe(true);
+    expect(streamed.endsWith("</SHOP>\n")).toBe(true);
+    // v1 in stock, v3 out of stock, p2 without variants; v2 has no price.
+    expect(streamed.match(/<SHOPITEM>/gu)).toHaveLength(3);
+    expect(streamed).toContain(
+      "<URL>https://shop.test/cs/produkt/sroub-din-933-a2?variantDetail=v1</URL><IMGURL>https://shop.test/akros/products/product-02.jpg</IMGURL><PRICE_VAT>1.21</PRICE_VAT>",
+    );
+    expect(streamed).toContain("<ITEM_ID>v3</ITEM_ID>");
+    expect(streamed).not.toContain("<ITEM_ID>v2</ITEM_ID>");
+    expect(streamed).toContain(
+      "<ITEM_ID>p2</ITEM_ID><PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME><PRODUCT>Podložka &lt;M8&gt;</PRODUCT><URL>https://shop.test/cs/produkt/podlozka-m8</URL><PRICE_VAT>12.10</PRICE_VAT><CATEGORYTEXT>Šrouby</CATEGORYTEXT><DELIVERY_DATE></DELIVERY_DATE></SHOPITEM>",
+    );
+    // Only the product with variants is read with its variant records.
+    expect(catalogReads.filter((read) => read.fields === "full")).toEqual([
+      expect.objectContaining({ pageSize: 1, productIds: ["p1"] }),
+    ]);
+    const reads = catalogReads.length;
+
+    const cached = await get("cs", "heureka.xml", { "accept-encoding": "gzip, br" });
+    expect(cached.headers.get("content-encoding")).toBe("gzip");
+    expect(cached.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=3600");
+    const etag = cached.headers.get("etag") ?? "";
+    expect(etag).not.toBe("");
+    expect(gunzipSync(Buffer.from(await cached.arrayBuffer())).toString("utf-8")).toBe(streamed);
+
+    const google = await get("cs", "google.xml");
+    const googleXml = await google.text();
+    expect(googleXml).toContain('<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">');
+    expect(googleXml).toContain("<g:price>1.21 CZK</g:price>");
+    expect(googleXml.match(/<item>/gu)).toHaveLength(3);
+
+    const unchanged = await get("cs", "heureka.xml", { "if-none-match": etag });
+    expect(unchanged.status).toBe(304);
+    // Every feed of the market came from the one walk.
+    expect(catalogReads).toHaveLength(reads);
+  });
+
+  it("answers 404 for a market or a feed that does not exist", async () => {
+    const unknownMarket = await get("de", "heureka.xml");
+    const unknownFeed = await get("cs", "unknown.xml");
+    expect(unknownMarket.status).toBe(404);
+    expect(unknownFeed.status).toBe(404);
+  });
+});

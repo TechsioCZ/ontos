@@ -115,7 +115,7 @@ const parseProductKey = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StorefrontCatalogQuerySchema),
 );
 const parseRevision = Schema.decodeUnknownOption(Schema.Struct({ revision: Schema.Number }));
-const readCatalog = async (
+export const readCatalog = async (
   marketId: string | undefined,
   storefrontCatalog: OwnerCatalogQuery,
   operation: Operation,
