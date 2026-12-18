@@ -869,6 +869,29 @@ const unrepresentable = (edges: readonly LexicalEdge[], query: string): boolean 
   unrepresentableText(structuredTitleKey(query)) ||
   edges.some(({ tokens }) => tokens.some(({ normalized }) => unrepresentableText(normalized)));
 
+/**
+ * One lookup per folded form in one compile. The typo discovery reads the query token and each
+ * candidate it verifies, and the probes of the same token read it again; a synonym target or a
+ * typo term can repeat a form across tokens. The lexicon is a pure function of the profile and
+ * the dictionary revision, so every read inside one compile must give the same answer. The map
+ * lives for one compile only: nothing is kept across requests.
+ */
+const memoizedLexicon = (lexicon: MorphologyLexicon): MorphologyLexicon => {
+  const lookups = new Map<string, readonly number[]>();
+  return {
+    identity: lexicon.identity,
+    lookup: (folded) => {
+      const known = lookups.get(folded);
+      if (known !== undefined) {
+        return known;
+      }
+      const lexemes = lexicon.lookup(folded);
+      lookups.set(folded, lexemes);
+      return lexemes;
+    },
+  };
+};
+
 const compileLexical = Effect.fn('CoreSearch.structured.compileLexical')(function* compileLexical(
   lexical: NonNullable<CoreSearchStructuredPageRequest['lexical']>,
   input: CompileStructuredQueryInput,
@@ -880,16 +903,17 @@ const compileLexical = Effect.fn('CoreSearch.structured.compileLexical')(functio
   }
   const { policy, slots } = prepared.request;
   const lexicon = Option.getOrUndefined(yield* Effect.fromResult(queryLexicon(policy, input.profile, input.lexicon)));
+  const memoized = lexicon === undefined ? undefined : memoizedLexicon(lexicon);
   const expansions = yield* expandTypoTokens({
     exceptions: prepared.typoExceptions,
-    lexicon,
+    lexicon: memoized,
     policy,
     scopeId: input.scopeId,
     source: input.typo,
     tokens: prepared.edges.flatMap((edge) => (edge.via.kind === SYNONYM ? [] : edge.tokens)),
   });
   const context: ProbeContext = {
-    lexicon,
+    lexicon: memoized,
     prefix: policy.prefix,
     typoTerms: new Map(expansions.map(({ terms, token }) => [token, terms])),
   };
