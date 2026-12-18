@@ -94,18 +94,31 @@ if [ "$verdict" != completed/success ]; then
   failures "$run"
   say "rerunning its failed jobs once"
   gh run rerun "$run" -R "$repo" --failed >/dev/null
-  until [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status)" != completed ]; do sleep 5; done
+  for _ in $(seq 1 60); do
+    [ "$(gh api "repos/$repo/actions/runs/$run" --jq .status)" = completed ] || break
+    sleep 5
+  done
   verdict="$(wait_run "$run")"
   [ "$verdict" = completed/success ] || { failures "$run"; stop "candidate CI is $verdict after one rerun"; }
 fi
 [ "$(gh api "repos/$repo/actions/runs/$run" --jq .head_sha)" = "$sha" ] || stop "run $run is not on $sha"
+# The stage workflow's own gate, before the trunk moves: a green but narrowed (affected or scoped) run is no proof.
+GITHUB_REPOSITORY="$repo" RELEASE_SHA="$sha" PROOF_WAIT_SECONDS=0 GITHUB_OUTPUT='' \
+  bash "$(dirname "$0")/../../app/scripts/ci/commit-proof.sh" require-full || stop "no full candidate proof of $sha"
 say "proven by run $run"
 
 # 3. The trunk.
 head="$(gh api "repos/$repo/branches/$trunk" --jq .commit.sha)"
 position="$(compare "$head" "$sha")"
 case "$position" in
-  identical | behind) say "$sha is on $trunk (head $head)" ;;
+  identical | behind)
+    # The stage workflow refuses a commit that carries another release workflow than the trunk head.
+    workflow=".github/workflows/$stage"
+    [ "$(gh api "repos/$repo/contents/$workflow?ref=$head" --jq .sha)" = \
+      "$(gh api "repos/$repo/contents/$workflow?ref=$sha" --jq .sha)" ] ||
+      stop "$sha carries another $workflow than $trunk's head $head; release the head or a commit after that change"
+    say "$sha is on $trunk (head $head)"
+    ;;
   ahead)
     git fetch -q origin "$sha"
     git push origin "$sha:refs/heads/$trunk" || stop "the push of $sha to $trunk was rejected"
@@ -124,8 +137,8 @@ disable() {
   fi
 }
 trap disable EXIT
-gh workflow enable "$stage" -R "$repo"
 enabled=1
+gh workflow enable "$stage" -R "$repo"
 since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printed="$(gh workflow run "$stage" -R "$repo" --ref "$trunk" -f sha="$sha" 2>&1)"
 release="$(dispatched_run "$printed" "$stage" "$since")"

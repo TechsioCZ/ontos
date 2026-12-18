@@ -76,9 +76,9 @@ it.effect('balances the module shards by measured build seconds, not by count', 
     const longest = Math.max(...modules.map(moduleSeconds));
     // Longest-first dealing ends every shard within one module's build of the others.
     expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(longest);
-    // The gates' stage-units start when lint ends (about +400 s) and must end before the slowest owner row (about
-    // +1200 s): with two lanes a shard, the slowest lane stays well under 700 s.
-    expect(Math.max(...loads) / BUILD_LANES).toBeLessThan(700);
+    // The gates' stage-units start with the plan and must end well before the slowest owner row (about +1100 s):
+    // with two lanes a shard and real builds up to 1.6x the table, the slowest lane stays under 300 s.
+    expect(Math.max(...loads) / BUILD_LANES).toBeLessThan(300);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

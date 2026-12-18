@@ -142,14 +142,14 @@ const readGateWorkflow = () => {
     expect(matrix['include']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.${key}) }}`);
     jobs[job] = { ...entry, strategy: { ...strategy, matrix: { ...matrix, include: rows } } };
   }
-  // A releasable proof builds the STABLE units in five shards; any other plan builds none.
+  // A releasable proof builds the STABLE units in its shards; any other plan builds none.
   const stageUnits = record(jobs[STAGE_UNITS_JOB]);
   const stageStrategy = record(stageUnits['strategy']);
   const stageMatrix = record(stageStrategy['matrix']);
   expect(stageMatrix['shard']).toBe(`\${{ fromJSON(needs.ci-plan.outputs.stageUnits) }}`);
   jobs[STAGE_UNITS_JOB] = {
     ...stageUnits,
-    strategy: { ...stageStrategy, matrix: { ...stageMatrix, shard: [0, 1, 2, 3, 4] } },
+    strategy: { ...stageStrategy, matrix: { ...stageMatrix, shard: [0, 1, 2, 3, 4, 5, 6] } },
   };
   // Lint always runs the same three whole-tree slices, independent of the package plan.
   const lint = record(jobs['format-and-lint']);
@@ -769,12 +769,14 @@ const matrixJobs = (matrix: Readonly<Record<string, readonly unknown[]>>) => {
   return sizes.length === 0 ? include.length : sizes.reduce((product, size) => product * size, 1);
 };
 
-it('starts no more jobs after planning than the 20 shared runners hold', () => {
+it('starts no more jobs after planning than the shared runners hold', () => {
   const { jobs } = Schema.decodeUnknownSync(Schema.Struct({ jobs: Schema.Record(Schema.String, FirstWaveJobSchema) }))(
     readGateWorkflow(),
   );
-  // On a full run they all start together. In run 44467964945 there were 24: three build shards and the browser
-  // checks waited 88 to 145 s for a runner, and the owner rows, which need every shard, started that much later.
+  // On a full run they all start together. In run 44467964945 (November, 20 runners) there were 24: three build shards
+  // and the browser checks waited 88 to 145 s for a runner, and the owner rows started that much later. Since then the
+  // account has run 24-26 jobs at once with no job waiting over 4 s for a runner (50155855700, 50178623173; only
+  // workspace-gate's max-parallel queue waits), so the first wave includes the seven STABLE unit shards: 27 jobs.
   const firstWave = Object.values(jobs)
     .filter(({ needs }) => needs?.length === 1 && needs[0] === CI_PLAN_JOB)
     .reduce(
@@ -783,7 +785,7 @@ it('starts no more jobs after planning than the 20 shared runners hold', () => {
         (strategy === undefined ? 1 : Math.min(strategy['max-parallel'] ?? Infinity, matrixJobs(strategy.matrix))),
       0,
     );
-  expect(firstWave).toBeLessThanOrEqual(20);
+  expect(firstWave).toBeLessThanOrEqual(27);
 });
 
 it('writes the app host entry of every served unit it builds, after its build, as the app host build does', () => {
@@ -2138,13 +2140,14 @@ it('bounds the first wave without removing any planned row', () => {
   const source = jobs[WORKSPACE_GATE_JOB]?.strategy;
   expect(source?.['max-parallel']).toBe(5);
   expect(source === undefined ? 0 : matrixJobs(source.matrix)).toBe(MATRICES.source.length);
-  // Negative control: without the checked-in scheduler cap, the unchanged demo plan takes 21 runners.
+  // Negative control: without the checked-in scheduler cap, the unchanged releasable demo plan takes 28 runners.
   const first = Object.values(jobs).filter(({ needs }) => needs?.length === 1 && needs[0] === CI_PLAN_JOB);
   const uncapped = first.reduce(
     (count, { strategy }) => count + (strategy === undefined ? 1 : matrixJobs(strategy.matrix)),
     0,
   );
-  expect(uncapped).toBe(21);
+  expect(uncapped).toBe(28);
+  // The shared runners' bound: see 'starts no more jobs after planning than the shared runners hold'.
   expect(
     first.reduce(
       (count, { strategy }) =>
@@ -2152,7 +2155,7 @@ it('bounds the first wave without removing any planned row', () => {
         (strategy === undefined ? 1 : Math.min(matrixJobs(strategy.matrix), strategy['max-parallel'] ?? Infinity)),
       0,
     ),
-  ).toBeLessThanOrEqual(20);
+  ).toBeLessThanOrEqual(27);
   expect(
     readGateCommandJobs()[WORKSPACE_UNIT_JOB].strategy.matrix.include.length +
       readGateCommandJobs()[WORKSPACE_UNIT_ARTIFACTS_JOB].strategy.matrix.include.length,

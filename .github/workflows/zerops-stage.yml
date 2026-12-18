@@ -100,6 +100,16 @@ jobs:
               exit 1
               ;;
           esac
+          # Every script and composite action below comes from the release commit, and they only hold this workflow's
+          # contract (RELEASE_SHA, the proof's own unit builds) when the commit carries this very workflow file. An
+          # older commit's scripts would check the proof of the head instead and name the app after it.
+          workflow=".github/workflows/zerops-stage.yml"
+          head_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow?ref=$GITHUB_SHA" --jq .sha)"
+          release_blob="$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow?ref=$sha" --jq .sha)"
+          if [ "$head_blob" != "$release_blob" ]; then
+            echo "::error title=Release refused::$sha carries another $workflow than demo/sales-crm's head $GITHUB_SHA; release a commit at or after the head's release workflow"
+            exit 1
+          fi
           echo "Releasing $sha ($status against demo/sales-crm's head $GITHUB_SHA)."
           echo "RELEASE_SHA=$sha" >>"$GITHUB_ENV"
           echo "sha=$sha" >>"$GITHUB_OUTPUT"
@@ -206,11 +216,9 @@ jobs:
           mise exec -- sh scripts/zerops/build-app.sh --digests-only "$RUNNER_TEMP/zerops-unit-identities/digests.tsv"
 
       # The proven run built this commit's units with the stage build environment (the gates workflow's stage-units).
-      # Only that run's jobs could upload into it. A run without them (proven before they existed, or expired) lends
-      # nothing, and the Zerops build builds every unit.
+      # Only that run's jobs could upload into it. A run without them (expired after 7 days) is refused below.
       - name: Download the proven run's STABLE unit builds
         if: steps.plan.outputs.app == 'true'
-        continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: zerops-units-*
@@ -218,8 +226,10 @@ jobs:
           run-id: ${{ steps.proof.outputs.run_id }}
           github-token: ${{ github.token }}
 
-      # Unit by unit: a build whose recorded identity is the one this commit gives the unit is laid out for the push;
-      # every other unit is left to the Zerops build, which proves every unit again before it keeps it.
+      # Unit by unit: a build whose recorded identity is the one this commit gives the unit is laid out for the push.
+      # Every unit must come from the proven run; one it lacks refuses the release before any mutation (prove the
+      # commit again), instead of a Zerops build of it that adds minutes to the app phase. The Zerops build proves
+      # every unit again before it keeps it.
       - name: Take this commit's units from the proven run by identity
         if: steps.plan.outputs.app == 'true'
         working-directory: app
@@ -228,7 +238,8 @@ jobs:
           bash scripts/zerops/reuse-shard-units.sh take-units "$RUNNER_TEMP/zerops-unit-identities" \
             "$RUNNER_TEMP/proven-units" "$RUNNER_TEMP/dists" "$missing"
           if [ -s "$missing" ]; then
-            echo "::warning title=Units built by Zerops::the proven run lent no build of: $(tr '\n' ' ' <"$missing")"
+            echo "::error title=Release refused::the proven run ${{ steps.proof.outputs.run_id }} holds no build of: $(tr '\n' ' ' <"$missing"); prove this commit again"
+            exit 1
           fi
 
       - name: Make sure the unit directory exists
