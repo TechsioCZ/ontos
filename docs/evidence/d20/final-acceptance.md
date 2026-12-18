@@ -121,3 +121,21 @@ Concurrent verification after the repair passed: native lint of the actual datab
 (zero diagnostics), the full generation suite (287/287 across 18 files), and workspace typechecking.
 The focused module-contract generator suite passed 20/20, and source-walk tests passed 2/2. Temporary
 diagnostic instrumentation was removed before committing the repair.
+
+## Provider analyzer review follow-up
+
+Three confirmed review findings were repaired together: exported provider factories now reject writes
+of their actual exported binding; export specifiers resolve through lexical references rather than
+matching declaration names; managed Layer arguments prove their eager construction and referenced
+factory initializers. Package and relative-module factories follow the same bounded proof.
+
+Native `Effect.gen`, `Effect.fn`, managed callbacks and configuration construction remain deferred.
+Program-origin evidence is separate from inert data construction, so a plain record or class cannot
+supply an eager custom `pipe` implementation. Pipeline transforms are checked as immediately invoked
+functions; native curried combinators retain their deferred callback boundary. Regression controls
+cover stable and reassigned exports, nested shadowing, eager managed arguments and tags, package
+factories, native arrays/records, custom pipelines and the actual Shell composition source.
+
+Validation: the full analyzer suite passed 5,382/5,382 across 35 files, including 637 focused
+constructor/composition cases. Analyzer typechecking and scoped typed lint passed. No temporary
+diagnostics, source exceptions, severity changes or hook bypasses remain in the repair.

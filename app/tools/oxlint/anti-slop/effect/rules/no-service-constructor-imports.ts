@@ -1493,7 +1493,7 @@ function bffRuntimeLayerParameter(binding: Syntax, source: ProcessSource, import
 /** Bounded native Layer origins; a raw service factory never becomes a Layer through an alias or merge. */
 function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSource, imports: readonly BffImport[]): boolean {
   interface ProviderContext { filename: string; source: ProcessSource; imports: readonly BffImport[]; program: ESTree.Program; }
-  interface ParameterEvidence { data: boolean; layer: boolean; }
+  interface ParameterEvidence { data: boolean; layer: boolean; program: boolean; }
   const budget = { remaining: 1024 };
   const modules = new Map<string, ProviderContext | null>();
   const visiting = new Set<Syntax>();
@@ -1522,11 +1522,11 @@ function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSo
     if (binding === null || !bffImmutable(binding, context.source, context.imports)) return null;
     const origin = context.imports.find((entry) => entry.binding === binding && !entry.typeOnly && entry.imported === name &&
       ['effect', '@modern-js/bff-effect/effect-edge'].includes(entry.source));
-    if (origin === undefined || bffReferences(binding, context.source).some((reference) => {
+    if (origin === undefined || (name === 'Layer' && bffReferences(binding, context.source).some((reference) => {
       const used = processMember(reference, context.source);
       return used === null || writtenProcessNode(used, context.source) ||
         (directProcessCall(used, context.source) === null && !['empty', 'orDie'].includes(staticProcessMember(used) ?? ''));
-    })) return null;
+    }))) return null;
     return node.property.name;
   };
   const data = (value: Syntax, context: ProviderContext, parameters: ReadonlyMap<Syntax, ParameterEvidence>): boolean => {
@@ -1534,7 +1534,7 @@ function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSo
     return (binding !== null && parameters.get(binding)?.data === true) || bffDefaultValue(value, context.source, context.imports, new Set(), 0, budget);
   };
   const exportedFactory = (context: ProviderContext, name: string, args: readonly Syntax[], caller: ProviderContext,
-    parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number): boolean => {
+    parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number, program = false): boolean => {
     const key = `${context.filename}#${name}`;
     if (depth > 32 || --budget.remaining < 0 || exporting.has(key)) return false;
     exporting.add(key);
@@ -1542,25 +1542,33 @@ function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSo
       for (const statement of context.program.body as Syntax[]) {
         if (statement.type !== 'ExportNamedDeclaration' || statement.exportKind === 'type') continue;
         for (const [exported, value] of directExports(asNode(statement.declaration)))
-          if (exported === name) return factory(value, context, args, caller, parameters, depth + 1);
+          if (exported === name) {
+            const declaration = statement.declaration;
+            const binding = declaration.type === 'FunctionDeclaration' ? declaration.id :
+              declaration.declarations.find((entry: Syntax) => entry.id.type === 'Identifier' && entry.id.name === name)?.id;
+            return binding != null && !bffReferences(binding, context.source).some((reference) => bffBindingWritten(reference, context.source)) &&
+              factory(value, context, args, caller, parameters, depth + 1, program);
+          }
         for (const specifier of statement.specifiers ?? []) {
           if ((nameOf(specifier.exported) ?? stringOf(specifier.exported)) !== name || specifier.exportKind === 'type') continue;
           const local = nameOf(specifier.local) ?? stringOf(specifier.local);
           if (local === null) return false;
           if (statement.source !== null) {
             const file = resolve(context, statement.source.value); const next = file === null ? null : moduleOf(file);
-            return next !== null && exportedFactory(next, local, args, caller, parameters, depth + 1);
+            return next !== null && exportedFactory(next, local, args, caller, parameters, depth + 1, program);
           }
-          const binding = [...context.source.declarations].find((entry) => entry.name === local);
-          const value = binding === undefined ? null : bffConst(binding, context.source);
-          return value !== null && factory(value, context, args, caller, parameters, depth + 1);
+          const binding = bffBinding(specifier.local, context.source);
+          const value = binding === null ? null : bffConst(binding, context.source);
+          return value !== null && factory(value, context, args, caller, parameters, depth + 1, program);
         }
       }
       return false;
     } finally { exporting.delete(key); }
   };
   const factory = (value: Syntax, context: ProviderContext, args: readonly Syntax[], caller: ProviderContext,
-    parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number): boolean => {
+    parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number, program = false): boolean => {
+    if (program && genuineEffectFunction(value, context.source, processCapabilities(context.program)) && member(value.callee.callee, context, 'Effect') === 'fn')
+      return args.every((argument) => deferred(argument, caller, parameters, depth + 1));
     const info = functionInfo(value);
     if (info === null || depth > 32 || --budget.remaining < 0 || visiting.has(value) || args.length > info.params.length) return false;
     visiting.add(value);
@@ -1571,17 +1579,78 @@ function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSo
         const argument = args[index] ?? (parameter.type === 'AssignmentPattern' ? parameter.right : null);
         if (binding.type !== 'Identifier' || argument === null || bffReferences(binding, context.source).some((reference) => bffBindingWritten(reference, context.source))) return false;
         const origin = args[index] === undefined ? context : caller;
-        const proof = { data: data(argument, origin, parameters), layer: layer(argument, origin, parameters, depth + 1) };
-        if (!proof.data && !proof.layer) return false;
+        const proof = { data: data(argument, origin, parameters), layer: layer(argument, origin, parameters, depth + 1), program: program && deferred(argument, origin, parameters, depth + 1, true) };
+        if (!proof.data && !proof.layer && !proof.program) return false;
         evidence.set(binding, proof);
       }
       if (info.body.type === 'BlockStatement') for (const statement of info.body.body) {
         if (statement.type !== 'VariableDeclaration') continue;
         if (statement.kind !== 'const' || statement.declarations.some((entry: Syntax) => entry.id.type !== 'Identifier' || entry.init === null ||
-          (!data(entry.init, context, evidence) && !layer(entry.init, context, evidence, depth + 1)))) return false;
+          (!data(entry.init, context, evidence) && !layer(entry.init, context, evidence, depth + 1) &&
+            !(program && deferred(entry.init, context, evidence, depth + 1))))) {
+          return false;
+        }
       }
-      return layer(info.returnExpression, context, evidence, depth + 1);
+      return program ? deferred(info.returnExpression, context, evidence, depth + 1, true) : layer(info.returnExpression, context, evidence, depth + 1);
     } finally { visiting.delete(value); }
+  };
+  // Constructing an Effect is eager; only its callback bodies are deferred. Prove the arguments and
+  // local factory initializers before accepting a managed Layer, rather than trusting its outer name.
+  const deferred = (value: Syntax, context: ProviderContext, parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number, requireProgram = false): boolean => {
+    if (depth > 32 || --budget.remaining < 0) return false;
+    const parameter = bffBinding(value, context.source);
+    if (parameter !== null && parameters.get(parameter)?.program === true) return true;
+    if (['void', 'never'].includes(member(value, context, 'Effect') ?? '')) return true;
+    if ((!requireProgram || (parameter !== null && context.imports.some((entry) => entry.binding === parameter && !entry.typeOnly))) && data(value, context, parameters)) return true;
+    if (!requireProgram && value.type === 'Identifier' && value.name === 'undefined' && bffBinding(value, context.source) === null) return true;
+    if (value.type === 'MemberExpression' && !value.computed && !value.optional && deferred(value.object, context, parameters, depth + 1, requireProgram)) return true;
+    if (!requireProgram && (value.type === 'BinaryExpression' || value.type === 'LogicalExpression')) return deferred(value.left, context, parameters, depth + 1) && deferred(value.right, context, parameters, depth + 1);
+    if (value.type === 'ConditionalExpression') return deferred(value.test, context, parameters, depth + 1) && deferred(value.consequent, context, parameters, depth + 1, requireProgram) && deferred(value.alternate, context, parameters, depth + 1, requireProgram);
+    if (!requireProgram && value.type === 'ArrayExpression') return value.elements.every((item: Syntax | null) => item === null || deferred(item, context, parameters, depth + 1));
+    if (!requireProgram && value.type === 'ObjectExpression') return value.properties.every((item: Syntax) => item.type === 'Property' && item.kind === 'init' && !item.method && !item.computed && deferred(item.value, context, parameters, depth + 1));
+    const binding = bffBinding(value, context.source);
+    if (binding !== null) {
+      const declaration = context.source.parents.get(binding);
+      if (declaration?.type === 'ClassDeclaration' && declaration.id === binding)
+        return !requireProgram && !bffReferences(binding, context.source).some((reference) => bffBindingWritten(reference, context.source));
+      if (visiting.has(binding) || !bffImmutable(binding, context.source, context.imports)) return false;
+      const initializer = bffConst(binding, context.source); if (initializer === null) return false;
+      visiting.add(binding);
+      try { return deferred(initializer, context, parameters, depth + 1, requireProgram); } finally { visiting.delete(binding); }
+    }
+    if (value.type !== 'CallExpression' || value.optional || value.arguments.some((argument: Syntax) => argument.type === 'SpreadElement')) return false;
+    if (!requireProgram && member(value.callee, context, 'Option') === 'match' && value.arguments.length === 1)
+      return deferred(value.arguments[0], context, parameters, depth + 1);
+    const configuration = member(value.callee, context, 'ConfigProvider');
+    if (!requireProgram && ['fromEnv', 'fromUnknown', 'orElse'].includes(configuration ?? ''))
+      return value.arguments.every((argument: Syntax) => deferred(argument, context, parameters, depth + 1));
+    const operation = member(value.callee, context, 'Effect');
+    // These native operations assemble programs without running their deferred callback bodies.
+    if (['gen', 'sync', 'suspend', 'succeed', 'fail', 'try', 'tryPromise', 'promise', 'map', 'flatMap',
+      'all', 'as', 'asVoid', 'catchTag', 'catchAll', 'provide', 'provideService', 'acquireRelease', 'logWarning', 'annotateLogs'].includes(operation ?? ''))
+      return value.arguments.every((argument: Syntax) => deferred(argument, context, parameters, depth + 1));
+    if (value.callee.type === 'MemberExpression' && !value.callee.computed && !value.callee.optional && value.callee.property.name === 'pipe')
+      return deferred(value.callee.object, context, parameters, depth + 1, true) &&
+        value.arguments.every((argument: Syntax) => programTransform(argument, value.callee.object, context, parameters, depth + 1));
+    const callee = bffBinding(value.callee, context.source);
+    if (callee === null || !bffImmutable(callee, context.source, context.imports)) return false;
+    const imported = context.imports.find((entry) => entry.binding === callee && !entry.typeOnly);
+    if (imported !== undefined) {
+      const file = resolve(context, imported.source); const next = file === null ? null : moduleOf(file);
+      return next !== null && exportedFactory(next, imported.imported, value.arguments, context, parameters, depth + 1, true);
+    }
+    const initializer = bffConst(callee, context.source);
+    return initializer !== null && factory(initializer, context, value.arguments, context, parameters, depth + 1, true);
+  };
+  const programTransform = (value: Syntax, input: Syntax, context: ProviderContext, parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number): boolean => {
+    if (depth > 32 || --budget.remaining < 0) return false;
+    if (['asVoid', 'orDie'].includes(member(value, context, 'Effect') ?? '')) return true;
+    if (value.type === 'CallExpression' && !value.optional &&
+      ['map', 'flatMap', 'as', 'catchTag', 'catchAll', 'provide', 'provideService', 'annotateLogs'].includes(member(value.callee, context, 'Effect') ?? ''))
+      return value.arguments.every((argument: Syntax) => argument.type !== 'SpreadElement' && deferred(argument, context, parameters, depth + 1));
+    const binding = bffBinding(value, context.source);
+    const initializer = binding === null ? value : bffConst(binding, context.source);
+    return initializer !== null && factory(initializer, context, [input], context, parameters, depth + 1, true);
   };
   const transform = (value: Syntax, context: ProviderContext, parameters: ReadonlyMap<Syntax, ParameterEvidence>, depth: number): boolean => {
     if (depth > 32 || --budget.remaining < 0) return false;
@@ -1616,7 +1685,12 @@ function bffLocalLayerProvider(node: Syntax, filename: string, source: ProcessSo
     const operation = member(value.callee, context, 'Layer');
     if (operation === 'mergeAll' || (operation === 'merge' && value.arguments.length === 2)) return value.arguments.every((argument: Syntax) => layer(argument, context, parameters, depth + 1));
     // Native managed constructors retain their existing deferred Effect-program boundary.
-    if ((operation === 'effect' && value.arguments.length === 2) || (['unwrap', 'effectDiscard'].includes(operation ?? '') && value.arguments.length === 1)) return true;
+    if (operation === 'effect' && value.arguments.length === 2) {
+      return ((value.arguments[0].type === 'Identifier' && bffBinding(value.arguments[0], context.source) === null) || deferred(value.arguments[0], context, parameters, depth + 1)) && deferred(value.arguments[1], context, parameters, depth + 1, true);
+    }
+    if (['unwrap', 'effectDiscard'].includes(operation ?? '') && value.arguments.length === 1) {
+      return deferred(value.arguments[0], context, parameters, depth + 1, true);
+    }
     if (operation === 'succeed') return value.arguments.length === 2 && data(value.arguments[1], context, parameters);
     if (value.callee.type === 'MemberExpression' && !value.callee.computed && !value.callee.optional && value.callee.property.name === 'pipe')
       return layer(value.callee.object, context, parameters, depth + 1) && value.arguments.length > 0 && value.arguments.every((argument: Syntax) => transform(argument, context, parameters, depth + 1));
