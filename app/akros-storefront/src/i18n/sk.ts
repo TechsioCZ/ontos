@@ -1031,8 +1031,9 @@ export const sk: Dictionary = {
     selectQuantity: "Zvoľte množstvo",
     sendToFriend: "Poslať priateľovi",
     sku: "Kód produktu",
-    stockLocationQuantity: (name: string, quantity: string) => `${name} ${quantity}`,
     stockLocations: "Sklady",
+    stockLocationsSummary: (count: number) =>
+      count === 1 ? "Skladom v 1 sklade" : `Skladom v ${formatCount(count)} skladoch`,
     stockLocationUnknown: "Neznáme",
     stockStatus: {
       "below-package": "Skladom menej ako balenie",

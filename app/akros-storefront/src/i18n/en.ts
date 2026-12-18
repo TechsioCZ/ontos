@@ -1033,8 +1033,9 @@ export const en: Dictionary = {
     selectQuantity: "Choose quantity",
     sendToFriend: "Send to a friend",
     sku: "Product code",
-    stockLocationQuantity: (name: string, quantity: string) => `${name} ${quantity}`,
     stockLocations: "Warehouses",
+    stockLocationsSummary: (count: number) =>
+      count === 1 ? "In stock at 1 warehouse" : `In stock at ${formatCount(count)} warehouses`,
     stockLocationUnknown: "Unknown",
     stockStatus: {
       "below-package": "Less than one package in stock",

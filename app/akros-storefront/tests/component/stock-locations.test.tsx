@@ -10,8 +10,8 @@ const locations = [
 ];
 
 describe("StockLocations", () => {
-  it("shows only warehouses with positive stock on a variant row", () => {
-    const { container } = render(
+  it("summarizes the in-stock warehouses on a variant row", () => {
+    render(
       <StockLocations
         dictionary={dictionaryFor("cs")}
         locale="cs"
@@ -20,9 +20,8 @@ describe("StockLocations", () => {
         unit="ks"
       />,
     );
-    expect(container.textContent).toBe("Sklad Praha 3");
-    expect(container.textContent).not.toContain("Sklad Ostrava");
-    expect(container.textContent).not.toContain("Sklad Brno");
+    expect(screen.getByText("Skladem v 1 skladu")).toBeTruthy();
+    expect(screen.queryByText("Sklad Praha 3 ks")).toBeNull();
   });
 
   it("lists every warehouse with its figure or unknown state in the variant detail", () => {

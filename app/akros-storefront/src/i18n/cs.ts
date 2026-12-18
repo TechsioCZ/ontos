@@ -1030,8 +1030,14 @@ export const cs = {
     selectQuantity: "Zvolte množství",
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
-    stockLocationQuantity: (name: string, quantity: string) => `${name} ${quantity}`,
     stockLocations: "Sklady",
+    stockLocationsSummary: (count: number) => {
+      if (count === 1) {
+        return "Skladem v 1 skladu";
+      }
+      const preposition = count >= 2 && count <= 4 ? "ve" : "v";
+      return `Skladem ${preposition} ${formatCount(count)} skladech`;
+    },
     stockLocationUnknown: "Neznámé",
     stockStatus: {
       "below-package": "Skladem méně než balení",

@@ -1,3 +1,4 @@
+import { Tooltip } from "@techsio/ui-kit/atoms/tooltip";
 import type { Dictionary } from "@/i18n";
 import type { CatalogStockLocation } from "@/ontos/catalog-types";
 
@@ -34,16 +35,28 @@ export const StockLocations = ({
       return null;
     }
     return (
-      <span className="sf-variant-table__locations">
-        {inStock.map((location) => (
-          <span key={`${location.name}-${location.quantity}`}>
-            {cs.product.stockLocationQuantity(
-              location.name,
-              quantityText(location.quantity, locale),
-            )}
-          </span>
-        ))}
-      </span>
+      <Tooltip
+        appearance="outline"
+        content={
+          <ul className="sf-variant-table__stock-tooltip">
+            {locations.map((location) => (
+              <li key={`${location.name}-${location.quantity ?? "unknown"}`}>
+                <span>{location.name}</span>{" "}
+                <strong>
+                  {location.quantity === undefined
+                    ? cs.product.stockLocationUnknown
+                    : `${quantityText(location.quantity, locale)} ${unit}`}
+                </strong>
+              </li>
+            ))}
+          </ul>
+        }
+        placement="bottom"
+      >
+        <button className="sf-variant-table__stock-summary" type="button">
+          {cs.product.stockLocationsSummary(inStock.length)}
+        </button>
+      </Tooltip>
     );
   }
   return (
