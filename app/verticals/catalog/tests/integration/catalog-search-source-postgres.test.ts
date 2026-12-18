@@ -37,6 +37,7 @@ import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { Cause, DateTime, Effect, Layer, Match, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -67,7 +68,23 @@ import {
   readCatalogSearchBasis,
   readCatalogSearchCurrentness,
 } from '../../src/persistence/catalog-search-currentness.ts';
-import { readCatalogSearchSource } from '../../src/persistence/catalog-search-source-batch.ts';
+import {
+  catalogSearchCodePageStatement,
+  catalogSearchCodeStatements,
+} from '../../src/persistence/catalog-search-code-facts.ts';
+import type { CatalogSearchFamilyStatement } from '../../src/persistence/catalog-search-family-envelope.ts';
+import {
+  catalogSearchMemberPageStatement,
+  catalogSearchMemberStatements,
+} from '../../src/persistence/catalog-search-member-facts.ts';
+import {
+  catalogSearchAuthorityPageStatement,
+  readCatalogSearchSource,
+} from '../../src/persistence/catalog-search-source-batch.ts';
+import {
+  catalogSearchValuePageStatement,
+  catalogSearchValueStatements,
+} from '../../src/persistence/catalog-search-value-facts.ts';
 import { readCatalogSearchImpacts } from '../../src/persistence/catalog-search-source-impact.ts';
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
@@ -81,7 +98,7 @@ import { CATALOG_DISCOVERY_FENCE_EPOCH_ZERO_INCARNATION } from '../../src/persis
 import { observeGuestClassificationFence } from '../../src/persistence/guest-product-classification.ts';
 import { localizedFactsReadsForScope } from '../../src/persistence/localized-facts-reads.ts';
 import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
-import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+import { allowedValueKeyHash, recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
 // Runtime-role PostgreSQL proof of the Catalog build reader: every owner read runs on the scoped
@@ -253,6 +270,7 @@ const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* add
   tenant: string,
   target: GrantTarget,
   effectiveFrom = pastInstant,
+  effectiveTo: string | null = null,
 ) {
   const grant = yield* uuid;
   yield* admin.withTransaction(
@@ -276,9 +294,9 @@ const addGrant = Effect.fn('CatalogSearchSourcePostgres.addGrant')(function* add
         ),
         admin.unsafe(
           `insert into catalog.discovery_field_grant_revisions
-          (tenant_id, grant_id, revision, state, effective_from, reason, evidence_refs, action_invocation_id, acting_principal_id)
-          values ($1, $2, 1, 'GRANTED', $3::timestamptz, 'Search source proof', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
-          [tenant, grant, effectiveFrom],
+          (tenant_id, grant_id, revision, state, effective_from, effective_to, reason, evidence_refs, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, 'GRANTED', $3::timestamptz, $4::timestamptz, 'Search source proof', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, grant, effectiveFrom, effectiveTo],
         ),
       ],
       inOrder,
@@ -673,8 +691,14 @@ const recorded = <Value, Failure, Requirements>(self: Effect.Effect<Value, Failu
 
 type LabelRevision = readonly [label: string, state: 'APPROVED' | 'RETIRED'];
 
-/** A Category label head whose current decision is the last of `revisions`. */
-const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, revisions: readonly LabelRevision[]) =>
+/** A Category label head whose current decision is the last of `revisions`; answers its id. */
+const addCategoryLabel = (
+  admin: Client,
+  tenant: string,
+  categoryId: string,
+  revisions: readonly LabelRevision[],
+  labelLocale = locale,
+) =>
   admin.withTransaction(
     Effect.gen(function* addLabel() {
       const labelId = yield* uuid;
@@ -682,7 +706,7 @@ const addCategoryLabel = (admin: Client, tenant: string, categoryId: string, rev
         `insert into catalog.discovery_localized_labels
           (tenant_id, label_id, resource_type, resource_id, locale, current_revision)
           values ($1, $2, $3, $4, $5, 1)`,
-        [tenant, labelId, categoryType, categoryId, locale],
+        [tenant, labelId, categoryType, categoryId, labelLocale],
       );
       for (const [index, [label, state]] of revisions.entries()) {
         yield* admin.unsafe(
@@ -3955,6 +3979,355 @@ it.live(
       const lapsedLength = yield* seedMeasuredValue(admin, tenant, lapsed, '80');
       yield* addUnitBinding(admin, tenant, lapsedLength, 'mm', windowed, [{ state: 'BOUND', unitRevision: 1 }]);
       expect(yield* valuesOf(lapsed)).toEqual([]);
+    }).pipe(Effect.provide(services)),
+  heavy,
+);
+
+// ---------------------------------------------------------------------------------------------
+// Every family a page statement carries answers exactly the rows of the family's own statement.
+
+/** The rows one family query answers as a statement of its own, as the reader read each family before. */
+const ownRows = (executor: Executor, query: SQL) =>
+  executor
+    .select({ row: sql<Schema.Json>`to_jsonb(own_family)` })
+    .from(sql`(${query}) as own_family`)
+    .pipe(Effect.map((rows) => rows.map(({ row }) => row)));
+
+const decodeEnvelope = Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Array(Schema.Json)));
+
+/** The one envelope a page statement answers: each family's rows under its own name. */
+const envelopeOf = <Family extends string>(executor: Executor, page: CatalogSearchFamilyStatement<Family>) =>
+  executor
+    .select({ families: sql<Schema.Json>`page_families.families` })
+    .from(sql`(${page.statement}) as page_families`)
+    .pipe(
+      Effect.flatMap((rows) => {
+        expect(rows).toHaveLength(1);
+        return decodeEnvelope(rows[0]?.families);
+      }),
+    );
+
+const canonicalRows = (rows: readonly Schema.Json[] | undefined) =>
+  (rows ?? []).map((row) => JSON.stringify(row)).toSorted();
+
+/**
+ * The page statement answers exactly its families, and each family's rows equal, as a multiset, the
+ * rows that family's own statement answers on the same snapshot. No family may be empty here, so the
+ * equality is never vacuous.
+ */
+const expectFamiliesAsOwnStatements = Effect.fn('CatalogSearchSourcePostgres.expectFamiliesAsOwnStatements')(
+  function* expectFamiliesAsOwnStatements<Family extends string>(
+    executor: Executor,
+    page: CatalogSearchFamilyStatement<Family>,
+    own: Readonly<Record<Family, SQL>>,
+  ) {
+    const envelope = yield* envelopeOf(executor, page);
+    expect(Object.keys(envelope).toSorted()).toEqual(page.families.toSorted());
+    for (const family of page.families) {
+      const rows = yield* ownRows(executor, own[family]);
+      expect(rows.length, family).toBeGreaterThan(0);
+      expect(canonicalRows(envelope[family]), family).toEqual(canonicalRows(rows));
+    }
+    return envelope;
+  },
+);
+
+/** Exactly these facts, in any order: each matched by one row carrying at least the named fields. */
+const expectFacts = (rows: readonly Schema.Json[] | undefined, facts: readonly object[]) => {
+  expect(rows).toHaveLength(facts.length);
+  expect(rows).toEqual(expect.arrayContaining(facts.map((fact) => expect.objectContaining(fact))));
+};
+
+const endedInstant = '2026-02-01T00:00:00Z';
+const packageEdge = '2026-01-02T00:00:00Z';
+const confirmedGtin = '4006381333931';
+const unresolvedGtin = '96385074';
+const variantName = 'Matná varianta';
+
+/** One Variant's localized name in `nameLocale`, complete with its revision. */
+const addVariantName = (admin: Client, tenant: string, product: string, variant: string, nameLocale: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.variant_localized_facts
+          (tenant_id, product_id, variant_id, locale, current_revision, state, name)
+          values ($1, $2, $3, $4, 1, 'SET', $5)`,
+          [tenant, product, variant, nameLocale, variantName],
+        ),
+        admin.unsafe(
+          `insert into catalog.variant_localized_fact_revisions
+          (tenant_id, product_id, variant_id, locale, revision, state, name, reason, evidence_refs, action_invocation_id,
+           acting_principal_id)
+          values ($1, $2, $3, $4, 1, 'SET', $5, 'Variant name', array[]::text[], gen_random_uuid(), gen_random_uuid())`,
+          [tenant, product, variant, nameLocale, variantName],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+/** A GTIN of one Variant in `state`, complete with its first revision. */
+const addGtin = (admin: Client, tenant: string, product: string, variant: string, gtin: string, state: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.commercial_gtin_assignments
+          (tenant_id, gtin, product_id, variant_id, package_definition_id, state, current_revision)
+          values ($1, $2, $3, $4, null, $5, 1)`,
+          [tenant, gtin, product, variant, state],
+        ),
+        admin.unsafe(
+          `insert into catalog.commercial_gtin_assignment_revisions
+          (tenant_id, gtin, revision, product_id, variant_id, package_definition_id, state, attribution_evidence_ref,
+           reason, effective_at, action_invocation_id, acting_principal_id)
+          values ($1, $2, 1, $3, $4, null, $5, 'supplier:sheet', 'Initial GTIN', clock_timestamp(), gen_random_uuid(),
+           gen_random_uuid())`,
+          [tenant, gtin, product, variant, state],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+/** The one value the Finish axis allows: the Variant's own recorded NONE. */
+const noneValue = { kind: specialKind, state: 'NONE' } as const;
+
+/** `definition` becomes the Product's one Variant axis at axis revision 2, with one allowed value. */
+const addFinishAxis = (admin: Client, tenant: string, product: string, variant: string, definition: string) =>
+  admin.withTransaction(
+    Effect.all(
+      [
+        admin.unsafe(
+          `insert into catalog.product_variant_axis_events
+          (tenant_id,product_id,axis_revision,attribute_definition_ids,attribute_definition_revisions,reason,evidence_refs,action_invocation_id,acting_principal_id)
+          values ($1,$2,2,array[$3::uuid],array[1]::integer[],'Finish axis',array[]::text[],gen_random_uuid(),gen_random_uuid())`,
+          [tenant, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_variant_axes
+          (tenant_id,product_id,attribute_definition_id,axis_revision,definition_revision,ordinal)
+          values ($1,$2,$3,2,1,0)`,
+          [tenant, product, definition],
+        ),
+        admin.unsafe(
+          `update catalog.product_variants set combination_axis_revision = 2
+          where tenant_id = $1 and product_id = $2 and variant_id = $3`,
+          [tenant, product, variant],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_variant_axis_allowance_events
+          (tenant_id,product_id,attribute_definition_id,allowance_revision,axis_revision,definition_revision,value_count,reason,evidence_refs,action_invocation_id,acting_principal_id)
+          values ($1,$2,$3,1,2,1,1,'Finish allowance',array[]::text[],gen_random_uuid(),gen_random_uuid())`,
+          [tenant, product, definition],
+        ),
+        admin.unsafe(
+          `insert into catalog.product_variant_axis_allowed_values
+          (tenant_id,product_id,attribute_definition_id,allowance_revision,axis_revision,value_key,value_snapshot)
+          values ($1,$2,$3,1,2,$4,$5::jsonb)`,
+          [tenant, product, definition, allowedValueKeyHash(noneValue), JSON.stringify(noneValue)],
+        ),
+      ],
+      inOrder,
+    ),
+  );
+
+/** What one page of the every-family case seeded, to compare each family's facts with. */
+interface EveryFamilyFixture {
+  readonly asOf: DateTime.Utc;
+  readonly centimetre: string;
+  readonly ended: string;
+  readonly finish: string;
+  /** Every grant of the page's targets whose window holds at `asOf`. */
+  readonly grants: readonly string[];
+  readonly label: string;
+  readonly length: string;
+  readonly measured: string;
+  readonly millimetre: string;
+  readonly option: string;
+  readonly product: string;
+  readonly tenant: string;
+  readonly variant: string;
+}
+
+/** Each page statement against the families read as their own statements, and the facts the seed implies. */
+const readEveryFamily = Effect.fn('CatalogSearchSourcePostgres.readEveryFamily')(function* readEveryFamily(
+  executor: Executor,
+  fixture: EveryFamilyFixture,
+) {
+  const { asOf, finish, length, measured, product, tenant, variant } = fixture;
+  const productIds = [product, measured];
+  const page = { asOf, locale, productIds, tenantId: tenant };
+  const inWindow = fixture.grants.map((grantId) => ({ grantId, inWindow: true }));
+
+  const authority = yield* envelopeOf(executor, catalogSearchAuthorityPageStatement(tenant, locale, productIds, asOf));
+  expectFacts(authority['grants'], [...inWindow, { grantId: fixture.ended, inWindow: false }]);
+  expectFacts(authority['labels'], [{ labelId: fixture.label, locale }]);
+
+  const codes = yield* expectFamiliesAsOwnStatements(
+    executor,
+    catalogSearchCodePageStatement({ productIds, tenantId: tenant }),
+    catalogSearchCodeStatements({ productIds, tenantId: tenant }),
+  );
+  expectFacts(codes['gtins'], [{ code: confirmedGtin, state: 'CONFIRMED', variantId: variant }]);
+  expectFacts(codes['skus'], [
+    { code: 'SKU-NEW', revision: 1, state: 'CURRENT', variantId: variant },
+    { code: 'SKU-OLD', revision: 2, state: 'HISTORICAL', variantId: variant },
+  ]);
+
+  const members = yield* expectFamiliesAsOwnStatements(
+    executor,
+    catalogSearchMemberPageStatement(page),
+    catalogSearchMemberStatements(page),
+  );
+  expectFacts(members['allowances'], [
+    { allowanceRevision: 1, attributeDefinitionId: finish, valueKey: allowedValueKeyHash(noneValue) },
+  ]);
+  expectFacts(members['axes'], [
+    { attributeDefinitionId: finish, axisRevision: 2, definitionRevision: 1, ordinal: 0, productId: product },
+  ]);
+  expectFacts(members['axisHeads'], [{ axisRevision: 2, definitionIds: [finish], productId: product }]);
+  expectFacts(members['localized'], [{ locale, name: variantName, variantId: variant }]);
+  // The Option's content moved past the revision its role names: the PACKAGE_LEVEL case.
+  expectFacts(members['packages'], [
+    { definitionId: fixture.option, revision: 2, roleContentRevision: 1, variantId: variant },
+  ]);
+  expectFacts(members['values'], [
+    { attributeDefinitionId: finish, specialState: 'UNKNOWN', variantId: null },
+    { attributeDefinitionId: finish, specialState: 'NONE', variantId: variant },
+  ]);
+  expectFacts(members['variants'], [{ axisRevision: 2, productId: product, variantId: variant }]);
+
+  const valueStatements = catalogSearchValueStatements(page);
+  const values = yield* expectFamiliesAsOwnStatements(executor, catalogSearchValuePageStatement(page), valueStatements);
+  expectFacts(values['rules'], [
+    { attributeDefinitionId: finish, productId: product },
+    { attributeDefinitionId: length, productId: measured },
+  ]);
+  expectFacts(values['sets'], [
+    { attributeDefinitionId: finish, productId: product, variantId: null },
+    { attributeDefinitionId: finish, productId: product, variantId: variant },
+    { attributeDefinitionId: length, productId: measured, variantId: null },
+  ]);
+  expectFacts(values['units'], [
+    {
+      attributeDefinitionId: length,
+      eligible: true,
+      productId: measured,
+      unitId: fixture.millimetre,
+      unitSymbol: 'mm',
+    },
+  ]);
+  expectFacts(values['variants'], [{ productId: product, variantId: variant }]);
+  expectFacts(values['standardConversions'], [
+    { denominator: '1', fromSymbol: 'cm', measuredQuantity: 'length', numerator: '10', toSymbol: 'mm' },
+    { denominator: '10', fromSymbol: 'mm', measuredQuantity: 'length', numerator: '1', toSymbol: 'cm' },
+  ]);
+  // The Tenant-wide families stay statements of their own, read as rows.
+  expectFacts(yield* ownRows(executor, valueStatements.conversions), [
+    { current: true, revision: 1, unitId: fixture.millimetre },
+    { current: true, revision: 1, unitId: fixture.centimetre },
+  ]);
+  expectFacts(yield* ownRows(executor, valueStatements.unitSymbols), [
+    { attributeDefinitionId: length, eligible: true, unitId: fixture.millimetre, unitSymbol: 'mm' },
+    { attributeDefinitionId: length, eligible: true, unitId: fixture.centimetre, unitSymbol: 'cm' },
+  ]);
+});
+
+it.live(
+  'answers every family of a page statement exactly as the family read as its own statement',
+  () =>
+    Effect.gen(function* everyFamily() {
+      const { admin, principalId, runtime } = yield* setup();
+      const tenant = yield* uuid;
+      const [product, measured, outside] = [yield* uuid, yield* uuid, yield* uuid];
+      const [parent, child] = [yield* uuid, yield* uuid];
+      yield* addClassificationFence(admin, tenant);
+      yield* addTitledProduct(admin, tenant, product, 'Every family');
+      yield* addTitledProduct(admin, tenant, measured, 'Measured family');
+      yield* addTitledProduct(admin, tenant, outside, 'Outside the page');
+      yield* addCategory(admin, tenant, parent, null);
+      yield* addCategory(admin, tenant, child, parent);
+      yield* assignCategory(admin, tenant, product, child);
+
+      // Members: one Variant on a Finish axis with an allowance, its name in two locales, a Package
+      // Option whose content moved past its role (PACKAGE_LEVEL), a GTIN, a renamed (historical) SKU.
+      const variant = yield* addVariant(admin, tenant, product);
+      const finish = yield* seedRecordedValues(admin, tenant, product, variant);
+      yield* addFinishAxis(admin, tenant, product, variant, finish);
+      yield* addVariantName(admin, tenant, product, variant, locale);
+      yield* addVariantName(admin, tenant, product, variant, 'en');
+      const option = yield* addOption(admin, tenant, product, variant, packageEdge);
+      yield* addGtin(admin, tenant, product, variant, confirmedGtin, 'CONFIRMED');
+      yield* addGtin(admin, tenant, product, variant, unresolvedGtin, 'UNRESOLVED');
+      yield* assignSku(admin, tenant, 'SKU-OLD', product, variant);
+      yield* renameSku(
+        admin,
+        tenant,
+        { code: 'SKU-OLD', kind: 'ASSIGN', number: 1, product, state: 'CURRENT', variant },
+        'SKU-NEW',
+      );
+
+      // Values: a measured mm value with the Tenant's mm and cm Units both BOUND on its attribute.
+      const [millimetre, centimetre] = [yield* uuid, yield* uuid];
+      yield* addLengthUnit(admin, tenant, millimetre, 'mm', [{ effectiveFrom: pastInstant }]);
+      yield* addLengthUnit(admin, tenant, centimetre, 'cm', [{ effectiveFrom: pastInstant }]);
+      const length = yield* seedMeasuredValue(admin, tenant, measured, '80');
+      yield* addUnitBinding(admin, tenant, length, 'mm', millimetre, [{ state: 'BOUND', unitRevision: 1 }]);
+      yield* addUnitBinding(admin, tenant, length, 'cm', centimetre, [{ state: 'BOUND', unitRevision: 1 }]);
+
+      // Authority: grants up the Category walk and on the members, one whose window has ended, one in
+      // another language and one of a Product outside the page; labels in the page locale and another.
+      const label = { ...categoryGrant(child), field: 'CATEGORY_LABEL', language: locale };
+      const granted = [
+        yield* addGrant(admin, tenant, categoryGrant(parent)),
+        yield* addGrant(admin, tenant, categoryGrant(child)),
+        yield* addGrant(admin, tenant, label),
+        yield* addGrant(admin, tenant, variantGrant('VARIANT_IDENTITY', variant, display)),
+        yield* addGrant(admin, tenant, variantGrant('SKU', variant, 'LOOKUP')),
+        yield* addGrant(admin, tenant, {
+          field: 'PACKAGE_ROLE',
+          memberVariantId: variant,
+          resourceId: option,
+          resourceType: packageType,
+          use: display,
+        }),
+      ];
+      const ended = yield* addGrant(admin, tenant, { ...label, use: 'MATCH' }, pastInstant, endedInstant);
+      yield* addGrant(admin, tenant, { ...label, language: 'en' });
+      yield* addGrant(admin, tenant, { ...categoryGrant(outside), field: 'PRODUCT_TITLE', resourceType: productType });
+      // The value seeds' own ATTRIBUTE_VALUE grants: on the Product, its Variant and the measured Product.
+      const seeded = yield* admin.unsafe<{ readonly grantId: string }>(
+        `select grant_id::text as "grantId" from catalog.discovery_field_grants
+        where tenant_id = $1 and attribute_definition_id = any($2::uuid[])`,
+        [tenant, [finish, length]],
+      );
+      expect(seeded).toHaveLength(3);
+      const pageLabel = yield* addCategoryLabel(admin, tenant, child, [['Židle', 'APPROVED']]);
+      yield* addCategoryLabel(admin, tenant, child, [['Chair', 'APPROVED']], 'en');
+
+      const fixture: EveryFamilyFixture = {
+        asOf: yield* DateTime.now,
+        centimetre,
+        ended,
+        finish,
+        grants: [...granted, ...seeded.map(({ grantId }) => grantId)],
+        label: pageLabel,
+        length,
+        measured,
+        millimetre,
+        option,
+        product,
+        tenant,
+        variant,
+      };
+      yield* runtime.transaction((transaction) =>
+        transaction.execute(sql`set transaction isolation level repeatable read`).pipe(
+          Effect.andThen(installOperationalScope(transaction, scopeFor(tenant, principalId))),
+          Effect.flatMap((executor) => readEveryFamily(executor, fixture)),
+        ),
+      );
     }).pipe(Effect.provide(services)),
   heavy,
 );
