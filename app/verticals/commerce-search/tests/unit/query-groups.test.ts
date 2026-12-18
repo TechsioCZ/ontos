@@ -93,6 +93,7 @@ import {
   runProductListing,
 } from '../../src/query/listing.ts';
 import { readVerifiedDiscoveryPage, runDiscoveryQuery } from '../../src/query/discovery-pipeline.ts';
+import type { DiscoveryQueryBinding } from '../../src/query/discovery-pipeline.ts';
 import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
@@ -3578,6 +3579,37 @@ describe('storefront fast path', () => {
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests).toEqual([]);
+    }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('hands every group reader the one configuration of the request, and a lane copy of its own', () =>
+    Effect.gen(function* sharedAdapterConfiguration() {
+      const bindings: DiscoveryQueryBinding[] = [];
+      const readers: OptionalGroupReaders<never, never> = {
+        categories: (_intent, binding) =>
+          Effect.sync(() => {
+            bindings.push(binding);
+            return [];
+          }),
+        content: (_intent, binding) =>
+          Effect.sync(() => {
+            bindings.push(binding);
+            return [];
+          }),
+      };
+      const selected = yield* fixture({ states: groupStates });
+      const read = yield* answer(
+        selected,
+        () => runSuggestions(query, selected.options, selected.context, readers),
+        yield* makeMemo,
+      );
+      expect(Exit.isSuccess(read)).toBe(true);
+      expect(bindings).toHaveLength(2);
+      // A configuration is a pure function of the served lane: the request's one copy, frozen, is handed to both readers.
+      expect(bindings[0]?.configuration).toBe(bindings[1]?.configuration);
+      expect(Object.isFrozen(bindings[0]?.configuration)).toBe(true);
+      // Everything a reader may write stays its own: neither adapter can reach another adapter's objects.
+      expect(bindings[0]?.discovery).not.toBe(bindings[1]?.discovery);
+      expect(Object.isFrozen(bindings[0]?.discovery)).toBe(false);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>

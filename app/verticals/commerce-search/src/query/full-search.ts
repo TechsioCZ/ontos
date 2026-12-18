@@ -9,6 +9,7 @@ import type {
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
 import {
+  copyConfiguration,
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
@@ -70,12 +71,15 @@ const copyAdapterValue = <A>(value: A): A => {
     : value;
 };
 
-export const copyAdapterBinding = ({
-  configuration: { provenance, ...configuration },
-  ...binding
-}: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
+/**
+ * The binding one adapter receives: its own copy of the admitted lane and the question, so a mutating adapter cannot
+ * reach another adapter's objects, and the operation's own configuration. A configuration is a pure function of the
+ * served lane, copied and frozen once for the request (`copyConfiguration`), so it is handed out as it is; copying it
+ * again per adapter repeats that work for a value that cannot differ.
+ */
+export const copyAdapterBinding = ({ configuration, ...binding }: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
   ...copyAdapterValue(binding),
-  configuration: { ...copyAdapterValue(configuration), provenance: new Map(copyAdapterValue([...provenance])) },
+  configuration: copyConfiguration(configuration),
 });
 
 const capability = { categories: 'catalog.category-public', content: 'content.publication' } as const;
