@@ -61,3 +61,21 @@ export const RequestAssetDisposalResultSchema = Schema.Struct({
   mediaAssetRef: MediaAssetRefSchema,
 });
 export type RequestAssetDisposalResult = typeof RequestAssetDisposalResultSchema.Type;
+
+/** The JSON body of the Shell disposal route: the asset is the path's, the tenant the authenticated caller's. */
+export const MediaDisposalRequestBodySchema = Schema.Struct({ decision: MediaDisposalDecisionSchema });
+export type MediaDisposalRequestBody = typeof MediaDisposalRequestBodySchema.Type;
+
+/*
+ * The public shapes of the outcome Action. The status is never in the payload: only the composing host can hand it
+ * over, as a request-scoped service produced by the erasure.
+ */
+export const RecordAssetDisposalOutcomePayloadSchema = Schema.Struct({ mediaAssetRef: MediaAssetRefSchema });
+export type RecordAssetDisposalOutcomePayload = typeof RecordAssetDisposalOutcomePayloadSchema.Type;
+
+/** Where the disposal stands, and the identity of the provider the row says holds the content. */
+export const RecordAssetDisposalOutcomeResultSchema = Schema.Struct({
+  ...RequestAssetDisposalResultSchema.fields,
+  storageProvider: Schema.String,
+});
+export type RecordAssetDisposalOutcomeResult = typeof RecordAssetDisposalOutcomeResultSchema.Type;

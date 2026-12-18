@@ -98,6 +98,36 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media recovery
     }),
   );
 
+  suite.effect('lets nothing but the disposal executor call the erase of the port', () =>
+    Effect.gen(function* oneCaller() {
+      const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });
+      const app = yield* path.fromFileUrl(new URL('../../../../', import.meta.url));
+      const callers: string[] = [];
+      let scanned = 0;
+      for (const root of [
+        'packages/core-runtime/src',
+        'apps/shell-super-app/api',
+        'apps/shell-super-app/src',
+        'scripts',
+      ]) {
+        const names = yield* fileSystem.readDirectory(path.join(app, root), { recursive: true });
+        for (const name of names.filter((entry) => /\.m?tsx?$/u.test(entry) && !entry.includes('node_modules'))) {
+          const code = withoutComments(yield* fileSystem.readFileString(path.join(app, root, name)));
+          scanned += 1;
+          if (/(?:\.\s*erase|\[\s*['"]erase['"]\s*\])\s*(?:\?\.)?\(/u.test(code)) {
+            callers.push(`${root}/${name}`);
+          }
+        }
+      }
+      expect(scanned).toBeGreaterThan(100);
+      // The other caller is the labelled test double's fault wrapper, which only forwards to the port it wraps.
+      expect(callers.toSorted()).toEqual([
+        'packages/core-runtime/src/media/disposal-executor.ts',
+        'packages/core-runtime/src/testing/media-object-storage.ts',
+      ]);
+    }),
+  );
+
   suite.effect('gives the provider port one way to remove bytes, the erase of one key, and no delete', () =>
     Effect.gen(function* port() {
       const [fileSystem, path] = yield* Effect.all([FileSystem.FileSystem, Path.Path], { concurrency: 2 });

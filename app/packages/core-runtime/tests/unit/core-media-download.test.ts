@@ -12,7 +12,7 @@ import { AssetDownloadAuthorizationSchema } from '../../src/media/download-contr
 import type { AssetDownloadAuthorization } from '../../src/media/download-contract.ts';
 import { MediaDownloadAborted, checkConfirmedBytes, streamConfirmedBytes } from '../../src/media/download.ts';
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
-import { MediaIntegrityFailed, MediaNotReady, MediaUnavailable } from '../../src/media/errors.ts';
+import { MediaContentErased, MediaIntegrityFailed, MediaNotReady, MediaUnavailable } from '../../src/media/errors.ts';
 import { MediaIntegrityRecorder } from '../../src/media/integrity-recorder.ts';
 import {
   ObjectStorage,
@@ -355,5 +355,24 @@ it.effect('a metadata-only request for an asset that is not ready says so', () =
     const storage = yield* withStored(content);
     const exit = yield* checked(storage.service, { ...asset, processingStatus: 'uploaded', sealedAt: null });
     expect(Schema.is(MediaNotReady)(failureOf(exit))).toBe(true);
+  }),
+);
+
+it.effect('refuses a disposed asset as erased, for bytes and for a stat alike, without asking the provider', () =>
+  Effect.gen(function* disposed() {
+    const storage = yield* withStored(content);
+    const { service } = yield* makeRecorder;
+    const subject = { ...asset, contentDisposalRequestedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)) };
+    const stated = failureOf(yield* checked(storage.service, subject));
+    const delivered = failureOf(
+      yield* Effect.exit(
+        streamConfirmedBytes(subject, authorization).pipe(
+          Effect.provideService(ObjectStorage, storage.service),
+          Effect.provideService(MediaIntegrityRecorder, service),
+        ),
+      ),
+    );
+    expect([stated, delivered].map(Schema.is(MediaContentErased))).toEqual([true, true]);
+    expect((yield* storage.calls).map(({ operation }) => operation)).toEqual(['put']);
   }),
 );

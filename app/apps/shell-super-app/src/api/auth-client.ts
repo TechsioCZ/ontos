@@ -6,6 +6,10 @@ import type {
   HttpClientError,
   Schema,
 } from '@modern-js/bff-effect/effect-client';
+import type {
+  MediaDisposalRequestBodySchema,
+  RequestAssetDisposalResult,
+} from '@app/core-runtime/media/disposal-contract';
 import { Context } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
@@ -636,7 +640,7 @@ export const executeAttachTenantTheme = (
 export const executeChangeDocumentLink = (
   payload: ChangeDocumentLinkPayload,
   options: IdentityClientOptions,
-): Effect.Effect<ChangeDocumentLinkResult, IdentityClientError> =>
+): Effect.Effect<ChangeDocumentLinkResult, MediaActionClientError> =>
   encodeChangeDocumentLinkPayload(payload).pipe(
     Effect.flatMap((encoded) =>
       invokeShellAuthenticationClient(options, (client) =>
@@ -677,6 +681,19 @@ export const executeRevokePublicUse = (
     ),
   );
 // @ontos-codesmith-core-action-client-operations:end
+
+/**
+ * Disposes of one asset's content under the caller (ADR-0042): the same decision again resumes a disposal that did not
+ * succeed and verifies one that did. The answer says what the erasure proved; copies are never covered.
+ */
+export const disposeMediaAsset = (
+  mediaAssetId: string,
+  payload: typeof MediaDisposalRequestBodySchema.Encoded,
+  options: IdentityClientOptions,
+): Effect.Effect<RequestAssetDisposalResult, IdentityClientError> =>
+  invokeShellAuthenticationClient(options, (client) =>
+    client.coreMediaDisposal.disposeAsset({ headers: identityHeaders(options), params: { mediaAssetId }, payload }),
+  );
 
 // All administration calls use the typed native HttpApi client. The authenticated tenant is
 // resolved again by the BFF; neither a company selection nor a browser tenant id grants access.

@@ -7,12 +7,13 @@ import {
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 
 import { runCatalogDocumentDisclosure } from '../../src/api/catalog-document-disclosure.read.ts';
 import {
   CatalogDocumentAssetCheck,
   CatalogDocumentBytesUnavailable,
+  checkCatalogDocumentAsset,
 } from '../../src/integrations/core-media-document-bytes.ts';
 import type {
   CatalogDocumentAssignment,
@@ -213,3 +214,33 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     }),
   );
 });
+
+/** A Shell that answers every byte request with this status and no body. */
+const answering = (status: number) =>
+  HttpClient.make((request) => Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status }))));
+
+/** The owner's content check of the one linked asset against such a Shell. */
+const checkAnswered = (status: number) =>
+  checkCatalogDocumentAsset(
+    {
+      documentRef: requestFor().documentRef,
+      mediaAssetRef: { moduleId: 'core.media', resourceId: assetId, resourceType: 'core.media.asset', tenantId },
+    },
+    'correlation-1',
+  ).pipe(
+    Effect.provideService(HttpClient.HttpClient, answering(status)),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({
+        ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
+        ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/api',
+      }),
+    ),
+  );
+
+it.effect('reads a disposed asset, 410, as content this owner does not have, not as a silent Shell', () =>
+  Effect.gen(function* disposedAsset() {
+    expect(yield* checkAnswered(410)).toBe(false);
+    expect(yield* Effect.flip(checkAnswered(503))).toBeInstanceOf(CatalogDocumentBytesUnavailable);
+  }),
+);

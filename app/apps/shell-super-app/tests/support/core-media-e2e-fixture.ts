@@ -163,8 +163,10 @@ const PEOPLE = ['owner', 'metadataOnly', 'downloader', 'uploader', 'currentOnly'
 const MEDIA_CAPABILITIES = {
   confirm: 'core.media.asset.confirm',
   current: 'core.media.asset-current.read',
+  dispose: 'core.media.asset.dispose',
   download: 'core.media.asset-download.read',
   metadata: 'core.media.asset-metadata.read',
+  recordDisposal: 'core.media.asset.disposal.record',
   rename: 'core.media.display-filename.rename',
   upload: 'core.media.asset.upload',
 } as const;

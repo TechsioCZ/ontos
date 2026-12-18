@@ -15,7 +15,7 @@ const RECOVERY_REF_DOMAIN = 'core.media.recovery.ref';
 /** Sixteen hex characters: enough to correlate a retry with the attempt before it, far too few to recover the locator. */
 const RECOVERY_REF_LENGTH = 16;
 
-const MediaRecoveryOperationSchema = Schema.Literals(['verified_read', 'reconcile', 'integrity']);
+const MediaRecoveryOperationSchema = Schema.Literals(['verified_read', 'reconcile', 'integrity', 'disposal']);
 type MediaRecoveryOperation = typeof MediaRecoveryOperationSchema.Type;
 
 const MediaRecoveryCategorySchema = Schema.Literals([
@@ -27,6 +27,8 @@ const MediaRecoveryCategorySchema = Schema.Literals([
   'missing_object',
   'inconsistent_metadata',
   'integrity_failed',
+  /** An erasure of disposed content did not prove the content gone. */
+  'erasure_unproven',
 ]);
 type MediaRecoveryCategory = typeof MediaRecoveryCategorySchema.Type;
 
@@ -43,8 +45,9 @@ export interface MediaRecoveryEvent {
 export const mediaRecoveryRef = (storageKey: string): string =>
   Hex.encode(sha256(utf8ToBytes(`${RECOVERY_REF_DOMAIN}\0${storageKey}`))).slice(0, RECOVERY_REF_LENGTH);
 
-/** Only proven corruption is worth a warning; every other category is routine. */
-const isWarning = (category: MediaRecoveryCategory): boolean => category === 'integrity_failed';
+/** Proven corruption and disposed content that may remain are worth a warning; every other category is routine. */
+const isWarning = (category: MediaRecoveryCategory): boolean =>
+  category === 'integrity_failed' || category === 'erasure_unproven';
 
 export const logMediaRecovery = (event: MediaRecoveryEvent): Effect.Effect<void> => {
   const annotations = {
