@@ -900,6 +900,51 @@ describe('numeric ranges', () => {
       },
     ]);
   });
+
+  it('counts a bucket whose own selection passes a matching price minimum that the lifted selection fails', () => {
+    const rods = snapshotOf({
+      id: 'rod',
+      members: [
+        { key: 'short', numbers: [['length', 'cm', '10']], price: '50' },
+        { key: 'long', numbers: [['length', 'cm', '20']], price: '500' },
+      ],
+      title: 'Tyc',
+    });
+    const page = run(
+      rods,
+      compiledOf({
+        counts: [
+          {
+            buckets: ['15'],
+            facet: 'length',
+            facetUnit: structuredFacetUnitKey('length', 'cm'),
+            filterIndex: 0,
+            kind: 'range',
+            unit: 'cm',
+          },
+        ],
+        filters: [
+          rangeFilter('length', 'cm', { max: inclusive('12') }),
+          priceFilter('matching', { min: inclusive('100') }),
+        ],
+      }),
+    );
+    expect(page.hits).toEqual([]);
+    // Without the length filter both members are selected and their minimum price, 50, fails the
+    // minimum, so no length is counted. The upper bucket alone selects only the long member at 500,
+    // which passes: the bucket counts the product although the lifted selection does not.
+    expect(page.counts).toEqual([
+      {
+        buckets: [
+          { count: 0, to: '15' },
+          { count: 1, from: '15' },
+        ],
+        facet: 'length',
+        kind: 'range',
+        unit: 'cm',
+      },
+    ]);
+  });
 });
 
 /*

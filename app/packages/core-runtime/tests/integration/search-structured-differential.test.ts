@@ -639,6 +639,46 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     }),
   );
 
+  suite.effect('counts a range bucket whose own members pass a matching price minimum in both stores', () =>
+    Effect.gen(function* matchingMinimumBucket() {
+      const fixture = yield* fixtureEffect();
+      const { postgres, product, requestOf, scope } = fixture;
+      const length = 'length';
+      const cm = 'cm';
+      const rodMember = (key: string, lengthValue: string, priceValue: string) =>
+        ({
+          facets: [{ facet: length, values: [{ kind: 'number', unit: cm, value: lengthValue }] }],
+          fields: [],
+          key,
+          metrics: [{ key: price, value: { kind: 'known', value: priceValue } }],
+        }) as const;
+      yield* seedStores(fixture, [
+        product('rod', 'Rod', { members: [rodMember('short', '10', '50'), rodMember('long', '20', '500')] }),
+      ]);
+      const request = requestOf({
+        counts: [{ buckets: ['15'], facet: length, kind: 'range', unit: cm }],
+        filters: [
+          { facet: length, kind: 'range', max: { inclusive: true, value: '12' }, unit: cm },
+          { kind: 'metric-range', members: 'matching', metric: price, min: { inclusive: true, value: '100' } },
+        ],
+      });
+      yield* comparePages(fixture, request, request, 1, 0);
+      // Both members together have a matching minimum of 50, so no length is counted; the upper
+      // bucket alone selects the long member at 500, which passes the minimum.
+      expect((yield* postgres.structuredStore.queryPage(request, scope)).counts).toEqual([
+        {
+          buckets: [
+            { count: 0, to: '15' },
+            { count: 1, from: '15' },
+          ],
+          facet: length,
+          kind: 'range',
+          unit: cm,
+        },
+      ]);
+    }),
+  );
+
   suite.effect('pages by matching price instead of exact SKU relevance, excluding sold-out members', () =>
     Effect.gen(function* matchingPrice() {
       const fixture = yield* fixtureEffect();
