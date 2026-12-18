@@ -138,6 +138,12 @@ it('carries the ERP order multiple the integration kept: a number, null for none
   expect(variantsOf('0.25')?.[0]?.orderMultiple).toBe(0.25);
   expect(variantsOf(null)?.[0]?.orderMultiple).toBeNull();
   expect(variantsOf()?.[0]).not.toHaveProperty('orderMultiple');
+  const packed = symmyUpsertSourceProductCommand(
+    item,
+    new Map([[variantId, { packageQuantity: '100', priceNetMinor: 1234 }]]),
+  )?.variants[0];
+  expect(packed).toMatchObject({ packageQuantity: 100 });
+  expect(packed).not.toHaveProperty('orderMultiple');
 });
 
 it('carries Inventory observation times by position, not receipt time, Catalog time or display order', () => {

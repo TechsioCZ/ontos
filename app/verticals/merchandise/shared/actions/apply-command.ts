@@ -580,6 +580,12 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * on (`sourceOrderMultiple`); left out, the stored rule stays.
        */
       orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
+      /**
+       * The ERP's pieces per pack, sold as whole packs beside loose pieces; `null`: no pack. Either way the ERP owns
+       * the variant's pack from then on (`sourcePackaging`) and its order rule (as with `orderMultiple`, 1 unless it
+       * states one); left out, the stored pack stays.
+       */
+      packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),

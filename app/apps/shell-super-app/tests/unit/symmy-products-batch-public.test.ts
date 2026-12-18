@@ -262,7 +262,11 @@ describe('Symmy products batch public mapping', () => {
   it.effect('carries the ERP order multiple of each variant to the admission as its sales terms', () =>
     Effect.gen(function* salesTerms() {
       const rows = yield* map([
-        product({}, [{ packaging: { orderMultiple: '10' } }, { packaging: { orderMultiple: null } }, {}]),
+        product({}, [
+          { packaging: { orderMultiple: '10', packageQuantity: '100' } },
+          { packaging: { orderMultiple: null, packageQuantity: null } },
+          {},
+        ]),
       ]);
       const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
         idempotencyKey: 'order-multiple',
@@ -274,8 +278,8 @@ describe('Symmy products batch public mapping', () => {
         yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
       );
       expect(roundtrip.products?.[0]?.variants.map((variant) => variant.salesTerms)).toEqual([
-        { orderMultiple: '10' },
-        { orderMultiple: null },
+        { orderMultiple: '10', packageQuantity: '100' },
+        { orderMultiple: null, packageQuantity: null },
         undefined,
       ]);
       expect(roundtrip.products?.[0]?.unsupported).toEqual([]);

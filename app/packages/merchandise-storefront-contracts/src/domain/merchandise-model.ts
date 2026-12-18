@@ -181,6 +181,8 @@ export const ProductVariantSchema = Schema.Struct({
    * staff edit keeps both. A value a client sends is ignored.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** Server-owned: the ERP sets `packageQuantity` (none when absent); a staff edit keeps it. A client value is ignored. */
+  sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -375,6 +377,8 @@ export const ProductSchema = Schema.Struct({
    * step (`MINIMUM_MULTIPLE`), and a staff edit keeps both. Only UpsertSourceProduct writes it.
    */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** Server-owned: the ERP sets `packageQuantity` of a product sold without variants; a staff edit keeps it. */
+  sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
@@ -444,6 +448,8 @@ export const VariantRecordSchema = Schema.Struct({
   catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /** The ERP's order multiple when the ERP owns the variant's order rule (see ProductVariantSchema). */
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
+  /** The ERP owns the variant's pack (see ProductVariantSchema). */
+  sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
 });
 export type VariantRecord = typeof VariantRecordSchema.Type;
 

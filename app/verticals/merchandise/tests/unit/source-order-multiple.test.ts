@@ -206,3 +206,51 @@ it.effect('a shop product linked by its SKU takes the ERP multiple, replacing th
     expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
   }),
 );
+
+it.effect(
+  'an ERP pack sells whole packs beside loose pieces, never as a forced multiple, and staff cannot change it',
+  () =>
+    Effect.gen(function* erpPack() {
+      const packed = { ...source, variants: [{ ...sourceVariant, packageQuantity: 100 }] };
+      const imported = yield* apply(empty, packed, 'import');
+      expect(imported.state.products[0]).toMatchObject({
+        minimumQuantity: 1,
+        orderQuantityMode: 'MINIMUM_MULTIPLE',
+        packageQuantity: 100,
+        sourceOrderMultiple: 1,
+        sourcePackaging: true,
+      });
+      // 2 packs and 3 loose pieces.
+      const twoPacksThree = yield* apply(imported.state, order(203), 'order-203');
+      expect(twoPacksThree.storefrontOrder?.outcome).toBe('PLACED');
+      expect((yield* apply(imported.state, packed, 'replay', later)).sourceUpsert?.outcome).toBe('UNCHANGED');
+      const edited = yield* apply(
+        imported.state,
+        { _tag: 'UpdateProduct', id: productId, patch: { packageQuantity: 10 } },
+        'staff-pack',
+        later,
+      );
+      expect(edited.state.products[0]?.packageQuantity).toBe(100);
+      const unpacked = yield* apply(
+        imported.state,
+        { ...source, variants: [{ ...sourceVariant, packageQuantity: null }] },
+        'unpack',
+      );
+      expect(unpacked.sourceUpsert?.outcome).toBe('UPDATED');
+      expect(unpacked.state.products[0]?.packageQuantity).toBeUndefined();
+      expect(unpacked.state.products[0]?.sourcePackaging).toBe(true);
+      const both = yield* apply(
+        imported.state,
+        { ...source, variants: [{ ...sourceVariant, orderMultiple: 10, packageQuantity: 100 }] },
+        'both',
+      );
+      expect(both.state.products[0]).toMatchObject({
+        minimumQuantity: 10,
+        packageQuantity: 100,
+        sourceOrderMultiple: 10,
+      });
+      expect(
+        (yield* apply(both.state, order(203), 'order-203-by-10')).storefrontOrder?.issues.map(({ code }) => code),
+      ).toEqual(['PACKAGE_QUANTITY']);
+    }),
+);

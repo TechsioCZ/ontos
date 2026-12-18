@@ -809,34 +809,79 @@ const carriedVariantTiers = (
     rate,
   });
 
+/** The sales terms the ERP states for one product or variant: a value sets, `null` states none, `undefined` keeps. */
+interface SourceSalesTerms {
+  readonly orderMultiple?: number | null | undefined;
+  readonly packageQuantity?: number | null | undefined;
+}
+
 /**
- * The order rule the ERP's order multiple sets (Abra's indivisible quantity; `null`: it states none, so 1): the multiple
- * is the minimum and the step. `undefined` (not stated) leaves the target as it is.
+ * The order rule and pack the ERP's terms set, given the stored order multiple. Any stated term makes the ERP own the
+ * order rule: its multiple (Abra's indivisible quantity; the stored one when not stated, else 1) is the minimum and
+ * the step (`MINIMUM_MULTIPLE`, so a pack is never a forced multiple). A stated pack (or `null`, none) makes the ERP
+ * own the pack too. Null when the terms state nothing.
  */
-const withSourceOrderRule = <Target extends Product | ProductVariant>(
-  target: Target,
-  orderMultiple: number | null | undefined,
-): Target => {
-  if (orderMultiple === undefined) {
-    return target;
+const sourceSalesTermsOf = (storedMultiple: number | undefined, terms: SourceSalesTerms) => {
+  if (terms.orderMultiple === undefined && terms.packageQuantity === undefined) {
+    return null;
   }
-  const multiple = orderMultiple ?? 1;
-  return { ...target, minimumQuantity: multiple, orderQuantityMode: 'MINIMUM_MULTIPLE', sourceOrderMultiple: multiple };
+  const multiple = terms.orderMultiple === undefined ? (storedMultiple ?? 1) : (terms.orderMultiple ?? 1);
+  return {
+    pack: terms.packageQuantity,
+    rule: { minimumQuantity: multiple, orderQuantityMode: 'MINIMUM_MULTIPLE', sourceOrderMultiple: multiple } as const,
+  };
+};
+
+/** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
+const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
+  orderMultiple: stored?.sourceOrderMultiple,
+  packageQuantity: stored?.sourcePackaging === true ? (stored.packageQuantity ?? null) : undefined,
+});
+
+const productWithSourceTerms = (product: Product, terms: SourceSalesTerms): Product => {
+  const stated = sourceSalesTermsOf(product.sourceOrderMultiple, terms);
+  if (stated === null) {
+    return product;
+  }
+  const ruled: Product = { ...product, ...stated.rule };
+  if (stated.pack === undefined) {
+    return ruled;
+  }
+  const { packageQuantity: _stored, ...unpacked } = ruled;
+  return stated.pack === null
+    ? { ...unpacked, sourcePackaging: true }
+    : { ...unpacked, packageQuantity: stated.pack, sourcePackaging: true };
+};
+
+const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms): ProductVariant => {
+  const stated = sourceSalesTermsOf(variant.sourceOrderMultiple, terms);
+  if (stated === null) {
+    return variant;
+  }
+  const ruled: ProductVariant = { ...variant, ...stated.rule };
+  if (stated.pack === undefined) {
+    return ruled;
+  }
+  const { packageQuantity: _stored, ...unpacked } = ruled;
+  return stated.pack === null
+    ? { ...unpacked, sourcePackaging: true }
+    : { ...unpacked, packageQuantity: stated.pack, sourcePackaging: true };
 };
 
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
-  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so does the order rule
-  // the ERP owns (a staff edit keeps its minimum and step); a client value of either is ignored.
+  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule and
+  // pack the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
   const {
     catalogVariantId: _clientCatalogVariant,
     sourceOrderMultiple: _clientOrderMultiple,
+    sourcePackaging: _clientPackaging,
     ...withoutSource
   } = variant;
   const sourced =
     previous?.catalogVariantId === undefined
       ? withoutSource
       : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
-  return withSourceOrderRule(sourced, previous?.sourceOrderMultiple);
+  return variantWithSourceTerms(sourced, storedSourceTerms(previous));
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1053,6 +1098,8 @@ const sourceOwnedKey = (product: Product) =>
     product.minimumQuantity,
     product.orderQuantityMode,
     product.sourceOrderMultiple,
+    product.packageQuantity,
+    product.sourcePackaging,
     product.sku,
     product.erpCode,
     product.catalogProductId,
@@ -1074,6 +1121,8 @@ const sourceOwnedKey = (product: Product) =>
       variant.minimumQuantity,
       variant.orderQuantityMode,
       variant.sourceOrderMultiple,
+      variant.packageQuantity,
+      variant.sourcePackaging,
     ]),
   ]);
 
@@ -1177,8 +1226,8 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
   }
   const plainPrice = plain?.priceNetMinor ?? undefined;
   const repricedTarget = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
-  // The ERP's order rule goes with its price: onto the plain product, or onto each linked variant below.
-  const base = withSourceOrderRule(repricedTarget, plain?.orderMultiple);
+  // The ERP's sales terms go with its price: onto the plain product, or onto each linked variant below.
+  const base = plain === undefined ? repricedTarget : productWithSourceTerms(repricedTarget, plain);
   const variants =
     target.variants === undefined
       ? undefined
@@ -1196,9 +1245,9 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
               price === undefined || price === native.priceMinor
                 ? [native]
                 : yield* normalizeVariants(target, [{ ...untiered, priceMinor: price }], input);
-            return withSourceOrderRule(
+            return variantWithSourceTerms(
               { ...(normalized ?? native), catalogVariantId: pair.source.catalogVariantId },
-              pair.source.orderMultiple,
+              pair.source,
             );
           }),
           { concurrency: 1 },
@@ -1244,7 +1293,7 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
 
 /**
  * One Symmy product as an ordinary product row (see ApplyUpsertSourceProductCommandSchema). Symmy owns the name, code,
- * lifecycle, unit, price, stock, the order rule once it sends an order multiple (see withSourceOrderRule) and, when it
+ * lifecycle, unit, price, stock, the order rule and pack once it sends them (see sourceSalesTermsOf) and, when it
  * sends one, the description: a sent text replaces the row's, an empty one
  * clears it, and a left-out description keeps the row's. A picture is filled only while the row has none, so staff
  * gallery enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
@@ -1285,7 +1334,7 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
   return normalized.map((variant, index) => {
     const source = value.variants[index];
-    const ruled = withSourceOrderRule(variant, source?.orderMultiple);
+    const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
     return source === undefined ? ruled : { ...ruled, catalogVariantId: source.catalogVariantId };
   });
 });
@@ -1400,7 +1449,7 @@ const sourceProductPresentation = (
   const sourced =
     single === undefined
       ? illustrated
-      : withSourceOrderRule({ ...illustrated, catalogVariantId: single.catalogVariantId }, single.orderMultiple);
+      : productWithSourceTerms({ ...illustrated, catalogVariantId: single.catalogVariantId }, single);
   return variants === undefined ? sourced : { ...sourced, variants };
 };
 
@@ -1805,10 +1854,10 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
-  // The order rule the ERP owns stays: a staff edit keeps its minimum and step.
-  const patched = withSourceOrderRule(
+  // The order rule and pack the ERP owns stay: a staff edit keeps them.
+  const patched = productWithSourceTerms(
     { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
-    product.sourceOrderMultiple,
+    storedSourceTerms(product),
   );
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;

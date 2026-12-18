@@ -89,12 +89,14 @@ export const SymmyOrderQuantityTextSchema = Schema.String.check(
 
 /**
  * The sales terms the ERP owns on one variant. `orderMultiple` is the quantity a line must be a multiple of (Abra
- * `storeunits.x_indivisiblequantity`); it is also the minimum. `null` states that the ERP holds none (any quantity
- * from 1 in whole steps). A term left out is not stated: the shop keeps what it has.
+ * `storeunits.x_indivisiblequantity`); it is also the minimum. `packageQuantity` is the pieces in one pack, which the
+ * shop sells as whole packs beside loose pieces. `null` states that the ERP holds none (no multiple: any quantity from
+ * 1 in whole steps; no pack). A term left out is not stated: the shop keeps what it has.
  */
 export const SymmyVariantSalesTermsSchema = Schema.Struct({
   // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
   orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
+  packageQuantity: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SymmyOrderQuantityTextSchema))),
 });
 export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
 
