@@ -2,7 +2,6 @@ import { tokenizeLexicalText } from '@app/core-runtime/search/lexical/text';
 import {
   CoreSearchStructuredPageRequestSchema,
   coreSearchStableDigest,
-  coreSearchStableJson,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredPageRequest,
@@ -368,9 +367,9 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
 });
 
 /**
- * The kind and merchandising rule id of each adjustment of the order `buildCoreQuery` built `request` with from
- * `input`, by index: compiled again from the same rules, instant, language and query, and refused unless that compiles
- * to exactly the adjustments `request` ranks with. An order without adjustments names none.
+ * Each adjustment of the order `buildCoreQuery` built `request` with from `input`, by index, with the merchandising
+ * rule it was compiled from: the rule ids of the same compilation, from the same rules, instant, language and query.
+ * An order without adjustments names none; a rule id missing for an index is refused, never skipped.
  */
 export const coreQueryAdjustmentRules = Effect.fn('CommerceSearch.coreQueryAdjustmentRules')(
   function* coreQueryAdjustmentRules(input: BuildCoreQueryInput, request: CoreSearchStructuredPageRequest) {
@@ -379,14 +378,19 @@ export const coreQueryAdjustmentRules = Effect.fn('CommerceSearch.coreQueryAdjus
     if (order.kind !== 'relevance' || order.adjustments.length === 0) {
       return [];
     }
-    const ranked = yield* rankedMerchandising(input, intent.purpose === 'text' ? intent.query : undefined);
-    if (coreSearchStableJson(ranked.adjustments) !== coreSearchStableJson(order.adjustments)) {
+    const { ruleIds } = yield* rankedMerchandising(input, intent.purpose === 'text' ? intent.query : undefined);
+    if (ruleIds.length !== order.adjustments.length) {
       return yield* unavailableCoreQuery();
     }
-    return order.adjustments.flatMap(({ kind }, index) => {
-      const ruleId = ranked.ruleIds[index];
-      return ruleId === undefined ? [] : [{ kind, ruleId }];
-    });
+    const named: { readonly adjustment: (typeof order.adjustments)[number]; readonly ruleId: string }[] = [];
+    for (const [index, adjustment] of order.adjustments.entries()) {
+      const ruleId = ruleIds[index];
+      if (ruleId === undefined) {
+        return yield* unavailableCoreQuery();
+      }
+      named.push({ adjustment, ruleId });
+    }
+    return named;
   },
 );
 

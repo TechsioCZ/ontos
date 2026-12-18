@@ -26,13 +26,13 @@ export const previewResults = (input: Input) => {
     kind: 'explanation',
     live: absent,
     proposed: {
-      boosts: [],
-      buries: [],
       kind: 'in_answer',
       matches: [
         { queryTerms: ['Potah'], reason: title('direct') },
         { queryTerms: ['stolu'], reason: title('synonym') },
       ],
+      // The preview staff member may also manage the merchandising rules; none applied to this hit.
+      merchandising: { boosts: [], buries: [], clamped: false },
       pinned: false,
       position: 5,
     },

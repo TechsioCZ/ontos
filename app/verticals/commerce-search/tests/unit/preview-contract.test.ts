@@ -78,23 +78,22 @@ describe('governed preview contracts', () => {
       Option.isNone(staff({ ...request, explain: { ...productRef, resourceType: 'commerce.catalog.variant' } })),
     ).toBe(true);
     const reason = { field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'typo' };
-    const shown = {
-      boosts: ['summer-lift'],
-      buries: [],
-      kind: 'in_answer',
-      matches: [{ queryTerms: ['tabel'], reason }],
-      pinned: false,
-      position: 3,
-    };
+    const merchandising = { boosts: ['summer-lift'], buries: [], clamped: false };
+    const withheld = { kind: 'in_answer', matches: [{ queryTerms: ['tabel'], reason }], pinned: false, position: 3 };
+    const shown = { ...withheld, merchandising };
     const absent = { kind: 'not_in_answer' };
     const explanation = { kind: 'explanation', live: shown, proposed: absent };
     expect(Option.isSome(result(explanation))).toBe(true);
+    // Without the right to the merchandising rules the answer has no merchandising at all.
+    expect(Option.isSome(result({ ...explanation, live: withheld }))).toBe(true);
     for (const invalid of [
       { ...explanation, live: { ...shown, position: 0 } },
       { ...explanation, live: { ...shown, position: 25 } },
       { ...explanation, live: { ...shown, score: 1 } },
-      { ...explanation, live: { ...shown, boosts: [''] } },
-      { ...explanation, live: Struct.omit(shown, ['buries']) },
+      { ...explanation, live: { ...shown, merchandising: { ...merchandising, boosts: [''] } } },
+      { ...explanation, live: { ...shown, merchandising: Struct.omit(merchandising, ['buries']) } },
+      { ...explanation, live: { ...shown, merchandising: Struct.omit(merchandising, ['clamped']) } },
+      { ...explanation, live: { ...withheld, boosts: [] } },
       { ...explanation, proposed: { ...absent, reason: 'hidden' } },
       {
         ...explanation,

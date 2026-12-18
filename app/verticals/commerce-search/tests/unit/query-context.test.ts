@@ -1032,7 +1032,7 @@ describe('guest configuration preview admission', () => {
         revisionId: principalId,
         storefrontAppId,
       });
-      const receipt = yield* issuePreviewAuthorization(request, staffScope);
+      const receipt = yield* issuePreviewAuthorization(request, staffScope, false);
       const outcome = yield* runGuestPreview(request, receipt, { ...standIn, scope: authorizedScope }).pipe(
         Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
         Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),

@@ -10,6 +10,7 @@ import {
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import { evaluateStructuredPage } from '@app/core-runtime/search/structured/evaluate';
+import { structuredValueKey } from '@app/core-runtime/search/structured/model';
 import { countTypoTerms, typoIndexKeys } from '@app/core-runtime/search/structured/typo';
 import { DateTime, Effect, Option, Result, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -18,6 +19,7 @@ import { LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
 import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
 import {
   discoveryCodeFactSource,
@@ -92,8 +94,19 @@ const code = Schema.decodeUnknownSync(CatalogSearchCodeSchema)({
   uses: ['DISPLAY', 'MATCH', 'LOOKUP'],
 });
 const member = discoveryMemberKey(variantRef, ['DISPLAY', 'MATCH']);
+const brandRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: 'd2600000-0000-4000-8000-0000000000b1',
+  resourceType: 'commerce.catalog.brand',
+  tenantId,
+} as const;
+// As the storefront's own selector terms encode a Brand rule (`buildCoreQuery`).
+const brandFacet = facetKeyOf({ kind: 'brand' });
+const brandTerm = facetTermOf({ brandRef, kind: 'brand' });
 
 interface Product {
+  /** The Product carries the one Brand a Brand rule selects. */
+  readonly brand?: true;
   readonly code?: true;
   readonly description?: string;
   readonly digit: string;
@@ -119,6 +132,7 @@ const pinRule = (digit: string) => ({
   selector: productSelector(digit),
 });
 interface RuleTerms {
+  readonly amount?: number;
   readonly condition?: { readonly languageTag: string; readonly manuallyAuthoredText: string };
   readonly endsAt?: number;
   readonly priority?: number;
@@ -131,6 +145,14 @@ const scoreRule = (id: string, kind: 'BOOST' | 'BURY', digit: string, extra: Rul
   revision: '1',
   selector: productSelector(digit),
   ...extra,
+});
+const brandRule = (id: string, kind: 'BOOST' | 'BURY', amount: number) => ({
+  amount,
+  id,
+  kind,
+  priority: 1,
+  revision: '1',
+  selector: { kind: 'BRAND', ref: brandRef },
 });
 
 /** The storefront's own lexical plan, Core query, Core index and Core evaluation, then Explain over that page. */
@@ -185,7 +207,7 @@ const explain = Effect.fnUntraced(function* explain(
     profile,
     slicePin: coreSearchStableJson(lexicalScope),
   };
-  const documents = products.map(({ code: coded, description, digit, title }) => {
+  const documents = products.map(({ brand, code: coded, description, digit, title }) => {
     const ref = productRef(digit);
     const document = Schema.decodeUnknownSync(CoreSearchProjectionDocumentSchema)({
       archived: false,
@@ -209,7 +231,7 @@ const explain = Effect.fnUntraced(function* explain(
                   value: sku,
                 },
               ],
-        facets: [],
+        facets: brand === undefined ? [] : [{ facet: brandFacet, values: [{ kind: 'term', value: brandTerm }] }],
         fields: [
           textField(ref, 'PRODUCT_TITLE', title),
           ...(description === undefined ? [] : [textField(ref, 'PRODUCT_DESCRIPTION', description)]),
@@ -219,7 +241,8 @@ const explain = Effect.fnUntraced(function* explain(
       },
       title,
     });
-    const index = Result.getOrThrow(buildStructuredIndexDocument({ binding, document, keyIds: new Map(), lexicon }));
+    const keyIds = new Map([[structuredValueKey(brandFacet, brandTerm), 1]]);
+    const index = Result.getOrThrow(buildStructuredIndexDocument({ binding, document, keyIds, lexicon }));
     // As Core's stores do: the occurrence rows of the fact sources the document declares.
     return document.structured === undefined
       ? index
@@ -257,6 +280,7 @@ const explain = Effect.fnUntraced(function* explain(
   const { slots } = lexicalPlan.request;
   const productRefs = hits.map(({ document }) => productRef(document.ref.resourceId.slice(-1)));
   return {
+    adjustmentRules,
     hits,
     of: (target: ReturnType<typeof productRef>) =>
       explainProduct(hits, { adjustmentRules, query, slots }, productRefs, target),
@@ -270,6 +294,8 @@ const explain = Effect.fnUntraced(function* explain(
   };
 });
 
+/** Attribution with no rule applied to the hit. */
+const unmerchandised = { boosts: [], buries: [], clamped: false } as const;
 const text = (field: 'PRODUCT_DESCRIPTION' | 'PRODUCT_TITLE', mechanism: string) =>
   ({ field, kind: 'text', mechanism }) as const;
 
@@ -295,10 +321,9 @@ describe('Explain of a preview answer', () => {
       ] as const;
       for (const [index, [digit, mechanism]] of expected.entries()) {
         expect(yield* page.of(productRef(digit))).toEqual({
-          boosts: [],
-          buries: [],
           kind: 'in_answer',
           matches: [{ queryTerms: ['stena'], reason: text('PRODUCT_TITLE', mechanism) }],
+          merchandising: unmerchandised,
           pinned: false,
           position: index + 1,
         });
@@ -315,21 +340,19 @@ describe('Explain of a preview answer', () => {
       const first = yield* page.of(productRef('1'));
       const second = yield* page.of(productRef('2'));
       expect(first).toEqual({
-        boosts: [],
-        buries: [],
         kind: 'in_answer',
         matches: [
           { queryTerms: ['stena'], reason: text('PRODUCT_TITLE', 'direct') },
           { queryTerms: ['panel'], reason: text('PRODUCT_DESCRIPTION', 'direct') },
         ],
+        merchandising: unmerchandised,
         pinned: false,
         position: 2,
       });
       expect(second).toEqual({
-        boosts: [],
-        buries: [],
         kind: 'in_answer',
         matches: [{ queryTerms: ['stena', 'panel'], reason: text('PRODUCT_TITLE', 'exact_title') }],
+        merchandising: unmerchandised,
         pinned: false,
         position: 1,
       });
@@ -346,13 +369,12 @@ describe('Explain of a preview answer', () => {
         { digit: '2', title: 'stenarium' },
       ]);
       expect(yield* page.of(productRef('1'))).toEqual({
-        boosts: [],
-        buries: [],
         kind: 'in_answer',
         matches: [
           { queryTerms: ['sten'], reason: text('PRODUCT_TITLE', 'prefix') },
           { queryTerms: ['sten'], reason: text('PRODUCT_DESCRIPTION', 'direct') },
         ],
+        merchandising: unmerchandised,
         pinned: false,
         position: 1,
       });
@@ -375,8 +397,6 @@ describe('Explain of a preview answer', () => {
         { code: true, digit: '2', title: 'Zinc' },
       ]);
       expect(yield* coded.of(productRef('2'))).toEqual({
-        boosts: [],
-        buries: [],
         kind: 'in_answer',
         matches: [
           {
@@ -384,6 +404,7 @@ describe('Explain of a preview answer', () => {
             reason: { codeKind: 'sku', kind: 'current_code', target: { kind: 'variant', variantRef } },
           },
         ],
+        merchandising: unmerchandised,
         pinned: false,
         position: 1,
       });
@@ -400,7 +421,7 @@ describe('Explain of a preview answer', () => {
     }),
   );
 
-  it.effect('names the boost and bury rules Core ranked each hit with, and no rule it did not apply', () =>
+  it.effect('names the boost and bury rules that applied to each hit, and no rule that did not', () =>
     Effect.gen(function* merchandising() {
       const products = [
         { digit: '1', title: 'stena' },
@@ -414,10 +435,16 @@ describe('Explain of a preview answer', () => {
         scoreRule('other-query', 'BOOST', '2', { condition: { languageTag, manuallyAuthoredText: 'panel' } }),
         scoreRule('ended', 'BOOST', '2', { endsAt: 1000, priority: 2 }),
       ]);
-      expect(yield* page.of(productRef('3'))).toMatchObject({ boosts: ['lift'], buries: [], position: 1 });
-      expect(yield* page.of(productRef('2'))).toMatchObject({ boosts: [], buries: [], position: 2 });
+      expect(yield* page.of(productRef('3'))).toMatchObject({
+        merchandising: { ...unmerchandised, boosts: ['lift'] },
+        position: 1,
+      });
+      expect(yield* page.of(productRef('2'))).toMatchObject({ merchandising: unmerchandised, position: 2 });
       // The exact title is buried below both direct matches.
-      expect(yield* page.of(productRef('1'))).toMatchObject({ boosts: [], buries: ['sink'], position: 3 });
+      expect(yield* page.of(productRef('1'))).toMatchObject({
+        merchandising: { ...unmerchandised, buries: ['sink'] },
+        position: 3,
+      });
       // Each name resolves exactly the adjustment Core reports for the hit, no more and no fewer.
       expect(page.hits.map(({ adjustments }) => adjustments)).toEqual([[0], [], [1]]);
       // A Product the page does not hold is not explained, whatever rule names it.
@@ -437,8 +464,11 @@ describe('Explain of a preview answer', () => {
           ],
           [scoreRule('lift-coded', 'BOOST', '2'), scoreRule('lift-title', 'BOOST', '1')],
         );
-        expect(yield* coded.of(productRef('2'))).toMatchObject({ boosts: [], buries: [], position: 1 });
-        expect(yield* coded.of(productRef('1'))).toMatchObject({ boosts: ['lift-title'], buries: [], position: 2 });
+        expect(yield* coded.of(productRef('2'))).toMatchObject({ merchandising: unmerchandised, position: 1 });
+        expect(yield* coded.of(productRef('1'))).toMatchObject({
+          merchandising: { ...unmerchandised, boosts: ['lift-title'] },
+          position: 2,
+        });
         // A hit that carries no attribution is never explained as unmerchandised.
         const unattributed = coded.hits.map((hit) => Struct.omit(hit, ['adjustments']));
         const refused = yield* explainProduct(
@@ -449,6 +479,87 @@ describe('Explain of a preview answer', () => {
         ).pipe(Effect.flip);
         expect(Schema.is(QueryUnavailable)(refused)).toBe(true);
       }),
+  );
+
+  it.effect('states that a pin places the hit whatever boost applied to it', () =>
+    Effect.gen(function* pinnedBoost() {
+      const products = [
+        { digit: '1', title: 'stena' },
+        { brand: true, digit: '2', title: 'stexa' },
+      ] as const;
+      const pinnedOnly = yield* explain('stena', products, [pinRule('2')]);
+      const boosted = yield* explain('stena', products, [pinRule('2'), brandRule('brand-lift', 'BOOST', 1_000_000)]);
+      // The boost applied to the pinned hit and is named, but the pin alone places it: the same position either way.
+      expect(yield* boosted.of(productRef('2'))).toMatchObject({
+        merchandising: { ...unmerchandised, boosts: ['brand-lift'] },
+        pinned: true,
+        position: 1,
+      });
+      expect(yield* pinnedOnly.of(productRef('2'))).toMatchObject({ pinned: true, position: 1 });
+      expect(yield* boosted.of(productRef('1'))).toMatchObject({
+        merchandising: unmerchandised,
+        pinned: false,
+        position: 2,
+      });
+    }),
+  );
+
+  it.effect('states when the applied amounts summed beyond the limit Core ranks with', () =>
+    Effect.gen(function* clamp() {
+      const products = [
+        { digit: '1', title: 'stena' },
+        { brand: true, digit: '2', title: 'stena panel' },
+        { digit: '3', title: 'stena drzak' },
+      ] as const;
+      const page = yield* explain('stena', products, [
+        brandRule('brand-lift', 'BOOST', 1_000_000),
+        scoreRule('lift', 'BOOST', '2', { amount: 10 }),
+        scoreRule('lift-more', 'BOOST', '3'),
+      ]);
+      // A small boost beside a full one sums beyond the limit, so the small one changed nothing; a full boost alone
+      // reaches the limit without passing it.
+      expect(yield* page.of(productRef('2'))).toMatchObject({
+        merchandising: { ...unmerchandised, boosts: ['brand-lift', 'lift'], clamped: true },
+      });
+      expect(yield* page.of(productRef('3'))).toMatchObject({
+        merchandising: { ...unmerchandised, boosts: ['lift-more'] },
+      });
+      expect(yield* page.of(productRef('1'))).toMatchObject({ merchandising: unmerchandised });
+    }),
+  );
+
+  it.effect('names no rule at all for a read without attribution, as before rules were named', () =>
+    Effect.gen(function* withheld() {
+      const page = yield* explain('stena', [{ digit: '1', title: 'stena' }], [scoreRule('lift', 'BOOST', '1')]);
+      const unattributed = page.hits.map((hit) => Struct.omit(hit, ['adjustments']));
+      expect(
+        yield* explainProduct(
+          unattributed,
+          { adjustmentRules: Option.none(), query: 'stena', slots: [] },
+          [productRef('1')],
+          productRef('1'),
+        ),
+      ).toStrictEqual({ kind: 'in_answer', matches: [], pinned: false, position: 1 });
+    }),
+  );
+
+  it.effect('refuses a hit that names an adjustment the order does not hold as a boost or bury', () =>
+    Effect.gen(function* impossible() {
+      const page = yield* explain('stena', [{ digit: '1', title: 'stena' }], [pinRule('1')]);
+      const rules = Option.getOrThrow(page.adjustmentRules);
+      expect(rules.map(({ adjustment }) => adjustment.kind)).toEqual(['pin']);
+      // A pin index and an index past the order: never skipped, always refused.
+      for (const adjustments of [[0], [1]]) {
+        const hits = page.hits.map((hit) => ({ ...hit, adjustments }));
+        const refused = yield* explainProduct(
+          hits,
+          { adjustmentRules: page.adjustmentRules, query: 'stena', slots: [] },
+          [productRef('1')],
+          productRef('1'),
+        ).pipe(Effect.flip);
+        expect(Schema.is(QueryUnavailable)(refused)).toBe(true);
+      }
+    }),
   );
 
   it.effect('answers the same for every Product outside the page, whatever it is', () =>

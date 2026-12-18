@@ -38,22 +38,41 @@ const side = Schema.Struct({
   total: StorefrontSearchProductPageSchema.fields.total.schema.fields.value,
 });
 /**
+ * The boost and bury rules of one side's configuration that applied to a hit: their selector matched it and Core
+ * summed their amounts into its rank. Applied is not moved: see `clamped` and the hit's `pinned`.
+ */
+const merchandising = Schema.Struct({
+  /** Boost rules that applied to the hit, in the order Core applied them. */
+  boosts: Schema.Array(MerchandisingRuleIdSchema),
+  /** Bury rules that applied to the hit, likewise. */
+  buries: Schema.Array(MerchandisingRuleIdSchema),
+  /**
+   * The applied amounts summed beyond plus or minus 1,000,000 and Core ranked the hit with that limit, so some of the
+   * named rules did not change its rank.
+   */
+  clamped: Schema.Boolean,
+});
+/**
  * A Product is explained only from the released page of one side. Hidden, foreign, unknown and
  * merely lower-ranked Products are all `not_in_answer`.
  */
 const explained = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('not_in_answer') }),
   Schema.Struct({
-    /** Boost rules of this side's configuration that Core added to the hit's rank, in the order Core applied them. */
-    boosts: Schema.Array(MerchandisingRuleIdSchema),
-    /** Bury rules of this side's configuration that Core subtracted from the hit's rank, likewise. */
-    buries: Schema.Array(MerchandisingRuleIdSchema),
     kind: Schema.Literal('in_answer'),
     /** The hit's public match reasons in answer order, each with the query words Core matched by it. */
     matches: Schema.Array(
       Schema.Struct({ queryTerms: Schema.Array(Schema.NonEmptyString), reason: MatchReasonSchema }),
     ),
-    /** Core placed the hit by a merchandising pin of this side's configuration. */
+    /**
+     * Present only for a staff member who may also manage the merchandising rules (the receipt states it); absent for
+     * anyone else, never an empty list that would read as no rule applied.
+     */
+    merchandising: Schema.optionalKey(merchandising),
+    /**
+     * Core placed the hit by a merchandising pin of this side's configuration: its position follows the pin, and no
+     * applied boost or bury moves it.
+     */
     pinned: Schema.Boolean,
     position: Schema.Int.check(Schema.isBetween({ maximum: pageSize, minimum: 1 })),
   }),

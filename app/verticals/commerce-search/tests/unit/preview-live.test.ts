@@ -137,7 +137,7 @@ describe('Guest preview production composition', () => {
           revisionId: fields.principalId,
           storefrontAppId: fields.trustedStorefrontId,
         });
-        const receipt = yield* issuePreviewAuthorization(request, staff);
+        const receipt = yield* issuePreviewAuthorization(request, staff, false);
         const guest = verified('api_key');
         for (const [scope, target] of [
           [fields, request],

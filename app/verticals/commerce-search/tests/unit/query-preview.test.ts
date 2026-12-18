@@ -203,6 +203,8 @@ interface Settings {
   readonly failSide?: number;
   readonly guest?: 'denied' | 'outage' | 'past' | 'boundary';
   readonly live?: 'expired' | 'retired' | 'deadline';
+  /** The access gate allows the staff caller to manage merchandising rules, so Explain may name them. */
+  readonly merchandisingRules?: boolean;
   readonly noMatch?: boolean;
   readonly ownerChange?: 'catalog' | 'classification' | 'policy' | 'slice';
   /** The Explain target the Guest read presents instead of the authorized one; `none` presents a comparison. */
@@ -558,7 +560,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const target =
     settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : presented;
   const run = (installed = true) =>
-    issuePreviewAuthorization(request, settings.caller ?? staffScope).pipe(
+    issuePreviewAuthorization(request, settings.caller ?? staffScope, settings.merchandisingRules === true).pipe(
       Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
       Effect.provide([
         installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
@@ -670,32 +672,40 @@ describe('Guest configuration preview', () => {
     }),
   );
 
-  it.effect('explains a Product from the two released pages with the reads of the comparison and its attribution', () =>
+  it.effect('explains a Product from the two released pages with the reads of the comparison', () =>
     Effect.gen(function* explain() {
       const compared = yield* fixture();
       yield* compared.run();
-      // A comparison never asks Core for the boosts and buries of its hits.
+      // A comparison never asks Core for the boosts and buries of its hits, whoever asked for it.
       expect(compared.requests.some(({ include }) => 'adjustments' in include)).toBe(false);
+      const merchandiser = yield* fixture({ merchandisingRules: true });
+      yield* merchandiser.run();
+      expect(merchandiser.requests).toEqual(compared.requests);
       const attributed = compared.requests.map((request) => ({
         ...request,
         include: { ...request.include, adjustments: true },
       }));
       const absent = { kind: 'not_in_answer' } as const;
-      const first = { boosts: [], buries: [], kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
-      const cases = [
-        [productRef(id('4')), { live: first, proposed: absent }],
-        [productRef(id('5')), { live: absent, proposed: first }],
-        // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
-        [productRef(id('0')), { live: absent, proposed: absent }],
-        [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
-      ] as const;
-      for (const [target, sides] of cases) {
-        const test = yield* fixture({ explain: target });
-        expect(yield* test.run()).toEqual({ kind: 'explanation', ...sides });
-        expect(test.steps).toEqual(compared.steps);
-        expect(test.configurationReads).toEqual(compared.configurationReads);
-        // The same Core reads, each also asking which boosts and buries its hits ranked with.
-        expect(test.requests).toEqual(attributed);
+      const first = { kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
+      const merchandised = { ...first, merchandising: { boosts: [], buries: [], clamped: false } } as const;
+      for (const merchandisingRules of [false, true]) {
+        // Only a staff member who may manage the merchandising rules learns which applied, and only then does Core
+        // attribute them; anyone else gets the answer and the Core reads of an Explain without rules.
+        const shown = merchandisingRules ? merchandised : first;
+        const cases = [
+          [productRef(id('4')), { live: shown, proposed: absent }],
+          [productRef(id('5')), { live: absent, proposed: shown }],
+          // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
+          [productRef(id('0')), { live: absent, proposed: absent }],
+          [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
+        ] as const;
+        for (const [target, sides] of cases) {
+          const test = yield* fixture({ explain: target, merchandisingRules });
+          expect(yield* test.run()).toStrictEqual({ kind: 'explanation', ...sides });
+          expect(test.steps).toEqual(compared.steps);
+          expect(test.configurationReads).toEqual(compared.configurationReads);
+          expect(test.requests).toEqual(merchandisingRules ? attributed : compared.requests);
+        }
       }
     }),
   );

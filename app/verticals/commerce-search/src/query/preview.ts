@@ -48,8 +48,8 @@ const products = 'PRODUCTS';
 const serving = 'SERVING';
 const verified = 'VERIFIED';
 const emptyQuery = 'empty_query';
-const compared = { matchedMembers: 0, total: true };
-const explained = { adjustments: true, matchedMembers: 0, total: true } as const;
+const unattributed = { matchedMembers: 0, total: true };
+const attributed = { adjustments: true, matchedMembers: 0, total: true } as const;
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const denied = () => new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Discovery denied' });
 
@@ -164,7 +164,7 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   }
   const { context } = services;
   const { scope } = context;
-  const allowsReleaseAt = yield* verifyPreviewAuthorization(request, scope, receipt);
+  const { allowsReleaseAt, namesMerchandisingRules } = yield* verifyPreviewAuthorization(request, scope, receipt);
   const { intent, revisionId } = request;
   const guest = yield* admitDiscoveryGuest(intent.languageTag, context);
   if (intent.purpose === emptyQuery) {
@@ -260,8 +260,8 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   const { explain } = request;
   const input = {
     group: products,
-    // Only Explain asks Core which boosts and buries each hit ranked with.
-    include: explain === undefined ? compared : explained,
+    // Only Explain for a staff member who may manage the merchandising rules asks Core which applied to each hit.
+    include: explain !== undefined && namesMerchandisingRules ? attributed : unattributed,
     intent,
     pageSize: 24,
     resolveTerms: (discovery: DiscoveryContext, configuration: EffectiveSearchConfiguration) =>
@@ -308,7 +308,8 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   if (explain === undefined) {
     return { kind: 'comparison', live, proposed } as const;
   }
-  // Explain reads nothing more: both sides come from the pages just released and the orders they were ranked with.
+  // Explain reads nothing more: both sides come from the pages just released and, when the receipt names rules, the
+  // orders they were ranked with.
   const explainSide = (observation: typeof baseline, side: typeof live) =>
     explainProduct(
       observation.page.hits,

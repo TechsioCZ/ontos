@@ -13,6 +13,7 @@ import {
 } from '@app/core-runtime/search/retrieval/contracts';
 import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
+import { STRUCTURED_MAX_ADJUSTMENT } from '@app/core-runtime/search/structured/model';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import assert from 'node:assert/strict';
 
@@ -60,6 +61,7 @@ export const productGroup = 'PRODUCTS';
 const DIRECT = 'direct';
 const BOOST = 'boost';
 const BURY = 'bury';
+const PIN = 'pin';
 const decodeReason = Schema.decodeUnknownOption(MatchReasonSchema, QUERY_PARSE_OPTIONS);
 const decodeHit = Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS);
 
@@ -172,33 +174,42 @@ export const publicReasons = (hit: CoreSearchStructuredHit, slots: readonly stri
 
 type ProductRef = (typeof DiscoveryProductHitSchema.Type)['identity']['productRef'];
 
-/**
- * The merchandising rules whose boosts and buries Core added to the rank of one hit: the adjustments the hit names,
- * each resolved to the rule of this page's own order (`Observation['adjustmentRules']`). A hit that names none, or an
- * adjustment the order does not hold, is never explained.
- */
-const appliedRules = (hit: CoreSearchStructuredHit, rules: Option.Option.Value<Observation['adjustmentRules']>) => {
-  if (hit.adjustments === undefined) {
-    return Option.none();
-  }
-  const resolved = hit.adjustments.flatMap((index) => {
-    const rule = rules[index];
-    return rule === undefined ? [] : [rule];
-  });
-  return resolved.length === hit.adjustments.length
-    ? Option.some({
-        boosts: resolved.flatMap(({ kind, ruleId }) => (kind === BOOST ? [ruleId] : [])),
-        buries: resolved.flatMap(({ kind, ruleId }) => (kind === BURY ? [ruleId] : [])),
-      })
-    : Option.none();
-};
+type AdjustmentRules = Option.Option.Value<Observation['adjustmentRules']>;
+type MerchandisingRuleId = AdjustmentRules[number]['ruleId'];
 
 /**
- * Where one Product stands in a released page, which of its public reasons matched which query words and which
- * merchandising rules boosted or buried it, read from the same Core evidence as the page's match reasons and from the
- * order the page was ranked with. It reads nothing; a Product absent from the page is `not_in_answer` whatever the
- * reason. `query` is the text the page was asked for: a text reason names its slot's words, a code reason the whole
- * input it was probed by.
+ * The boost and bury rules Core applied to one hit (`CoreSearchStructuredHit.adjustments`), each resolved by index to
+ * the rule of this page's own order, and whether their amounts summed beyond the limit Core clamps a hit's adjustment
+ * to. A hit without attribution, or an index the order does not hold as a boost or bury, is refused, never skipped.
+ */
+const appliedMerchandising = Effect.fnUntraced(function* appliedMerchandising(
+  { adjustments }: CoreSearchStructuredHit,
+  rules: AdjustmentRules,
+) {
+  if (adjustments === undefined) {
+    return yield* unavailableCoreQuery();
+  }
+  const boosts: MerchandisingRuleId[] = [];
+  const buries: MerchandisingRuleId[] = [];
+  let sum = 0;
+  for (const index of adjustments) {
+    const rule = rules[index];
+    if (rule === undefined || rule.adjustment.kind === PIN) {
+      return yield* unavailableCoreQuery();
+    }
+    const { amount, kind } = rule.adjustment;
+    (kind === BOOST ? boosts : buries).push(rule.ruleId);
+    sum += kind === BURY ? -amount : amount;
+  }
+  return { boosts, buries, clamped: Math.abs(sum) > STRUCTURED_MAX_ADJUSTMENT };
+});
+
+/**
+ * Where one Product stands in a released page, which of its public reasons matched which query words and, when the
+ * page was read with attribution, which merchandising rules applied to it, read from the same Core evidence as the
+ * page's match reasons and from the order the page was ranked with. It reads nothing; a Product absent from the page is
+ * `not_in_answer` whatever the reason. `query` is the text the page was asked for: a text reason names its slot's
+ * words, a code reason the whole input it was probed by.
  */
 export const explainProduct = Effect.fnUntraced(function* explainProduct(
   hits: readonly CoreSearchStructuredHit[],
@@ -220,10 +231,9 @@ export const explainProduct = Effect.fnUntraced(function* explainProduct(
   if (index === -1 || hit === undefined) {
     return { kind: 'not_in_answer' } as const;
   }
-  const rules = adjustmentRules.pipe(Option.flatMap((named) => appliedRules(hit, named)));
-  if (Option.isNone(rules)) {
-    return yield* unavailableCoreQuery();
-  }
+  const merchandising = Option.isSome(adjustmentRules)
+    ? Option.some(yield* appliedMerchandising(hit, adjustmentRules.value))
+    : Option.none();
   const words = slots.map(({ alternatives }) => alternatives.map(({ text }) => text));
   // Core matches a code against the whole trimmed input (`detectCodes`), never against one word of it.
   const codeInput = [query.trim()];
@@ -239,13 +249,14 @@ export const explainProduct = Effect.fnUntraced(function* explainProduct(
       matches.set(reasonKey, { queryTerms: [...(matches.get(reasonKey)?.queryTerms ?? []), ...terms], reason });
     }
   }
-  return {
-    ...rules.value,
+  const explained = {
     kind: 'in_answer',
     matches: [...matches.values()].map(({ queryTerms, reason }) => ({ queryTerms: [...new Set(queryTerms)], reason })),
     pinned: hit.pinned,
     position: index + 1,
   } as const;
+  // Without attribution the answer carries no merchandising at all, never an empty list that reads as none applied.
+  return Option.isSome(merchandising) ? { ...explained, merchandising: merchandising.value } : explained;
 });
 
 export const assembleProducts: (
