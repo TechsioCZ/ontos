@@ -946,6 +946,38 @@ describe('page statement', () => {
     expect(new Set(paramsAt(details, /substr\(u\.lexeme, \$(?<param>\d+)::integer\)/gu))).toEqual(new Set([4, 1]));
   });
 
+  it('runs a shopper read with boosts unchanged; only an explanation adds the attribution to the details', () => {
+    const order: ResolvedOrder = {
+      ...relevance,
+      adjustments: [
+        { kind: 'pin', order: 0, resourceId: 'product-7' },
+        { amount: 500, kind: 'boost', selector: { kind: 'term', valueKey: BRAND } },
+        { amount: 40, kind: 'bury', selector: { kind: 'resources', resourceIds: ['product-9'] } },
+        { amount: 70, kind: 'boost', selector: { kind: 'term', valueKey: structuredValueKey('brand', 'unknown') } },
+      ],
+    };
+    const boosted: CompiledStructuredQuery = { ...compiled, order };
+    const shopperWindow = windowOf({ total: true });
+    const shopper = planOf(boosted, { window: shopperWindow });
+    const explanation = planOf(boosted, {
+      window: { ...shopperWindow, include: { ...shopperWindow.include, adjustments: true } },
+    });
+    // The page statement, which ranks with the boosts, is the same text with the same parameters.
+    expect(render(structuredPageStatement(explanation))).toEqual(render(structuredPageStatement(shopper)));
+    const shopperDetails = render(structuredPageDetailsStatement(shopper, [anchorRowId]));
+    const explanationDetails = render(structuredPageDetailsStatement(explanation, [anchorRowId]));
+    expect(shopperDetails.sql).not.toContain("'adjustments'");
+    // A term selector holds on a matched path of the row, a resource one on the row, an unallocated value never; the
+    // pin is not an adjustment of the score.
+    const attribution =
+      "'adjustments', to_jsonb(array_remove(array[case when exists (select 1 from paths p where p.entry_id = d.entry_id and p.live and p.fails = 0 and p.s0) then 1 end, case when d.resource_id = any($n::text[]) then 2 end, case when exists (select 1 from paths p where p.entry_id = d.entry_id and p.live and p.fails = 0 and false) then 3 end]::integer[], null)), ";
+    expect(unnumbered(explanationDetails.sql)).toContain(`jsonb_build_object(${attribution}'codePrefix', `);
+    // Without the attribution and its one parameter the explanation's details are the shopper's.
+    expect(unnumbered(explanationDetails.sql).replace(attribution, '')).toBe(unnumbered(shopperDetails.sql));
+    expect(explanationDetails.params.filter((param) => param !== '{"product-9"}')).toEqual(shopperDetails.params);
+    expect(explanationDetails.params.length).toBe(shopperDetails.params.length + 1);
+  });
+
   it('names every count column of the row by the index of its request', () => {
     const counted: CompiledStructuredQuery = {
       ...compiled,

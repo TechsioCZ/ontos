@@ -241,6 +241,8 @@ const OccurrenceRowSchema = Schema.Struct({
   targetKind: Schema.Literals([FIELD, CODE]),
 });
 const DetailsRowSchema = Schema.Struct({
+  /** Present exactly when the request includes adjustments (`structuredPageDetailsStatement`). */
+  adjustments: Schema.optionalKey(Schema.Array(Schema.Number)),
   codeOccurrences: Schema.Boolean,
   codePrefix: Schema.Boolean,
   codes: Schema.Array(
@@ -572,6 +574,8 @@ const slotEvidence = (
 /** What every hit of one page is assembled with. */
 interface HitContext {
   readonly compiled: CompiledStructuredQuery;
+  /** The request includes the boosts and buries of each hit. */
+  readonly includesAdjustments: boolean;
   readonly profile: CoreSearchStructuredProfile;
   /** Keys of `profile.roles`, in profile order. */
   readonly roles: readonly string[];
@@ -647,6 +651,23 @@ const exactTitleHolds = (context: HitContext, row: HitRow, document: CoreSearchP
   !hasBit(row.hidden, STRUCTURED_HIDDEN_TITLE_BIT) &&
   structuredTitleKey(document.title) === context.compiled.queryKey;
 
+/** The tier the order ranked the hit at, and the exact title the page statement left undecided. */
+const setTierOf = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit, hit: MutableHit): void => {
+  const tier = Option.getOrUndefined(
+    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(context.compiled)[position]),
+  );
+  if (tier !== undefined) {
+    hit.tier = tier;
+  }
+  if (structuredExactTitleBelow(context.compiled, tier) && exactTitleHolds(context, row, document)) {
+    hit.exactTitle = true;
+  }
+};
+
+/** The protected tier ranks without adjustments; a read without details ranks without relevance. */
+const hitAdjustmentsOf = (row: HitRow, details: DetailsRow | undefined): readonly number[] | undefined =>
+  row.protected || details === undefined ? [] : details.adjustments;
+
 const structuredHit = (
   context: HitContext,
   row: HitRow,
@@ -662,6 +683,13 @@ const structuredHit = (
     pinned: row.pinned,
     protected: row.protected,
   };
+  if (context.includesAdjustments) {
+    const applied = hitAdjustmentsOf(row, details);
+    if (applied === undefined) {
+      return Effect.fail(structuredUnavailable());
+    }
+    hit.adjustments = applied;
+  }
   if (details?.codePrefix === true && hit.codeMatches.length > 0) {
     hit.codePrefix = true;
   }
@@ -672,15 +700,7 @@ const structuredHit = (
       onSome: (value) => ({ key: use.metric, value }),
     });
   }
-  const tier = Option.getOrUndefined(
-    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(compiled)[position]),
-  );
-  if (tier !== undefined) {
-    hit.tier = tier;
-  }
-  if (structuredExactTitleBelow(compiled, tier) && exactTitleHolds(context, row, document)) {
-    hit.exactTitle = true;
-  }
+  setTierOf(context, row, document, hit);
   if (details === undefined || (compiled.tierFormulas.length === 0 && compiled.codes === undefined)) {
     return Effect.succeed(hit);
   }
@@ -1223,6 +1243,7 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const details = yield* readDetails(transaction, plan, pageRows);
   const context: HitContext = {
     compiled,
+    includesAdjustments: plan.window.include.adjustments === true,
     profile,
     roles: profile.roles.map(({ key }): string => key),
   };

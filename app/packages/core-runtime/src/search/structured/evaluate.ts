@@ -719,6 +719,20 @@ const rankAdjustment = (order: RelevanceOrder, result: ResultEntry): number => {
   return Math.max(-STRUCTURED_MAX_ADJUSTMENT, Math.min(STRUCTURED_MAX_ADJUSTMENT, sum));
 };
 
+/**
+ * The boosts and buries `rankAdjustment` added for the hit, as indexes in `order.adjustments`, ascending; none for
+ * the protected tier, which ranks without adjustments.
+ */
+const hitAdjustments = (compiled: CompiledStructuredQuery, ranked: RankedEntry): readonly number[] => {
+  const { order } = compiled;
+  if (order.kind !== RELEVANCE || ranked.protectedTier) {
+    return [];
+  }
+  return order.adjustments.flatMap((adjustment, index) =>
+    adjustment.kind !== PIN && adjustmentApplies(adjustment, ranked) ? [index] : [],
+  );
+};
+
 const pinOrder = (order: RelevanceOrder, result: ResultEntry): number => {
   const pin = order.adjustments.find((adjustment) => adjustment.kind === PIN && adjustmentApplies(adjustment, result));
   return pin?.kind === PIN ? pin.order : STRUCTURED_UNPINNED_ORDER;
@@ -1308,6 +1322,9 @@ const hitOf = (
     pinned: ranked.pinned,
     protected: ranked.protectedTier,
   };
+  if (request.include.adjustments === true) {
+    hit.adjustments = hitAdjustments(compiled, ranked);
+  }
   if (prefix) {
     hit.codePrefix = true;
   } else if (

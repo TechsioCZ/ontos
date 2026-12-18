@@ -836,6 +836,11 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
     Schema.makeFilter(hasDistinctTargets),
   ),
   include: Schema.Struct({
+    /**
+     * Attribute the boosts and buries of the order to each hit (`CoreSearchStructuredHit.adjustments`). Only a staff
+     * explanation asks for it; without it the read runs exactly the statements it runs otherwise.
+     */
+    adjustments: Schema.optionalKey(Schema.Literal(true)),
     matchedMembers: Schema.Int.check(Schema.isBetween({ maximum: 50, minimum: 0 })),
     total: Schema.Boolean,
   }),
@@ -1001,6 +1006,12 @@ export interface CoreSearchStructuredSlotEvidence {
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
 export interface CoreSearchStructuredHit {
+  /**
+   * Present exactly when the request includes `adjustments`: the indexes in `order.adjustments`, ascending, of the
+   * boosts and buries the rank of the hit added, decided on the same matched paths and selectors as the rank. Empty
+   * for a protected hit, whose rank ignores adjustments, and under an order without them. A pin is `pinned`.
+   */
+  readonly adjustments?: readonly number[];
   readonly codeMatches: readonly CoreSearchStructuredCodeMatch[];
   /**
    * Occurrence evidence of the code matches over the code occurrences behind `codeMatches`;
