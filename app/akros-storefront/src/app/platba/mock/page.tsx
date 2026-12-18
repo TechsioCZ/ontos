@@ -7,6 +7,7 @@ import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { formatPrice } from "@/lib/format";
 import { getDictionary, getMoney } from "@/ontos/active-market";
+import { getConfig } from "@/ontos/config";
 import { NOT_PAYABLE, verifyMockPaymentToken } from "@/ontos/mock-payment";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +32,8 @@ const MockPaymentPage = async ({
   ]);
   const token = Option.getOrUndefined(tokenDecoder(rawToken));
   const session = token === undefined ? null : verifyMockPaymentToken(token);
-  if (session === null || token === undefined) {
+  // Without the demo gateway there is no gateway page, not even for an older signed session.
+  if (!getConfig().demoCardGateway || session === null || token === undefined) {
     notFound();
   }
   const copy = checkout.paymentMock;
