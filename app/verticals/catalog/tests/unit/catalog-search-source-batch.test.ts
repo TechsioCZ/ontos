@@ -322,7 +322,10 @@ const sourceFixture = (script: Script = {}) => {
     const rows = script.families?.[family] ?? [];
     // Every head of the page's targets, each once; no count or category depth refuses a Product.
     expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
-    expect(text).toContain('select distinct heads.head_id');
+    // This family's own heads set, not the other one that shares the `with` clause, loads each head once.
+    expect(normalized(text)).toContain(
+      `, ${grants ? 'grant_heads' : 'label_heads'} as ( select distinct heads.head_id from unnest(`,
+    );
     const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
     const inWindow =
       /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
@@ -1455,9 +1458,9 @@ describe('catalog search source batch reader', () => {
         const response = yield* read(operation ?? after(product(0), pin), script);
 
         expect(kinds(script).filter((kind) => kind === 'basis')).toHaveLength(2);
-        expect(script.owned.find((entry) => kindOf(entry) === 'values')?.sql).toMatch(
-          /u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u,
-        );
+        const values = script.owned.find((entry) => kindOf(entry) === 'values');
+        const units = values === undefined ? undefined : familySegments(values).find(({ name }) => name === 'units');
+        expect(units?.sql).toMatch(/u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u);
         const rows = Match.value(response).pipe(
           Match.tag('REFS', refsOf),
           Match.orElse((other) => {
