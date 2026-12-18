@@ -27,12 +27,8 @@ export type SymmyDemoOrderErpStateResponse = typeof SymmyDemoOrderErpStateRespon
 
 export const SymmyDemoOrderErpStateErrors = [...symmyWriteOptions.error, ...recordOrderErpImportActionErrors];
 
-/** The owner command for one state report; the order's ERP state is its own, so no catalog revision applies. */
-export const symmyDemoOrderErpStateCommand = (orderId: string, request: SymmyDemoOrderErpStateRequest) => ({
-  command: {
-    _tag: 'RecordOrderErpImport' as const,
-    orderId,
-    result: { _tag: 'StateReported' as const, ...request },
-  },
-  expectedRevision: 0,
+/** The owner report of one state report (RecordOrderErpImport `StateReported`). */
+export const symmyDemoOrderErpStateResult = (request: SymmyDemoOrderErpStateRequest) => ({
+  _tag: 'StateReported' as const,
+  ...request,
 });

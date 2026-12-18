@@ -1,4 +1,4 @@
-import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   MerchandiseCommandSchema,
@@ -12,10 +12,12 @@ import { StorefrontRecordsAnswerSchema } from '@app/merchandise-storefront-contr
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
 import { erpImportedOrderEditReason, evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { orderErpDocumentFiled } from '../../src/services/order-erp-state.ts';
 import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import {
+  MediaAssetIdSchema,
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
   OrderShippingSchema,
@@ -2091,5 +2093,65 @@ it.effect('a refusal names its refused lines; the same lines again change nothin
     expect(EffectArray.getUnsafe(plain.state.orders, 0).erpImport).toEqual(
       OrderErpRejectedSchema.make({ reason, rejectedSince: t0 }),
     );
+  }),
+);
+
+/** What filing changed: the order's documents after it, the file it replaced, or `null` when nothing changed. */
+const filingOf = (decision: Effect.Success<ReturnType<typeof orderErpDocumentFiled>>) =>
+  Match.value(decision).pipe(
+    Match.tag('Apply', ({ erpState, replacedMediaAssetId }) => ({
+      documents: erpState.documents,
+      erpState,
+      replaced: Option.getOrNull(replacedMediaAssetId),
+    })),
+    Match.tag('Unchanged', () => null),
+    Match.exhaustive,
+  );
+
+it.effect('a filed PDF joins its document by kind and number and survives the next state report', () =>
+  Effect.gen(function* erpDocumentFile() {
+    const { order, state } = yield* importedOrder();
+    const invoice = { kind: 'INVOICE', number: 'FV-12/2025' } as const;
+    const file = {
+      byteSize: 48,
+      contentSha256: 'a'.repeat(64),
+      filename: 'FV-12/2025.pdf',
+      mediaAssetId: MediaAssetIdSchema.make('00000000-0000-4000-8000-0000000000f1'),
+    };
+    // Before the ERP state is reported the order takes no document.
+    expect(isConflict(yield* orderErpDocumentFiled(order, invoice, file).pipe(Effect.flip))).toBe(true);
+    const reported = yield* reportState(
+      state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', { documents: [{ ...invoice, totalMinor: 65_701 }] }),
+    );
+    const withState = EffectArray.getUnsafe(reported.state.orders, 0);
+    const filed = filingOf(yield* orderErpDocumentFiled(withState, invoice, file));
+    expect(filed?.documents).toEqual([{ ...invoice, file, totalMinor: 65_701 }]);
+    expect(filed?.replaced).toBeNull();
+    const withFile = filed === null ? withState : { ...withState, erpState: filed.erpState };
+    // The same file again changes nothing; another file of the same document replaces it.
+    expect(filingOf(yield* orderErpDocumentFiled(withFile, invoice, file))).toBeNull();
+    const corrected = filingOf(
+      yield* orderErpDocumentFiled(withFile, invoice, {
+        ...file,
+        contentSha256: 'b'.repeat(64),
+        mediaAssetId: MediaAssetIdSchema.make('00000000-0000-4000-8000-0000000000f2'),
+      }),
+    );
+    expect(corrected?.replaced).toBe(file.mediaAssetId);
+    // A document the state never listed is added; a later state report listing the invoice keeps its file.
+    const delivery = filingOf(
+      yield* orderErpDocumentFiled(withFile, { kind: 'DELIVERY_NOTE', number: 'DL-3/2025' }, file),
+    );
+    expect(delivery?.documents?.map(({ number }) => number)).toEqual(['FV-12/2025', 'DL-3/2025']);
+    const later = yield* reportState(
+      { ...reported.state, orders: [withFile] },
+      order.id,
+      stateReport('2026-10-19T12:00:00Z', { documents: [{ ...invoice, paidMinor: 65_701, totalMinor: 65_701 }] }),
+    );
+    expect(EffectArray.getUnsafe(later.state.orders, 0).erpState?.documents).toEqual([
+      { ...invoice, file, paidMinor: 65_701, totalMinor: 65_701 },
+    ]);
   }),
 );

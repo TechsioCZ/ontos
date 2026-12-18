@@ -1760,6 +1760,7 @@ it.effect(
         'demoOrder',
         'demoOrderErpImport',
         'demoOrderErpState',
+        'demoOrderErpDocument',
         'demoOrders',
       ];
       const current = yield* fixture({});
@@ -1795,6 +1796,7 @@ it.effect(
         demoCategories: 'admit',
         demoMedia: 'admit',
         demoOrder: 'read',
+        demoOrderErpDocument: 'admit',
         demoOrderErpImport: 'admit',
         demoOrderErpState: 'admit',
         demoOrders: 'read',

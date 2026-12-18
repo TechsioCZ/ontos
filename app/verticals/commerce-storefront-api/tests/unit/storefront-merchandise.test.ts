@@ -75,6 +75,40 @@ describe('Storefront Merchandise reads (demo)', () => {
     }),
   );
 
+  it.live('RD-09 answers an order document only through the order and its secret submission id', () =>
+    Effect.gen(function* orderDocument() {
+      const pdf = {
+        contentBase64: 'JVBERi0=',
+        contentSha256: 'b'.repeat(64),
+        filename: 'FV-1.pdf',
+        mimeType: 'application/pdf',
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) => {
+        if (request.pathname !== MEDIA_PATH) {
+          return owners(request);
+        }
+        // Merchandise finds the document only for the order's own secret submission id.
+        return JSON.stringify(request.body).includes('sf-proof-0001')
+          ? json(200, pdf)
+          : json(404, { _tag: 'MediaNotFoundProblem', status: 404 });
+      });
+      const document = { kind: 'INVOICE', number: 'FV-1', orderId: 'order-0001' };
+      const answer = yield* wire.send(
+        ask('/merchandise/order-document', { ...document, clientRequestId: 'sf-proof-0001' }),
+      );
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual(pdf);
+      expect(wire.calls[0]?.body).toStrictEqual({ orderDocument: { ...document, clientRequestId: 'sf-proof-0001' } });
+      const guessed = yield* wire.send(
+        ask('/merchandise/order-document', { ...document, clientRequestId: 'sf-guess-0001' }),
+      );
+      expect(guessed.status).toBe(404);
+      expect(decodeJson(guessed.text)).toMatchObject({ code: 'CONTENT_NOT_FOUND' });
+      const unproven = yield* wire.send(ask('/merchandise/order-document', document));
+      expect(unproven.status).toBe(400);
+    }),
+  );
+
   it.live('RD-06 reads the orders of the account the portal session proves, never one the storefront names', () =>
     Effect.gen(function* ownOrders() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);

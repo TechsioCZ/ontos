@@ -7,6 +7,10 @@ import { Schema } from 'effect';
 export const OrderErpConflictCodeSchema = Schema.Literals([
   /** The order has no import reported, or its last import report is a rejection. */
   'order_erp_not_imported',
+  /** The order was imported, but its ERP state has not been reported yet. */
+  'order_erp_state_missing',
+  /** The order already holds the maximum number of ERP documents. */
+  'order_erp_documents_limit',
   /** `erpDocument.number` differs from the document number the order was imported as. */
   'order_erp_document_mismatch',
   /** `erpDocument.id` differs from the ERP id the document was first reported with. */
