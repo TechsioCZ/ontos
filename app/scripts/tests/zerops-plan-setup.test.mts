@@ -107,7 +107,7 @@ it.effect('releases in one job that alone takes the zerops-stage turn, marks the
     const workflow = yield* readStageWorkflow;
     expect(workflow.concurrency).toBeUndefined();
     expect(Object.keys(workflow.jobs)).toEqual(['deliver']);
-    const {deliver} = workflow.jobs;
+    const { deliver } = workflow.jobs;
     expect(deliver?.needs).toBeUndefined();
     expect(deliver?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
     expect(deliver?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });

@@ -190,7 +190,10 @@ const APP_PACKAGE_JSON = 'app/package.json';
 const STABLE_TESTS_GLOB = "node --test 'ops/zerops-stable/*.test.mjs'";
 const GATES_WORKFLOW_FILE = '.github/workflows/ultramodern-workspace-gates.yml';
 /** The stage scripts the gates' stage-units job runs, only in a full plan a release can accept, which no scope narrows. */
-const STAGE_UNITS_READS = new Set(['app/scripts/zerops/build-shard-units.mts', 'app/scripts/zerops/reuse-shard-units.sh']);
+const STAGE_UNITS_READS = new Set([
+  'app/scripts/zerops/build-shard-units.mts',
+  'app/scripts/zerops/reuse-shard-units.sh',
+]);
 
 /** The referrers that name a scoped file without reading it in any skipped row. */
 const exempt = (referrer: string, file: string) =>
