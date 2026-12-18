@@ -98,7 +98,11 @@ import {
 } from './catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
 import { readCatalogSearchImpacts } from './catalog-search-source-impact.ts';
-import { assembleCatalogSearchValues, catalogSearchValuePageStatement } from './catalog-search-value-facts.ts';
+import {
+  assembleCatalogSearchValues,
+  catalogSearchValuePageStatement,
+  catalogSearchValueStatements,
+} from './catalog-search-value-facts.ts';
 import type { CatalogSearchValueRows } from './catalog-search-value-facts.ts';
 import {
   DiscoveryFieldGrantedSchema,
@@ -1001,6 +1005,10 @@ interface CatalogSearchCodeFamilies {
   readonly skus: readonly CatalogSearchSkuRow[];
 }
 
+type ValueRow<Family extends keyof CatalogSearchValueRows> = CatalogSearchValueRows[Family][number];
+/** The value families the page statement carries: all but the Tenant-wide ones read as rows of their own. */
+type PageValueFamilies = Omit<CatalogSearchValueRows, 'conversions' | 'unitSymbols'>;
+
 interface FactRows {
   readonly closure: readonly unknown[];
   readonly codes: CatalogSearchCodeFamilies;
@@ -1021,9 +1029,10 @@ const classificationRunner =
 /**
  * The fixed set statements of one page, in one order, all on the one captured read instant `at`:
  * the authority heads, the classification fence (share-locked before its closure, as its reader
- * requires) and closure, then the code, member and value families. The authority, code, member and
- * value families are each read by the one page statement that carries all of them, so a page walks its
- * Category hierarchy once and stays one fixed number of round trips.
+ * requires) and closure, then the code, member and value families and the Tenant's Unit revisions
+ * and BOUND bindings. The authority, code, member and page value families are each read by the one
+ * page statement that carries all of them, so a page walks its Category hierarchy once and stays one
+ * fixed number of round trips.
  */
 const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* readFactRows(
   executor: CatalogSearchBasisExecutor,
@@ -1038,6 +1047,7 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
     catalogSearchAuthorityPageStatement(tenantId, locale, productIds, at),
   );
   const page = { asOf: at, locale, productIds, tenantId };
+  const tenantValues = catalogSearchValueStatements(page);
   const classificationPage = { productIds, tenantId };
   // The fence lock comes first; the bounded closure statements run after it on the same executor.
   const [fence, closure] = yield* Effect.all(
@@ -1062,18 +1072,23 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
         'codes',
         catalogSearchCodePageStatement({ productIds, tenantId }),
       ),
+      conversions: sourceRows<ValueRow<'conversions'>>(executor, 'values.conversions', tenantValues.conversions),
       members: sourceFamilies<CatalogSearchMemberRows>(executor, 'members', catalogSearchMemberPageStatement(page)),
-      values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)),
+      unitSymbols: sourceRows<ValueRow<'unitSymbols'>>(executor, 'values.unitSymbols', tenantValues.unitSymbols),
+      values: sourceFamilies<PageValueFamilies>(executor, 'values', catalogSearchValuePageStatement(page)),
     },
     sequential,
   );
+  const { conversions, unitSymbols, values } = families;
   const rows: FactRows = {
-    ...families,
     closure,
+    codes: families.codes,
     fence,
     grants: authority.grants,
     labels: authority.labels,
+    members: families.members,
     productIds,
+    values: { ...values, conversions, unitSymbols },
   };
   return rows;
 });

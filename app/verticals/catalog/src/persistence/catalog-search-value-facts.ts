@@ -224,13 +224,19 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
 };
 
 /**
- * The one page statement of the value facts: every family query of {@link catalogSearchValueStatements}
- * runs inside it unchanged, and each family's rows travel whole under the family name they were read
- * by. A page therefore reads its value facts in one round trip instead of seven, and every family is
- * still read exactly as its own statement read it.
+ * The one page statement of the value facts that scale with the page: the rules, sets, units and
+ * Variants of its Products, and Catalog's standard symbol conversions (written only by migrations; the
+ * runtime may only read them). Each family query of {@link catalogSearchValueStatements} runs inside it
+ * unchanged, and each family's rows travel whole under the family name they were read by.
+ *
+ * The Tenant's Unit revisions (`conversions`) and BOUND bindings (`unitSymbols`) are not in it: they
+ * are the same for every page and Catalog sets no limit on how many a Tenant records, while one jsonb
+ * value is capped (about 255 MB). They stay rows of their own statements.
  */
-export const catalogSearchValuePageStatement = (page: ValuePage) =>
-  catalogSearchFamilyStatement(catalogSearchValueStatements(page));
+export const catalogSearchValuePageStatement = (page: ValuePage) => {
+  const { conversions: _conversions, unitSymbols: _unitSymbols, ...pageFamilies } = catalogSearchValueStatements(page);
+  return catalogSearchFamilyStatement(pageFamilies);
+};
 
 interface DefinitionKey {
   readonly attributeDefinitionId: string;

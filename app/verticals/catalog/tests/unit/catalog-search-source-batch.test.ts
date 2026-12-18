@@ -552,13 +552,15 @@ const factFamilies = [
   'codes',
   'members',
   'values',
+  'values.conversions',
+  'values.unitSymbols',
 ];
 /** The families each page statement carries, in the order it binds their names. */
 const pageStatementFamilies = {
   codes: ['gtins', 'skus'],
   members: ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'],
   'profile.authority': ['grants', 'labels'],
-  values: ['rules', 'sets', 'units', 'variants', 'conversions', 'unitSymbols', 'standardConversions'],
+  values: ['rules', 'sets', 'units', 'variants', 'standardConversions'],
 };
 const wireBytes = (response: CatalogSearchSourceResponse) =>
   new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceResponseSchema))(response))
@@ -1080,9 +1082,10 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
-      // 11 statements per page however many Products it carries: the authority, code, member and
-      // value families of a page are each read by one statement that carries all of them.
-      expect(one.owned).toHaveLength(11);
+      // 13 statements per page however many Products it carries: the authority, code, member and page
+      // value families are each read by one statement that carries all of them; the Tenant's Unit
+      // revisions and BOUND bindings keep a statement each.
+      expect(one.owned).toHaveLength(13);
       expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
     }),
   );

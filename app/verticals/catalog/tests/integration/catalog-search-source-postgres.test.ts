@@ -2633,11 +2633,14 @@ const factFamilies = [
   'classifications.fence',
   'classifications.direct',
   'classifications.nodes',
-  // The code, member and value families of a page, each read by one statement keyed by family:
-  // never one statement per family and never one per Product.
+  // The code, member and page value families, each read by one statement keyed by family: never one
+  // statement per family and never one per Product.
   'codes',
   'members',
   'values',
+  // The Tenant's Unit revisions and BOUND bindings: one fixed statement each per page, not per Product.
+  'values.conversions',
+  'values.unitSymbols',
 ];
 const explainedFamilies = [
   'codes',
