@@ -897,20 +897,55 @@ const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms
   return { ...rest, ...ruledOrderTerms(variant, terms) };
 };
 
+/**
+ * The ERP owns a unit once it sends one (the shop unit its card's unit code maps to). The storefront reads the storefront
+ * unit (`sourceUnit`) before `unit`, so a storefront unit staff set would hide the ERP's: the ERP's unit clears it.
+ */
+const withErpVariantUnit = (variant: ProductVariant, unit: string): ProductVariant => {
+  const { sourceUnit: _shopUnit, ...rest } = variant;
+  return { ...rest, sourceUnitOwned: true, unit };
+};
+
+const withErpProductUnit = (product: Product): Product => {
+  const { sourceUnit: _shopUnit, ...rest } = product;
+  return { ...rest, sourceUnitOwned: true };
+};
+
+/** A unit the ERP owns stays as stored, with the storefront unit clear; otherwise the variant's unit is the client's. */
+const withStoredVariantUnit = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
+  if (previous?.sourceUnitOwned !== true) {
+    return variant;
+  }
+  const { sourceUnit: _shopUnit, unit: _unit, ...rest } = variant;
+  return previous.unit === undefined
+    ? { ...rest, sourceUnitOwned: true }
+    : { ...rest, sourceUnitOwned: true, unit: previous.unit };
+};
+
+const withStoredProductUnit = (next: Product, stored: Product): Product => {
+  const { sourceUnitOwned: _clientOwned, ...rest } = next;
+  if (stored.sourceUnitOwned !== true) {
+    return rest;
+  }
+  const { sourceUnit: _shopUnit, unit: _unit, ...withoutShopUnit } = rest;
+  return { ...withoutShopUnit, sourceUnitOwned: true, unit: stored.unit };
+};
+
 const withStoredVariantSource = (variant: ProductVariant, previous: ProductVariant | undefined): ProductVariant => {
-  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule and
-  // pack the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
+  // Server-owned: the Catalog variant a Symmy import mapped stays with the stored variant, and so do the order rule,
+  // pack and unit the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
   const {
     catalogVariantId: _clientCatalogVariant,
     sourceOrderMultiple: _clientOrderMultiple,
     sourcePackaging: _clientPackaging,
+    sourceUnitOwned: _clientUnitOwned,
     ...withoutSource
   } = variant;
   const sourced =
     previous?.catalogVariantId === undefined
       ? withoutSource
       : { ...withoutSource, catalogVariantId: previous.catalogVariantId };
-  return variantWithSourceTerms(sourced, storedSourceTerms(previous));
+  return variantWithSourceTerms(withStoredVariantUnit(sourced, previous), storedSourceTerms(previous));
 };
 
 const equivalentCutting = Schema.toEquivalence(ProfileCuttingSchema);
@@ -1124,6 +1159,8 @@ const sourceOwnedKey = (product: Product) =>
     product.category,
     product.description,
     product.unit,
+    product.sourceUnit,
+    product.sourceUnitOwned,
     product.minimumQuantity,
     product.orderQuantityMode,
     product.sourceOrderMultiple,
@@ -1145,6 +1182,8 @@ const sourceOwnedKey = (product: Product) =>
       variant.name,
       variant.localized,
       variant.unit,
+      variant.sourceUnit,
+      variant.sourceUnitOwned,
       variant.priceMinor === 0 ? 0 : variant.priceMinor,
       variant.catalogVariantId,
       variant.minimumQuantity,
@@ -1344,12 +1383,11 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
       const variantId = symmyVariantIdOf(variant.catalogVariantId);
       const before = previous.get(yield* mintId(VariantIdSchema, variantId));
       const priceMinor = variant.priceNetMinor ?? before?.priceMinor;
-      const sourceFields = {
+      const fields = {
         id: yield* mintId(VariantIdSchema, variantId),
         name: variant.name ?? variant.sku,
         sku: variant.sku,
       };
-      const fields = variant.unit === undefined ? sourceFields : { ...sourceFields, unit: variant.unit };
       // The source owns the variant's labels in the languages it sends (null clears one); the others stay as stored.
       const { localized: storedNames, ...kept } = before ?? { attributes: '' };
       const names = sourceNamesAfter(storedNames, variant.localized);
@@ -1364,7 +1402,8 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   return normalized.map((variant, index) => {
     const source = value.variants[index];
     const ruled = source === undefined ? variant : variantWithSourceTerms(variant, source);
-    return source === undefined ? ruled : { ...ruled, catalogVariantId: source.catalogVariantId };
+    const owned = source?.unit === undefined ? ruled : withErpVariantUnit(ruled, source.unit);
+    return source === undefined ? owned : { ...owned, catalogVariantId: source.catalogVariantId };
   });
 });
 
@@ -1469,7 +1508,8 @@ const sourceProductPresentation = (
     stockTracked,
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };
-  const categorized = value.categoryName === undefined ? withSource : { ...withSource, category: value.categoryName };
+  const unitOwned = single?.unit === undefined ? withSource : withErpProductUnit(withSource);
+  const categorized = value.categoryName === undefined ? unitOwned : { ...unitOwned, category: value.categoryName };
   const described = sourceDescribed(categorized, value.description);
   const illustrated =
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
@@ -1883,10 +1923,13 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   const { localized: patchLocalized, ...plainPatch } = patch;
   yield* refuseSourceOwnedNames(product, patchLocalized);
   const renamed = yield* renamedProduct(state.products, product, plainPatch, patchLocalized);
-  // The order rule and pack the ERP owns stay: a staff edit keeps them.
-  const patched = productWithSourceTerms(
-    { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
-    storedSourceTerms(product),
+  // The order rule, pack and unit the ERP owns stay: a staff edit keeps them.
+  const patched = withStoredProductUnit(
+    productWithSourceTerms(
+      { ...renamed, ...plainPatch, updatedAt: input.now } satisfies Product,
+      storedSourceTerms(product),
+    ),
+    product,
   );
   const merged: Product = patch.images === undefined ? patched : { ...patched, imageSrc: patch.images[0] ?? '' };
   let categorized: Product = merged;

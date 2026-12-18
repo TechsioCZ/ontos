@@ -156,6 +156,7 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   tiersEdited: false,
   tiersMinimumText: '',
   unit: '',
+  unitFromErp: false,
   weightGramsText: '',
 };
 
@@ -216,6 +217,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
   tiersEdited: false,
   tiersMinimumText: optionalText(variant.minimumQuantity),
   unit: variant.unit ?? '',
+  unitFromErp: variant.sourceUnitOwned === true,
   weightGramsText: variant.weightGrams === undefined || variant.weightGrams === 0 ? '' : String(variant.weightGrams),
 });
 

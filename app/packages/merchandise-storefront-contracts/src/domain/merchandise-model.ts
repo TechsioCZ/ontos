@@ -197,6 +197,8 @@ export const ProductVariantSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** Server-owned: `packageQuantity` is the ERP's pack; a staff edit keeps it. A client value is ignored. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
+  /** Server-owned: the ERP owns `unit` (and the storefront unit is cleared); a staff edit keeps both. A client value is ignored. */
+  sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -393,6 +395,8 @@ export const ProductSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** Server-owned: `packageQuantity` of a product sold without variants is the ERP's pack; a staff edit keeps it. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
+  /** Server-owned: the ERP owns the unit of a product sold without variants (`unit`); a staff edit keeps it. */
+  sourceUnitOwned: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.

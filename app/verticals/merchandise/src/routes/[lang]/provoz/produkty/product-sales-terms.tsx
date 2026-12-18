@@ -35,6 +35,7 @@ import {
   tiersAtMinimumNote,
   erpOrderMultipleHelp,
   erpPackageHelp,
+  erpUnitHelp,
 } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
 import { fieldVerdict } from './product-form-validation.ts';
@@ -376,8 +377,10 @@ const SalesTermsFields = ({
             </p>
           ) : (
             <salesTermsForm.sourceUnit
-              disabled={disabled}
-              helpText={`Prázdné = jednotka produktu (${product.unit}).`}
+              disabled={disabled || product.sourceUnitOwned === true}
+              helpText={
+                product.sourceUnitOwned === true ? erpUnitHelp : `Prázdné = jednotka produktu (${product.unit}).`
+              }
               id="sales-source-unit"
               label={t('merchandise.ui.storefrontDisplayUnit')}
               maxLength={40}
