@@ -30,6 +30,7 @@ import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/
 import {
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
+  CoreSearchStructuredProfileSchema,
 } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -52,6 +53,7 @@ import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { LexiconChangesSchema } from '../../shared/configuration/lexicon.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import { CommerceSearchCapabilitiesLive, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import type { ConfigurationAssessmentInputs } from '../../src/configuration/lifecycle/operations.ts';
 import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -82,6 +84,7 @@ import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const languageTag = 'en';
+const encodeGroupProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
 const marketId = 'online';
 const runnerId = 'recovery-runner';
 const leaseDurationMs = 600_000;
@@ -401,6 +404,29 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     yield* admin`insert into commerce_search.slice_lanes
       (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
+    // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+    const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+    const groupUnits = yield* groupUnitsOfOptions({
+      analyzer: { kind: 'none' },
+      installed: {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      },
+      options,
+      scope: { languageTag, storefrontAppId },
+    });
+    yield* Effect.forEach(
+      groupUnits,
+      (unit) => admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
+         ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
+         1, 0, 0, clock_timestamp())
+        on conflict do nothing`,
+      { concurrency: 1, discard: true },
+    );
     return { laneId, sliceId };
   });
 
