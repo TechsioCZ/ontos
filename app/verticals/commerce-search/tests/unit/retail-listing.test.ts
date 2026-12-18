@@ -48,6 +48,7 @@ import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { runProductListing } from '../../src/query/listing.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { QueryInvalid } from '../../src/query/request.ts';
@@ -170,7 +171,8 @@ const activate = Effect.fnUntraced(function* activate() {
     return {
       archived: false,
       facets: [],
-      metadata: [],
+      // A generation of both classification stamps, as one can be until the reconcile pass rebuilds its lane.
+      metadata: mixedClassificationMetadata(index),
       projectionVersion: '1',
       ref,
       searchableText: [],

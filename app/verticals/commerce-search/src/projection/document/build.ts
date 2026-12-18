@@ -104,6 +104,18 @@ const unrepresentable = (cause: typeof Schema.Unknown.Type) =>
  * direct assignment; a Product with more DISPLAY assignments than that layout holds is
  * unrepresentable and its whole document is withheld, never cut. The layout is canonical: a reader
  * accepts only the exact packing of the ids it recovers.
+ *
+ * Deployment of this layout (v3, replacing the tenant-wide counters stamped as
+ * `commerce.classification.v2.basis`) deliberately raises no format binding (`documentFormat` in
+ * `facets/evidence.ts`): that would withhold facets on every serving generation until its rebuild
+ * finished. Each lane is rebuilt once by the periodic reconcile pass (`projection/runner/reconcile.ts`)
+ * within one reconcile interval: Catalog's document digest changed with the source vector, so every
+ * served document's `sourceRevision` differs from Catalog's `docDigest` at an unchanged basis, which is
+ * drift that requests a rebuild; the old generation keeps serving until the new one is promoted. Until
+ * then a generation can hold documents of both layouts (a fill running at deploy finishes on new code).
+ * No serving reader depends on the stamp: listing, search, suggestions, facets and preview never read
+ * metadata, and the only reader of the stamp, the classification relation, refuses an old-layout
+ * document as unavailable instead of reading it.
  */
 const classificationDigestKey = 'commerce.classification.v3.digest';
 const directCategoryPrefix = 'commerce.classification.v3.direct.';
@@ -149,21 +161,33 @@ const directCategoryMetadata = ({ categories, vector }: CatalogSearchCandidate):
   ];
 };
 
+type ClassifiedDocument = Pick<CoreSearchProjectionHit, 'ref' | 'metadata'>;
+
+/**
+ * The classification digest a Product document of the caller's verified lane is stamped with
+ * (`<state>:<sha-256>`), or undefined when it has no single well-formed one: an old-layout document,
+ * a tenant counter, or another spelling. It is the basis the document's category ids are stated under.
+ */
+export const discoveryClassificationDigest = (document: ClassifiedDocument): string | undefined => {
+  if (!Schema.is(CatalogSearchProductRefSchema)(document.ref)) {
+    return undefined;
+  }
+  const stamps = document.metadata.filter(({ key }) => key === classificationDigestKey);
+  const [stamp] = stamps;
+  return stamps.length === 1 && stamp?.kind === 'string' && classificationDigestPattern.test(stamp.value)
+    ? stamp.value
+    : undefined;
+};
+
 /**
  * The DISPLAY direct categories a document of the caller's verified lane states. Undefined means no
  * proof: no single well-formed classification digest, a malformed packing, or ids under a digest of
  * an established-empty classification. [] attests no DISPLAY direct assignments. The lane seal, not
  * the digest, decides whether the document may be served.
  */
-export const decodeDiscoveryDirectCategoryIds = (
-  document: Pick<CoreSearchProjectionHit, 'ref' | 'metadata'>,
-): readonly string[] | undefined => {
-  if (!Schema.is(CatalogSearchProductRefSchema)(document.ref)) {
-    return undefined;
-  }
-  const stamps = document.metadata.filter(({ key }) => key === classificationDigestKey);
-  const [stamp] = stamps;
-  if (stamps.length !== 1 || stamp?.kind !== 'string' || !classificationDigestPattern.test(stamp.value)) {
+export const decodeDiscoveryDirectCategoryIds = (document: ClassifiedDocument): readonly string[] | undefined => {
+  const digest = discoveryClassificationDigest(document);
+  if (digest === undefined) {
     return undefined;
   }
   const chunks = document.metadata.filter(({ key }) => key.startsWith(directCategoryPrefix));
@@ -178,7 +202,7 @@ export const decodeDiscoveryDirectCategoryIds = (
     fields.length === chunks.length &&
     texts.every(Predicate.isNotUndefined) &&
     new Set(ids).size === ids.length &&
-    (ids.length === 0 || !stamp.value.startsWith(`${establishedEmpty}:`)) &&
+    (ids.length === 0 || !digest.startsWith(`${establishedEmpty}:`)) &&
     coreSearchStableJson(packDirectCategoryIds(ids)) === coreSearchStableJson(fields)
     ? ids
     : undefined;

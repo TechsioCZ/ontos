@@ -13,7 +13,7 @@ import type { RetrievalCompleteRead } from '@app/core-runtime/search/retrieval/p
 import { Clock, Context, DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
-import { decodeDiscoveryDirectCategoryIds } from '../../projection/document/build.ts';
+import { decodeDiscoveryDirectCategoryIds, discoveryClassificationDigest } from '../../projection/document/build.ts';
 import type { VerifiedDiscoveryRelease } from '../release.ts';
 
 import type { CommerceCompleteReader } from './complete-read.ts';
@@ -78,6 +78,15 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
   const sourceDocument = (ref: CoreSearchResourceRef) =>
     isProduct(ref) && ref.tenantId === scope.tenantId ? documents.get(ref.resourceId) : undefined;
   const allowedProduct = (ref: CoreSearchResourceRef) => sourceDocument(ref) !== undefined;
+  /*
+   * The basis an edge holds under is the classification digest Catalog stated for its source Product and
+   * the sealed document carries, checked against that document on every authorization. The lane seal
+   * verified above decides that the document is current; no tenant-wide counter is attested.
+   */
+  const sourceBasisOf = (ref: CoreSearchResourceRef) => {
+    const document = sourceDocument(ref);
+    return document === undefined ? undefined : discoveryClassificationDigest(document);
+  };
   const allowedCategory = (ref: CoreSearchResourceRef | ProductCategoryRef) =>
     isCategory(ref) && ref.tenantId === scope.tenantId && index.allowsCategory(ref);
   const context: RelationshipContext = {
@@ -107,7 +116,8 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
         return unavailable;
       }
       const ids = decodeDiscoveryDirectCategoryIds(document);
-      if (ids === undefined) {
+      const sourceBasis = sourceBasisOf(document.ref);
+      if (ids === undefined || sourceBasis === undefined) {
         return unavailable;
       }
       const candidates = ids.flatMap((id) => {
@@ -123,7 +133,7 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
             relationId: id,
             revision: document.sourceRevision,
             source: document.ref,
-            sourceBasis: seal.classificationBasis,
+            sourceBasis,
             target,
             validFrom: seal.validFrom,
             validTo: seal.validUntil,
@@ -143,7 +153,7 @@ export const commerceRelationshipAccess = Effect.fn('CommerceSearch.bindClassifi
   const allowedEdge = (edge: OwnerRelationship) =>
     edge.ownerModuleId === catalog &&
     edge.relation === commerceClassificationRelation &&
-    edge.sourceBasis === seal.classificationBasis &&
+    edge.sourceBasis === sourceBasisOf(edge.source) &&
     edge.fields.length === 0 &&
     sourceDocument(edge.source)?.sourceRevision === edge.revision &&
     allowedCategory(edge.target);

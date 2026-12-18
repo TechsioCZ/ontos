@@ -314,6 +314,21 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by
 compare-and-set. A preview of a proposed revision runs through the same pipeline as live search (see below).
 
+### Deployment notes
+
+- **Per-Product classification digest (`commerce.classification.v3.digest`).** Each Product document is stamped with
+  the digest of its own public classification instead of the tenant-wide classification counters (`v2`). The release
+  does not raise the facet format binding (`documentFormat` in `src/facets/evidence.ts`): that would withhold facets
+  on every serving generation until its rebuild finished.
+  - After this release every lane is rebuilt once, within one reconcile interval (15 minutes). Catalog's document
+    digest changed with the source vector, so the periodic reconcile pass finds every served document's
+    `sourceRevision` different from Catalog's `docDigest` at an unchanged basis. That is drift, and the pass requests
+    a rebuild (`src/projection/runner/reconcile.ts`). The old generation keeps serving until the new one is promoted.
+  - Until then a generation can hold documents of both layouts (a fill that was running at deploy finishes on the new
+    code). No reader depends on the stamp: listing, facets, Full Search, suggestions, company listing and staff preview
+    never read it, and the only reader of the stamp, the classification relation, answers unavailable for an
+    old-layout document instead of reading it.
+
 ### Storefront lanes and the edge
 
 The storefront reaches Search only through the Commerce Storefront API, never directly:

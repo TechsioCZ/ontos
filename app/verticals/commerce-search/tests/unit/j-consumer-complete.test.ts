@@ -53,6 +53,7 @@ import { verifyDiscoveryRelease } from '../../src/query/release.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import type { DiscoveryReleaseEvidence } from '../../src/query/release.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
 
@@ -1224,8 +1225,51 @@ it.effect('withholds enrichment for stale evidence, foreign scope, expiry or exh
       page: { ...value.page, hits: [value.page.hits[0], second.hit] },
     });
     expect(yield* run(budget, stale.index, stale.classificationRequest)).toEqual({ kind: 'unavailable' });
-    // Documents carry the digest of their own classification, which no lane counter names: the verified
-    // lane seal alone decides currentness, and its edges are stated under that seal's basis.
+    // A generation mixing both layouts: a document of the previous layout, stamped with the tenant counters
+    // instead of its own classification digest, states no basis the relation can hold an edge under. The
+    // relation answers unavailable rather than reading it.
+    const [previous, current] = value.page.hits;
+    const oldLayout = yield* bindClassification({
+      ...value,
+      page: {
+        ...value.page,
+        hits: [{ ...previous, document: withPreviousClassificationLayout(previous.document) }, current],
+      },
+    });
+    expect(yield* run(budget, oldLayout.index, oldLayout.classificationRequest)).toEqual({ kind: 'unavailable' });
+    // An edge holds under the digest of its source Product's own classification, read from the sealed
+    // document on every authorization: an edge stated under any other basis, the lane's tenant counter
+    // included, is never authorized.
+    const access = Option.getOrThrow(yield* commerceRelationshipAccess(classificationRequest, index, budget.fanout));
+    const [{ document }] = value.page.hits;
+    const edgeUnder = (sourceBasis: string) =>
+      Schema.decodeUnknownSync(OwnerRelationshipSchema)({
+        fields: [],
+        ownerModuleId: 'commerce.catalog',
+        relation: commerceClassificationRelation,
+        relationId: edge.target.resourceId,
+        revision: document.sourceRevision,
+        source: document.ref,
+        sourceBasis,
+        target: edge.target,
+        validFrom: DateTime.formatIso(at(-1)),
+      });
+    const authorized = (sourceBasis: string) =>
+      Effect.all(
+        (['edge', 'owner-basis'] as const).map((kind) =>
+          access.policy.authorizeCurrent({ edge: edgeUnder(sourceBasis), kind }, access.context),
+        ),
+      );
+    expect(yield* authorized(`PRESENT:${'a'.repeat(64)}`)).toEqual(['allowed', 'allowed']);
+    for (const other of [
+      evidence.seal.classificationBasis,
+      `PRESENT:${'b'.repeat(64)}`,
+      `ESTABLISHED_EMPTY:${'a'.repeat(64)}`,
+    ]) {
+      expect(yield* authorized(other)).toEqual(['denied', 'denied']);
+    }
+    // The tenant counters on the lane seal are not part of any edge: a seal under moved counters still
+    // states every edge under the Products' own digests, and the seal alone decides currentness.
     const movedCounter = yield* bindClassification({
       ...value,
       publication: {

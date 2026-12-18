@@ -71,6 +71,7 @@ import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/qu
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runProductListing } from '../../src/query/listing.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { CompanyAdmission } from '../../src/services/company-admission.ts';
@@ -198,10 +199,11 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
       tenantId,
       tenantSequenceNo: 1n,
     });
-    const documents = products.map((ref) => ({
+    const documents = products.map((ref, index) => ({
       archived: false,
       facets: [],
-      metadata: [],
+      // A generation of both classification stamps, as one can be until the reconcile pass rebuilds its lane.
+      metadata: mixedClassificationMetadata(index),
       projectionVersion: '1',
       ref,
       searchableText: [],

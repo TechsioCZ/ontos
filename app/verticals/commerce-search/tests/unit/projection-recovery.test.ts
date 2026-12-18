@@ -348,6 +348,9 @@ const checkDrift = Effect.fnUntraced(function* verify(kind: 'coverage' | 'unveri
   }
 });
 
+// `digest`: on an unchanged Catalog basis, a served document whose source digest differs from Catalog's is drift that
+// the periodic pass alone turns into a rebuild. A release that changes Catalog's document digest (such as the
+// per-Product classification digest) relies on exactly this to rebuild every lane once without a format change.
 it.effect('requests rebuild for independent coverage, slice and equal-stamp document drift without any events', () =>
   Effect.forEach(['coverage', 'unverifiable', 'slice', 'digest'] as const, checkDrift, {
     concurrency: 1,

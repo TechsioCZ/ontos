@@ -48,6 +48,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -506,7 +507,8 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
             archived: false,
             facets: [],
-            metadata: [],
+            // Consecutive pages of both classification stamps, as a generation can hold them until rebuilt.
+            metadata: mixedClassificationMetadata(requests.length),
             ref,
             title: 'Table',
           }),

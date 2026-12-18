@@ -44,7 +44,15 @@ export const FacetMappingOptionsSchema = Schema.Struct({
 });
 const invalid = () => new DiscoveryFacetInvalid({ code: 'invalid_facet_owner_facts' });
 type MappingPolicy = typeof FacetMappingOptionsSchema.Type;
-/** Facet selection is independent of the lexical profile. Do not mix documents indexed under different grants. */
+/**
+ * Facet selection is independent of the lexical profile. Do not mix documents indexed under different grants.
+ *
+ * `documentFormat` is the deliberate deploy-time rebuild rule: raising it makes every serving generation's facet
+ * binding differ from the expected one, so facets are withheld on that generation until its rebuild finishes. Raise
+ * it only for a layout change a serving reader depends on. The classification stamp change to
+ * `commerce.classification.v3.digest` deliberately did not (see `classificationDigestKey` in
+ * `projection/document/build.ts`): the periodic reconcile pass rebuilds each lane once instead.
+ */
 export const facetMappingBinding = (policy: MappingPolicy) =>
   coreSearchStableDigest({
     ...policy,

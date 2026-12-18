@@ -69,6 +69,7 @@ import {
 import { registryNetwork } from '../support/fake-network.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
@@ -315,6 +316,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   matchOnly = false,
   patch,
   policyEpoch = '1',
+  previousLayoutDocuments,
   releaseDeadlineMs,
   resealDuringCoverage = false,
   sealDurationMs = 60_000,
@@ -341,6 +343,8 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly patch?: SearchOptionsPatch;
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
+  /** Positions of the generation's documents still stamped as the previous release projected them (`v2`). */
+  readonly previousLayoutDocuments?: readonly number[];
   readonly releaseDeadlineMs?: number;
   readonly resealDuringCoverage?: boolean;
   readonly sealDurationMs?: number;
@@ -663,6 +667,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     }
     return document;
   });
+  /** The classification stamp key of every document, per published generation. */
+  const classificationStamps: (string | undefined)[][] = [];
   const publish = Effect.fnUntraced(function* publish(
     rebuildVersion: string,
     offset: number,
@@ -672,9 +678,24 @@ const fixture = Effect.fnUntraced(function* fixture({
     const generation = { ...unit, generationKey: id(rebuildVersion) };
     const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: invalidationRevision };
     yield* memory.projectionStore.rebuildGeneration({ ...generation, ...fence, kind: 'begin', rebuildVersion }, worker);
-    const documents = yield* Effect.forEach(facetValues, (facet, position) => buildDocument(facet, position + offset), {
-      concurrency: 1,
-    });
+    const documents = yield* Effect.forEach(
+      facetValues,
+      (facet, position) =>
+        buildDocument(facet, position + offset).pipe(
+          Effect.map((document) =>
+            previousLayoutDocuments?.includes(position) === true
+              ? withPreviousClassificationLayout(document)
+              : document,
+          ),
+        ),
+      { concurrency: 1 },
+    );
+    classificationStamps.push(
+      documents.map(
+        ({ metadata }) =>
+          metadata.find(({ key }) => /^commerce\.classification\.v\d\.(?:basis|digest)$/u.test(key))?.key,
+      ),
+    );
     const staged = yield* memory.projectionStore.rebuildGeneration(
       { ...generation, documents, kind: 'stage', page: 0 },
       worker,
@@ -1037,6 +1058,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
   return {
     catalogState,
+    classificationStamps,
     configuration,
     context,
     coverageStatuses,
@@ -1189,6 +1211,12 @@ const claimDefinition = (
     scope,
   };
 };
+
+/** An answer whose continuations are reduced to their presence: each is sealed afresh, so no two answers share one. */
+const sealedContinuationsAsPresence = <Answer>(answer: Answer): Schema.Json =>
+  Schema.decodeUnknownSync(Schema.Json)(
+    JSON.parse(JSON.stringify(answer, (key: string, field: Schema.Json) => (key === 'next' ? 'sealed' : field))),
+  );
 
 const keyring = cursorKeyringLayer({
   activeKeyId: 'query-groups',
@@ -2493,6 +2521,55 @@ describe('commerce discovery groups', () => {
         configured.suggestions.state === 'suggestions' && configured.suggestions.groups.map(({ group }) => group),
       ).toEqual(reordered);
     }),
+  );
+
+  it.effect(
+    'serves a generation mixing the previous and the current classification stamp like a single-layout one',
+    () =>
+      Effect.gen(function* mixedClassificationLayouts() {
+        // After the per-Product digest release a generation can hold documents of both stamps until the reconcile
+        // pass has rebuilt its lane: the listing with its facets and total, its warm repeat, Full Search and
+        // suggestions answer exactly what they answer on a generation of the current layout alone.
+        const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+        const states = {
+          ...commerceSearchCapabilityStates,
+          'catalog.category-public': installed,
+          'content.publication': installed,
+        };
+        const readers = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
+        const answer = Effect.fnUntraced(function* answer(previousLayoutDocuments: readonly number[]) {
+          const selected = yield* fixture({ previousLayoutDocuments, states });
+          const listed = (pageSize: number) =>
+            selected
+              .provide(runProductListing({ ...listing, pageSize }, selected.listingOptions, selected.context))
+              .pipe(Effect.provide(keyring));
+          const cold = yield* listed(1);
+          const warm = yield* listed(1);
+          const whole = yield* listed(2);
+          const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
+          const suggestions = yield* selected.provide(
+            runSuggestions(query, selected.options, selected.context, readers),
+          );
+          return {
+            answers: [cold, warm, whole, full, suggestions].map(sealedContinuationsAsPresence),
+            layouts: selected.classificationStamps,
+          };
+        });
+        const single = yield* answer([]);
+        const mixed = yield* answer([1]);
+        const [v3, v2] = ['commerce.classification.v3.digest', 'commerce.classification.v2.basis'];
+        expect([single.layouts, mixed.layouts]).toEqual([[[v3, v3]], [[v3, v2]]]);
+        expect(mixed.answers).toEqual(single.answers);
+        expect(single.answers[0]).toMatchObject({
+          facets: { state: 'ready' },
+          products: { next: 'sealed', total: { kind: 'exact', value: 2 } },
+          state: 'results',
+        });
+        // Both documents are served: the one stamped either way is listed beside the other.
+        expect(single.answers[2]).toMatchObject({
+          products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }], total: { kind: 'exact', value: 2 } },
+        });
+      }),
   );
 
   it.effect('suppresses an explicitly disabled autocomplete operation and zero Product quota without Core', () =>
