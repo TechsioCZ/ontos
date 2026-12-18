@@ -19,8 +19,8 @@ case "$package:$setup" in
 esac
 started="$(date +%s)"
 export NEXT_TELEMETRY_DISABLED=1
-# The release commit, not GITHUB_SHA (the trunk head this dispatch ran on): the artifact proof and the deployed
-# telemetry must name the commit these storefronts were built from.
+# The release commit the storefronts are built from, not the dispatch's trunk head: the artifact proof and the
+# deployed telemetry must name it.
 export ONTOS_SOURCE_REVISION="$RELEASE_SHA"
 
 # Both clients consume the same resource policy and native instrumentation. Test its real streams and controller
