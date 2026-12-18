@@ -1918,8 +1918,9 @@ it.effect('a warm search answers what the cold read answers, without asking the 
     expect(world.state.decisions).toBe(1);
     const warm = yield* world.search({ query: QUERY });
     const warmSuggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
-    // Kept: the warm searches asked the engine nothing and wrote one evidence row each.
+    // Kept: the warm searches asked the engine nothing, read no release and wrote one evidence row each.
     expect(world.state.decisions).toBe(1);
+    expect(world.state.releaseReads).toBe(2);
     expect(world.state.evidence.map(({ resultCount }) => resultCount)).toEqual([
       resultsOf(warm).length,
       resultsOf(warmSuggestions).length,
