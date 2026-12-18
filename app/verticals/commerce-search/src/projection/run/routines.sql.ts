@@ -173,16 +173,17 @@ const wantedServingUnit = (group: string) => `(
           AND u.profile_fingerprint = w.fingerprint AND u.state = 'SERVING'
         WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
       )`;
-// The pointer of one group of slice s as the runner keeps it between promotions: the current pointer while it serves,
-// else the SERVING unit of the wanted profile; none when the configuration does not ask for the group. Moving a
-// pointer from one serving unit to another is the promotion's and the activation's, with their checks (D26 section 4):
-// here a pointer is only ever filled (a slice that served before its groups had units) or cleared.
+// The pointer of one group of slice s as the runner keeps it between promotions, under the configuration generation
+// the wanted units were computed from: the SERVING unit of the wanted profile; while that one does not serve yet, the
+// current pointer as long as it serves; none when the configuration does not ask for the group. This fills a pointer
+// (a slice that served before its groups had units) and moves one when the wanted profile changed without a new lane
+// or activation (a release that changes a group profile, or its analyzer, alone); the old unit then retires.
 const groupPointer = (group: string, column: string) => `CASE WHEN EXISTS (
         SELECT 1 FROM wanted w WHERE w.storefront = s.storefront_app_id AND w.language = s.language_tag AND w.grp = '${group}'
-      ) THEN coalesce((
+      ) THEN coalesce(${wantedServingUnit(group)}, (
         SELECT u.unit_id FROM commerce_search.discovery_group_units u
         WHERE u.tenant_id = s.tenant_id AND u.unit_id = s.${column} AND u.state = 'SERVING'
-      ), ${wantedServingUnit(group)}) END`;
+      )) END`;
 // Every wanted group of slice s has a SERVING unit of its profile.
 const wantedGroupsServe = `NOT EXISTS (
           SELECT 1 FROM wanted w
@@ -370,12 +371,13 @@ export const runRoutines = {
     SELECT r.status FROM commerce_search.slice_runs r
     WHERE ${runScope} AND r.lane_id = $3 AND r.run_id = $4`,
   ),
-  // Give every serving slice of the seller that has no unit for a group its configuration asks for the serving unit of
-  // that group, and clear the pointer of a group it no longer asks for. A pointer that names a serving unit stays: only
-  // a lane promotion or a configuration activation moves it, with their checks. Answers the slices it changed.
+  // Point every serving slice of the seller at the serving unit of each group its configuration asks for, and clear the
+  // pointer of a group it no longer asks for, only while $5 is still the active configuration generation: the runner
+  // computed $4 from that generation, so an activation that committed meanwhile (and pointed the slices itself) is
+  // never undone. Answers the slices it changed.
   attachGroupUnits: routine(
     'attach_group_units',
-    [text, json],
+    [text, json, integer],
     sliceIdResult,
     `
     WITH wanted AS (${wantedGroups('$4')}),
@@ -393,7 +395,7 @@ export const runRoutines = {
       AND (s.category_unit_id IS DISTINCT FROM n.category OR s.content_unit_id IS DISTINCT FROM n.content)
     RETURNING s.slice_id`,
     `${groupLease}
-    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;`,
+    IF jsonb_typeof($4) IS DISTINCT FROM 'array' THEN RETURN; END IF;${lockConfigurationHead}${generationMatches}`,
   ),
   // The seller's live group units, one document each, in unit order.
   readGroupUnits: routine(
@@ -1070,30 +1072,10 @@ export const GROUP_UNIT_ROUTINE_SQL = [
   .join(statementBreakpoint);
 
 /**
- * A slice's group pointer names only a unit that serves (D26 review finding 4): a retired slice keeps no pointer, and
- * attach falls back to the current pointer only while that unit still serves.
+ * The runner's group pointers under the configuration generation they were computed from (C12 review points 4 and 5):
+ * attach takes that generation, so its signature changes and it is recreated with its grants.
  */
-export const GROUP_POINTER_SERVING_SQL = [runRoutines.attachGroupUnits, runRoutines.retireSlice]
-  .map((definition) => renderRoutine(definition, replaceKeepAcl))
-  .join(statementBreakpoint);
-
-/**
- * The group units' retirement and rebuild (D26), runner routines alone: the end of the migration that also created
- * the first pointer routine, which `GROUP_POINTER_SERVING_SQL` replaced.
- */
-export const GROUP_POINTER_ROUTINE_SQL = [runRoutines.retireGroupUnits, runRoutines.rebuildGroupUnits]
-  .map((definition) => renderRoutine(definition))
-  .join(statementBreakpoint);
-
-/**
- * The group unit gates (D26 section 4): a lane promotes only with the serving group units it then points at, which
- * changes the promotion's signature; the runner fills or clears a pointer but never moves it, and retires no unit a
- * pending configuration holds.
- */
-export const GROUP_UNIT_GATE_ROUTINE_SQL = [
-  'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb, integer, text);',
-  renderRoutine(runRoutines.promoteLane),
-  ...[runRoutines.attachGroupUnits, runRoutines.retireGroupUnits].map((definition) =>
-    renderRoutine(definition, replaceKeepAcl),
-  ),
+export const GROUP_POINTER_GENERATION_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb);',
+  renderRoutine(runRoutines.attachGroupUnits),
 ].join(statementBreakpoint);

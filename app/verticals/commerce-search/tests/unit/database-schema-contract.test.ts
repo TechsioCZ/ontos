@@ -38,9 +38,7 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   COUNTERPARTY_SLICE_ROUTINE_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
-  GROUP_POINTER_ROUTINE_SQL,
-  GROUP_POINTER_SERVING_SQL,
-  GROUP_UNIT_GATE_ROUTINE_SQL,
+  GROUP_POINTER_GENERATION_SQL,
   GROUP_UNIT_ROUTINE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
@@ -114,6 +112,22 @@ const decodeSnapshot = Schema.decodeUnknownSync(
   ),
 );
 const snapshot = (name: string | undefined) => readFileSync(new URL(`${name}/snapshot.json`, migrationRoot), 'utf-8');
+/**
+ * A migration whose routines a later migration replaced is no longer what the code renders, and it must never change:
+ * its SQL is pinned byte for byte as applied.
+ */
+const expectApplied = (folder: string | undefined, sqlDigest: string) =>
+  expect(
+    createHash('sha256')
+      .update(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot)))
+      .digest('hex'),
+  ).toBe(sqlDigest);
+/** The current rendering of one runner routine as created: its definition, the public revoke and the runtime grant. */
+const routineSql = (name: string) => {
+  const start = COMMERCE_SEARCH_ROUTINE_SQL.indexOf(`CREATE FUNCTION commerce_search.${name}(`);
+  const grant = ' TO ontos_runtime;';
+  return COMMERCE_SEARCH_ROUTINE_SQL.slice(start, COMMERCE_SEARCH_ROUTINE_SQL.indexOf(grant, start) + grant.length);
+};
 const migrationFolders = () => EffectArray.sort(readdirSync(migrationRoot), Order.String);
 const migrationStatements = () =>
   migrationFolders()
@@ -372,7 +386,7 @@ describe('Commerce Search database contract', () => {
       'promote_lane(uuid, uuid, uuid, jsonb, integer, text, jsonb)',
       'read_claim_status(uuid, uuid, uuid, uuid)',
       'read_discovery_tuples(uuid, uuid)',
-      'attach_group_units(uuid, uuid, text, jsonb)',
+      'attach_group_units(uuid, uuid, text, jsonb, integer)',
       'read_group_units(uuid, uuid)',
       'rebuild_group_units(uuid, uuid, text)',
       'retire_group_units(uuid, uuid, text, jsonb)',
@@ -655,7 +669,9 @@ describe('Commerce Search database contract', () => {
     expect(configuration).toBe('20261215070000_configuration_lane_freshness');
     expect(folder).toMatch(/_seller_lane_freshness$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    // The promotion it replaced was later recreated with its group units (group unit gates); the request is current.
+    // The promotion it replaced was later recreated with its group units (group unit gates), so the code no longer
+    // renders this file: it is pinned byte for byte as applied. The request is still the current one.
+    expectApplied(folder, 'c7678234a8bfd0d34987dada4b16085dabfc742852ec5e24a06f31544c9ab25f');
     const [promotion, request, ...rest] = installed.trimEnd().split('\n--> statement-breakpoint\n');
     expect(promotion).toMatch(
       /^CREATE OR REPLACE FUNCTION commerce_search\.commerce_search_promote_lane\(uuid, uuid, uuid, jsonb, integer, text\)\n/u,
@@ -765,18 +781,24 @@ describe('Commerce Search database contract', () => {
     expect(units).toMatch(/_discovery_group_units$/u);
     expect(folder).toMatch(/_group_unit_pointers$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    // The pointer routine was replaced by the next migration and retirement by the group unit gates; the rebuild is as
-    // installed here.
-    expect(installed).toContain(
-      'CREATE FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb)',
+    // Attach and retirement were replaced by later migrations, so the code no longer renders this file: it is pinned
+    // byte for byte as applied. The rebuild is still the current one.
+    expectApplied(folder, '7995df2556a5f92b7ec662656c1f4819d560ea7392db3c4ab0ca968b2e172951');
+    expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual(
+      [
+        `${runRoutines.attachGroupUnits.name}(uuid, uuid, text, jsonb)`,
+        `${runRoutines.retireGroupUnits.name}(uuid, uuid, text, jsonb)`,
+        `${runRoutines.rebuildGroupUnits.name}(uuid, uuid, text)`,
+      ].flatMap((routine) => {
+        const signature = `commerce_search.${routine}`;
+        return [
+          `CREATE FUNCTION ${signature}`,
+          `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
+          `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
+        ];
+      }),
     );
-    expect(installed).toContain(
-      'CREATE FUNCTION commerce_search.commerce_search_retire_group_units(uuid, uuid, text, jsonb)',
-    );
-    const rebuild = GROUP_POINTER_ROUTINE_SQL.slice(
-      GROUP_POINTER_ROUTINE_SQL.indexOf(`CREATE FUNCTION commerce_search.${runRoutines.rebuildGroupUnits.name}(`),
-    );
-    expect(installed.endsWith(`${rebuild}\n`)).toBe(true);
+    expect(installed.endsWith(`${routineSql(runRoutines.rebuildGroupUnits.name)}\n`)).toBe(true);
     const predecessor = decodeSnapshot(snapshot(units));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -788,11 +810,14 @@ describe('Commerce Search database contract', () => {
     const [pointers, folder] = folders.slice(14, 16);
     expect(pointers).toMatch(/_group_unit_pointers$/u);
     expect(folder).toMatch(/_group_pointer_serving$/u);
-    // Both routines were replaced again by the group unit gates; the migration installed them as they were then.
+    // Attach was replaced again by later migrations, so the code no longer renders this file: it is pinned byte for byte
+    // as applied. The slice retirement is still the current one, replaced in place (its grants kept).
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual(
-      GROUP_POINTER_SERVING_SQL.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0]),
-    );
+    expectApplied(folder, 'd240317b1470198011cfac2479c27c06d2d203aabad00e43056633145088b7e4');
+    expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual([
+      `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.attachGroupUnits.name}(uuid, uuid, text, jsonb)`,
+      `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.retireSlice.name}(uuid, uuid, uuid)`,
+    ]);
     expect(installed).toContain(
       `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.retireSlice.name}(${
         COMMERCE_SEARCH_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${runRoutines.retireSlice.name}(`)[1]?.split(
@@ -808,13 +833,33 @@ describe('Commerce Search database contract', () => {
 
   it('gates group pointers: the hold column, the promotion with its units, attach, retire and the activation routines', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(17);
-    const [serving, folder] = folders.slice(15);
+    const [serving, folder] = folders.slice(15, 17);
     expect(serving).toMatch(/_group_pointer_serving$/u);
     expect(folder).toMatch(/_group_unit_gates$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `ALTER TABLE "commerce_search"."discovery_group_units" ADD COLUMN "held_until" timestamp with time zone;\n--> statement-breakpoint\n${GROUP_UNIT_GATE_ROUTINE_SQL}\n--> statement-breakpoint\n${CONFIGURATION_GROUP_UNIT_ROUTINE_SQL}\n`,
-    );
+    // Attach was replaced by the group pointer generation, so the code no longer renders this file: it is pinned byte
+    // for byte as applied. Everything else in it is still the current rendering.
+    expectApplied(folder, 'b8744874ad929ab461cd3bf148dea9ac0864015e2676bf9ecdf5b792114a31b6');
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    const replaced = (name: string) => {
+      const created = `CREATE FUNCTION commerce_search.${name}(`;
+      const definition = routineSql(name).split('\n--> statement-breakpoint\n')[0] ?? '';
+      return `CREATE OR REPLACE FUNCTION commerce_search.${name}(${definition.slice(created.length)}`;
+    };
+    expect(
+      installed.startsWith(
+        [
+          'ALTER TABLE "commerce_search"."discovery_group_units" ADD COLUMN "held_until" timestamp with time zone;',
+          'DROP FUNCTION commerce_search.commerce_search_promote_lane(uuid, uuid, uuid, jsonb, integer, text);',
+          routineSql(runRoutines.promoteLane.name),
+          'CREATE OR REPLACE FUNCTION commerce_search.commerce_search_attach_group_units(uuid, uuid, text, jsonb)\n',
+        ].join('\n--> statement-breakpoint\n'),
+      ),
+    ).toBe(true);
+    expect(
+      installed.endsWith(
+        `${replaced(runRoutines.retireGroupUnits.name)}\n--> statement-breakpoint\n${CONFIGURATION_GROUP_UNIT_ROUTINE_SQL}\n`,
+      ),
+    ).toBe(true);
     const predecessor = decodeSnapshot(snapshot(serving));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -829,6 +874,21 @@ describe('Commerce Search database contract', () => {
         type: 'timestamp with time zone',
       }),
     );
+  });
+
+  it('recreates the runner attach with its configuration generation after the gates, without schema changes', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(18);
+    const [gates, folder] = folders.slice(16, 18);
+    expect(gates).toMatch(/_group_unit_gates$/u);
+    expect(folder).toMatch(/_group_pointer_generation$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${GROUP_POINTER_GENERATION_SQL}\n`,
+    );
+    const predecessor = decodeSnapshot(snapshot(gates));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {

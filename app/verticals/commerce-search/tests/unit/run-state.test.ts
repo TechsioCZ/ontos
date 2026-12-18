@@ -10,9 +10,10 @@ import {
   COMMERCE_SEARCH_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   SEAL_LANE_TRANSITION_SQL,
-  GROUP_UNIT_GATE_ROUTINE_SQL,
+  GROUP_POINTER_GENERATION_SQL,
   runRoutines,
 } from '../../src/projection/run/routines.sql.ts';
+import { groupUnitState } from '../../src/projection/groups/units.ts';
 import {
   claimRunnerLease,
   makeRunState,
@@ -397,30 +398,58 @@ describe('projection run state', () => {
     expect(promotion).toContain("AND r.status IN ('RUNNING', 'ACTIVATED')");
   });
 
-  it('recreates the seller promotion with its group units and grants, and replaces attach and retire in place', () => {
-    const name = `commerce_search.${runRoutines.promoteLane.name}`;
-    const signature = `${name}(uuid, uuid, uuid, jsonb, integer, text, jsonb)`;
-    const replacements = (['attachGroupUnits', 'retireGroupUnits'] as const).map((operation) => {
-      const definition = sqlFor(operation)?.split('--> statement-breakpoint')[0]?.trimEnd();
-      return `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines[operation].name}(${definition}`;
-    });
-    expect(GROUP_UNIT_GATE_ROUTINE_SQL).toBe(
+  it('recreates the runner attach with its configuration generation, its definer rights and its grants', () => {
+    const name = `commerce_search.${runRoutines.attachGroupUnits.name}`;
+    const signature = `${name}(uuid, uuid, text, jsonb, integer)`;
+    expect(GROUP_POINTER_GENERATION_SQL).toBe(
       [
-        `DROP FUNCTION ${name}(uuid, uuid, uuid, jsonb, integer, text);`,
-        `CREATE FUNCTION ${name}(${sqlFor('promoteLane')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
+        `DROP FUNCTION ${name}(uuid, uuid, text, jsonb);`,
+        `CREATE FUNCTION ${name}(${sqlFor('attachGroupUnits')?.split('--> statement-breakpoint')[0]?.trimEnd()}`,
         `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC;`,
         `GRANT EXECUTE ON FUNCTION ${signature} TO ontos_runtime;`,
-        ...replacements,
       ].join('\n--> statement-breakpoint\n'),
+    );
+    expect(GROUP_POINTER_GENERATION_SQL).toContain(
+      'LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp',
     );
   });
 
   /*
-   * D26 design section 4: a lane promotes only while every group unit the active configuration names for its slice
-   * serves, and the slice then points at exactly those; the runner's attach only fills or clears a pointer, and its
-   * retirement keeps a unit a pending configuration holds.
+   * Point 4 of the C12 review: the runner computes the wanted units from the configuration generation it read, then
+   * points the slices in a later transaction. An activation that commits in between points the slices itself; the
+   * runner's attach must then change nothing. It takes the configuration head after the runner row (the promotion's
+   * lock order) and compares the generation it was given.
    */
-  it('promotes a lane only with serving group units, which attach never moves and retirement keeps while held', () => {
+  it('moves group pointers in attach only while the generation it computed them from is still active', () => {
+    const attach = sqlFor('attachGroupUnits');
+    expect(runRoutines.attachGroupUnits.parameters.map(({ type }) => type)).toEqual([
+      'uuid',
+      'uuid',
+      'text',
+      'jsonb',
+      'integer',
+    ]);
+    expect(attach).toMatch(
+      /FOR UPDATE OF runner;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.projection_runners runner WHERE [^;]*runner\.lease_owner = \$3[^;]*\) THEN RETURN; END IF;\s+IF jsonb_typeof\(\$4\) IS DISTINCT FROM 'array' THEN RETURN; END IF;\s+INSERT INTO commerce_search\.configuration_heads \(tenant_id\) VALUES \(\$1\)\s+ON CONFLICT \(tenant_id\) DO NOTHING;\s+PERFORM 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 FOR UPDATE OF h;\s+IF NOT FOUND THEN RETURN; END IF;\s+IF NOT EXISTS \(\s+SELECT 1 FROM commerce_search\.configuration_heads h WHERE h\.tenant_id = \$1 AND h\.active_generation = \$5\s+\) THEN RETURN; END IF;\s+RETURN QUERY/u,
+    );
+  });
+
+  it.effect('passes the generation the wanted units were computed under to attach', () =>
+    Effect.gen(function* attachGeneration() {
+      const { scoped, statements } = recording();
+      yield* groupUnitState(scoped(legalEntityId), 'runner').attachUnits([], 7);
+      expect(statements.at(-1)?.params.slice(2)).toEqual(['runner', boundJson([]), 7]);
+    }),
+  );
+
+  /*
+   * D26 design section 4: a lane promotes only while every group unit the active configuration names for its slice
+   * serves, and the slice then points at exactly those. The runner's attach fills or clears a pointer and, under the
+   * same generation, moves it to the serving unit of a changed wanted profile (point 5 of the C12 review): a release
+   * can change a group profile or analyzer without a new Product lane or an activation. Its retirement keeps a unit a
+   * pending configuration holds.
+   */
+  it('promotes a lane only with serving group units, which attach moves and retirement keeps while held', () => {
     const promote = sqlFor('promoteLane');
     expect(promote).toMatch(
       /AND NOT EXISTS \(\s+SELECT 1 FROM wanted w\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag AND NOT EXISTS \([^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+\)\s+\)\s+\), retired AS/u,
@@ -429,9 +458,9 @@ describe('projection run state', () => {
     expect(promote).toContain("w.grp = 'CATEGORIES'");
     expect(promote).toContain("w.grp = 'CONTENT'");
     const attach = sqlFor('attachGroupUnits');
-    // The current serving pointer wins over the wanted unit: attach fills an empty pointer, never moves one.
+    // The serving unit of the wanted profile wins; the current pointer stays only while that one is not serving yet.
     expect(attach).toMatch(
-      /THEN coalesce\(\(\s+SELECT u\.unit_id FROM commerce_search\.discovery_group_units u\s+WHERE u\.tenant_id = s\.tenant_id AND u\.unit_id = s\.category_unit_id AND u\.state = 'SERVING'\s+\), \(\s+SELECT u\.unit_id FROM wanted w JOIN/u,
+      /THEN coalesce\(\(\s+SELECT u\.unit_id FROM wanted w JOIN commerce_search\.discovery_group_units u[^;]*u\.profile_fingerprint = w\.fingerprint AND u\.state = 'SERVING'\s+WHERE w\.storefront = s\.storefront_app_id AND w\.language = s\.language_tag AND w\.grp = 'CATEGORIES'\s+\), \(\s+SELECT u\.unit_id FROM commerce_search\.discovery_group_units u\s+WHERE u\.tenant_id = s\.tenant_id AND u\.unit_id = s\.category_unit_id AND u\.state = 'SERVING'\s+\)\) END/u,
     );
     expect(sqlFor('retireGroupUnits')).toContain('AND (u.held_until IS NULL OR u.held_until <= clock_timestamp())');
   });

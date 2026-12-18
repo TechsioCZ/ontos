@@ -171,7 +171,9 @@ describe('Category group unit', () => {
           storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
         };
 
-        expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+        expect(
+          yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({
           pending: false,
         });
         // The position first, then Catalog pages of 500 staged 1,000 rows at a time: 3 reads, 2 Core pages, 1 activation.
@@ -200,9 +202,11 @@ describe('Category group unit', () => {
         newId: Effect.succeed('50000000-0000-4000-8000-000000000002'),
         storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
       };
-      expect(yield* buildGroupUnits(ports, { deadlineMs: 0, desired: [] })).toEqual({ pending: true });
+      expect(yield* buildGroupUnits(ports, { deadlineMs: 0, desired: [], generation: 0 })).toEqual({ pending: true });
       expect(catalog.reads).toEqual([]);
-      expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.current().state).toBe('SERVING');
@@ -226,7 +230,7 @@ describe('Category group unit', () => {
           storeFor: () =>
             Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
         };
-        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
 
         // A relabelled and a hidden Category: one keyed read, one covered change, the edge for the runner's wake.
         inventory.set(first, { label: 'Kancelářské židle', labelRevision: 2 });
@@ -285,7 +289,7 @@ describe('Category group unit', () => {
         answers.push(changesAnswer({ categoryIds: [...categoryIds], edgesAt, sourceEpoch: epoch, watermark: epoch }));
         return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
       };
-      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
       expect(seller.current().coveredPosition).toEqual(Option.some('7'));
 
       // A grant edge takes effect with no Catalog epoch since the build, then a second one at the same epoch.
@@ -298,7 +302,7 @@ describe('Category group unit', () => {
       // RECOVER rebuilds the unit at the unchanged epoch; the next one-epoch change still applies as a keyed change.
       yield* seller.state.rebuildUnits();
       answers.push(changesAnswer());
-      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
       expect(seller.current()).toMatchObject({ build: Option.none(), state: 'SERVING' });
       inventory.delete(third);
       yield* catchUp([third], '8');
@@ -421,7 +425,9 @@ describe('group units never hold the Product work of a turn', () => {
         storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
       };
       // An owner outage: the build stays where it was and waits for the next wake.
-      expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.current().state).toBe('REQUESTED');
@@ -442,7 +448,9 @@ describe('group units never hold the Product work of a turn', () => {
             unit,
           }),
       };
-      expect(yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.writes).toContain('rebuild');

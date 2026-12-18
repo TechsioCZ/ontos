@@ -444,7 +444,12 @@ const buildInTurn = Effect.fnUntraced(function* buildInTurn(
  */
 export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(function* buildGroupUnits(
   ports: GroupBuildPorts,
-  input: { readonly deadlineMs: number; readonly desired: readonly DesiredGroupUnit[] },
+  input: {
+    readonly deadlineMs: number;
+    readonly desired: readonly DesiredGroupUnit[];
+    /** The configuration generation `desired` was computed under; the pointers move only while it is active. */
+    readonly generation: number;
+  },
 ) {
   const before = yield* ports.leased(({ state }) => state.readUnits());
   yield* requestGroupUnits(ports, input.desired, before);
@@ -454,7 +459,7 @@ export const buildGroupUnits = Effect.fn('CommerceSearch.buildGroupUnits')(funct
     concurrency: 1,
   });
   // Pointers move only to units that serve; then what nothing asks for or points at retires.
-  yield* ports.leased(({ state }) => state.attachUnits(input.desired));
+  yield* ports.leased(({ state }) => state.attachUnits(input.desired, input.generation));
   yield* ports.leased(({ state }) => state.retireUnits(input.desired));
   // Only a build the deadline cut short continues soon; a failed one waits for the seller's next wake.
   return { pending: finished.includes(LATE) };

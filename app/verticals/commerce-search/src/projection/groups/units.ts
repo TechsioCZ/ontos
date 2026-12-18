@@ -213,9 +213,12 @@ const wantedOf = (units: readonly DesiredGroupUnit[]) =>
 
 /** The seller's group unit rows under the runner lease of `runnerId`, over one seller-scoped routine invoker. */
 export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) => ({
-  /** Point the serving slices at the serving unit of each wanted group; the slices whose pointers moved. */
-  attachUnits: (wanted: readonly DesiredGroupUnit[]) =>
-    invoker.invoke(routines.attachGroupUnits, [runnerId, wantedOf(wanted)]).pipe(
+  /**
+   * Point the serving slices at the serving unit of each group wanted under configuration `generation`; nothing once
+   * another generation is active. The slices whose pointers moved.
+   */
+  attachUnits: (wanted: readonly DesiredGroupUnit[], generation: number) =>
+    invoker.invoke(routines.attachGroupUnits, [runnerId, wantedOf(wanted), generation]).pipe(
       Effect.mapError(failed(runRoutines.attachGroupUnits.routineKey)),
       Effect.map((rows) => rows.map(({ sliceId }) => sliceId)),
     ),

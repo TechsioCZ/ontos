@@ -1960,10 +1960,11 @@ it.live('replays write-ahead records exactly and refuses a wrong expected value 
 /*
  * D26 design section 4: a slice's group pointer only ever names a unit that serves, and moves only with its checks. A
  * lane promotes only once the units the active configuration asks of its slice serve, and points the slice at them;
- * the runner's attach fills an empty pointer or clears one no longer asked for, never moves one; a unit retires only
- * once nothing asks for it, no live slice points at it and no pending configuration holds it.
+ * the runner's attach, under the configuration generation it computed the wanted units from, fills, moves or clears a
+ * pointer; a unit retires only once nothing asks for it, no live slice points at it and no pending configuration
+ * holds it.
  */
-it.live('promotes a lane only with serving group units, never moves a pointer in attach, and keeps held units', () =>
+it.live('promotes a lane only with serving group units, moves a pointer in attach only under its generation', () =>
   Effect.gen(function* groupPointerProof() {
     const { admin, claim, connections, first, laneOperations, runner, tenant } = yield* fixture;
     const governed = yield* governedRoutines(connections, tenant);
@@ -2038,25 +2039,30 @@ it.live('promotes a lane only with serving group units, never moves a pointer in
     expect(yield* promote([current])).toEqual(applied);
     expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
 
-    // A new group profile: attach keeps the serving unit, also once the successor serves; moving is not attach's.
+    // A new group profile with no new lane and no activation (a release changed it): attach keeps the serving unit
+    // while the successor builds, then moves the pointer to it once it serves, and the old unit retires (C12 point 5).
     expect(yield* units((state) => state.requestUnit(successorProfile, successorUnit))).toBe(true);
-    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
-    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
-    yield* serve(successorUnit);
-    expect(yield* units((state) => state.attachUnits([successorProfile]))).toEqual([]);
+    expect(yield* units((state) => state.attachUnits([successorProfile], 0))).toEqual([]);
     expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
     expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([]);
+    yield* serve(successorUnit);
+    // Wanted units computed under another configuration generation change nothing (C12 point 4).
+    expect(yield* units((state) => state.attachUnits([successorProfile], 1))).toEqual([]);
+    expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
+    expect(yield* units((state) => state.attachUnits([successorProfile], 0))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit, lane }]);
+    expect(yield* units((state) => state.retireUnits([successorProfile]))).toEqual([currentUnit]);
 
     // A unit a pending configuration holds survives retirement until its hold passes.
     yield* admin`update commerce_search.discovery_group_units set held_until = clock_timestamp() + interval '1 hour'
       where tenant_id = ${tenant} and unit_id = ${successorUnit}`;
-    // Only the live runner moves pointers; a group no longer asked for loses its pointer, then its unit retires.
-    expect(yield* units((state) => state.attachUnits([]), successor)).toEqual([]);
+    // Only the live runner moves pointers; a group no longer asked for loses its pointer; the held unit stays.
+    expect(yield* units((state) => state.attachUnits([], 0), successor)).toEqual([]);
     expect(yield* units((state) => state.retireUnits([]), successor)).toEqual([]);
-    expect(yield* pointer()).toEqual([{ category: currentUnit, lane }]);
-    expect(yield* units((state) => state.attachUnits([]))).toEqual([slice]);
+    expect(yield* pointer()).toEqual([{ category: successorUnit, lane }]);
+    expect(yield* units((state) => state.attachUnits([], 0))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: null, lane }]);
-    expect(yield* units((state) => state.retireUnits([]))).toEqual([currentUnit]);
+    expect(yield* units((state) => state.retireUnits([]))).toEqual([]);
     yield* admin`update commerce_search.discovery_group_units set held_until = clock_timestamp() - interval '1 second'
       where tenant_id = ${tenant} and unit_id = ${successorUnit}`;
     expect(yield* units((state) => state.retireUnits([]))).toEqual([successorUnit]);
@@ -2064,18 +2070,18 @@ it.live('promotes a lane only with serving group units, never moves a pointer in
     // Attach fills an empty pointer, and a pointer never outlives its unit's serving (finding 4).
     const [retiredUnit, lastUnit] = [crypto.randomUUID(), crypto.randomUUID()];
     expect(yield* units((state) => state.requestUnit(current, retiredUnit))).toBe(true);
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([]);
+    expect(yield* units((state) => state.attachUnits([current], 0))).toEqual([]);
     yield* serve(retiredUnit);
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* units((state) => state.attachUnits([current], 0))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: retiredUnit, lane }]);
     yield* admin`update commerce_search.discovery_group_units set state = 'RETIRED', build = null
       where tenant_id = ${tenant} and unit_id = ${retiredUnit}`;
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* units((state) => state.attachUnits([current], 0))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: null, lane }]);
     // Nor its slice: a retired slice keeps no pointer, so a revived one starts without.
     expect(yield* units((state) => state.requestUnit(current, lastUnit))).toBe(true);
     yield* serve(lastUnit);
-    expect(yield* units((state) => state.attachUnits([current]))).toEqual([slice]);
+    expect(yield* units((state) => state.attachUnits([current], 0))).toEqual([slice]);
     expect(yield* pointer()).toEqual([{ category: lastUnit, lane }]);
     expect(yield* ops.retire(slice)).toEqual(applied);
     expect(yield* pointer()).toEqual([{ category: null, lane: null }]);
@@ -2199,7 +2205,7 @@ const groupCoreHarness = Effect.fn('CommerceSearchTest.groupCoreHarness')(functi
   /** One rebuild turn of the unit, starting from Catalog `epoch`. */
   const build = (epoch: string) => {
     answers.push(changesAnswer({ edgesAt: nextInstant(), sourceEpoch: epoch }));
-    return buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [desired] });
+    return buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [desired], generation: 0 });
   };
   /** One catch-up turn: Catalog answers `categoryIds` up to `epoch`, at a later instant. */
   const catchUp = (

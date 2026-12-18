@@ -192,10 +192,12 @@ export const groupBuildStep =
       groupDeadline(input),
       readLaneWork(delivery, input).pipe(
         Effect.flatMap((work) =>
-          desiredGroupUnits(delivery.capabilities, { tenantId: delivery.seller.tenantId, work }),
+          desiredGroupUnits(delivery.capabilities, { tenantId: delivery.seller.tenantId, work }).pipe(
+            Effect.map((desired) => ({ desired, generation: work.activeGeneration })),
+          ),
         ),
-        Effect.flatMap((desired) =>
-          buildGroupUnits(portsOf(delivery, input), { deadlineMs: groupDeadline(input), desired }),
+        Effect.flatMap(({ desired, generation }) =>
+          buildGroupUnits(portsOf(delivery, input), { deadlineMs: groupDeadline(input), desired, generation }),
         ),
       ),
     );
