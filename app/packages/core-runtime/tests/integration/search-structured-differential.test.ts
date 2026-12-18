@@ -11,7 +11,7 @@ import {
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
-import { coreSearchStructuredCursorAfter } from '../../src/search/structured/contracts.ts';
+import { CORE_SEARCH_TIER_MECHANISMS, coreSearchStructuredCursorAfter } from '../../src/search/structured/contracts.ts';
 import type {
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequestInput,
@@ -118,14 +118,30 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
     expect(ids(page).at(-1)).toBe(unknownId);
   });
 
+/** A Variant whose label is one sourced value, as Commerce indexes it. */
+const sourcedVariant = (key: string, text: string) => ({
+  facets: [],
+  fields: [
+    { role: 'variant-label', source: { fact: key, grants: { display: true, match: true }, revision: '1' }, text },
+  ],
+  key,
+  metrics: [],
+});
+const statedVariantsId = 'stated-variants';
+const statedVariantsHit = ({ hits }: CoreSearchStructuredPage) =>
+  hits.find(({ document }) => document.ref.resourceId === statedVariantsId);
 /**
  * Tier orders a shop may set other than the Core order, over queries of every lexical mechanism,
- * an exact title, a word start that is also an inflection, and a historical code. Both stores must
- * rank them alike and state the same reasons.
+ * an exact title, a word start that is also an inflection, a historical code, and a Product whose
+ * Variants hold an inflection (a) and the word itself (b). Both stores must rank them alike and
+ * state the same reasons.
  */
 const reorderedCorpus = ({ product }: StructuredFixture) => [
   product('stated-exact', 'Stěna'),
   product('stated-start', 'Stěnami'),
+  product(statedVariantsId, 'Polička', {
+    members: [sourcedVariant('stated-variant-a', 'stěnu'), sourcedVariant('stated-variant-b', 'stěna')],
+  }),
 ];
 const reorderedPriorities: readonly (readonly CoreSearchTierMechanism[])[] = [
   ['direct', 'synonym', 'exact_title', 'historical_code', 'morphology', 'typo'],
@@ -587,6 +603,25 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
         firstPages.map((request, index) => comparePages(fixture, request, request, documents.length + 1, index)),
       );
       expect(ids(yield* query(expected.crossMember))).not.toContain('coherent-two');
+      // Variant a's inflection ranks the Product first where morphology outranks direct; the
+      // whole word on Variant b is its reason under every order, as under the Core order.
+      const statedVariants = (priorities: readonly CoreSearchTierMechanism[]) =>
+        query(
+          fixture.requestOf({
+            lexical: fixture.lexicalOf('stěna', { morphology: true }),
+            order: { ...fixture.relevance, priorities },
+          }),
+        ).pipe(Effect.map(statedVariantsHit));
+      const core = yield* statedVariants(CORE_SEARCH_TIER_MECHANISMS);
+      expect(core?.tier).toBe('direct');
+      expect(core?.slots).toMatchObject([{ mechanism: 'direct', roles: ['variant-label'] }]);
+      for (const priorities of reorderedPriorities) {
+        const reordered = yield* statedVariants(priorities);
+        expect(reordered?.tier).toBe(
+          priorities.indexOf('morphology') < priorities.indexOf('direct') ? 'morphology' : 'direct',
+        );
+        expect(reordered?.slots, priorities.join(' > ')).toEqual(core?.slots);
+      }
       // The segmented product is stored as segments and found through them.
       const [segments] = yield* fixture.admin.unsafe<{ count: number }>(
         'select count(*)::integer as count from core.search_structured_text_segments where tenant_id = $1::uuid',
