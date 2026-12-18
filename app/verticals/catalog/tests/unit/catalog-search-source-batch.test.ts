@@ -132,6 +132,8 @@ const scopedRows = (sql: string) => {
   return sql.includes('current_user') ? [{ role }] : [];
 };
 const failure = () => new SqlError({ reason: new UnknownError({ cause: injectedFault }) });
+/** The families of the one page statement that reads every member fact of a page. */
+const memberFamilies = ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'] as const;
 /** The families of the one page statement that reads every value fact of a page. */
 const valueFamilies = [
   'rules',
@@ -381,6 +383,10 @@ const sourceFixture = (script: Script = {}) => {
     if (classification !== undefined) {
       return classification;
     }
+    if (family === 'members') {
+      // The one page statement of the member facts answers every family under its own name.
+      return [Object.fromEntries(memberFamilies.map((name) => [name, familyRows(`members.${name}`, params, text)]))];
+    }
     if (family === 'values') {
       // The one page statement of the value facts answers every family under its own name.
       return [Object.fromEntries(valueFamilies.map((name) => [name, familyRows(`values.${name}`, params, text)]))];
@@ -497,13 +503,7 @@ const factFamilies = [
   'classifications.fence',
   'classifications.direct',
   'codes.gtins',
-  'members.allowances',
-  'members.axes',
-  'members.axisHeads',
-  'members.localized',
-  'members.packages',
-  'members.values',
-  'members.variants',
+  'members',
   'codes.skus',
   'values',
 ];
@@ -996,7 +996,7 @@ describe('catalog search source batch reader', () => {
         [tenantId, instant, tenantId],
         [tenantId, instant, tenantId],
       ]);
-      const asOf = ['members.axes', 'members.packages', 'members.values', 'values'];
+      const asOf = ['members', 'values'];
       const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));
       expect(timed.map(kindOf).toSorted()).toEqual(asOf.toSorted());
       expect(timed.every((statement) => textParams(statement.params).includes(instant))).toBe(true);
@@ -1017,10 +1017,10 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
-      // 18 statements per page however many Products it carries: the authority families and the seven
-      // value families of a page are each read by one statement that carries them all, so a fill of
-      // 3,334 pages issues 60,012 statements.
-      expect(one.owned).toHaveLength(18);
+      // 12 statements per page however many Products it carries: the authority, the seven member and
+      // the seven value families of a page are each read by one statement that carries them all, so a
+      // fill of 3,334 pages issues 40,008 statements.
+      expect(one.owned).toHaveLength(12);
       expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
     }),
   );

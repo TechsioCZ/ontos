@@ -2634,13 +2634,8 @@ const factFamilies = [
   'classifications.direct',
   'classifications.nodes',
   'codes.gtins',
-  'members.allowances',
-  'members.axes',
-  'members.axisHeads',
-  'members.localized',
-  'members.packages',
-  'members.values',
-  'members.variants',
+  // The member families of a page in one statement, its rows keyed by family.
+  'members',
   'codes.skus',
   // The Tenant's Unit revisions, its BOUND bindings and Catalog's standard symbol facts: one page
   // statement that carries every value family, not one statement per family and never per Product.
@@ -2652,9 +2647,10 @@ const explainedFamilies = [
   'classifications.fence',
   'classifications.direct',
   'classifications.nodes',
-  // The merged authority and value page statements: their plans must still reach every family
-  // through an index, including the one Category walk both authority families share.
+  // The merged authority, member and value page statements: their plans must still reach every
+  // family through an index, including the one Category walk both authority families share.
   'profile.authority',
+  'members',
   'values',
 ];
 

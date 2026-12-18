@@ -91,7 +91,7 @@ import { captureCatalogSearchReadInstant, readCatalogSearchBasis } from './catal
 import type { CatalogSearchBasisExecutor } from './catalog-search-currentness.ts';
 import {
   assembleCatalogSearchMembers,
-  catalogSearchMemberStatements,
+  catalogSearchMemberPageStatement,
   resolveCatalogSearchMemberGrants,
 } from './catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from './catalog-search-member-facts.ts';
@@ -981,8 +981,6 @@ interface FactRows {
   readonly values: CatalogSearchValueRows;
 }
 
-type MemberRow<Family extends keyof CatalogSearchMemberRows> = CatalogSearchMemberRows[Family][number];
-
 /** Classification statements on the page executor, each marked with its family. */
 const classificationRunner =
   (executor: CatalogSearchBasisExecutor): ClassificationStatementRunner<CatalogSearchSourceUnavailable> =>
@@ -1013,7 +1011,6 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
     ),
   );
   const page = { asOf: at, locale, productIds, tenantId };
-  const member = catalogSearchMemberStatements(page);
   const code = catalogSearchCodeStatements({ productIds, tenantId });
   const classificationPage = { productIds, tenantId };
   // The fence lock comes first; the bounded closure statements run after it on the same executor.
@@ -1035,17 +1032,14 @@ const readFactRows = Effect.fn('Catalog.readCatalogSearchFactRows')(function* re
   const families = yield* Effect.all(
     {
       gtins: sourceRows<CatalogSearchCodeRow>(executor, 'codes.gtins', code.gtins),
-      members: Effect.all(
-        {
-          allowances: sourceRows<MemberRow<'allowances'>>(executor, 'members.allowances', member.allowances),
-          axes: sourceRows<MemberRow<'axes'>>(executor, 'members.axes', member.axes),
-          axisHeads: sourceRows<MemberRow<'axisHeads'>>(executor, 'members.axisHeads', member.axisHeads),
-          localized: sourceRows<MemberRow<'localized'>>(executor, 'members.localized', member.localized),
-          packages: sourceRows<MemberRow<'packages'>>(executor, 'members.packages', member.packages),
-          values: sourceRows<MemberRow<'values'>>(executor, 'members.values', member.values),
-          variants: sourceRows<MemberRow<'variants'>>(executor, 'members.variants', member.variants),
-        },
-        sequential,
+      members: sourceFamilies<CatalogSearchMemberRows>(
+        executor,
+        'members',
+        catalogSearchMemberPageStatement(page),
+      ).pipe(
+        Effect.flatMap((memberFamilies) =>
+          memberFamilies === undefined ? Effect.fail(inconsistent()) : Effect.succeed(memberFamilies),
+        ),
       ),
       skus: sourceRows<CatalogSearchSkuRow>(executor, 'codes.skus', code.skus),
       values: sourceFamilies<CatalogSearchValueRows>(executor, 'values', catalogSearchValuePageStatement(page)).pipe(

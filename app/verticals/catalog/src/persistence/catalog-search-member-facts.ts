@@ -270,6 +270,21 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
   };
 };
 
+/**
+ * The one page statement of the member facts: every family query of
+ * {@link catalogSearchMemberStatements} runs inside it unchanged, and each family's rows travel
+ * whole under the family name they were read by. A page therefore reads its member facts in one
+ * round trip instead of seven, and every family is still read exactly as its own statement read it.
+ */
+export const catalogSearchMemberPageStatement = (page: CatalogSearchMemberPage) => {
+  const statements = catalogSearchMemberStatements(page);
+  const pairs = Object.entries(statements).flatMap(([family, statement]) => [
+    sql`${family}`,
+    sql`coalesce((select jsonb_agg(to_jsonb(member_family)) from (${statement}) as member_family), '[]'::jsonb)`,
+  ]);
+  return sql`select jsonb_build_object(${sql.join(pairs, sql.raw(', '))}) as families`;
+};
+
 interface ProductKey {
   readonly productId: string;
   readonly tenantId: string;
