@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The units one stage build shard builds (zerops-stage.yml, job `build`), printed space-separated.
+ * The units one STABLE unit build shard builds (the gates workflow's `stage-units` job), printed space-separated.
  *
  * The push waits for the slowest shard, and a shard ends with its slowest build lane rather than with its total: with
  * BUILD_LANES = 2, a shard whose lanes hold 160 s each ends in 160 s, one that holds 250 s and 70 s ends in 250 s.
@@ -8,8 +8,8 @@
  * (MODULE_BUILD_SECONDS), longest first, each to the lane with the least work so far. A module that has no measurement
  * yet is dealt after every measured one, at UNMEASURED_MODULE_SECONDS, so adding an unmeasured module moves no
  * measured module (only unmeasured modules dealt after it can move). Adding, changing or removing a measurement, or
- * removing a measured module, can move modules; each moved module then builds once in its new shard, because a
- * shard's cache entry is named by its own units' identities.
+ * removing a measured module, can move modules between shards; the release takes every unit by identity, whichever
+ * shard built it.
  *
  *   node scripts/zerops/build-shard-units.mts <shard> <shards>
  *   node scripts/zerops/build-shard-units.mts all <shards>      every shard, one `<shard>\t<units>` line each

@@ -4,7 +4,7 @@
 #
 #   read-delivery-history.sh comparison >comparison.json
 #   read-delivery-history.sh complete comparison.json >history.json
-# Both use GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_NUMBER and GITHUB_SHA. The first snapshots the verified base
+# Both use GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_NUMBER and RELEASE_SHA. The first snapshots the verified base
 # and compare list. Lint selection and planning snapshot independently, so planning never waits for lint.
 # Only the planner needs the later mutation lookups (74 s in run
 # 45228629460), so those still overlap its root-importer install.
@@ -22,7 +22,7 @@
 set -uo pipefail
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${GITHUB_RUN_NUMBER:?GITHUB_RUN_NUMBER is required}"
-: "${GITHUB_SHA:?GITHUB_SHA is required}"
+: "${RELEASE_SHA:?RELEASE_SHA is required}"
 
 workflow='.github/workflows/zerops-stage.yml'
 branch='demo/sales-crm'
@@ -111,7 +111,7 @@ if [[ "$mode" == comparison ]]; then
   # File status enum: GitHub REST OpenAPI components.schemas.diff-entry (also used by compare).
   # https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.json
   # previous_filename identifies renames; preserve copy origins too when supplied by GitHub.
-  gh api "$repository/compare/$base_sha...$GITHUB_SHA?per_page=1" \
+  gh api "$repository/compare/$base_sha...$RELEASE_SHA?per_page=1" \
     --jq 'if (.files | type == "array") and
       all(.files[]; type == "object" and (.filename | type == "string" and length > 0) and
         (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")) and

@@ -17,7 +17,8 @@ jq -e '
   [
     ["owner-integration", "integrationOwners"],
     ["browser-integration", "integrationBrowser"],
-    ["node-topology-proof", "integrationTopology"]
+    ["node-topology-proof", "integrationTopology"],
+    ["stage-units", "stageUnits"]
   ] as $planned |
   # Test matrices an affected plan may leave without rows; every other gate always runs outside a no-op plan.
   ["workspace-unit", "workspace-unit-artifacts", "service-integration"] as $optional |

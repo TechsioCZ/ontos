@@ -17,7 +17,7 @@
 # the scripts its build runs, the root build configuration) and its build variables. Each built dist/ is copied to
 # $UNIT_CACHE_DIR (default .zerops/unit-cache), which zerops.yaml keeps in the Zerops build cache together with the
 # Rspack caches, and restored from there. A kept unit keeps the release identity (source revision, build marker) it
-# was built with. ZEROPS_FORCE_BUILD=true rebuilds every unit (the stage workflow's rebuild_units input).
+# was built with. ZEROPS_FORCE_BUILD=true rebuilds every unit.
 # dist/.zerops-build-inputs records the identity's two parts (committed inputs; build variable names with short
 # value hashes), so a rebuild caused only by build variables names them.
 set -eu
@@ -38,8 +38,8 @@ env_name() { printf 'ULTRAMODERN_PUBLIC_URL_%s' "$(printf '%s' "$1" | tr 'a-z-' 
 unit_dir() { [ "$1" = shell-super-app ] && printf 'apps/shell-super-app' || printf 'verticals/%s' "$1"; }
 
 all_units="shell-super-app $(node -e 'for (const m of require("./topology/application-release-intent.json").modules) console.log(m.appId)')"
-# --digests-only <file> writes the unit identity table below and builds nothing (zerops-stage.yml's planning job `deliver`:
-# the same environment and the same table as a build, so a build shard can prove its cached units still match).
+# --digests-only <file> writes the unit identity table below and builds nothing (the STABLE release, zerops-stage.yml:
+# the same environment and the same table as a build, so the release can prove the proven run's units still match).
 digests_out=''
 host_only=''
 if [ "${1:-}" = --unit ]; then

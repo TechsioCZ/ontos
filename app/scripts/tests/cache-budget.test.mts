@@ -1,12 +1,9 @@
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Config, Effect, FileSystem, Schema } from 'effect';
+import { Effect, FileSystem, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { ChildProcess } from 'effect/process';
 import { parse } from 'yaml';
-
-import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 /**
  * The repository's Actions cache holds 10 GiB. On 2026-11-15 the gates' unit output cache wrote a full 1.7 GiB set on
@@ -184,56 +181,4 @@ it.effect('makes every content-keyed save depend only on its exact entry not bei
     );
     expect(offenders).toEqual([]);
   }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-const KEY_SCRIPT = 'scripts/ci/cache-entry-key.sh';
-const IDENTITY = 'a'.repeat(64);
-const OTHER = 'b'.repeat(64);
-const runKey = (input: string, env: Readonly<Record<string, string>> = {}) =>
-  collectToolingProcess(
-    ChildProcess.make('bash', ['-c', `printf '%s' "$INPUT" | bash ${KEY_SCRIPT} zerops-units-v2-3-`], {
-      cwd: APP,
-      env: { INPUT: input, ...env },
-      extendEnv: true,
-    }),
-  );
-
-it.live(
-  'names the same entry for the same identities in any order, a new one for a changed unit, and refuses doubt',
-  () =>
-    Effect.gen(function* keyScript() {
-      const first = yield* runKey(`tax\t${IDENTITY}\npricing\t${IDENTITY}\n`);
-      const again = yield* runKey(`pricing\t${IDENTITY}\ntax\t${IDENTITY}\n`);
-      const changed = yield* runKey(`tax\t${IDENTITY}\npricing\t${OTHER}\n`);
-      expect(first.status, first.stderr).toBe(0);
-      expect(first.stdout).toMatch(/^key=zerops-units-v2-3-[a-f0-9]{64}\n$/u);
-      expect(again.stdout).toBe(first.stdout);
-      expect(changed.stdout).not.toBe(first.stdout);
-      // Stage identity rows carry the inputs part and the variables after the identity.
-      const row = yield* runKey(`tax\t${IDENTITY}\tfiles\tNODE_ENV=1a2b\n`);
-      expect(row.status, row.stderr).toBe(0);
-      for (const [label, input, reason] of [
-        ['no identities', '', 'no unit identities on stdin'],
-        ['no identity', 'tax\t\n', 'not a unit identity: tax'],
-        ['short identity', 'tax\tabc\n', 'not a unit identity'],
-        ['no tab', `tax=${IDENTITY}\n`, 'not a unit identity: tax='],
-      ] as const) {
-        const result = yield* runKey(input);
-        expect(result.status, label).toBe(1);
-        expect(result.stderr, label).toContain(reason);
-        expect(result.stdout, label).toBe('');
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('refuses to name an entry when the hash fails', () =>
-  Effect.gen(function* failingHash() {
-    const fs = yield* FileSystem.FileSystem;
-    const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'cache-key-stub-' });
-    yield* fs.writeFileString(path.join(bin, 'sha256sum'), '#!/bin/sh\nexit 1\n');
-    yield* fs.chmod(path.join(bin, 'sha256sum'), 0o700);
-    const result = yield* runKey(`tax\t${IDENTITY}\n`, { PATH: `${bin}:${yield* Config.String('PATH')}` });
-    expect(result.status).not.toBe(0);
-    expect(result.stdout).toBe('');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
