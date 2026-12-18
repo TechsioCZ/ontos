@@ -1,8 +1,10 @@
-import { RecordOrderErpImportPayloadSchema } from '@app/merchandise/contracts/record-order-erp-import';
 import {
-  RecordOrderErpImportActionConflictProblemSchema,
-  RecordOrderErpImportActionNotFoundProblemSchema,
-} from '@app/merchandise/apis/record-order-erp-import-action';
+  MerchandiseOrderErpConflictProblemSchema,
+  OrderErpConflictCodeSchema,
+  RecordOrderErpImportPayloadSchema,
+} from '@app/merchandise/contracts/record-order-erp-import';
+import type { OrderErpConflictCode } from '@app/merchandise/contracts/record-order-erp-import';
+import { RecordOrderErpImportActionNotFoundProblemSchema } from '@app/merchandise/apis/record-order-erp-import-action';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { SYMMY_REST_PREFIX } from '@app/shared-contracts/symmy';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -80,17 +82,42 @@ const reportOf = ({ command }: OwnerPayload) =>
   );
 const applied = (erpState: { readonly outcome: string; readonly paymentStatus?: string; readonly status: string }) =>
   Response.json({ entityIds: [orderId], erpState, revision: 42 });
-const conflict = (detail: string) =>
-  Response.json(
-    RecordOrderErpImportActionConflictProblemSchema.make({
-      code: 'merchandise_lifecycle_conflict',
-      detail,
-      status: 409,
-      title: 'Conflict',
-      type: 'https://ontos.dev/problems/merchandise-lifecycle-conflict',
-    }),
-    { headers: { 'content-type': 'application/problem+json' }, status: 409 },
-  );
+/** What the Merchandise owner answers for each rule an ERP report breaks. */
+const ownerRefusals = {
+  order_erp_already_imported:
+    'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as ERP document OPP-48/2025.',
+  order_erp_cancel_after_shipped:
+    'The ERP reports status CANCELLED but the order is already SHIPPED; a shipped order cannot be cancelled.',
+  order_erp_currency_mismatch: 'The ERP payment is in EUR but the order is in CZK.',
+  order_erp_document_id_mismatch: 'ERP document OPP-47/2025 was reported with ERP id 2A00000101, not 2A00000102.',
+  order_erp_document_mismatch: 'The order was imported as ERP document OPP-47/2025, not OPP-48/2025.',
+  order_erp_not_imported: 'The order has not been reported as imported yet; report its import first.',
+  order_erp_observed_at_conflict:
+    'A report observed at 2026-12-18T09:00:00.000Z is already stored with different content; send a new observedAt.',
+  order_erp_order_cancelled: 'The order is CANCELLED and stays cancelled; the ERP reports status CONFIRMED.',
+  order_erp_paid_amount_decreased:
+    'The ERP reports paidMinor 10000, lower than the paidMinor 65701 already reported; a paid amount never decreases.',
+  order_erp_payment_cancelled_order:
+    'The ERP reports paidMinor 65701 of the 65701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
+  order_erp_payment_card: 'The order is paid by card through the payment gateway, so the ERP payment is not recorded.',
+  order_erp_payment_missing:
+    'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+  order_erp_status_backwards:
+    'The ERP reports status CONFIRMED but the order is already SHIPPED; the status never moves back.',
+  order_erp_test_order:
+    'The order is a write-verification test order, which the ERP may only cancel; it reports status SHIPPED.',
+} satisfies Record<OrderErpConflictCode, string>;
+const refusalCodes = OrderErpConflictCodeSchema.literals;
+const refusalProblem = (code: OrderErpConflictCode) =>
+  MerchandiseOrderErpConflictProblemSchema.make({
+    code,
+    detail: ownerRefusals[code],
+    status: 409,
+    title: 'Order ERP report conflict',
+    type: 'https://ontos.dev/problems/order-erp-conflict',
+  });
+const conflict = (code: OrderErpConflictCode) =>
+  Response.json(refusalProblem(code), { headers: { 'content-type': 'application/problem+json' }, status: 409 });
 
 /**
  * The real Symmy HTTP mount, admission middleware, route handler and owner client; only the API-key admission and the
@@ -260,22 +287,23 @@ it.effect('shipments are sent as the whole set, an empty list clears it and a mi
   }),
 );
 
-it.effect('a refused report keeps the owner reason and status: backward status, card payment, cancelled order', () =>
+it.effect('every refused erp-state and erp-import report answers 409 with the owner rule code and its detail', () =>
   Effect.gen(function* refusals() {
-    const reasons = [
-      'Objednávka je ve stavu Předáno dopravci; ERP ji nemůže vrátit do stavu Potvrzena.',
-      'Platbu kartou ERP nemění.',
-      'Zrušenou objednávku nelze zaplatit.',
-    ];
-    const server = yield* start((_payload, call) => conflict(reasons[call] ?? ''));
-    const answers = [
-      yield* server.post(statePath, { erpDocument, observedAt: '2026-12-18T09:00:00Z', status: 'CONFIRMED' }, 'k1'),
-      yield* server.post(statePath, { ...paid, observedAt: '2026-12-18T09:00:00Z' }, 'k2'),
-      yield* server.post(statePath, { ...paid, observedAt: '2026-12-18T10:00:00Z' }, 'k3'),
-    ];
-    expect(answers.map(({ body, status }) => [status, body['code'], body['detail']])).toEqual(
-      reasons.map((reason) => [409, 'merchandise_lifecycle_conflict', reason]),
+    const server = yield* start((_payload, call) =>
+      conflict(refusalCodes[call % refusalCodes.length] ?? 'order_erp_not_imported'),
     );
+    const report = { erpDocument, observedAt: '2026-12-18T09:00:00Z', status: 'CONFIRMED' };
+    const imported = { documentNumber: 'OPP-48/2025', outcome: 'imported' };
+    const answers = [];
+    for (const [index, code] of refusalCodes.entries()) {
+      answers.push([code, yield* server.post(statePath, report, `erp-state-refused-${index}`)] as const);
+    }
+    for (const [index, code] of refusalCodes.entries()) {
+      answers.push([code, yield* server.post(importPath, imported, `erp-import-refused-${index}`)] as const);
+    }
+    for (const [code, answer] of answers) {
+      expect(answer).toEqual({ body: refusalProblem(code), status: 409 });
+    }
   }),
 );
 

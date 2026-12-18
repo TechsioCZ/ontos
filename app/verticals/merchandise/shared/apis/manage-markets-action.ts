@@ -2,12 +2,16 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug manage-markets
 // @ontos-action-http-domain-problem MerchandiseNotImplemented=shared/merchandise-action-problems.ts#MerchandiseNotImplementedProblemSchema#mapMerchandiseNotImplementedProblem
+// @ontos-action-http-domain-problem MerchandiseOrderErpConflict=shared/merchandise-action-problems.ts#MerchandiseOrderErpConflictProblemSchema#mapMerchandiseOrderErpConflictProblem
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
-import { MerchandiseNotImplementedProblemSchema } from '../merchandise-action-problems.ts';
+import {
+  MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
+} from '../merchandise-action-problems.ts';
 import { ManageMarketsPayloadSchema, ManageMarketsResultSchema } from '../actions/manage-markets.ts';
 
 export { ManageMarketsPayloadSchema } from '../actions/manage-markets.ts';
@@ -111,6 +115,7 @@ export const ManageMarketsActionInternalProblemSchema = makeProblemDetailsSchema
 
 export type ManageMarketsActionProblem =
   | typeof MerchandiseNotImplementedProblemSchema.Type
+  | typeof MerchandiseOrderErpConflictProblemSchema.Type
   | typeof ManageMarketsActionInvalidProblemSchema.Type
   | typeof ManageMarketsActionAuthenticationProblemSchema.Type
   | typeof ManageMarketsActionForbiddenProblemSchema.Type
@@ -130,6 +135,7 @@ export class ManageMarketsActionSchemaErrorMiddleware extends HttpApiMiddleware.
 
 const actionErrors = [
   MerchandiseNotImplementedProblemSchema,
+  MerchandiseOrderErpConflictProblemSchema,
   ManageMarketsActionInvalidProblemSchema,
   ManageMarketsActionAuthenticationProblemSchema,
   ManageMarketsActionForbiddenProblemSchema,
