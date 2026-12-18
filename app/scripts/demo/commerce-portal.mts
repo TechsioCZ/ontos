@@ -12,8 +12,10 @@
  * writes no SpiceDB relationship and names no Role.
  *
  * The portal principal's authority is the reviewed workload binding the canonical seed writes
- * (`pnpm demo:reset-permissions`): its enrollment journey runs as `commerce.storefront-client`, and its
- * binding reserve/activate path runs as `core.identity-provider`. The service principals whose carriers declare
+ * (`pnpm demo:reset-permissions`): its binding read/reserve/activate path runs as `core.identity-provider`, and
+ * nothing else. It never holds `commerce.storefront-client`: the enrollment journey runs as the storefront client that
+ * started it, and the Shell keeps any Principal that ever held that workload token-only, refusing its key on every
+ * external identity endpoint. The service principals whose carriers declare
  * no workload key are reported as blockers, never granted a Role (a service cast as a person).
  *
  * Values written to `app/.env` (consumed by `mise run demo:up`):

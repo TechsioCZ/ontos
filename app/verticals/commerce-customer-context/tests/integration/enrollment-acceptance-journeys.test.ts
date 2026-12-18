@@ -6,6 +6,7 @@ import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { commercePortalAuthEnrollmentResumeOnRead } from '../../api/portal-auth/enrollment/http.ts';
+import { JOURNEY_SUBJECT_REFUSED_CODE } from '../../src/enrollment/continuation/enrollment-continuation.ts';
 import {
   commerceEnrollmentContinuationSweeperFor,
   SWEEP_BUDGET,
@@ -215,7 +216,9 @@ const harnessFor = (
   fixture: EnrollmentAcceptanceFixture,
   identities: ScenarioIdentities,
   answers: EnrollmentContinuationScript['answers'],
-  overrides?: Partial<Pick<EnrollmentContinuationScript, 'resolutions' | 'subject' | 'unregistered'>>,
+  overrides?: Partial<
+    Pick<EnrollmentContinuationScript, 'resolutions' | 'subject' | 'subjectRefusal' | 'unregistered'>
+  >,
 ) =>
   makeEnrollmentContinuationHarness(fixture.run, fixture.runWorker, {
     actorPrincipalId: identities.actorPrincipalId,
@@ -618,6 +621,41 @@ it.live('authority revoked mid-flight is a typed halt, never a completed journey
       expect(binding?.outcome_code).toBe('principal_binding_revoked');
       const attempt = yield* readEnrollmentAcceptanceAttempt(fixture, portalEnrollmentAttemptId);
       expect(attempt.state).toBe('FAILED');
+    }),
+  ),
+);
+
+it.live('a refused journey subject fails the Attempt visibly instead of leaving it IN_PROGRESS', () =>
+  Effect.scoped(
+    Effect.gen(function* refusedSubject() {
+      const identities = makeScenarioIdentities();
+      const { fixture, portalEnrollmentAttemptId } = yield* scenario(identities);
+      // Core refused the Commerce workload's binding read (STABLE, 18 December 2026): a decision no later pass changes.
+      const harness = yield* harnessFor(fixture, identities, happyAnswers, {
+        subjectRefusal:
+          'The Core Principal Auth Binding for this Attempt subject could not be read (Core answered 403)',
+      });
+
+      const result = yield* harness.continuation.advance({
+        portalEnrollmentAttemptId,
+        tenantId: identities.tenantId,
+      });
+
+      expect(result.outcome).toBe('HALTED');
+      if (result.outcome === 'HALTED') {
+        expect(result.halt.reason).toBe('ATTEMPT_TERMINAL');
+      }
+      // Nothing reaches an owner. Letting the refusal escape as an error leaves the Attempt IN_PROGRESS for good, and
+      // the shopper on an endless wait: this assertion fails then.
+      expect(harness.owner.log.dispatched).toStrictEqual([]);
+      const attempt = yield* readEnrollmentAcceptanceAttempt(fixture, portalEnrollmentAttemptId);
+      expect(attempt.state).toBe('FAILED');
+      expect(
+        enrollmentOperationSummary(yield* readEnrollmentAcceptanceOperations(fixture, portalEnrollmentAttemptId)),
+      ).toStrictEqual([
+        [PORTAL_ACCOUNT_CREATION_TRANSITION_KEY, 'SUCCEEDED', PORTAL_ACCOUNT_CREATED_OUTCOME_CODE],
+        [PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY, 'FAILED', JOURNEY_SUBJECT_REFUSED_CODE],
+      ]);
     }),
   ),
 );

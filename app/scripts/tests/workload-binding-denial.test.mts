@@ -211,9 +211,9 @@ it.effect('admits a storefront principal on the carrier that declares its bound 
   }),
 );
 
-it.effect('admits the portal on both of its declared keys, and the AKROS storefront on its own', () =>
+it.effect('admits the portal as the identity provider only, and the AKROS storefront on its own key', () =>
   Effect.gen(function* admitsEachDeclaredKey() {
-    expect((yield* decideOn(commercePortalPrincipal.principalId, storefrontCarrier)).outcome).toBe('ALLOWED');
+    expect(codesOf(yield* decideOn(commercePortalPrincipal.principalId, storefrontCarrier))).toEqual([workloadUnbound]);
     expect((yield* decideOn(commercePortalPrincipal.principalId, identityProviderCarrier)).outcome).toBe('ALLOWED');
     expect((yield* decideOn(akrosStorefrontPrincipal.principalId, storefrontCarrier)).outcome).toBe('ALLOWED');
   }),

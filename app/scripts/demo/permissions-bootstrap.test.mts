@@ -146,8 +146,10 @@ it('binds each storefront to what its BFF calls, registered for its own company 
     new Set([STOREFRONT_CLIENT_WORKLOAD, STOREFRONT_MERCHANDISE_WORKLOAD]),
   );
   // No workload is tenant-wide by omission (D6): the storefronts and the Commerce portal each act for the one
-  // company they serve. The portal's identity-provider Actions run in the tenant context, so its registration only
-  // fences its company-scoped storefront-client calls.
+  // company they serve. The portal is the identity provider only, never a storefront client.
+  expect(of(commercePortalPrincipal.principalId).map(({ workloadKey }) => workloadKey)).toEqual([
+    IDENTITY_PROVIDER_WORKLOAD,
+  ]);
   for (const principal of [storefrontPrincipal, akrosStorefrontPrincipal, commercePortalPrincipal]) {
     for (const { legalEntityId } of of(principal.principalId)) {
       expect(legalEntityId).toBe(principal.legalEntityId);

@@ -418,7 +418,7 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   );
   assert.deepEqual(
     registrations.tenants[0].workloads.map(({ workloadKey }) => workloadKey),
-    ['commerce.storefront-client', 'core.identity-provider'],
+    ['core.identity-provider'],
   );
 });
 
