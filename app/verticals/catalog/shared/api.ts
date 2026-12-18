@@ -35,11 +35,13 @@ import { CatalogDocumentCurrentApi } from './apis/catalog-document-current.ts';
 import { CatalogDocumentDisclosureApi } from '@app/catalog-customer-product-contracts/catalog-document-disclosure';
 import { CatalogMediaCurrentApi } from './apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
+import { CatalogPublicationSourceApi } from '@app/catalog-selection-contracts/catalog-publication-source';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { CatalogSearchSourceApi } from '@app/catalog-selection-contracts/catalog-search-source';
 import { CatalogSourceProductPageApi } from './apis/catalog-source-product-page.ts';
 import { CatalogSourceProductsApi } from './apis/catalog-source-products.ts';
 import { CatalogSourceResolutionApi } from './apis/catalog-source-resolution.ts';
+import { CatalogTaxCategoryApi } from '@app/catalog-selection-contracts/catalog-tax-category';
 import { ChangeLocalOverrideActionApi } from './apis/change-local-override-action.ts';
 import { ChangeLocalOverrideRecoveryApi } from './apis/change-local-override-recovery.ts';
 import { ChangeProductManufacturerActionApi } from './apis/change-product-manufacturer-action.ts';
@@ -209,6 +211,10 @@ import { SelectionEvidenceApi } from './apis/selection-evidence.ts';
 import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import { SetCompositionCurrentApi } from './apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './apis/set-composition-history.ts';
+import { SetPackageOptionTaxCategoryActionApi } from './apis/set-package-option-tax-category-action.ts';
+import { SetPackageOptionTaxCategoryRecoveryApi } from './apis/set-package-option-tax-category-recovery.ts';
+import { SetPackageOptionNameActionApi } from './apis/set-package-option-name-action.ts';
+import { SetPackageOptionNameRecoveryApi } from './apis/set-package-option-name-recovery.ts';
 import { SetProductAttributeValuesActionApi } from './apis/set-product-attribute-values-action.ts';
 import { SetProductAttributeValuesRecoveryApi } from './apis/set-product-attribute-values-recovery.ts';
 import { SetProductBrandActionApi } from './apis/set-product-brand-action.ts';
@@ -288,9 +294,11 @@ type CatalogApiGroups = GroupsOf<
   | typeof CatalogMediaCurrentApi
   | typeof CatalogSourceProductPageApi
   | typeof CatalogProductInventoryApi
+  | typeof CatalogPublicationSourceApi
   | typeof CatalogSearchCurrentnessApi
   | typeof CatalogSearchSourceApi
   | typeof CatalogSourceResolutionApi
+  | typeof CatalogTaxCategoryApi
   | typeof ChangeLocalOverrideActionApi
   | typeof ChangeLocalOverrideRecoveryApi
   | typeof ChangeProductManufacturerActionApi
@@ -470,6 +478,10 @@ type CatalogApiGroups = GroupsOf<
   | typeof SetProductManufacturerRecoveryApi
   | typeof SetProductTypeActionApi
   | typeof SetProductTypeRecoveryApi
+  | typeof SetPackageOptionTaxCategoryActionApi
+  | typeof SetPackageOptionTaxCategoryRecoveryApi
+  | typeof SetPackageOptionNameActionApi
+  | typeof SetPackageOptionNameRecoveryApi
   | typeof SetProductUnitTargetDivisibilityActionApi
   | typeof SetProductUnitTargetDivisibilityRecoveryApi
   | typeof SetVariantAttributeOverrideActionApi
@@ -514,11 +526,13 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CatalogDocumentDisclosureApi)
   .addHttpApi(CatalogMediaCurrentApi)
   .addHttpApi(CatalogProductInventoryApi)
+  .addHttpApi(CatalogPublicationSourceApi)
   .addHttpApi(CatalogSearchCurrentnessApi)
   .addHttpApi(CatalogSearchSourceApi)
   .addHttpApi(CatalogSourceProductPageApi)
   .addHttpApi(CatalogSourceProductsApi)
   .addHttpApi(CatalogSourceResolutionApi)
+  .addHttpApi(CatalogTaxCategoryApi)
   .addHttpApi(ChangeLocalOverrideActionApi)
   .addHttpApi(ChangeLocalOverrideRecoveryApi)
   .addHttpApi(ChangeProductManufacturerActionApi)
@@ -688,6 +702,10 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SelectionStockMeaningApi)
   .addHttpApi(SetCompositionCurrentApi)
   .addHttpApi(SetCompositionHistoryApi)
+  .addHttpApi(SetPackageOptionTaxCategoryActionApi)
+  .addHttpApi(SetPackageOptionTaxCategoryRecoveryApi)
+  .addHttpApi(SetPackageOptionNameActionApi)
+  .addHttpApi(SetPackageOptionNameRecoveryApi)
   .addHttpApi(SetProductAttributeValuesActionApi)
   .addHttpApi(SetProductAttributeValuesRecoveryApi)
   .addHttpApi(SetProductBrandActionApi)
@@ -940,6 +958,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.catalog-publication-source': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-publication-source',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.catalog-search-currentness': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -977,6 +1003,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: catalogSourceBusinessTarget,
     permission: 'commerce.catalog.read.catalog-source-resolution',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.catalog-tax-category': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.catalog-tax-category',
     scope: 'tenant',
     version: '1',
   },
@@ -1796,6 +1830,22 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.api.set-package-option-name-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: packageDefinitionBusinessTarget,
+    permission: 'commerce.catalog.read.set-package-option-name-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.set-package-option-tax-category-recovery': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: packageDefinitionBusinessTarget,
+    permission: 'commerce.catalog.read.set-package-option-tax-category-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.api.set-product-attribute-values-recovery': {
     accessKind: 'read',
     authorityBundle: 'CATALOG_READER',
@@ -2452,6 +2502,22 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.set-package-option-name': {
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: packageDefinitionBusinessTarget,
+    permission: 'commerce.catalog.set-package-option-name',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.set-package-option-tax-category': {
+    accessKind: 'action',
+    authorityBundle: 'CATALOG_DEFINITION_MANAGER',
+    businessTarget: packageDefinitionBusinessTarget,
+    permission: 'commerce.catalog.set-package-option-tax-category',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.set-product-attribute-values': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2560,6 +2626,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.revise-package-definition',
     'commerce.catalog.revise-product-type',
     'commerce.catalog.revise-product-unit',
+    'commerce.catalog.set-package-option-tax-category',
+    'commerce.catalog.set-package-option-name',
     'commerce.catalog.set-product-unit-target-divisibility',
   ],
   CATALOG_IMPORTER: ['commerce.catalog.import-source-assertion'],
@@ -2580,6 +2648,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-product-inventory',
+    'commerce.catalog.read.catalog-publication-source',
+    'commerce.catalog.read.catalog-tax-category',
     'commerce.catalog.read.catalog-search-currentness',
     'commerce.catalog.read.catalog-search-source',
     'commerce.catalog.read.catalog-source-product-page',
@@ -2662,6 +2732,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.read.set-product-localized-facts-recovery',
     'commerce.catalog.read.set-product-manufacturer-recovery',
     'commerce.catalog.read.set-product-type-recovery',
+    'commerce.catalog.read.set-package-option-tax-category-recovery',
+    'commerce.catalog.read.set-package-option-name-recovery',
     'commerce.catalog.read.set-product-unit-target-divisibility-recovery',
     'commerce.catalog.read.set-variant-attribute-override-recovery',
     'commerce.catalog.read.set-variant-localized-facts-recovery',

@@ -306,6 +306,7 @@ it.live(
         'communications',
         'content',
         'commerce-search',
+        'channel-publication',
       ]);
       const baseline = yield* observeNative(native.selectedEnvironment);
       expect(baseline.nativeTargets.map(({ database }) => database)).toEqual([native.database]);

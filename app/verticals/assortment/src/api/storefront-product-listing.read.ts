@@ -5,7 +5,7 @@ import {
 } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductListingRequest } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';

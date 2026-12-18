@@ -9,7 +9,7 @@ import type {
   MarketResolutionOutcome,
   SafeSubjectRestrictionEvidenceSchema,
 } from '../../shared/market-contracts.ts';
-import type { ResolveCommerceMarketRequest } from '../../shared/apis/resolve-commerce-market.ts';
+import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 
 type SafeSubjectRestrictionEvidence = typeof SafeSubjectRestrictionEvidenceSchema.Type;
 

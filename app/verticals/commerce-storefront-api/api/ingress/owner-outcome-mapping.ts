@@ -72,6 +72,13 @@ export const mapAvailabilityDecision = (decision?: AvailabilityDecisionFacts): A
   );
 };
 
+/**
+ * Availability's owner-verified Current informational negative. The public `outcome` stays `INDETERMINATE` for it; only
+ * the optional `informationalOutcome` states it.
+ */
+export const isInformationalShortage = ({ authority, currentness, outcome }: AvailabilityDecisionFacts): boolean =>
+  currentness === 'OWNER_VERIFIED_CURRENT' && authority === 'INFORMATIONAL_ONLY' && outcome === 'UNAVAILABLE';
+
 type VisibilityRefusal = Exclude<
   StorefrontProductListingResponse['outcome'] | StorefrontProductVisibilityResponse['outcome'],
   'DISCLOSABLE' | 'EVALUATED'

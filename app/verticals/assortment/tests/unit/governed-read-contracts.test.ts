@@ -26,6 +26,7 @@ import {
 import { configurationRead } from '../../src/api/configuration.read.ts';
 import { decisionExplanationRead } from '../../src/api/decision-explanation.read.ts';
 import { discoveryDisclosureRead } from '../../src/api/discovery-disclosure.read.ts';
+import { publicationDisclosureRead } from '../../src/api/publication-disclosure.read.ts';
 import { purchaseRead } from '../../src/api/purchase.read.ts';
 import { storefrontPurchaseEligibilityRead } from '../../src/api/storefront-purchase-eligibility.read.ts';
 import { visibilityRead } from '../../src/api/visibility.read.ts';
@@ -149,11 +150,12 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
   }),
 );
 
-it('publishes exactly the governed Assortment reads, each seller-scoped', () => {
+it('publishes exactly the governed Assortment reads, seller-scoped except the publication read', () => {
   const reads = [
     configurationRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    publicationDisclosureRead,
     purchaseRead,
     sealGuestDiscoveryCoverageRead,
     storefrontProductListingRead,
@@ -169,6 +171,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
       'commerce.assortment.api.configuration',
       'commerce.assortment.api.decision-explanation',
       'commerce.assortment.api.discovery-disclosure',
+      'commerce.assortment.api.publication-disclosure',
       'commerce.assortment.api.purchase',
       'commerce.assortment.api.seal-guest-discovery-coverage',
       'commerce.assortment.api.storefront-product-listing',
@@ -176,7 +179,11 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
       'commerce.assortment.api.storefront-purchase-eligibility',
       'commerce.assortment.api.verify-guest-discovery-coverage',
       'commerce.assortment.api.visibility',
-    ].map((readKey) => [readKey, 'required']),
+    ].map((readKey) => [
+      readKey,
+      // A sitemap spans every seller of a Storefront, so only the publication read is Tenant-scoped.
+      readKey === 'commerce.assortment.api.publication-disclosure' ? 'forbidden' : 'required',
+    ]),
   );
   const { api, operationContracts } = assortmentManifest.publicSurface;
   expect(Object.keys(api)).toStrictEqual([
@@ -184,6 +191,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
     'decision-explanation',
     'discovery-disclosure',
     'import-symmy-rule-action',
+    'publication-disclosure',
     'purchase',
     'seal-guest-discovery-coverage',
     'storefront-product-listing',
@@ -195,6 +203,7 @@ it('publishes exactly the governed Assortment reads, each seller-scoped', () => 
   expect(operationContracts.map(({ apiKey, registration }) => [apiKey, registration])).toStrictEqual([
     ['discovery-disclosure', discoveryDisclosureRead],
     ['import-symmy-rule-action', importSymmyRuleAction],
+    ['publication-disclosure', publicationDisclosureRead],
     ['seal-guest-discovery-coverage', sealGuestDiscoveryCoverageRead],
     ['storefront-product-listing', storefrontProductListingRead],
     ['storefront-product-visibility', storefrontProductVisibilityRead],

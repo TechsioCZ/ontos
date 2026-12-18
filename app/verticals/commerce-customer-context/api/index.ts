@@ -328,6 +328,7 @@ import { pricingPurchaseContextVerificationReadApiLive } from './pricing-purchas
 import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-read-server.ts';
 import { privacyRetentionObligationsReadApiLive } from './privacy-retention-obligations-read-server.ts';
 import { profileReconciliationReadReadApiLive } from './profile-reconciliation-read-read-server.ts';
+import { publicMinimumQuantityReadApiLive } from './public-minimum-quantity-read-server.ts';
 import { purchaseCurrencyPolicyCurrentReadApiLive } from './purchase-currency-policy-current-read-server.ts';
 import { purchaseCurrencyResolutionReadApiLive } from './purchase-currency-resolution-read-server.ts';
 import { purchaseLimitEvaluationReadApiLive } from './purchase-limit-evaluation-read-server.ts';
@@ -1502,6 +1503,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     privacyMeasureExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     privacyRetentionObligationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     profileReconciliationReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    publicMinimumQuantityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseLimitEvaluationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

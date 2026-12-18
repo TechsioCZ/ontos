@@ -51,8 +51,12 @@ const maximumOwnerCalls = (routeKey: string): number => {
     return pageOwners.length;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
-  if (['products.availability', 'products.price', 'retail-product-price.read'].includes(routeKey)) {
+  if (['products.availability', 'retail-product-price.read'].includes(routeKey)) {
     return 7;
+  }
+  // The visitor's price also asks Catalog, Pricing and Tax what it is with Tax.
+  if (['products.b2b-price', 'products.price'].includes(routeKey)) {
+    return 9;
   }
   // A revocation states the grant from the owner's list before the record lookup and the Action.
   if (routeKey === 'counterparty-access-change.revoke') {
@@ -97,7 +101,11 @@ describe('Commerce Storefront route table', () => {
   it('keeps Retail profile and anonymous Product, Content and Search routes B2C only and Counterparty and invitation routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (
+      // The anonymous answers of a public B2B Channel are their own routes, and only read.
+      if (routeKey.startsWith('products.b2b-')) {
+        expect(channels).toEqual(['B2B']);
+        expect(form).toBe('publicRead');
+      } else if (
         routeKey.startsWith('retail-') ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
@@ -194,6 +202,13 @@ describe('Commerce Storefront header admission', () => {
       for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {
         expect(yield* rejection(admit('context.read', headers))).toBe('REQUEST_INVALID');
       }
+    }),
+  );
+
+  it.effect('reads no Guest session on a public B2B route, which issues none', () =>
+    Effect.gen(function* publicB2bGuestSession() {
+      const headers = { 'ontos-channel': 'B2B', 'ontos-guest-session': 'not-a-session' };
+      expect(yield* admit('products.b2b-price', headers)).toEqual({ channel: 'B2B' });
     }),
   );
 

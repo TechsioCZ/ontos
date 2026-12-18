@@ -87,6 +87,7 @@ export const handleRegisterStorefrontApplication = Effect.fn('RegisterStorefront
       changed: result.created,
       generation: result.generation,
       operation: 'REGISTER',
+      publicPublicationChannels: payload.publicPublicationChannels ?? [],
       reason: payload.reason,
       revision: result.revision,
     });

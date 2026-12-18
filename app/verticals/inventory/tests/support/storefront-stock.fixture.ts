@@ -36,6 +36,10 @@ const stockDatabase = Effect.fn(function* stockDatabase(connectionString: string
 export interface StockedVariant {
   /** The exact selection meaning Catalog states for the Variant, to which the Stock Item is bound. */
   readonly exactSelectionMeaningId: string;
+  /** The content of one whole pack of the Variant, for the pack's own Stock Item instead of the Variant's. */
+  readonly packageOption?: NonNullable<
+    (typeof inventoryCatalogToStockBindings.$inferInsert)['catalogSelection']
+  >['packageOption'];
   /** ON_HAND per Position; `shared` decides whether the Position is shared into the storefront's context. */
   readonly positions: readonly { readonly onHand: string; readonly shared: boolean }[];
   readonly productId: string;
@@ -53,6 +57,10 @@ const uuid = () => globalThis.crypto.randomUUID();
 export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
   connectionString: string,
   input: {
+    /** An Inventory Backend an earlier call selected; this call selects none of its own. */
+    readonly backendConfigurationId?: string;
+    /** The Channel the shared Positions are shared into; B2C otherwise. */
+    readonly channel?: 'B2B' | 'B2C';
     readonly customerConfigurationId: string;
     readonly legalEntityId: string;
     readonly marketId: string;
@@ -65,28 +73,33 @@ export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
   const database = yield* stockDatabase(connectionString);
   const { customerConfigurationId, legalEntityId, marketId, storefrontAppId, tenantId, unitId } = input;
   const at = DateTime.toDateUtc(DateTime.subtract(yield* DateTime.now, { hours: 1 }));
-  const configurationId = uuid();
+  const configurationId = input.backendConfigurationId ?? uuid();
   const unit = {
     stockUnitModuleId: 'commerce.catalog',
     stockUnitResourceId: unitId,
     stockUnitResourceType: 'commerce.catalog.product-unit',
     stockUnitTenantId: tenantId,
   };
-  yield* database.insert(inventoryBackendConfigurations).values({
-    backendId: 'wms',
-    backendKind: 'ontos_wms',
-    configurationId,
-    customerConfigurationId,
-    exactReservationCapability: 'SUPPORTED',
-    revision: 1,
-    selectedAt: at,
-    stockCorrectionCapability: 'SUPPORTED',
-    tenantId,
-  });
+  if (input.backendConfigurationId === undefined) {
+    yield* database.insert(inventoryBackendConfigurations).values({
+      backendId: 'wms',
+      backendKind: 'ontos_wms',
+      configurationId,
+      customerConfigurationId,
+      exactReservationCapability: 'SUPPORTED',
+      revision: 1,
+      selectedAt: at,
+      stockCorrectionCapability: 'SUPPORTED',
+      tenantId,
+    });
+  }
   const positionIds: string[][] = [];
   for (const variant of input.variants) {
     const stockItemId = uuid();
-    const meaning = { exactSelectionKind: 'PRODUCT_VARIANT', exactSelectionMeaningId: variant.exactSelectionMeaningId };
+    const meaning = {
+      exactSelectionKind: variant.packageOption === undefined ? 'PRODUCT_VARIANT' : 'PACKAGE_OPTION',
+      exactSelectionMeaningId: variant.exactSelectionMeaningId,
+    } as const;
     const catalogRef = (resourceType: string, resourceId: string) => ({
       moduleId: 'commerce.catalog' as const,
       resourceId,
@@ -96,20 +109,22 @@ export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
     yield* database
       .insert(inventoryStockItems)
       .values({ ...meaning, ...unit, createdAt: at, lifecycleState: 'CURRENT', revision: 1, stockItemId, tenantId });
+    const loose = {
+      productRef: {
+        ...catalogRef('commerce.catalog.product', variant.productId),
+        resourceType: 'commerce.catalog.product' as const,
+      },
+      variantRef: {
+        ...catalogRef('commerce.catalog.variant', variant.variantId),
+        resourceType: 'commerce.catalog.variant' as const,
+      },
+    };
     yield* database.insert(inventoryCatalogToStockBindings).values({
       ...meaning,
       ...unit,
       bindingId: uuid(),
-      catalogSelection: {
-        productRef: {
-          ...catalogRef('commerce.catalog.product', variant.productId),
-          resourceType: 'commerce.catalog.product',
-        },
-        variantRef: {
-          ...catalogRef('commerce.catalog.variant', variant.variantId),
-          resourceType: 'commerce.catalog.variant',
-        },
-      },
+      catalogSelection:
+        variant.packageOption === undefined ? loose : { ...loose, packageOption: variant.packageOption },
       currentRevision: 1,
       effectiveFrom: at,
       stockItemId,
@@ -147,7 +162,7 @@ export const seedStorefrontStock = Effect.fn(function* seedStorefrontStock(
       });
       if (position.shared) {
         yield* database.insert(inventoryStockSharingEligibilities).values({
-          channel: 'B2C',
+          channel: input.channel ?? 'B2C',
           commerceMarketId: marketId,
           commerceValidationEvidenceRef: 'commerce-owner-proof',
           commerceValidationObservedAt: at,

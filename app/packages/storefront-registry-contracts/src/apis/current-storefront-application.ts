@@ -57,6 +57,30 @@ export const StorefrontAllowedOriginsSchema = Schema.Array(StorefrontOriginSchem
   Schema.makeFilter((values) => new Set(values).size === values.length || 'Allowed origins must be unique'),
 );
 
+/**
+ * The channels of one application revision whose offers may be published to anyone, without a sign-in or a cart. A
+ * channel the revision does not list is not publicly published.
+ */
+export const StorefrontPublicPublicationChannelsSchema = Schema.Array(StorefrontChannelSchema).check(
+  Schema.makeFilter((values) => new Set(values).size === values.length || 'Public publication channels must be unique'),
+);
+
+/** A revision publishes only channels it allows. */
+export const publishedChannelsAreAllowed = Schema.makeFilter(
+  ({
+    allowedChannels,
+    publicPublicationChannels,
+  }: {
+    readonly allowedChannels: readonly StorefrontChannel[];
+    readonly publicPublicationChannels?: readonly StorefrontChannel[];
+  }) => {
+    const allowed = new Set(allowedChannels);
+    return (publicPublicationChannels ?? []).every((channel) => allowed.has(channel))
+      ? undefined
+      : 'A publicly published channel must be an allowed channel';
+  },
+);
+
 export const StorefrontRegistryInstantSchema = Schema.String.check(
   Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u),
   Schema.makeFilter((value) => {
@@ -118,12 +142,15 @@ export const CurrentStorefrontApplicationCurrentSchema = Schema.Struct({
   observedAt: StorefrontRegistryInstantSchema,
   outcome: Schema.Literal('CURRENT'),
   ownerRevision: boundedText,
+  /** The allowed channels this revision publishes to anyone; absent when it publishes none. */
+  publicPublicationChannels: Schema.optionalKey(StorefrontPublicPublicationChannelsSchema),
   /** The Registry's own identity of this application. Owner configuration that names a Storefront stores it. */
   storefrontApplicationId: Schema.optionalKey(StorefrontRegistryResourceIdSchema),
 }).check(
   Schema.makeFilter(({ allowedChannels: channels, requestedChannel }) =>
     channels.includes(requestedChannel) ? undefined : 'Current application must allow the requested channel',
   ),
+  publishedChannelsAreAllowed,
   Schema.makeFilter(({ effectiveAt, effectiveInterval, nextApplicabilityBoundary, observedAt }) => {
     const evaluated = toEpochMillis(effectiveAt);
     const from = toEpochMillis(effectiveInterval.effectiveFrom);

@@ -1,0 +1,2 @@
+ALTER TABLE "channel_publication"."configuration_version" ADD COLUMN "display_name" text;--> statement-breakpoint
+ALTER TABLE "channel_publication"."configuration_version" ADD CONSTRAINT "configuration_version_name_ck" CHECK (length("display_name") between 1 and 200);

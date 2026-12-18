@@ -18,6 +18,8 @@ export const SHARED_CONTRACTS_LINK_PATH = 'node_modules/@app/shared-contracts';
 
 export const TAX_VERTICAL_PATH = 'verticals/tax';
 
+const TAX_CONTRACTS_PACKAGE_PATH = 'packages/tax-contracts';
+
 export const PRIVATE_COLOCATED_CALLABLE_CASE = 'private co-located callable';
 
 export const PARTY_VERTICAL_PATH = 'verticals/party-registry';
@@ -74,6 +76,8 @@ const CUSTOMER_CONTEXT_VALUE_PACKAGES = [CATALOG_SELECTION_PACKAGE_PATH] as cons
  */
 const CUSTOMER_CONTEXT_REACH = [
   'packages/commerce-customer-context-contracts',
+  // the Market resolution Read is published through its own contracts package (D27)
+  'packages/commerce-market-catalog-contracts',
   'packages/customer-market-retirement-contracts',
   'packages/customer-payment-term-contracts',
   'packages/payment-term-catalog-contracts',
@@ -85,6 +89,8 @@ const CUSTOMER_CONTEXT_REACH = [
   'packages/price-group-catalog-contracts',
   'verticals/payment-term-catalog',
   'verticals/price-group-catalog',
+  // that contracts package names Market Catalog as its owner
+  'verticals/commerce-market-catalog',
   // Customer Context's contracts take Party Registry's contracts and resources, which the seam follows.
   'packages/party-registry-contracts',
   PARTY_VERTICAL_PATH,
@@ -112,6 +118,7 @@ const CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS = [
 
 const CUSTOMER_CONTEXT_REACH_OWNERS = [
   { id: 'catalog', path: CATALOG_VERTICAL_PATH },
+  { id: MARKET_DEPLOYMENT_ID, path: 'verticals/commerce-market-catalog' },
   { id: 'party-registry', path: PARTY_VERTICAL_PATH },
   { id: 'payment-term-catalog', path: 'verticals/payment-term-catalog' },
   { id: 'price-group-catalog', path: 'verticals/price-group-catalog' },
@@ -1762,7 +1769,6 @@ export const makeActualQuantityClientFixture = Effect.fn(function* actualQuantit
 export const makeActualMarketClientFixture = Effect.fn(function* actualMarketClientFixture() {
   const root = yield* makeFixture();
   const workspace = path.resolve(import.meta.dirname, '../..');
-  const owner = 'verticals/commerce-market-catalog';
   yield* write(root, WORKSPACE_MANIFEST_PATH, VERTICALS_WORKSPACE_DECLARATION);
   yield* write(
     root,
@@ -1771,7 +1777,6 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
       shell: { id: BOUNDARY_FIXTURE_SHELL_ID, path: BOUNDARY_FIXTURE_SHELL_PATH },
       verticals: [
         { id: INVENTORY_DEPLOYMENT_ID, path: INVENTORY_VERTICAL_PATH },
-        { id: MARKET_DEPLOYMENT_ID, path: owner },
         { id: CUSTOMER_CONTEXT_DEPLOYMENT_ID, path: CUSTOMER_CONTEXT_VERTICAL_PATH },
         ...CUSTOMER_CONTEXT_REACH_OWNERS,
       ],
@@ -1779,7 +1784,7 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
   );
   // verify-market-eligibility-v1 calls Customer Context's operation reference from its contract package, whose package
   // reads name Customer Context: the module and the contract packages and owners it reaches are copied with it.
-  for (const folder of [owner, CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]) {
+  for (const folder of [CUSTOMER_CONTEXT_VERTICAL_PATH, ...CUSTOMER_CONTEXT_REACH]) {
     for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
       yield* write(root, file, source);
     }
@@ -1792,7 +1797,6 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
   // The other modules the copied ones name (Party Registry names Privacy's client aggregate), by their manifests alone.
   yield* writeNamedModuleManifests(root, [
     INVENTORY_VERTICAL_PATH,
-    owner,
     CUSTOMER_CONTEXT_VERTICAL_PATH,
     ...CUSTOMER_CONTEXT_REACH,
     ...CUSTOMER_CONTEXT_REACH_OWNERS.map(({ path: reached }) => reached),
@@ -1814,10 +1818,7 @@ export const makeActualMarketClientFixture = Effect.fn(function* actualMarketCli
     }),
   );
   yield* Effect.promise(async () => await mkdir(path.join(root, APP_PACKAGE_LINK_DIRECTORY), { recursive: true }));
-  for (const [name, directory] of [
-    [MARKET_DEPLOYMENT_ID, owner],
-    [SHARED_CONTRACTS_WORKSPACE_NAME, SHARED_CONTRACTS_WORKSPACE_PATH],
-  ] as const) {
+  for (const [name, directory] of [[SHARED_CONTRACTS_WORKSPACE_NAME, SHARED_CONTRACTS_WORKSPACE_PATH]] as const) {
     yield* Effect.promise(
       async () => await symlink(path.join(root, directory), path.join(root, APP_PACKAGE_LINK_DIRECTORY, name), 'dir'),
     );
@@ -1908,9 +1909,11 @@ export const makeActualTaxClientFixture = Effect.fn(function* actualTaxClientFix
       ],
     }),
   );
-  const sources = yield* readPricingSourceTree(workspace, TAX_VERTICAL_PATH);
-  for (const [file, source] of sources) {
-    yield* write(root, file, source);
+  // Tax mounts its public gross price Read from its contracts package (D27), so the package is copied with it.
+  for (const folder of [TAX_VERTICAL_PATH, TAX_CONTRACTS_PACKAGE_PATH]) {
+    for (const [file, source] of yield* readPricingSourceTree(workspace, folder)) {
+      yield* write(root, file, source);
+    }
   }
   for (const file of [
     SHARED_CONTRACTS_PACKAGE_JSON_PATH,
@@ -1929,6 +1932,7 @@ export const makeActualTaxClientFixture = Effect.fn(function* actualTaxClientFix
   yield* Effect.promise(
     async () => await symlink(path.join(root, TAX_VERTICAL_PATH), path.join(root, 'node_modules/@app/tax'), 'dir'),
   );
+  yield* linkWorkspacePackages(root, [TAX_CONTRACTS_PACKAGE_PATH]);
   yield* Effect.promise(
     async () =>
       await symlink(

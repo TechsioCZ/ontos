@@ -44,7 +44,9 @@ const definition = {
 const content = {
   amount: '10',
   configurationKey: null,
+  definedBy: null,
   effectiveAt: new Date('1960-01-01T00:00:00.000Z'),
+  identicalItemCount: null,
   lifecycleState: 'DRAFT',
   lowerCount: null,
   lowerPackageDefinitionId: null,

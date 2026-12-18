@@ -1,6 +1,7 @@
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -63,6 +64,35 @@ describe('Package Option public operations', () => {
     ).toEqual(payload);
   });
 
+  it.effect('hands the stated role evidence to the activation, and nothing without both members', () =>
+    Effect.gen(function* verifyAttestation() {
+      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+        ['catalog'],
+        ultramodernApiMarker.buildMarker,
+      );
+      const stated = { evidenceRefs: ['catalog-record:sealed-pack'], reason: 'The sealed pack is ordered as such' };
+      for (const [members, attestation] of [
+        [stated, stated],
+        [{}, undefined],
+        [{ reason: stated.reason }, undefined],
+      ] as const) {
+        const services: PackageOptionPersistence = {
+          activate: (input) =>
+            Effect.sync(() => {
+              expect(input.attestation).toEqual(attestation);
+              return { _tag: 'changed' as const, contentRevision: 3, optionRevision: 2, state: 'ACTIVE' as const };
+            }),
+          retire: () => Effect.die('unexpected retire'),
+        };
+        yield* runPackageOptionTransition(
+          'ACTIVATE',
+          Schema.decodeUnknownSync(ActivatePackageOptionPayloadSchema)({ ...payload, ...members }),
+          context(compositionSnapshot.composition.revision, services),
+        );
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect('uses trusted invocation and returns one stable definition identity', () =>
     Effect.gen(function* verifyTrustedIdentity() {
       const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
@@ -87,7 +117,7 @@ describe('Package Option public operations', () => {
       expect(result.definitionRef.resourceId).toBe(definitionId);
       expect(result.contentRevision.revision).toBe(3);
       expect(result.optionRevision).toBe(2);
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it('maps stale conflict and missing proof availability distinctly', () => {

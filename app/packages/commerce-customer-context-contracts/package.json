@@ -26,6 +26,8 @@
     "./portal-enrollment/client": "./src/portal-enrollment-client.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
+    "./public-minimum-quantity": "./src/apis/public-minimum-quantity.ts",
+    "./public-minimum-quantity/client": "./src/api/public-minimum-quantity-client.ts",
     "./purchasing-context": "./src/purchasing-context.ts",
     "./purchasing-context/client": "./src/purchasing-context-client.ts",
     "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts",
@@ -55,7 +57,8 @@
     "appId": "commerce-customer-context",
     "moduleApis": [
       "guest-discovery-slice-basis",
-      "guest-storefront-discovery-context"
+      "guest-storefront-discovery-context",
+      "public-minimum-quantity"
     ],
     "moduleId": "commerce.customer-context",
     "packageName": "@app/commerce-customer-context"

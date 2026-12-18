@@ -1165,6 +1165,14 @@ it.live(
  * the file that declares it. A new one has to be classified here.
  */
 const ACTIONS_WITHOUT_ROLE_GRANT = {
+  'commerce.channel-publication.admit-owner-refresh':
+    'verticals/channel-publication/src/actions/admit-owner-refresh.action.ts',
+  'commerce.channel-publication.admit-scheduled-refresh':
+    'verticals/channel-publication/src/actions/admit-scheduled-refresh.action.ts',
+  'commerce.channel-publication.issue-revision': 'verticals/channel-publication/src/actions/issue-revision.action.ts',
+  'commerce.channel-publication.record-invalidation':
+    'verticals/channel-publication/src/actions/record-invalidation.action.ts',
+  'commerce.channel-publication.withdraw-target': 'verticals/channel-publication/src/actions/withdraw-target.action.ts',
   'commerce.customer-context.relay-counterparty-invitation-communication':
     'verticals/commerce-customer-context/src/actions/relay-counterparty-invitation-communication.action.ts',
   'commerce.customer-context.relay-portal-auth-communication-request':

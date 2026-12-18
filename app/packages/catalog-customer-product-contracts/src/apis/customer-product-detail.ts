@@ -5,6 +5,8 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
+  CustomerContentRevisionIdSchema,
+  CustomerPackageDefinitionIdSchema,
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
   CustomerUnitIdSchema,
@@ -22,6 +24,28 @@ export type CustomerProductDetailRequest = typeof CustomerProductDetailRequestSc
 /** The most Variants one detail lists. A Product with more ACTIVE Variants is unavailable, never truncated. */
 export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 
+/** The most Package Options one Variant lists. */
+export const CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM = 100;
+
+/**
+ * One ACTIVE Package Option of the Variant that holds no Set: a whole pack sold as itself. `contentRevision` is the
+ * content in force, which with the id names the exact pack, and `contentRevisionId` the Catalog's one id of both, as
+ * its publication read issues it; `unitId` is the ACTIVE Unit the pack is counted in, absent
+ * when none is Current.
+ */
+const customerPackageOptionSchema = Schema.Struct({
+  contentRevision: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 })),
+  contentRevisionId: CustomerContentRevisionIdSchema,
+  /** The pack's own stated name in exactly the requested locale, absent when an operator states none there. */
+  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+  packageDefinitionId: CustomerPackageDefinitionIdSchema,
+  unitId: Schema.optionalKey(CustomerUnitIdSchema),
+  unitLabel: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+  ),
+});
+export type CustomerPackageOption = typeof customerPackageOptionSchema.Type;
+
 /**
  * Every ACTIVE Variant whose recorded combination Catalog verifies Current; none when Catalog verifies that no
  * combination is recorded. A listed Variant is not a purchase-ready Catalog Selection. `unitId` is the ACTIVE Unit the
@@ -31,6 +55,13 @@ export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 const customerProductVariantsSchema = Schema.Array(
   Schema.Struct({
     name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+    /** Absent when the Variant is sold in no whole pack. */
+    packageOptions: Schema.optionalKey(
+      Schema.Array(customerPackageOptionSchema).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM),
+      ),
+    ),
     unitId: Schema.optionalKey(CustomerUnitIdSchema),
     unitLabel: Schema.optionalKey(
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),

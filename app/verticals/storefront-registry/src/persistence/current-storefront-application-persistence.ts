@@ -2,7 +2,10 @@
 import type { ReadServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts';
-import { StorefrontAllowedOriginsSchema } from '@app/storefront-registry-contracts';
+import {
+  StorefrontAllowedOriginsSchema,
+  StorefrontPublicPublicationChannelsSchema,
+} from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 const instant = Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed());
@@ -16,6 +19,7 @@ const StoredCurrentSchema = Schema.Struct({
   generation,
   lifecycle: Schema.Literals(['DRAFT', 'ACTIVE', 'SUSPENDED', 'RETIRED']),
   observedAt: instant,
+  publicPublicationChannels: Schema.optionalKey(StorefrontPublicPublicationChannelsSchema),
   revision: positiveRevision,
   storefrontApplicationId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('StoredStorefrontApplicationId')),
 });
@@ -45,6 +49,8 @@ export interface CurrentStorefrontApplicationSnapshot {
   readonly generation: number;
   readonly lifecycle: 'ACTIVE' | 'DRAFT' | 'RETIRED' | 'SUSPENDED';
   readonly observedAt: string;
+  /** Absent publishes none. */
+  readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
   readonly revision: number;
   readonly storefrontApplicationId: string;
 }
@@ -83,6 +89,7 @@ const decodeCurrentSnapshot = Effect.fn('CurrentStorefrontApplicationPersistence
       generation: current.generation,
       lifecycle: current.lifecycle,
       observedAt: yield* canonicalInstant(current.observedAt),
+      publicPublicationChannels: current.publicPublicationChannels ?? [],
       revision: current.revision,
       storefrontApplicationId: current.storefrontApplicationId,
     };

@@ -21,6 +21,7 @@
     "@app/assortment-storefront-contracts": "workspace:*",
     "@app/availability-contracts": "workspace:*",
     "@app/catalog-customer-product-contracts": "workspace:*",
+    "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/commerce-search-contracts": "workspace:*",
     "@app/commerce-storefront-api-contracts": "workspace:*",
@@ -40,7 +41,8 @@
     "@modern-js/plugin-bff": "catalog:ultramodern",
     "@modern-js/plugin-bff-extensions": "catalog:ultramodern",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
-    "effect": "4.1.4"
+    "effect": "4.1.4",
+    "@app/tax-contracts": "workspace:*"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",

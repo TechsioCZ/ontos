@@ -8,24 +8,45 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+const CATALOG_MODULE = 'commerce.catalog';
 const uuid = Schema.String.check(Schema.isUUID());
 const productRef = Schema.Struct({
-  moduleId: Schema.Literal('commerce.catalog'),
+  moduleId: Schema.Literal(CATALOG_MODULE),
   resourceId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogProductResourceId'))),
   resourceType: Schema.Literal('commerce.catalog.product'),
   tenantId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogTenantId'))),
 });
 const variantRef = Schema.Struct({
-  moduleId: Schema.Literal('commerce.catalog'),
+  moduleId: Schema.Literal(CATALOG_MODULE),
   resourceId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogVariantResourceId'))),
   resourceType: Schema.Literal('commerce.catalog.variant'),
+  tenantId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogTenantId'))),
+});
+
+const packageDefinitionRef = Schema.Struct({
+  moduleId: Schema.Literal(CATALOG_MODULE),
+  resourceId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogPackageDefinitionResourceId'))),
+  resourceType: Schema.Literal('commerce.catalog.package-definition'),
   tenantId: Schema.toEncoded(uuid.pipe(Schema.brand('CatalogTenantId'))),
 });
 
 export const QuantityPreparationViewRequestSchema = Schema.Struct({
   amount: Schema.String.check(Schema.isMaxLength(1000)),
   purpose: Schema.Literal('PRICING'),
-  selection: Schema.Struct({ productRef, variantRef }),
+  selection: Schema.Struct({
+    /** A whole pack of the Variant, at its content revision; absent for the Variant sold on its own. */
+    packageOption: Schema.optionalKey(
+      Schema.Struct({
+        contentRevision: Schema.Struct({
+          resourceRef: packageDefinitionRef,
+          revision: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 })),
+        }),
+        optionRef: packageDefinitionRef,
+      }),
+    ),
+    productRef,
+    variantRef,
+  }),
 });
 export type QuantityPreparationViewRequest = typeof QuantityPreparationViewRequestSchema.Type;
 

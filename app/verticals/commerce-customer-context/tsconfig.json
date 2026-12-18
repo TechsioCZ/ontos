@@ -44,6 +44,9 @@
       "path": "../../packages/commerce-customer-context-contracts"
     },
     {
+      "path": "../../packages/commerce-market-catalog-contracts"
+    },
+    {
       "path": "../../packages/customer-payment-term-contracts"
     },
     {

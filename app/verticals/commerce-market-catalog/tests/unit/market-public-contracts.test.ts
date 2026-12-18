@@ -19,13 +19,11 @@ import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contra
 import {
   EligibleMarketTuplesRequestSchema as PublishedEligibleMarketTuplesRequestSchema,
   PricingCurrentMarketEvidenceRequestSchema as PublishedPricingCurrentMarketEvidenceRequestSchema,
-  ResolveCommerceMarketResponseSchema as PublishedResolveCommerceMarketResponseSchema,
   commerceMarketCatalogClient as publishedCommerceMarketCatalogClient,
   executeCurrentMarketCatalog,
   executeEligibleMarketTuples,
   executeMarketHistory,
   executePricingCurrentMarketEvidence,
-  executeResolveCommerceMarket,
   getCommerceMarketCatalogReadiness,
 } from '@app/commerce-market-catalog/api/client';
 
@@ -44,7 +42,7 @@ import { PricingCurrentMarketEvidenceRequestSchema } from '../../shared/apis/pri
 import {
   ResolveCommerceMarketRequestSchema,
   ResolveCommerceMarketResponseSchema,
-} from '../../shared/apis/resolve-commerce-market.ts';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { OutboxPayloadSchema as MarketCreatedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-market-created-v1.ts';
 import { OutboxPayloadSchema as AssociationCreatedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-storefront-associated-v1.ts';
 import { OutboxPayloadSchema as AssociationRemovedOutboxPayloadSchema } from '../../shared/outbox/commerce-market-catalog-storefront-association-removed-v1.ts';
@@ -289,10 +287,10 @@ describe('Commerce Market public contracts', () => {
       subjectWorkloads: ['commerce.storefront-client'],
     });
     expect(resolveCommerceMarketRead.descriptor.accessActor).toEqual({
-      callers: ['assortment', 'commerce-customer-context'],
+      callers: ['assortment', 'availability', 'commerce-customer-context', 'channel-publication'],
       reason: expect.any(String),
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     });
   });
 
@@ -680,12 +678,10 @@ describe('Commerce Market public contracts', () => {
       executeEligibleMarketTuples,
       executeMarketHistory,
       executePricingCurrentMarketEvidence,
-      executeResolveCommerceMarket,
       getCommerceMarketCatalogReadiness,
     });
     expect(PublishedEligibleMarketTuplesRequestSchema).toBe(EligibleMarketTuplesRequestSchema);
     expect(PublishedPricingCurrentMarketEvidenceRequestSchema).toBe(PricingCurrentMarketEvidenceRequestSchema);
-    expect(PublishedResolveCommerceMarketResponseSchema).toBe(ResolveCommerceMarketResponseSchema);
   });
 
   it('keeps deployment and module identities consistent without exposing private implementation surfaces', () => {

@@ -4,6 +4,7 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
+import { PackageDefinitionAuditEvidenceSchema } from '../../shared/actions/package-definition-contract.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
 
 import {
@@ -44,6 +45,7 @@ export const activatePackageOptionAction = defineAction(
       policyKey: 'commerce.catalog.activate-package-option.access.v1',
     },
     actionKey: ACTION_KEY,
+    auditEvidenceSchema: PackageDefinitionAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: PackageOptionActionErrorSchema,
     domainEvents: {},

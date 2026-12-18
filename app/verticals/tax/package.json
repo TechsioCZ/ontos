@@ -36,6 +36,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/tax-contracts": "workspace:*",
     "@effect/platform-node": "4.1.4",
     "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",

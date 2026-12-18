@@ -289,16 +289,23 @@ it.live(
         [first.selected, first.alternate].map(({ variantRef }): string => variantRef.resourceId),
         Order.String,
       );
+      const pack = {
+        contentRevision: expect.any(Number),
+        contentRevisionId: expect.any(String),
+        packageDefinitionId: expect.any(String),
+      };
       expect(yield* detail({ locale: 'en', productId })).toEqual({
         locale: 'en',
         name: 'Observed sample',
         productId,
         translationStatus: 'PRESENT',
-        variants: variantIds.map((variantId) => ({
-          unitId: expect.any(String),
-          unitLabel: expect.any(String),
-          variantId,
-        })),
+        // Only the pack's own Variant lists it, with the content in force and the Unit the pack is counted in.
+        variants: variantIds.map((variantId) => {
+          const listed = { unitId: expect.any(String), unitLabel: expect.any(String), variantId };
+          return variantId === first.selected.variantRef.resourceId
+            ? { ...listed, packageOptions: [{ ...pack, unitId: expect.any(String), unitLabel: expect.any(String) }] }
+            : listed;
+        }),
       });
       const hidden = (id: CustomerProductId) => detail({ locale: 'en', productId: id }).pipe(Effect.flip);
       const absent = yield* hidden(CustomerProductIdSchema.make(yield* nextId));

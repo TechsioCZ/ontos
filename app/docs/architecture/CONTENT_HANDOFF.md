@@ -22,7 +22,7 @@ What Content (D23, #1448) hands to the Commerce Storefront API (D24), Storefront
 
 **Which client to call.** Only the `execute<Name>WithAuthorization` functions, with `Bearer <assertion>` obtained by the caller's own API key, as [Content](CONTENT.md#calling-content) describes. The functions without that suffix use a browser session's assertion, which Content refuses ([D23-G51](CONTENT_GAPS.md)). The composed run calls all 19 authorised clients (8 Actions and 11 reads) against the built server. Action payload and result schemas are in `verticals/content/shared/action-contracts.ts`, which is not an exported subpath: a consumer derives the types from the client functions.
 
-**The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. Since 2026-12-07 the edge serves five anonymous `B2C` Content routes for the Tenant context and withholds every unit that names a Product or Variant the storefront does not show ([Commerce Storefront API](COMMERCE_STOREFRONT_API.md#content)). Other modules are not admitted.
+**The storefront client is relayed by the edge** ([D23-G53](CONTENT_GAPS.md)). The three published reads declare `accessActor` for the caller `commerce-storefront-api` and the subject workload `commerce.storefront-client`; no Action admits a module. The client's own API key is accepted only by the Shell token endpoint, so the edge takes the client's token, delegates a gateway assertion for audience `content` under its own module credential and calls Content with it. Since 2026-12-07 the edge serves five anonymous `B2C` Content routes for the Tenant context and withholds every unit that names a Product or Variant the storefront does not show ([Commerce Storefront API](COMMERCE_STOREFRONT_API.md#content)). The one other module admitted is Channel Publication's registered build ([the publication build](CONTENT.md#the-publication-build-of-channel-publication)).
 
 ### Channel and Storefront reads by the storefront client
 
@@ -143,7 +143,8 @@ Index only what a read confirmed. A `PUBLISHED` set entry does not promise that 
 | Revision, change position and the `reference-binding-changed` signal | Done (composed case C4-04)                                                     |
 | Storefront URL identity for a sitemap or feed                        | Registry supplies addresses. Content confirms publication.                     |
 | Product feed text                                                    | A marketing copy is keyed by its subject; whether it may enter a feed is D27's |
-| A Publication workload admitted to Content reads                     | Missing, as for D26                                                            |
+| A Publication workload admitted to Content reads                     | Done: the registered build, for one confirmed publication (#2230)              |
+| The last significant change of a page, for a sitemap `lastmod`       | Missing: Content records publication times and judges no significance          |
 
 ## D28 Admin CMS (#1543, `status:park`)
 

@@ -14,6 +14,18 @@ const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 export const assortmentRegisteredWorkloadCalls = [
   // seal-guest-discovery-coverage.read.ts — the Catalog classification and Customer Context slice-basis calls of one build operation
   ...guestBuildWorkloadCalls,
+  // publication-disclosure.read.ts — the Catalog classification call of a public feed or sitemap build, relayed
+  // from Channel Publication's builder; no worker runs in Assortment, so the job stays the builder's.
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.assortment-product-classification-batch-v1.read',
+    entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
+    jobKey: 'commerce.channel-publication.revision-builder',
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    sourceWorkloadKey: 'commerce.channel-publication.owner-reads',
+    workloadKey: 'commerce.channel-publication.owner-reads',
+  },
   // origin/main 5608aae1d: symmy-c14-policy-fixture.mts — requires Current owner facts and exact SQL enrollment before an internal Assortment import can persist
   {
     audience: 'catalog',

@@ -42,9 +42,10 @@ const definitions = [
   ['activate-package-definition', activatePackageDefinitionAction],
   ['retire-package-definition', retirePackageDefinitionAction],
 ] as const;
+// The two option actions take different payloads, so each hook is read from its own registration.
 const options = [
-  ['activate-package-option', activatePackageOptionAction],
-  ['retire-package-option', retirePackageOptionAction],
+  ['activate-package-option', activatePackageOptionAction, getActionDecodedSuccessHook(activatePackageOptionAction)],
+  ['retire-package-option', retirePackageOptionAction, getActionDecodedSuccessHook(retirePackageOptionAction)],
 ] as const;
 
 const storeRow =
@@ -85,10 +86,9 @@ describe('Package Action result capture', () => {
           yield* hook({ actionInvocationId, result: { contentRevision, definitionRef }, scope, services });
         }
       }
-      for (const [name, action] of options) {
+      for (const [name, action, hook] of options) {
         // @ts-expect-error Focused transaction mock implements only the snapshot insert chain.
         const services = yield* getActionServiceFactory(action)(transaction, scope);
-        const hook = getActionDecodedSuccessHook(action);
         expect(hook).toBeDefined();
         if (hook !== undefined) {
           yield* hook({

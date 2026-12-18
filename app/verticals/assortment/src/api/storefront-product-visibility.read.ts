@@ -5,7 +5,7 @@ import {
 } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import type { StorefrontProductVisibilityRequest } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
@@ -13,10 +13,12 @@ import { currentStorefrontApplicationOperation } from '@app/storefront-registry-
 import { Effect, Schema } from 'effect';
 
 import {
+  evaluatePublicStorefrontVisibility,
   evaluateStorefrontVisibility,
   storefrontVisibilityServicesForTransaction,
 } from '../services/storefront-decision-source.ts';
 import type {
+  PublicStorefrontVisibilityAnswer,
   StorefrontVisibilityAnswer,
   StorefrontVisibilityContext,
 } from '../services/storefront-decision-source.ts';
@@ -56,19 +58,33 @@ const responseFor = (
     : { outcome: 'NOT_DISCLOSABLE' };
 };
 
-/** Detail access is the authoritative Current VISIBILITY: its ELIGIBLE or INELIGIBLE outcome is recorded. */
+const publicResponseFor = (answer: PublicStorefrontVisibilityAnswer) => {
+  if (answer.kind !== 'DISCLOSABLE') {
+    return { outcome: answer.kind };
+  }
+  const disclosed = { channel: 'B2B', marketId: answer.marketId, outcome: 'DISCLOSABLE' };
+  return answer.purchase === undefined ? disclosed : { ...disclosed, purchase: answer.purchase };
+};
+
+/**
+ * Anonymous B2C detail access is the authoritative Current VISIBILITY: its ELIGIBLE or INELIGIBLE outcome is recorded.
+ * The public B2B Channel is answered from the SHARED rules alone.
+ */
 export const runStorefrontProductVisibility = Effect.fn('StorefrontProductVisibilityRead.run')(function* run(
   input: StorefrontProductVisibilityRequest,
   context: StorefrontVisibilityContext,
 ) {
-  const answer = yield* evaluateStorefrontVisibility(context, {
-    marketId: input.marketId,
-    productIds: [input.productId],
-    purpose: 'DETAIL',
-  });
-  const result = yield* Schema.decodeUnknownEffect(StorefrontProductVisibilityResponseSchema)(
-    responseFor(answer, input.productId),
-  ).pipe(Effect.orDie);
+  const { marketId, productId, purchase } = input;
+  const response =
+    input.channel === 'B2B'
+      ? publicResponseFor(yield* evaluatePublicStorefrontVisibility(context, { marketId, productId, purchase }))
+      : responseFor(
+          yield* evaluateStorefrontVisibility(context, { marketId, productIds: [productId], purpose: 'DETAIL' }),
+          productId,
+        );
+  const result = yield* Schema.decodeUnknownEffect(StorefrontProductVisibilityResponseSchema)(response).pipe(
+    Effect.orDie,
+  );
   return readAnswer(result, { resultCount: result.outcome === 'DISCLOSABLE' ? 1 : 0 });
 });
 

@@ -1,6 +1,7 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { assessPackageOption } from '../../shared/domain/package-option.ts';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
@@ -34,9 +35,20 @@ export interface PackageOptionRoleFinding {
   readonly validationReason: string;
 }
 
-/** The owner verifies the legitimate request, not merely caller-supplied booleans or codes. */
+/** The evidence an operator states for the role, under the sensitive permission of the activation. */
+export interface PackageOptionRoleAttestation {
+  readonly evidenceRefs: readonly string[];
+  readonly reason: string;
+}
+
+/**
+ * Answers the proof of the role. The production binding (`attestedRole`, `../actions/package-option-action-support.ts`)
+ * is the operator's attestation: their stated evidence and reason under the activation's permission. Catalog checks
+ * their form and verifies nothing about the pack from them.
+ */
 export interface PackageOptionRoleBasis {
   readonly verify: (input: {
+    readonly attestation?: PackageOptionRoleAttestation;
     readonly contentRevision: number;
     readonly packageDefinitionId: string;
     readonly productId: string;
@@ -52,11 +64,12 @@ export interface PackageOptionSelectionImpact {
     readonly packageDefinitionId: string;
     readonly tenantId: string;
     readonly transition: Transition;
-  }) => Effect.Effect<boolean, PackageOptionPersistenceUnavailable>;
+  }) => Effect.Effect<boolean, PackageOptionPersistenceUnavailable, SecureRandom.SecureRandom>;
 }
 
 interface PackageOptionTransitionInput {
   readonly actionInvocationId: string;
+  readonly attestation?: PackageOptionRoleAttestation;
   readonly expectedContentRevision: number;
   readonly expectedOptionRevision: number;
   readonly packageDefinitionId: string;
@@ -77,10 +90,10 @@ type PackageOptionTransitionOutcome = typeof PackageOptionTransitionOutcomeSchem
 export interface PackageOptionPersistence {
   readonly activate: (
     input: PackageOptionTransitionInput,
-  ) => Effect.Effect<PackageOptionTransitionOutcome, PackageOptionPersistenceUnavailable>;
+  ) => Effect.Effect<PackageOptionTransitionOutcome, PackageOptionPersistenceUnavailable, SecureRandom.SecureRandom>;
   readonly retire: (
     input: PackageOptionTransitionInput,
-  ) => Effect.Effect<PackageOptionTransitionOutcome, PackageOptionPersistenceUnavailable>;
+  ) => Effect.Effect<PackageOptionTransitionOutcome, PackageOptionPersistenceUnavailable, SecureRandom.SecureRandom>;
 }
 
 const unavailable = (cause?: unknown): PackageOptionPersistenceUnavailable => {
@@ -193,17 +206,20 @@ const findingForTransition = Effect.fn('PackageOptionPersistence.findingForTrans
   row: Definition,
   effectiveRevision: number,
   roleBasis: PackageOptionRoleBasis | undefined,
+  attestation: PackageOptionRoleAttestation | undefined,
 ) {
   if (kind === 'ACTIVATE') {
-    return roleBasis === undefined
-      ? Option.none()
-      : yield* roleBasis.verify({
-          contentRevision: effectiveRevision,
-          packageDefinitionId: row.packageDefinitionId,
-          productId: row.productId,
-          tenantId,
-          variantId: row.variantId,
-        });
+    if (roleBasis === undefined) {
+      return Option.none();
+    }
+    const asked = {
+      contentRevision: effectiveRevision,
+      packageDefinitionId: row.packageDefinitionId,
+      productId: row.productId,
+      tenantId,
+      variantId: row.variantId,
+    };
+    return yield* roleBasis.verify(attestation === undefined ? asked : { ...asked, attestation });
   }
   const [prior] = yield* transaction
     .select()
@@ -347,6 +363,7 @@ export const packageOptionPersistenceForScope = (
       row,
       effectiveRevision,
       roleBasis,
+      input.attestation,
     );
     const findingOption = trustedFinding(candidateFinding);
     if (Option.isNone(findingOption)) {

@@ -1,7 +1,7 @@
 import { Effect, Schema } from 'effect';
 
 import { recoverSqlTransactionError } from '../../actions/repository.ts';
-import type { CoreDatabaseExecutor } from '../../db/types.ts';
+import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
 import {
   bindOperatorWorkloads,
   readOperatorEnrollmentFacts,
@@ -12,6 +12,8 @@ import { operatorEnrollmentReceipt } from './operator-enrollment.ts';
 import type { OperatorEnrollmentReceipt } from './operator-enrollment.ts';
 import {
   StorefrontClientRefusalCodeSchema,
+  decidePublicationIntegrationRegistration,
+  decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
   decideStorefrontClientRevocation,
 } from './storefront-client-enrollment.ts';
@@ -38,7 +40,7 @@ export class StorefrontClientEnrollmentError extends Schema.TaggedError<Storefro
 const unavailable = (cause: unknown) =>
   new StorefrontClientEnrollmentError({
     cause,
-    reason: 'The Storefront Client enrollment could not be read or persisted; nothing was changed',
+    reason: 'The workload enrollment could not be read or persisted; nothing was changed',
     refusals: [],
   });
 
@@ -59,6 +61,28 @@ export type StorefrontClientEnrollmentCommand = {
 );
 
 export type StorefrontClientEnrollmentReceipt = OperatorEnrollmentReceipt;
+
+type EnrollmentSubject = Pick<StorefrontClientEnrollmentCommand, 'operator' | 'principalId' | 'reason' | 'tenantId'>;
+
+/** One audit event of the bindings a run changed, and the receipt of what the Principal holds after it. */
+const recordChange = Effect.fn('StorefrontClientEnrollment.record')(function* record(
+  transaction: CoreTransaction,
+  command: EnrollmentSubject & { readonly action: 'register' | 'revoke' },
+  subject: 'channel-publication-integration' | 'storefront-client',
+  facts: Effect.Success<ReturnType<typeof readOperatorEnrollmentFacts>>,
+  written: readonly { readonly bindingId: string; readonly workloadKey: string }[],
+) {
+  if (written.length > 0) {
+    yield* recordOperatorEnrollment(transaction, {
+      ...command,
+      sessionUser: facts.sessionUser,
+      subject,
+      verb: command.action === 'register' ? 'registered' : 'revoked',
+      written,
+    }).pipe(Effect.mapError(unavailable));
+  }
+  return operatorEnrollmentReceipt(facts, command.action, written);
+});
 
 /** What a registration would bind now, decided from the Current facts and writing nothing; a refusal is the run's. */
 export const previewStorefrontClientRegistration = Effect.fn('StorefrontClientEnrollment.preview')(function* preview(
@@ -105,20 +129,61 @@ export const changeStorefrontClientEnrollment = Effect.fn('StorefrontClientEnrol
                 revokeOperatorWorkloads(transaction, command, bindings).pipe(Effect.mapError(unavailable)),
               ),
             );
-        if (written.length > 0) {
-          yield* recordOperatorEnrollment(transaction, {
-            ...command,
-            sessionUser: facts.sessionUser,
-            subject: 'storefront-client',
-            verb: command.action === 'register' ? 'registered' : 'revoked',
-            written,
-          }).pipe(Effect.mapError(unavailable));
-        }
-        return operatorEnrollmentReceipt(facts, command.action, written);
+        return yield* recordChange(transaction, command, 'storefront-client', facts, written);
       }),
     )
     .pipe(
       recoverSqlTransactionError,
       Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
     );
+});
+
+export type DedicatedEnrollmentCommand = EnrollmentSubject &
+  ({ readonly action: 'register'; readonly rebindRevoked: boolean } | { readonly action: 'revoke' });
+
+/**
+ * Registers or revokes the workloads of a dedicated machine Principal, under the same rules as a Storefront Client's:
+ * one transaction, the Principal row locked, an audit event for every change and nothing written otherwise.
+ */
+const dedicatedEnrollment = (
+  subject: 'channel-publication-integration',
+  decide: {
+    readonly register: typeof decidePublicationIntegrationRegistration;
+    readonly revoke: typeof decidePublicationIntegrationRevocation;
+  },
+) =>
+  Effect.fn('DedicatedWorkloadEnrollment.change')(function* change(
+    executor: CoreDatabaseExecutor,
+    command: DedicatedEnrollmentCommand,
+  ) {
+    return yield* executor
+      .transaction(
+        Effect.fn('DedicatedWorkloadEnrollment.changeInTransaction')(function* changeInTransaction(transaction) {
+          const facts = yield* readOperatorEnrollmentFacts(transaction, command).pipe(Effect.mapError(unavailable));
+          const written = yield* command.action === 'register'
+            ? Effect.fromResult(decide.register(command, facts)).pipe(
+                Effect.mapError(refused),
+                Effect.flatMap((missing) =>
+                  bindOperatorWorkloads(transaction, command, missing).pipe(Effect.mapError(unavailable)),
+                ),
+              )
+            : Effect.fromResult(decide.revoke(facts)).pipe(
+                Effect.mapError(refused),
+                Effect.flatMap((bindings) =>
+                  revokeOperatorWorkloads(transaction, command, bindings).pipe(Effect.mapError(unavailable)),
+                ),
+              );
+          return yield* recordChange(transaction, command, subject, facts, written);
+        }),
+      )
+      .pipe(
+        recoverSqlTransactionError,
+        Effect.catchTag('SqlError', (cause) => Effect.fail(unavailable(cause))),
+      );
+  });
+
+/** The workload binding of the integration that admits the refreshes of one Tenant's publications (#1722). */
+export const changePublicationIntegrationEnrollment = dedicatedEnrollment('channel-publication-integration', {
+  register: decidePublicationIntegrationRegistration,
+  revoke: decidePublicationIntegrationRevocation,
 });

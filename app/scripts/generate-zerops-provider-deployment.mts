@@ -9,6 +9,7 @@ import {
   GATEWAY_MODULE_API_KEY_VARIABLE,
   ownerRuntimeConfiguration,
   requestServiceHoldsModuleCredential,
+  UNIT_RUNTIME_VALUES,
   unitApiBaseUrl,
 } from './ops/owner-runtime-configuration.mts';
 import {
@@ -124,8 +125,11 @@ const migratorReference = (key: string) => `\${${migratorSecretReference(key)}}`
  */
 const providerIdentityEnvironment = (id: string): readonly (readonly [string, string])[] => {
   const configuration = ownerRuntimeConfiguration(id);
+  const unitValues = (UNIT_RUNTIME_VALUES.find(({ unitId }) => unitId === id)?.variables ?? []).map(
+    (key) => [key, migratorReference(key)] as const,
+  );
   return configuration === undefined
-    ? []
+    ? unitValues
     : [
         ...(requestServiceHoldsModuleCredential(configuration)
           ? [[GATEWAY_MODULE_API_KEY_VARIABLE, migratorReference(configuration.moduleCredentialVariable)] as const]
@@ -134,6 +138,7 @@ const providerIdentityEnvironment = (id: string): readonly (readonly [string, st
           (key) => [key, migratorReference(key)] as const,
         ),
         ...configuration.operatorValues.map(({ variable }) => [variable, migratorReference(variable)] as const),
+        ...unitValues,
       ];
 };
 

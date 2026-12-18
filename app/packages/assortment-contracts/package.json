@@ -17,6 +17,8 @@
     "./outbox/commerce-assortment-rule-retired-v1": "./src/outbox/commerce-assortment-rule-retired-v1.ts",
     "./outbox/commerce-assortment-rule-revision-created-v1": "./src/outbox/commerce-assortment-rule-revision-created-v1.ts",
     "./policy-event-fields": "./src/policy-event-fields.ts",
+    "./publication-disclosure": "./src/apis/publication-disclosure.ts",
+    "./publication-disclosure/client": "./src/api/publication-disclosure-client.ts",
     "./references": "./src/references.ts",
     "./resources/applicability-binding": "./src/resources/applicability-binding.ts",
     "./resources/closed-assortment-boundary": "./src/resources/closed-assortment-boundary.ts",
@@ -38,6 +40,7 @@
     "appId": "assortment",
     "moduleApis": [
       "discovery-disclosure",
+      "publication-disclosure",
       "seal-guest-discovery-coverage",
       "verify-guest-discovery-coverage"
     ],

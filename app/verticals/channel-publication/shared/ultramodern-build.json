@@ -1,0 +1,31 @@
+{
+  "deliveryUnit": {
+    "appId": "channel-publication",
+    "deployProfile": "cloudflare-ssr-mf-effect-v1",
+    "kind": "microvertical-delivery-unit",
+    "packageName": "@app/channel-publication",
+    "schemaVersion": 1,
+    "sourceRevision": "workspace",
+    "unitId": "app/channel-publication",
+    "version": "0.1.0",
+    "buildMarker": "4504cf492df49a68",
+    "build": "4504cf492df49a68"
+  },
+  "kind": "ultramodern-build-artifact",
+  "schemaVersion": 2,
+  "surfaces": {
+    "api": {
+      "appId": "channel-publication",
+      "deployProfile": "cloudflare-ssr-mf-effect-v1",
+      "kind": "microvertical-delivery-unit",
+      "packageName": "@app/channel-publication",
+      "schemaVersion": 1,
+      "sourceRevision": "workspace",
+      "unitId": "app/channel-publication",
+      "version": "0.1.0",
+      "buildMarker": "4504cf492df49a68",
+      "build": "4504cf492df49a68",
+      "surface": "api"
+    }
+  }
+}

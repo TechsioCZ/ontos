@@ -111,15 +111,22 @@ const resolveSnapshot = (
   if (current.effectiveTo !== undefined) {
     Object.assign(response, { nextApplicabilityBoundary: current.effectiveTo });
   }
+  if (current.publicPublicationChannels !== undefined && current.publicPublicationChannels.length > 0) {
+    Object.assign(response, { publicPublicationChannels: current.publicPublicationChannels });
+  }
   return response;
 };
 
 const assortmentFixtureWorkloadKey = 'commerce.assortment.symmy-fixture-currentness';
+/** Channel Publication checks the application, channel and publication statement of a feed or sitemap it builds. */
+const channelPublicationOwnerReadsWorkload = 'commerce.channel-publication.owner-reads';
 
 export type CurrentApplicationServices = CurrentStorefrontApplicationPersistence & {
   readonly buildAdmitted: boolean;
   readonly clientAdmitted: boolean;
   readonly clientBinding: ResolveStorefrontClientBindingPersistence;
+  /** Core admitted this call by the Channel Publication owner-reads binding of its Principal. */
+  readonly publicationAdmitted: boolean;
 };
 
 const admittedWorkload = (...[transaction, scope, workloadKey]: Parameters<typeof readScopedAdmittedWorkload>) =>
@@ -147,14 +154,16 @@ export const currentApplicationServicesForScope: ReadServiceFactory<CurrentAppli
       application: currentStorefrontApplicationPersistenceForScope(transaction, scope, compositionRevision, listAccess),
       buildAdmitted: admittedWorkload(transaction, scope, discoveryBuildFactsWorkload),
       clientAdmitted: admittedWorkload(transaction, scope, storefrontClientWorkload),
+      publicationAdmitted: admittedWorkload(transaction, scope, channelPublicationOwnerReadsWorkload),
     },
     { concurrency: 1 },
   ).pipe(
-    Effect.map(({ application, buildAdmitted, clientAdmitted }) => ({
+    Effect.map(({ application, buildAdmitted, clientAdmitted, publicationAdmitted }) => ({
       ...application,
       buildAdmitted,
       clientAdmitted,
       clientBinding: resolveStorefrontClientBindingPersistence(transaction),
+      publicationAdmitted,
     })),
   );
 
@@ -221,6 +230,7 @@ const isStaffBindingProof = (scope: OperationalScope): boolean =>
 const servesAStorefront = (scope: OperationalScope): boolean => {
   const caller = readVerifiedGatewayActor(scope)?.appId;
   return (
+    caller === 'availability' ||
     caller === 'commerce-storefront-api' ||
     (caller === 'assortment' &&
       readVerifiedGatewayWorkload(scope)?.workloadKey !== assortmentFixtureWorkloadKey &&
@@ -236,6 +246,15 @@ const isTrustedStorefront = (input: CurrentStorefrontApplicationRequest, scope: 
   scope.trustedStorefrontId === undefined
     ? !servesAStorefront(scope)
     : input.storefrontAppId === scope.trustedStorefrontId;
+
+/**
+ * The publication integration asking with its key alone: admitted by its owner-reads binding, yet neither under the
+ * delivery the Shell delegated nor relayed by Channel Publication. Its builds read only what a delivery admits.
+ */
+const asksWithoutAdmission = ({ scope, services }: ReadLoadContext<CurrentApplicationServices>): boolean =>
+  services.publicationAdmitted &&
+  readVerifiedGatewayWorkload(scope) === undefined &&
+  readVerifiedGatewayActor(scope) === undefined;
 
 /**
  * A claimed live Guest discovery relay: Customer Context calling B2C for a storefront client, claimed either by the
@@ -355,6 +374,9 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
     if (!isTrustedStorefront(input, context.scope)) {
       return yield* permissionDenied('The requested Storefront is outside the trusted operational context');
     }
+    if (asksWithoutAdmission(context)) {
+      return yield* permissionDenied('The publication integration reads only under an admitted delivery');
+    }
     if (claimsLiveGuestRelay(input, context)) {
       const guest = yield* readLiveGuestApplication(input, context);
       return { evidence: { resultCount: 1 }, result: guest };
@@ -385,15 +407,17 @@ export const currentStorefrontApplicationRead = defineRead(
     accessActor: {
       callers: [
         'assortment',
+        'availability',
         'commerce-market-catalog',
         'commerce-customer-context',
         'commerce-storefront-api',
         'content',
+        'channel-publication',
       ],
       reason:
-        "Assortment, Market, customer, Storefront API edge and Content modules check the Current storefront application for a verified requester's channel.",
+        "Assortment, Market, customer, Storefront API edge, Content and Channel Publication modules check the Current storefront application for a verified requester's channel.",
       subject: 'identity',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', channelPublicationOwnerReadsWorkload],
     },
     // Routine: a bounded application/channel snapshot without audit actor or administrative reason.
     accessDeclaration: {
@@ -407,8 +431,8 @@ export const currentStorefrontApplicationRead = defineRead(
     accessKind: 'detail',
     accessWorkload: {
       reason:
-        'Checks application applicability for the enrolled Assortment fixture and the Customer Context projection build',
-      workloads: [assortmentFixtureWorkloadKey, discoveryBuildFactsWorkload],
+        'Checks application applicability for the enrolled Assortment fixture, the Customer Context projection build and the Channel Publication builder',
+      workloads: [assortmentFixtureWorkloadKey, discoveryBuildFactsWorkload, channelPublicationOwnerReadsWorkload],
     },
     entrypoint: currentStorefrontApplicationEntrypoint,
     evidencePolicy: {

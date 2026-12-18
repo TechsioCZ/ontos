@@ -31,6 +31,8 @@ import type { Determination, VariantPublication } from '../domain/resolution.ts'
 
 /** The only machine client admitted to the published reads; which contexts it may read is decided by them. */
 export const STOREFRONT_CLIENT_WORKLOAD = 'commerce.storefront-client';
+/** Channel Publication's enrolled workload, which builds public feeds and sitemaps (D27, #2230). */
+export const PUBLICATION_WORKLOAD = 'commerce.channel-publication.owner-reads';
 
 /** The kinds a visitor opens as a page of their own, so the ones a storefront search may find. */
 export const SEARCHABLE_PAGE_KINDS = ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'] as const;
@@ -530,12 +532,16 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
       );
     }, withContentPersistenceFailure),
     /**
-     * Whether Core admitted this read through its machine-client branch. A staff caller is never one, whatever else it
-     * holds.
+     * Which machine Core admitted this read for: a staff caller is never the storefront client, whatever else it holds,
+     * and a holder of Channel Publication's workload binding is one however it called.
      */
-    storefrontClient: readScopedAdmittedWorkload(transaction, scope, STOREFRONT_CLIENT_WORKLOAD).pipe(
-      Effect.catchTag('AccessDecisionUnavailable', () => Effect.fail(contentPersistenceUnavailable())),
-    ),
+    admittedMachines: Effect.all(
+      {
+        publicationWorkload: readScopedAdmittedWorkload(transaction, scope, PUBLICATION_WORKLOAD),
+        storefrontClient: readScopedAdmittedWorkload(transaction, scope, STOREFRONT_CLIENT_WORKLOAD),
+      },
+      { concurrency: 1 },
+    ).pipe(Effect.catchTag('AccessDecisionUnavailable', () => Effect.fail(contentPersistenceUnavailable()))),
   };
 };
 

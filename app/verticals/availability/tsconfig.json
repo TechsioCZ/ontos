@@ -46,6 +46,15 @@
     },
     {
       "path": "../../packages/catalog-selection-contracts"
+    },
+    {
+      "path": "../../packages/assortment-contracts"
+    },
+    {
+      "path": "../../packages/commerce-market-catalog-contracts"
+    },
+    {
+      "path": "../../packages/storefront-registry-contracts"
     }
   ]
 }
