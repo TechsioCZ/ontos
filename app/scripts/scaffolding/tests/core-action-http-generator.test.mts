@@ -418,8 +418,9 @@ it.effect('Core ACTION resolvers reject generated local names, nested declaratio
       yield* Effect.promise(() =>
         writeFile(
           serverPath,
-          `${original 
-            }\n// const commentResolver = () => undefined;\nfunction resolverContainer() { const nestedResolver = () => undefined; }\n`,
+          `${
+            original
+          }\n// const commentResolver = () => undefined;\nfunction resolverContainer() { const nestedResolver = () => undefined; }\n`,
         ),
       );
       const before = yield* readAll(root, roots);
