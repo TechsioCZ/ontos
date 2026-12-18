@@ -1,5 +1,7 @@
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../../../../shared/domain/erp-import-overdue.ts';
-import { DateTime, Duration } from 'effect';
+import { DateTime, Duration, Schema } from 'effect';
+import { OrderErpRejectedSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ErpImportRejectedLine } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { Order, RecordsResponse, RecordsView } from '../../../../../shared/apis/records.ts';
 
 /** The list's ERP filter: what the integrator reported, as the records view reads it. */
@@ -18,6 +20,16 @@ export const erpReportingOf = (records: Pick<RecordsResponse, 'erpReportedOrderC
  */
 export const orderWaitsForErp = (order: Pick<Order, 'erpImport' | 'status'>, erpReporting: boolean): boolean =>
   erpReporting && order.erpImport === undefined && order.status !== 'CANCELLED';
+
+/** The lines the ERP refused in its last report; none unless that report was a refusal that named lines. */
+export const refusedLinesOf = (order: Pick<Order, 'erpImport'>): readonly ErpImportRejectedLine[] =>
+  Schema.is(OrderErpRejectedSchema)(order.erpImport) ? (order.erpImport.lines ?? []) : [];
+
+/** The refusal of the order line with this sku, when the ERP refused that line. */
+export const refusalOfSku = (
+  refused: readonly ErpImportRejectedLine[],
+  sku: string | undefined,
+): ErpImportRejectedLine | undefined => (sku === undefined ? undefined : refused.find((line) => line.sku === sku));
 
 /** How long a waiting order has waited for the ERP since it was placed; never negative. */
 export const erpWaitAge = (order: Pick<Order, 'createdAt'>, now: DateTime.Utc): Duration.Duration =>

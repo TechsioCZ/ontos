@@ -1,5 +1,5 @@
 import { assert, expect, it } from 'effect-rstest';
-import { Effect, Predicate, Redacted, Schema } from 'effect';
+import { Effect, Match, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { RecordOrderErpImportPayloadSchema } from '@app/merchandise/contracts/record-order-erp-import';
 import { RecordOrderErpImportActionConflictProblemSchema } from '@app/merchandise/apis/record-order-erp-import-action';
@@ -9,7 +9,12 @@ import {
   executeSymmyDemoOrderErpImport,
   symmyDemoOrderErpImportOwnerOperation,
 } from '../../api/symmy/demo-order-erp-import.ts';
-import { SymmyDemoOrderErpImportRequestSchema } from '../../api/symmy/demo-orders-contract.ts';
+import {
+  SymmyDemoOrderErpImportRequestSchema,
+  symmyDemoOrderErpImportCommand,
+} from '../../api/symmy/demo-orders-contract.ts';
+import { OrderErpRejectedSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ErpImportRejectedLine } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
 
 const orderId = '00000000-0000-4000-8000-0000000000a1';
@@ -147,3 +152,59 @@ it.effect('a route enrolled only for catalog import cannot report order imports'
     assert.equal(attempts, 0);
   }),
 );
+
+const refusedLine: ErpImportRejectedLine = {
+  code: 'QUANTITY_NOT_MULTIPLE',
+  detail: 'objednáno 2 ks, prodává se jen po 10 ks',
+  orderedQuantity: '2',
+  requiredMultiple: '10',
+  sku: '10056200030000',
+};
+const refusalReason = 'Položka SKU 10056200030000: množství 2 ks není násobkem nedělitelného množství 10 ks';
+
+it('a refusal may name its refused lines: one to fifty, each with a sku and a closed code', () => {
+  const is = Schema.is(SymmyDemoOrderErpImportRequestSchema);
+  expect(is({ lines: [refusedLine], outcome: 'rejected', reason: refusalReason })).toBe(true);
+  expect(is({ lines: [{ code: 'OTHER', sku: 'SKU-2' }], outcome: 'rejected', reason: refusalReason })).toBe(true);
+  expect(is({ lines: Array.from({ length: 50 }, () => refusedLine), outcome: 'rejected', reason: refusalReason })).toBe(
+    true,
+  );
+  for (const lines of [
+    [],
+    Array.from({ length: 51 }, () => refusedLine),
+    [{ ...refusedLine, code: 'WRONG_CODE' }],
+    [{ code: 'OTHER' }],
+    [{ ...refusedLine, sku: '' }],
+  ]) {
+    expect(is({ lines, outcome: 'rejected', reason: refusalReason })).toBe(false);
+  }
+});
+
+const refusedLinesOf = (payload: ReturnType<typeof symmyDemoOrderErpImportCommand>) =>
+  Match.value(payload.command.result).pipe(
+    Match.tag('Rejected', ({ lines }) => lines),
+    Match.orElse(() => {}),
+  );
+
+it('the owner command carries the refused lines only when the report names them', () => {
+  const named = symmyDemoOrderErpImportCommand(orderId, {
+    lines: [refusedLine],
+    outcome: 'rejected',
+    reason: refusalReason,
+  });
+  expect(Schema.is(RecordOrderErpImportPayloadSchema)(named)).toBe(true);
+  expect(refusedLinesOf(named)).toEqual([refusedLine]);
+  const plain = symmyDemoOrderErpImportCommand(orderId, { outcome: 'rejected', reason: refusalReason });
+  expect(Schema.is(RecordOrderErpImportPayloadSchema)(plain)).toBe(true);
+  expect(refusedLinesOf(plain)).toBeUndefined();
+});
+
+it('a stored refusal without lines still decodes, with no lines', () => {
+  const stored = Schema.decodeUnknownSync(OrderErpRejectedSchema)({
+    _tag: 'Rejected',
+    reason: refusalReason,
+    rejectedSince: '2026-12-17T09:00:00Z',
+  });
+  expect(stored.reason).toBe(refusalReason);
+  expect('lines' in stored).toBe(false);
+});

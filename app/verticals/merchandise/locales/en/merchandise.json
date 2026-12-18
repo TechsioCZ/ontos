@@ -338,7 +338,15 @@
           "waitingDetail": "The ERP integration has not yet reported whether it took the order. Waiting since {{waitingSince}} ({{age}}).",
           "waitingFor": "Waiting for ERP · {{age}}",
           "overdueDetail": "The ERP integration has not yet reported whether it took the order and it has waited over 30 minutes: since {{waitingSince}} ({{age}}).",
-          "editLocked": "The order is in the ERP as document {{documentNumber}}; change it in Abra."
+          "editLocked": "The order is in the ERP as document {{documentNumber}}; change it in Abra.",
+          "lineCodes": {
+            "other": "The ERP refused this line",
+            "priceMismatch": "The price differs in the ERP",
+            "quantityNotMultiple": "Quantity is not a multiple of the sales pack",
+            "unknownItem": "The ERP does not know this item"
+          },
+          "hintGeneric": "Change the line as its reason says; the order is passed on at the next run.",
+          "hintQuantity": "Change the quantity to a multiple of {{multiple}}; the order is passed on at the next run."
         }
       },
       "productDetail": {

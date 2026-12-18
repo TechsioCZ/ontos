@@ -217,3 +217,37 @@ it.live('a net-first order recaps goods and shipping nets and the VAT of each ra
     expect(shown).toContain(formatMoney(amounts.totalMinor, 'CZK'));
   }),
 );
+
+const refusedLine = {
+  code: 'QUANTITY_NOT_MULTIPLE',
+  detail: 'objednáno 3 ks, prodává se jen po 10 ks',
+  orderedQuantity: '3',
+  requiredMultiple: '10',
+  sku: 'VRUT-1',
+} as const;
+const refusedWithLines = orderOf({
+  erpImport: { _tag: 'Rejected', lines: [refusedLine], reason, rejectedSince: firstRefused },
+});
+
+it.live('a refused order highlights the refused line with its reason and what staff can do next', () =>
+  Effect.gen(function* refusedLines() {
+    yield* pinTestDocument;
+    const shown = yield* detailText(refusedWithLines, true);
+    const refusedRow = document.querySelector('[data-erp-refused="QUANTITY_NOT_MULTIPLE"]');
+    expect(refusedRow?.className).toContain('bg-danger-light');
+    expect(refusedRow?.textContent).toContain(
+      `${czech('merchandise.pages.orders.erpImport.lineCodes.quantityNotMultiple')}: ${refusedLine.detail}`,
+    );
+    expect(shown).toContain(czech('merchandise.pages.orders.erpImport.hintQuantity', { multiple: '10 ks' }));
+    // A refusal without lines shows the reason only: no line is highlighted and no line hint appears.
+    const withoutLines = yield* detailText(rejected, true);
+    expect(withoutLines).toContain(
+      czech('merchandise.pages.orders.erpImport.rejectedDetail', {
+        reason,
+        rejectedSince: formatDateTime(firstRefused),
+      }),
+    );
+    expect(document.querySelector('[data-erp-refused]')).toBeNull();
+    expect(withoutLines).not.toContain(czech('merchandise.pages.orders.erpImport.hintGeneric'));
+  }),
+);
