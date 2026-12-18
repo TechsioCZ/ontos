@@ -615,11 +615,12 @@ const tierFormula = (edges: readonly StructuredCompiledEdge[], level: number, sl
  * satisfies it, or the member-level lexemes of all its tokens are present". Shared formula nodes
  * stay shared query nodes.
  */
-const prefilterOf = (formula: LeafFormula, nodes: LeafNodes): TsQueryNode => {
+const prefilterOf = (formula: LeafFormula, leaves: readonly TsQueryNode[]): TsQueryNode => {
   const done = new Map<LeafFormula, TsQueryNode>();
   const leafQueries = new Map<number, TsQueryNode>();
   const leafQuery = (index: number): TsQueryNode => {
-    const query = leafQueries.get(index) ?? { items: [nodes.leaf(index), nodes.memberProbe(index)], kind: KIND_OR };
+    const leaf = leaves[index] ?? FALSE_QUERY;
+    const query = leafQueries.get(index) ?? { items: [leaf, structuredMemberProbe(leaf)], kind: KIND_OR };
     leafQueries.set(index, query);
     return query;
   };
@@ -652,47 +653,32 @@ const restricted = (node: TsQueryNode, weights: WeightRestriction): TsQueryNode 
 };
 
 /**
- * The leaf-derived query nodes of one compile. The prefilter and every slot and level that covers
- * a leaf ask for the same member form, and every weight class asks for the same restriction of it;
- * each is one object, so the cap check over the score queries summarises it once.
+ * The restricted leaves of the score queries of one compile. Every slot and level whose covering
+ * leaves include a leaf asks for the same restriction of it per weight class, and for the same
+ * member form of that restriction; each is one object, so the cap check over the score queries
+ * summarises it once. The prefilter uses the unrestricted leaves and shares none of these.
  */
-interface LeafNodes {
-  /** The leaf expression itself, or `false` when the index is outside the graph. */
-  readonly leaf: (index: number) => TsQueryNode;
-  /** The member-level form of the leaf, shared by every formula and score query that uses it. */
-  readonly memberProbe: (index: number) => TsQueryNode;
+interface RestrictedLeaves {
   /** The leaf restricted to `weights`, shared by every score query with the same classes. */
   readonly restricted: (index: number, weights: WeightRestriction) => TsQueryNode;
   /** The member-level form of the restricted leaf, shared in the same way. */
   readonly restrictedMemberProbe: (index: number, weights: WeightRestriction) => TsQueryNode;
 }
 
-const leafNodesOf = (leaves: readonly TsQueryNode[]): LeafNodes => {
-  const memberProbes = new Map<number, TsQueryNode>();
+const restrictedLeavesOf = (leaves: readonly TsQueryNode[]): RestrictedLeaves => {
   const restrictedLeaves = new Map<string, TsQueryNode>();
   const restrictedMemberProbes = new Map<string, TsQueryNode>();
-  const leaf = (index: number): TsQueryNode => leaves[index] ?? FALSE_QUERY;
   const restrictedLeaf = (index: number, weights: WeightRestriction): TsQueryNode => {
     const key = `${index}${SCORE_KEY_SEPARATOR}${weights}`;
     const known = restrictedLeaves.get(key);
     if (known !== undefined) {
       return known;
     }
-    const node = restricted(leaf(index), weights);
+    const node = restricted(leaves[index] ?? FALSE_QUERY, weights);
     restrictedLeaves.set(key, node);
     return node;
   };
   return {
-    leaf,
-    memberProbe: (index) => {
-      const known = memberProbes.get(index);
-      if (known !== undefined) {
-        return known;
-      }
-      const node = structuredMemberProbe(leaf(index));
-      memberProbes.set(index, node);
-      return node;
-    },
     restricted: restrictedLeaf,
     restrictedMemberProbe: (index, weights) => {
       const key = `${index}${SCORE_KEY_SEPARATOR}${weights}`;
@@ -711,7 +697,7 @@ const leafNodesOf = (leaves: readonly TsQueryNode[]): LeafNodes => {
  * Score queries of one slot at one level, for the short vector: the level expressions of every
  * edge covering the slot, restricted to the weight classes, each with its member-level form.
  */
-const scoreQueriesOf = (leafIndexes: readonly number[], nodes: LeafNodes): StructuredScoreQueries => {
+const scoreQueriesOf = (leafIndexes: readonly number[], nodes: RestrictedLeaves): StructuredScoreQueries => {
   const forWeights = (weights: WeightRestriction): TsQueryNode =>
     leafIndexes.length === 0
       ? FALSE_QUERY
@@ -729,7 +715,7 @@ const scoreQueriesOf = (leafIndexes: readonly number[], nodes: LeafNodes): Struc
 /** `[slot][level]`; slots and levels with the same covering leaves share one triple. */
 const scoreQueries = (
   graph: LeafGraph,
-  nodes: LeafNodes,
+  nodes: RestrictedLeaves,
   slotCount: number,
   levelCount: number,
 ): readonly (readonly StructuredScoreQueries[])[] => {
@@ -770,8 +756,8 @@ const withoutLexical = (prefilter?: TsQueryNode): LexicalPart => ({
 const tooLarge = (query: TsQueryNode, prefix: string, summaries?: TsQuerySummaryCache): boolean =>
   measureTsQuery(query, prefix, summaries).storageBytes > TSQUERY_MAX_STORAGE_BYTES;
 
-const prefilterTooLarge = (query: TsQueryNode, summaries?: TsQuerySummaryCache): boolean => {
-  const { operands, storageBytes } = measureTsQuery(query, '', summaries);
+const prefilterTooLarge = (query: TsQueryNode): boolean => {
+  const { operands, storageBytes } = measureTsQuery(query);
   return (
     operands > STRUCTURED_MAX_PREFILTER_OPERANDS ||
     storageBytes + operands * STRUCTURED_MAX_SCOPE_PREFIX_BYTES > TSQUERY_MAX_STORAGE_BYTES
@@ -923,19 +909,18 @@ const compileGraph = (input: GraphInput): Result.Result<LexicalPart, LexicalTooC
   if (graph.leaves.length > STRUCTURED_MAX_LEAVES) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MANY_EXPANSIONS }));
   }
-  const nodes = leafNodesOf(graph.leaves);
   const tierFormulas = levels.map((mechanism, level) => ({
     formula: tierFormula(graph.edges, level, slotCount),
     mechanism,
   }));
-  const prefilter = prefilterOf(tierFormulas.at(-1)?.formula ?? FALSE_FORMULA, nodes);
-  // The prefilter and the score queries share leaf nodes; one summary per node measures them all.
-  const summaries: TsQuerySummaryCache = new Map();
-  if (prefilterTooLarge(prefilter, summaries)) {
+  const prefilter = prefilterOf(tierFormulas.at(-1)?.formula ?? FALSE_FORMULA, graph.leaves);
+  if (prefilterTooLarge(prefilter)) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MUCH_WORK }));
   }
-  const scores = scoreQueries(graph, nodes, slotCount, levels.length);
+  const scores = scoreQueries(graph, restrictedLeavesOf(graph.leaves), slotCount, levels.length);
   const distinctScores = new Set(scores.flatMap((slot) => slot.flatMap((queries) => [...queries])));
+  // The score queries share their restricted leaves; one summary per node measures them all.
+  const summaries: TsQuerySummaryCache = new Map();
   if ([...distinctScores].some((query) => tooLarge(query, '', summaries))) {
     return Result.fail(new LexicalTooComplex({ code: TOO_MUCH_WORK }));
   }
