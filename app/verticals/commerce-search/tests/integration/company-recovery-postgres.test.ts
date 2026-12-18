@@ -390,6 +390,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
         attributeRoleBindings: {},
         expectedConfigurationGeneration: 0,
         expectedProfileFingerprint,
+        groupUnits: [],
         laneId,
       }),
     );

@@ -5,7 +5,11 @@ import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { assessConfigurationReadiness } from '../../src/configuration/lifecycle/assessment.ts';
 import type { AssessConfigurationReadinessInput } from '../../src/configuration/lifecycle/assessment.ts';
-import { ReadinessLaneIdSchema, ReadinessSliceIdSchema } from '../../src/configuration/lifecycle/contracts.ts';
+import {
+  ReadinessGroupUnitIdSchema,
+  ReadinessLaneIdSchema,
+  ReadinessSliceIdSchema,
+} from '../../src/configuration/lifecycle/contracts.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import type { SearchOptionsPatch } from '../../src/configuration/policy/schema.ts';
@@ -60,6 +64,7 @@ const inputFor = Effect.fn('test.inheritanceInput')(function* inputFor(tenantOpt
       slices: [
         {
           currentLanes: [],
+          groupUnits: [],
           metricBindings: {},
           metrics: [],
           servingLaneId: null,
@@ -73,11 +78,11 @@ const inputFor = Effect.fn('test.inheritanceInput')(function* inputFor(tenantOpt
   } satisfies AssessConfigurationReadinessInput;
 });
 
-/** Serves every lane the assessment asks for, so only the options themselves can block. */
+/** Serves every lane and group unit the assessment asks for, so only the options themselves can block. */
 const withServedLanes = Effect.fn('test.withServedLanes')(function* withServedLanes(
   input: AssessConfigurationReadinessInput,
 ) {
-  const { laneRequests } = yield* assessConfigurationReadiness(input);
+  const { groupRequests, laneRequests } = yield* assessConfigurationReadiness(input);
   return {
     ...input,
     scopes: input.scopes.map((entry) => ({
@@ -92,6 +97,18 @@ const withServedLanes = Effect.fn('test.withServedLanes')(function* withServedLa
                   laneId: ReadinessLaneIdSchema.make(`lane-${sliceId}`),
                   profileFingerprint,
                   state: 'VERIFIED' as const,
+                },
+              ]
+            : [],
+        ),
+        groupUnits: groupRequests.flatMap(({ sliceId, unit }) =>
+          sliceId === candidate.sliceId
+            ? [
+                {
+                  group: unit.group,
+                  profileFingerprint: unit.profileFingerprint,
+                  state: 'SERVING' as const,
+                  unitId: ReadinessGroupUnitIdSchema.make(`unit-${sliceId}-${unit.group.toLowerCase()}`),
                 },
               ]
             : [],

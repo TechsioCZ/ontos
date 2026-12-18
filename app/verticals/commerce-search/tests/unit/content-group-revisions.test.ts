@@ -208,7 +208,7 @@ const fixture = Effect.gen(function* contentUnitFixture() {
       .queryPage(titleSearch(query), scope)
       .pipe(Effect.map(({ hits }) => hits.map(({ document }) => servedOf(document))));
   const catchUp = catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
-  yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+  yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
   return { catchUp, content, found, seller };
 });
 
