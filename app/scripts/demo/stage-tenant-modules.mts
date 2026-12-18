@@ -44,6 +44,7 @@ export type StageMarketModuleKey = (typeof stageMarketModuleKeys)[number];
  * are never part of it. None of these modules declares an intrinsic dependency, so Core activates each on its own; the
  * owners come first so Symmy never runs without them. The test derives this list from the manifest and the Shell.
  */
+export const symmyModuleKey = 'integration.symmy';
 export const symmyAkrosModuleKeys = [
   'commerce.catalog',
   'commerce.customer-context',
@@ -53,7 +54,7 @@ export const symmyAkrosModuleKeys = [
   'party.registry',
   'pricing.price-group-catalog',
   'privacy.core',
-  'integration.symmy',
+  symmyModuleKey,
 ] as const;
 export type SymmyAkrosModuleKey = (typeof symmyAkrosModuleKeys)[number];
 export type StageModuleKey = StageMarketModuleKey | SymmyAkrosModuleKey;
@@ -105,7 +106,12 @@ export const activationSellingEvidence = (
       );
 };
 
-/** The release's own rules: `commerce.tax` wherever a Tenant sells or invoices. */
+/**
+ * The release's own rules: `commerce.tax` wherever a Tenant sells or invoices; `commerce.content` wherever Symmy C14
+ * feeds the AKROS playground (`integration.symmy` is active only there, by the reviewed activation), so the blog
+ * reads Content after a deploy alone.
+ */
 export const stageReleaseModuleRules: readonly ReleaseModuleRule[] = [
   { moduleKey: taxModuleKey, whereActive: sellingModuleKeys },
+  { moduleKey: contentModuleKey, whereActive: [symmyModuleKey] },
 ];
