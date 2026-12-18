@@ -388,7 +388,7 @@ export const sk: Dictionary = {
       addValid: (lines: number) => `Pridať platné riadky (${formatCount(lines)})`,
       cancel: "Zrušiť",
       checking: "Overujem položky…",
-      chooseFile: "Súbor CSV",
+      chooseFile: "Súbor CSV alebo XLSX",
       columns: {
         code: "Kód",
         item: "Položka",
@@ -399,12 +399,13 @@ export const sk: Dictionary = {
       },
       emptyFile: "V súbore nie sú žiadne riadky s kódom a množstvom.",
       exportCsv: "Stiahnuť košík (CSV)",
+      exportXlsx: "Stiahnuť košík (XLSX)",
       failed: "Položky sa teraz nepodarilo overiť. Skúste to prosím znova.",
       fileName: "košík",
       header: { code: "kód", name: "názov", quantity: "množstvo", unit: "jednotka" },
       importAction: "Importovať zo súboru",
       importHint: (rows: number) =>
-        `Súbor CSV so stĺpcami kód a množstvo (oddeľovač bodkočiarka alebo čiarka), najviac ${formatCount(rows)} riadkov. Pred pridaním uvidíte náhľad.`,
+        `Súbor CSV alebo XLSX so stĺpcami kód a množstvo (u CSV oddeľovač bodkočiarka alebo čiarka), najviac ${formatCount(rows)} riadkov. Pred pridaním uvidíte náhľad.`,
       importTitle: "Import položiek do košíka",
       status: {
         adjusted: "Upravené na povolené množstvo",
@@ -414,6 +415,12 @@ export const sk: Dictionary = {
         unknown: "Neznámy kód",
       },
       truncated: (rows: number) => `Načítaných len prvých ${formatCount(rows)} riadkov súboru.`,
+      xlsx: {
+        tooLarge: "Súbor XLSX má viac ako 2 MB. Zmenšite ho a skúste to znova.",
+        tooManyRows: (rows: number) =>
+          `Súbor XLSX má viac ako ${formatCount(rows)} riadkov. Rozdeľte ho a skúste to znova.`,
+        unreadable: "Súbor XLSX sa nepodarilo prečítať. Uložte ho ako CSV alebo skúste iný súbor.",
+      },
     },
     incrementQuantityOf: (label: string) => `Zvýšiť množstvo: ${label}`,
     issue: {

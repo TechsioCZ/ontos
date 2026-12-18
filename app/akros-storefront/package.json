@@ -38,6 +38,7 @@
     "@ontos/storefront-runtime": "workspace:*",
     "@techsio/ui-kit": "catalog:",
     "effect": "4.1.4",
+    "fflate": "0.8.3",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -50,7 +51,6 @@
     "@types/node": "^26.4.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "fflate": "0.8.3",
     "happy-dom": "21.0.4",
     "jsdom": "30.1.1",
     "oxfmt": "0.79.0",

@@ -386,7 +386,7 @@ export const cs = {
       addValid: (lines: number) => `Přidat platné řádky (${formatCount(lines)})`,
       cancel: "Zrušit",
       checking: "Ověřuji položky…",
-      chooseFile: "Soubor CSV",
+      chooseFile: "Soubor CSV nebo XLSX",
       columns: {
         code: "Kód",
         item: "Položka",
@@ -397,12 +397,13 @@ export const cs = {
       },
       emptyFile: "V souboru nejsou žádné řádky s kódem a množstvím.",
       exportCsv: "Stáhnout košík (CSV)",
+      exportXlsx: "Stáhnout košík (XLSX)",
       failed: "Položky se teď nepodařilo ověřit. Zkuste to prosím znovu.",
       fileName: "košík",
       header: { code: "kód", name: "název", quantity: "množství", unit: "jednotka" },
       importAction: "Importovat ze souboru",
       importHint: (rows: number) =>
-        `Soubor CSV se sloupci kód a množství (oddělovač středník nebo čárka), nejvýše ${formatCount(rows)} řádků. Před přidáním uvidíte náhled.`,
+        `Soubor CSV nebo XLSX se sloupci kód a množství (u CSV oddělovač středník nebo čárka), nejvýše ${formatCount(rows)} řádků. Před přidáním uvidíte náhled.`,
       importTitle: "Import položek do košíku",
       status: {
         adjusted: "Upraveno na povolené množství",
@@ -412,6 +413,13 @@ export const cs = {
         unknown: "Neznámý kód",
       },
       truncated: (rows: number) => `Načteno jen prvních ${formatCount(rows)} řádků souboru.`,
+      xlsx: {
+        tooLarge: "Soubor XLSX má více než 2 MB. Zmenšete ho a zkuste to znovu.",
+        tooManyRows: (rows: number) =>
+          `Soubor XLSX má více než ${formatCount(rows)} řádků. Rozdělte ho a zkuste to znovu.`,
+        unreadable:
+          "Soubor XLSX se nepodařilo přečíst. Uložte ho jako CSV nebo zkuste jiný soubor.",
+      },
     },
     incrementQuantityOf: (label: string) => `Zvýšit množství: ${label}`,
     issue: {
