@@ -31,10 +31,16 @@ import {
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
 import { buildRequestedLanes, chooseLane } from '../../src/projection/lane-build/build.ts';
-import type { ClaimedLane, LaneBuildPorts, LaneClaim, LaneTarget } from '../../src/projection/lane-build/build.ts';
+import type {
+  ClaimedLane,
+  LaneBuildPorts,
+  LaneClaim,
+  LanePromotion,
+  LaneTarget,
+} from '../../src/projection/lane-build/build.ts';
 import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
 import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
-import type { LaneDescriptor, LaneWork } from '../../src/projection/lane-build/descriptor.ts';
+import type { LaneDescriptor, LaneWork, LaneWorkLane } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
 import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
 import { catchUpStep, reconcileStep, recoverStep } from '../../src/projection/lane-build/maintenance.ts';
@@ -158,6 +164,7 @@ const fakePorts = (
     readonly claim?: (target: LaneTarget) => LaneClaim;
     readonly failSlice?: string;
     readonly outcome?: 'ABANDONED' | 'ACTIVATED' | 'DEFERRED';
+    readonly promotion?: LanePromotion;
   },
 ): LaneBuildPorts<InstanceType<typeof CoreSearchProjectionUnavailable>> => ({
   build: (claim: ClaimedLane) =>
@@ -200,7 +207,7 @@ const fakePorts = (
   promote: (promoted) =>
     Effect.sync(() => {
       options.calls.push(['promote', promoted.laneId]);
-      return true;
+      return options.promotion ?? 'SERVING';
     }),
   readWork: Effect.succeed(work),
 });
@@ -402,6 +409,106 @@ it.effect('nothing is started after the turn deadline', () =>
   }),
 );
 
+/** The sealed lane of the enrolled slice, not promoted yet. */
+const sealedPlannedLane = fixtureSlices(lane({ laneId: plannedLaneId, state: 'VERIFIED' })).pipe(
+  Effect.flatMap(({ serving }) => {
+    const [sealed] = serving.lanes;
+    return sealed === undefined ? Effect.die('The fixture has a lane') : Effect.succeed(sealed);
+  }),
+);
+
+/*
+ * A group unit that does not serve yet holds a lane's promotion back (D26 section 4), but never the runner: the turn
+ * is not pending (no short wake), a REBUILD whose lane is sealed is finished, and the promotion is tried again at the
+ * seller's ordinary wakes, which also retry the group build, until the unit serves.
+ */
+it.effect('a lane that waits for its group units leaves the turn idle, finishes its REBUILD and promotes later', () =>
+  Effect.gen(function* waitsForGroupUnits() {
+    const { planned, work } = yield* fixtureSlices();
+    const acknowledged: string[] = [];
+    const calls: Call[] = [];
+    const rebuild = {
+      ...deadline,
+      completeRebuild: (ids: readonly string[]) =>
+        Effect.sync(() => {
+          acknowledged.push(...ids);
+        }),
+      requests: [request('REBUILD')],
+    };
+    expect(
+      yield* buildRequestedLanes(fakePorts({ ...work, slices: [planned] }, { calls, promotion: 'WAITING' }), rebuild),
+    ).toEqual({ pending: false });
+    expect(calls).toEqual([
+      ['describe', plannedSliceId],
+      ['claim', `${plannedSliceId}:true`],
+      ['build', plannedSliceId],
+      ['promote', plannedLaneId],
+    ]);
+    expect(acknowledged).toEqual([requestId]);
+
+    // Each later wake retries only the promotion of the sealed lane: no new build, no short wake.
+    const sealed = { ...work, slices: [{ ...planned, lanes: [yield* sealedPlannedLane] }] };
+    const waiting: Call[] = [];
+    const idle = { ...deadline, requests: [] };
+    expect(yield* buildRequestedLanes(fakePorts(sealed, { calls: waiting, promotion: 'WAITING' }), idle)).toEqual({
+      pending: false,
+    });
+    const retry = [
+      ['describe', plannedSliceId],
+      ['claim', `${plannedSliceId}:false`],
+      ['promote', plannedLaneId],
+    ];
+    expect(waiting).toEqual(retry);
+    const served: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(sealed, { calls: served }), idle)).toEqual({ pending: false });
+    expect(served).toEqual(retry);
+  }),
+);
+
+it.effect('a sealed successor of a serving slice is retried at every idle wake until its group units serve', () =>
+  Effect.gen(function* retriesSuccessor() {
+    const fixture = workJson(lane({ profileFingerprint: 'previous' }));
+    const [, servingSlice] = fixture.slices;
+    const work = yield* decodeLaneWork({
+      ...fixture,
+      slices: [
+        {
+          ...servingSlice,
+          lanes: [lane({ profileFingerprint: 'previous' }), lane({ laneId: plannedLaneId, state: 'VERIFIED' })],
+        },
+      ],
+    });
+    const idle = { ...deadline, requests: [] };
+    const retry = [
+      ['describe', servingSliceId],
+      ['claim', `${servingSliceId}:false`],
+      ['promote', plannedLaneId],
+    ];
+    const waiting: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(work, { calls: waiting, promotion: 'WAITING' }), idle)).toEqual({
+      pending: false,
+    });
+    expect(waiting).toEqual(retry);
+    const served: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(work, { calls: served }), idle)).toEqual({ pending: false });
+    expect(served).toEqual(retry);
+  }),
+);
+
+it.effect('a promotion refused for another reason keeps the turn pending, as before', () =>
+  Effect.gen(function* refusedPromotion() {
+    const { planned, work } = yield* fixtureSlices();
+    const calls: Call[] = [];
+    expect(
+      yield* buildRequestedLanes(fakePorts({ ...work, slices: [planned] }, { calls, promotion: 'REFUSED' }), {
+        ...deadline,
+        requests: [],
+      }),
+    ).toEqual({ pending: true });
+    expect(calls.at(-1)).toEqual(['promote', plannedLaneId]);
+  }),
+);
+
 it.effect('chooses the lane of exactly the active descriptor', () =>
   Effect.gen(function* choosesTheLane() {
     const { planned, serving } = yield* fixtureSlices();
@@ -584,6 +691,13 @@ it.effect('the idle layout check compares the active Core generation with the ef
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 
+/** A host that installs neither group owner: no Category or Content unit is ever wanted. */
+const withoutGroupOwners = {
+  ...commerceSearchCapabilityStates,
+  'catalog.category-public': { kind: 'not_installed' },
+  'content.publication': { kind: 'not_installed' },
+} as const;
+
 const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
   Effect.gen(function* makeClaimPorts() {
     const capabilities = yield* CommerceSearchCapabilities;
@@ -649,13 +763,59 @@ it.effect('a seal that expires at promotion leads to a fresh claim, not repeated
     const candidate = first.kind === 'PROMOTE' ? first.lane : yield* Effect.die(`Expected PROMOTE, got ${first.kind}`);
     expect(candidate.laneId).toBe(plannedLaneId);
     verified.current = false;
-    expect(yield* ports.promote(candidate, descriptor)).toBe(false);
+    expect(yield* ports.promote(candidate, descriptor)).toBe('REFUSED');
     const second = yield* ports.claim(target, descriptor);
     const replacement = second.kind === 'BUILD' ? second.lane : yield* Effect.die(`Expected BUILD, got ${second.kind}`);
     expect(replacement.laneId).not.toBe(plannedLaneId);
     expect(replacement.state).toBe('REQUESTED');
     expect(replacement.sealRevision).toBe('0');
     expect(routines.at(-1)?.params[2]).toBe(replacement.laneId);
+    // This host answers no Category or Content group, so no group unit is wanted: only the seal refused the lane.
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withoutGroupOwners))),
+);
+
+/*
+ * Point 2 of the C12 review: a lane can wait for its group units longer than its seal is valid. The claim at each
+ * wake decides with the database clock: a sealed lane whose seal or release deadline passed is retired and built
+ * afresh (`request_lane`), never promoted; the fresh lane waits again and serves once the units serve.
+ */
+it.effect('a lane whose seal expires while it waits for its group units is rebuilt, then serves once they serve', () =>
+  Effect.gen(function* expiresWhileWaiting() {
+    const verified = { current: true, lane: lane({ laneId: plannedLaneId, state: 'VERIFIED' }) };
+    const { ports, routines } = yield* claimPorts(verified);
+    const built: string[] = [];
+    const promoted: string[] = [];
+    const waiting: LaneBuildPorts<InstanceType<typeof CoreSearchProjectionUnavailable>> = {
+      ...ports,
+      build: (claim) =>
+        Effect.sync(() => {
+          built.push(claim.lane.laneId);
+          return 'ACTIVATED' as const;
+        }),
+      describe: () => Effect.succeed(descriptor),
+    };
+    const idle = { ...deadline, requests: [] };
+    // Sealed and current: the promotion waits for the Category and Content units, nothing is built again.
+    expect(yield* buildRequestedLanes(waiting, idle)).toEqual({ pending: false });
+    expect(built).toEqual([]);
+    expect(routines.map(({ name }) => name)).toContain(runRoutines.readGroupUnits.name);
+    // The seal passed during the wait: the claim retires the lane and builds a fresh one, which waits again.
+    verified.current = false;
+    expect(yield* buildRequestedLanes(waiting, idle)).toEqual({ pending: false });
+    const [fresh] = built;
+    expect(built).toHaveLength(1);
+    expect(fresh).not.toBe(plannedLaneId);
+    // The units serve: the next wake promotes the fresh lane.
+    const serving = {
+      ...waiting,
+      promote: (candidate: LaneWorkLane) =>
+        Effect.sync((): LanePromotion => {
+          promoted.push(candidate.laneId);
+          return 'SERVING';
+        }),
+    };
+    expect(yield* buildRequestedLanes(serving, idle)).toEqual({ pending: false });
+    expect(promoted).toEqual([fresh]);
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 
