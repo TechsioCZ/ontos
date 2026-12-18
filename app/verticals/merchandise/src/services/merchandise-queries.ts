@@ -1,6 +1,6 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
-import { and, asc, desc, eq, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, lt, mapColumnsInSQLToAlias, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
@@ -8,6 +8,7 @@ import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { flow } from 'effect/Function';
 import { MOVEMENT_PAGE_LIMIT, PRODUCT_DETAIL_PAGE_LIMIT } from '../../shared/apis/records.ts';
 import type { CategoryTrail, LedgerMovement, RecordsView } from '../../shared/apis/records.ts';
+import type { DemoOrderExportRequest } from '../../shared/apis/demo-order-export.ts';
 import type {
   StorefrontCatalogQuery,
   StorefrontCatalogQuerySchema,
@@ -1617,6 +1618,70 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
       .from(counted)
       .leftJoin(selected, sql`true`)
       .orderBy(direction(selected.createdAt), direction(selected.ordinal)),
+    'Orders could not be read',
+  );
+  const total = result[0]?.total ?? 0;
+  const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
+  const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
+    concurrency: 1,
+  }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));
+  return { orders: decoded, total };
+});
+
+/** The ERP's report state as the integrator's export filter sees it (see `DemoOrderExportErpImportFilterSchema`). */
+const erpImportExportFilter = (state: DemoOrderExportRequest['erpImport']): SQL | undefined =>
+  state === undefined
+    ? undefined
+    : Match.value(state).pipe(
+        Match.when('pending', () =>
+          and(
+            ne(orders.status, 'CANCELLED'),
+            sql`coalesce(${orders.document}->'erpImport'->>'_tag', '') <> 'Imported'`,
+          ),
+        ),
+        Match.when('rejected', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Rejected'`),
+        Match.when('imported', () => sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+        Match.when('none', () => sql`${orders.document}->'erpImport' is null`),
+        Match.exhaustive,
+      );
+
+/**
+ * The integrator's export page: one statement counts the filtered set and selects its page. Oldest first, then id, so
+ * a page read while orders arrive neither skips nor repeats an order.
+ */
+export const orderExportPage = Effect.fn('MerchandiseQueries.orderExportPage')(function* orderExportPage(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  input: DemoOrderExportRequest,
+) {
+  const where = and(
+    whereScope(orders, scope),
+    eq(orders.removed, false),
+    input.orderId === undefined ? undefined : eq(orders.id, input.orderId),
+    input.status === undefined ? undefined : inArray(orders.status, [...input.status]),
+    input.excludeStatus === undefined ? undefined : ne(orders.status, input.excludeStatus),
+    input.updatedSince === undefined ? undefined : gte(orders.updatedAt, DateTime.toDate(input.updatedSince)),
+    erpImportExportFilter(input.erpImport),
+  );
+  const counted = db
+    .select({ total: sql<number>`count(*)::int`.as('total') })
+    .from(orders)
+    .where(where)
+    .as('order_total');
+  const selected = db
+    .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id })
+    .from(orders)
+    .where(where)
+    .orderBy(asc(orders.createdAt), asc(orders.id))
+    .limit(input.limit)
+    .offset(input.offset)
+    .as('order_page');
+  const result = yield* query(
+    db
+      .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
+      .from(counted)
+      .leftJoin(selected, sql`true`)
+      .orderBy(asc(selected.createdAt), asc(selected.id)),
     'Orders could not be read',
   );
   const total = result[0]?.total ?? 0;

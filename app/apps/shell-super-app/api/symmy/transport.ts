@@ -110,6 +110,7 @@ import {
   SymmyDemoOrderIdSchema,
   SymmyDemoOrderNotFoundProblemSchema,
   SymmyDemoOrderResponseSchema,
+  SymmyDemoOrdersFilterProblemSchema,
   SymmyDemoOrdersQuerySchema,
   SymmyDemoOrdersResponseSchema,
 } from './demo-orders-contract.ts';
@@ -548,6 +549,7 @@ const handle = <Request extends SymmyIngressRequest, Result, DispatchProblem>(
 
 const demoReadProblems = Schema.Union(symmyReadOptions.error);
 const demoOrderProblems = Schema.Union([...symmyReadOptions.error, SymmyDemoOrderNotFoundProblemSchema]);
+const demoOrdersProblems = Schema.Union([...symmyReadOptions.error, SymmyDemoOrdersFilterProblemSchema]);
 const demoCatalogProblems = Schema.Union([...symmyWriteOptions.error, ...importSourceCatalogActionErrors]);
 const demoOrderErpImportProblems = Schema.Union(SymmyDemoOrderErpImportErrors);
 const demoOrderErpStateProblems = Schema.Union(SymmyDemoOrderErpStateErrors);
@@ -854,7 +856,7 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         mode: 'read',
         payload: query,
         payloadSchema: SymmyDemoOrdersQuerySchema,
-        problems: demoReadProblems,
+        problems: demoOrdersProblems,
         request,
         routeKey: 'adminProducts',
         run: ({ admission, newRequestIdentifier, scope }) =>

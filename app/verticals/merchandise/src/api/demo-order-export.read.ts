@@ -5,7 +5,7 @@ import { Effect, Schema } from 'effect';
 
 import { DemoOrderExportRequestSchema, DemoOrderExportResponseSchema } from '../../shared/apis/demo-order-export.ts';
 import type { DemoOrderExportRequest } from '../../shared/apis/demo-order-export.ts';
-import { orderPage } from '../services/merchandise-queries.ts';
+import { orderExportPage } from '../services/merchandise-queries.ts';
 import { assertMerchandiseSearchPublished } from '../services/catalog-publication.ts';
 
 const unavailable = (cause?: unknown) =>
@@ -33,10 +33,8 @@ const services: ReadServiceFactory<OrderExportServices> = (transaction, scope) =
       // Same company publication boundary as Merchandise search, with no Tax refresh or other write.
       yield* assertMerchandiseSearchPublished(transaction, scope).pipe(Effect.mapError(unavailable));
       const store = { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId };
-      const page = { ordersLimit: input.limit, ordersOffset: input.offset };
-      const view = input.orderId === undefined ? page : { ...page, orderId: input.orderId };
-      // Reuse the owner query: explicit tenant + company predicates, RLS, removed-row exclusion and stable paging.
-      const result = yield* orderPage(transaction, store, view).pipe(Effect.mapError(unavailable));
+      // Explicit tenant + company predicates, RLS, removed-row exclusion and stable paging.
+      const result = yield* orderExportPage(transaction, store, input).pipe(Effect.mapError(unavailable));
       return yield* Schema.decodeUnknownEffect(Schema.toType(DemoOrderExportResponseSchema))({
         ...store,
         count: result.total,

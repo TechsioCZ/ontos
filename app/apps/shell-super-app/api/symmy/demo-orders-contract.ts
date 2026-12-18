@@ -13,27 +13,103 @@ import { MarketCurrencySchema } from '@app/merchandise-storefront-contracts/mark
 import {
   ErpDocumentNumberSchema,
   ErpImportRejectionReasonSchema,
+  OrderStatusSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { recordOrderErpImportActionErrors } from '@app/merchandise/apis/record-order-erp-import-action';
-import { Schema, Struct } from 'effect';
+import { Effect, Schema, Struct } from 'effect';
 import { symmyWriteOptions } from './contract.ts';
 
 import type { DemoOrderExportResponseSchema } from '@app/merchandise/apis/demo-order-export';
-import { DemoOrderExportOrderSchema } from '@app/merchandise/apis/demo-order-export';
+import {
+  DemoOrderExportErpImportFilterSchema,
+  DemoOrderExportOrderSchema,
+} from '@app/merchandise/apis/demo-order-export';
 
 type DemoOrderExportResponse = typeof DemoOrderExportResponseSchema.Type;
 
+/** Filter values arrive as text and are checked by `decodeSymmyDemoOrderFilters`, which names the allowed values. */
+const symmyDemoOrderFilterFields = {
+  erpImport: Schema.optionalKey(Schema.String),
+  excludeStatus: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+  updatedSince: Schema.optionalKey(Schema.String),
+};
 export const SymmyDemoOrdersQuerySchema = Schema.Struct({
+  ...symmyDemoOrderFilterFields,
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 }))),
   offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type SymmyDemoOrdersQuery = typeof SymmyDemoOrdersQuerySchema.Type;
 /** HttpApi URL parameters decode strings; the dispatcher receives the numeric query above. */
 export const SymmyDemoOrdersUrlQuerySchema = Schema.Struct({
+  ...symmyDemoOrderFilterFields,
   limit: Schema.optionalKey(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ maximum: 100, minimum: 1 })),
   ),
   offset: Schema.optionalKey(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export const SymmyDemoOrdersFilterProblemSchema = makeProblemDetailsSchema('SymmyDemoOrdersFilterProblem', 400);
+const orderFilterProblem = (detail: string) =>
+  SymmyDemoOrdersFilterProblemSchema.make({
+    detail,
+    status: SymmyDemoOrdersFilterProblemSchema.fields.status.literal,
+    title: 'Invalid order filter',
+    type: 'https://ontos.dev/problems/symmy-order-filter',
+  });
+
+const erpImportValues = DemoOrderExportErpImportFilterSchema.literals;
+const statusValues = OrderStatusSchema.literals;
+const UtcInstantSchema = Schema.String.check(Schema.isPattern(/Z$/u));
+
+/** The owner's request filters, as the integrator's text has been checked: `updatedSince` stays the same text. */
+export interface SymmyDemoOrderFilters {
+  erpImport?: typeof DemoOrderExportErpImportFilterSchema.Type;
+  excludeStatus?: 'CANCELLED';
+  status?: readonly (typeof OrderStatusSchema.Type)[];
+  updatedSince?: string;
+}
+
+/**
+ * Decodes the list filters. `status` is comma separated. An unknown value fails with the allowed values named. Only the
+ * keys present in the query are returned, so the owner request has no `undefined` filter.
+ */
+export const decodeSymmyDemoOrderFilters = Effect.fn('SymmyDemoOrders.filters')(function* decodeFilters(
+  query: SymmyDemoOrdersQuery,
+) {
+  const filters: SymmyDemoOrderFilters = {};
+  if (query.erpImport !== undefined) {
+    filters.erpImport = yield* Schema.decodeUnknownEffect(DemoOrderExportErpImportFilterSchema)(query.erpImport).pipe(
+      Effect.catchTag('SchemaError', () =>
+        Effect.fail(orderFilterProblem(`erpImport must be one of: ${erpImportValues.join(', ')}.`)),
+      ),
+    );
+  }
+  if (query.excludeStatus !== undefined) {
+    filters.excludeStatus = yield* Schema.decodeUnknownEffect(Schema.Literal('CANCELLED'))(query.excludeStatus).pipe(
+      Effect.catchTag('SchemaError', () => Effect.fail(orderFilterProblem('excludeStatus must be: CANCELLED.'))),
+    );
+  }
+  if (query.status !== undefined) {
+    filters.status = yield* Schema.decodeUnknownEffect(Schema.Array(OrderStatusSchema).check(Schema.isMinLength(1)))(
+      query.status.split(','),
+    ).pipe(
+      Effect.catchTag('SchemaError', () =>
+        Effect.fail(orderFilterProblem(`status must be a comma separated list of: ${statusValues.join(', ')}.`)),
+      ),
+    );
+  }
+  if (query.updatedSince !== undefined) {
+    const { updatedSince } = query;
+    yield* Schema.decodeUnknownEffect(UtcInstantSchema)(updatedSince).pipe(
+      Effect.flatMap(() => Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)(updatedSince)),
+      Effect.catchTag('SchemaError', () =>
+        Effect.fail(orderFilterProblem('updatedSince must be a UTC ISO timestamp ending in Z.')),
+      ),
+    );
+    filters.updatedSince = updatedSince;
+  }
+  return filters;
 });
 export const SymmyDemoOrderIdSchema = DemoOrderExportOrderSchema.fields.id;
 

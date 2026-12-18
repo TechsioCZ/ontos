@@ -17,6 +17,7 @@ import {
   SymmyDemoOrdersQuerySchema,
   SymmyDemoOrdersResponseSchema,
   SymmyDemoOrdersUrlQuerySchema,
+  decodeSymmyDemoOrderFilters,
   mapSymmyDemoOrder,
   symmyDemoOrdersResultMatches,
 } from '../../api/symmy/demo-orders-contract.ts';
@@ -286,6 +287,99 @@ it('rejects invalid pagination and invalid detail IDs at the request boundary', 
   assert.throws(() => {
     Schema.decodeUnknownSync(SymmyDemoOrdersUrlQuerySchema)({ limit: '0' });
   });
+});
+
+it.effect('each export filter and their combinations reach the owner request, and absent filters are left out', () =>
+  Effect.gen(function* filters() {
+    const updatedSince = '2026-12-01T08:00:00.000Z';
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({}), {});
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ erpImport: 'pending' }), { erpImport: 'pending' });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ erpImport: 'none' }), { erpImport: 'none' });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ excludeStatus: 'CANCELLED' }), {
+      excludeStatus: 'CANCELLED',
+    });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ status: 'NEW,SHIPPED' }), { status: ['NEW', 'SHIPPED'] });
+    assert.deepEqual(yield* decodeSymmyDemoOrderFilters({ updatedSince }), { updatedSince });
+    const combined = yield* decodeSymmyDemoOrderFilters({
+      erpImport: 'rejected',
+      excludeStatus: 'CANCELLED',
+      status: 'NEW,CONFIRMED',
+      updatedSince,
+    });
+    assert.deepEqual(combined, {
+      erpImport: 'rejected',
+      excludeStatus: 'CANCELLED',
+      status: ['NEW', 'CONFIRMED'],
+      updatedSince,
+    });
+    const payload = Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 100, offset: 0, ...combined });
+    const calls: Request[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      calls.push(new Request(input, init));
+      return Response.json({ count: 0, legalEntityId, orders: [], tenantId });
+    };
+    yield* executeDemoOrderExportWithAuthorization(payload, Redacted.make('Bearer filtered'), 'filters-test', {
+      baseUrl: 'https://owner.example.test/merchandise-api',
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    const [request] = calls;
+    assert.ok(request);
+    assert.deepEqual(yield* Effect.promise(() => request.json()), { limit: 100, offset: 0, ...combined });
+  }),
+);
+
+it.effect('an unknown or malformed filter value answers 400 and names the allowed values', () =>
+  Effect.gen(function* badFilters() {
+    const cases: readonly [Parameters<typeof decodeSymmyDemoOrderFilters>[0], string][] = [
+      [{ erpImport: 'sent' }, 'erpImport must be one of: pending, rejected, imported, none.'],
+      [{ excludeStatus: 'NEW' }, 'excludeStatus must be: CANCELLED.'],
+      [
+        { status: 'NEW,ARCHIVED' },
+        'status must be a comma separated list of: NEW, CONFIRMED, PACKING, SHIPPED, DELIVERED, CANCELLED.',
+      ],
+      [
+        { status: '' },
+        'status must be a comma separated list of: NEW, CONFIRMED, PACKING, SHIPPED, DELIVERED, CANCELLED.',
+      ],
+      [{ updatedSince: '2026-12-01T08:00:00+01:00' }, 'updatedSince must be a UTC ISO timestamp ending in Z.'],
+      [{ updatedSince: 'yesterday' }, 'updatedSince must be a UTC ISO timestamp ending in Z.'],
+    ];
+    for (const [query, detail] of cases) {
+      const problem = yield* decodeSymmyDemoOrderFilters(query).pipe(Effect.flip);
+      assert.equal(problem.status, 400);
+      assert.equal(problem.detail, detail);
+    }
+  }),
+);
+
+it('the owner request schema accepts only the declared filter values', () => {
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ erpImport: 'sent', limit: 1, offset: 0 });
+  });
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ excludeStatus: 'NEW', limit: 1, offset: 0 });
+  });
+  assert.throws(() => {
+    Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 1, offset: 0, status: [] });
+  });
+});
+
+it('the list query accepts the filters as text, so the 400 can name the allowed values', () => {
+  assert.deepEqual(
+    Schema.decodeUnknownSync(SymmyDemoOrdersUrlQuerySchema)({
+      erpImport: 'pending',
+      excludeStatus: 'CANCELLED',
+      limit: '100',
+      status: 'NEW,SHIPPED',
+      updatedSince: '2026-12-01T08:00:00.000Z',
+    }),
+    {
+      erpImport: 'pending',
+      excludeStatus: 'CANCELLED',
+      limit: 100,
+      status: 'NEW,SHIPPED',
+      updatedSince: '2026-12-01T08:00:00.000Z',
+    },
+  );
 });
 
 it.effect('the real owner client sends the exact authenticated page/detail and composition revision', () =>
