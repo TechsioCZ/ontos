@@ -29,6 +29,8 @@ load_env() {
 
 load_env
 PORT="${EMAIL_DISPATCHER_PORT:-3096}" # after load_env so app/.env can override it
+# The local demo's test sink is the second Mailpit started below: recipients on reserved test domains go only there.
+export EMAIL_TEST_SMTP_HOST="${EMAIL_TEST_SMTP_HOST:-127.0.0.1}" EMAIL_TEST_SMTP_PORT="${EMAIL_TEST_SMTP_PORT:-1026}"
 
 docker compose -f docker-compose.yml -f scripts/demo/compose.demo.yml up -d --wait ontos-mailpit ontos-mailpit-test
 if [ -f "$PID_DIR/email-dispatcher.pid" ]; then

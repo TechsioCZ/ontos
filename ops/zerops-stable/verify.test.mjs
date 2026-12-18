@@ -34,7 +34,8 @@ const SECRETS = [
 ];
 
 const appModules = {
-  isTestRecipient: (address) => /\.(?:test|invalid)$/u.test(address) || /test/u.test(address.split('@')[0]),
+  // Like the app's rule, the domain alone decides; this stand-in knows only the domains these fixtures use.
+  isTestRecipient: (address) => /\.(?:test|invalid)$/u.test(address),
   // A stand-in for stage-demo-verify.mjs storefrontHomeProblems: a home that links no product is a problem.
   judgeStorefrontHome: (label, html) => (html.includes('/produkt/') ? [] : [`${label} lists no product`]),
   resolvePlaywright: () => '/fixture/playwright/index.js',

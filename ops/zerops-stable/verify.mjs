@@ -129,7 +129,7 @@ export const loadAppModules = async (appRoot = APP_ROOT) => {
   const load = (file) => import(pathToFileURL(path.join(appRoot, file)).href);
   const [verify, recipients] = await Promise.all([
     load('scripts/ops/stage-demo-verify.mjs'),
-    load('packages/email-delivery/src/dispatcher/recipients.ts'),
+    load('packages/email-dispatch/src/dispatcher/recipients.ts'),
   ]);
   return {
     isTestRecipient: recipients.isTestRecipient,

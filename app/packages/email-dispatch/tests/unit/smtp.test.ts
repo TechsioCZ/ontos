@@ -1,5 +1,5 @@
 import { NodeSocketServer } from '@effect/platform-node';
-import { ConfigProvider, Context, Effect, Exit, Layer, Redacted, Result, Schema, Scope } from 'effect';
+import { ConfigProvider, Context, Effect, Exit, Layer, Option, Redacted, Result, Schema, Scope } from 'effect';
 import { Digest } from 'effect/crypto';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
@@ -7,6 +7,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { formatAddressHeader, SmtpEmailDeliveryLive, smtpConfigurationFromEnvironment } from '../../src/smtp.ts';
 import type { SmtpConfiguration } from '../../src/smtp.ts';
 import { emailTransport } from '../../src/transport.node.ts';
+import { recipientDelivery } from '../../src/transport-runtime.ts';
 import {
   EmailDeliveryAcceptanceIndeterminate,
   EmailDeliveryRejected,
@@ -296,11 +297,13 @@ describe('SMTP email delivery adapter', () => {
             }),
           ),
         );
-        const context = yield* Layer.build(transport.deliveryLayer('a@b.cz', 'audit@example.org'));
+        const delivery = recipientDelivery(transport, 'a@b.cz', 'qa@akros-e2e.test');
+        expect(Option.isSome(delivery)).toBe(true);
+        const context = yield* Layer.build(Option.getOrThrow(delivery));
         expect(server.messages).toHaveLength(0);
         const receipt = yield* Context.get(context, EmailDeliveryService).send({
           ...message,
-          to: 'audit@example.org',
+          to: 'qa@akros-e2e.test',
         });
         expect(receipt.accepted).toBe(true);
         expect(server.messages).toHaveLength(1);

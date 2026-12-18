@@ -13,7 +13,7 @@ import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { Config, Context, DateTime, Deferred, Effect, Fiber, Layer, Redacted, Schema } from 'effect';
+import { Config, Context, DateTime, Deferred, Effect, Fiber, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -390,10 +390,13 @@ it.live(
         Effect.provideService(PrincipalResolver, resolver),
       );
       const emailSql = yield* PgClient.makeClient({ url: Redacted.make(configuration.connectionString) });
+      // The invited people are on example.org, a reserved test domain: they reach only the configured test sink.
+      const capture = (from: string) => SmtpEmailDeliveryLive({ from, host: '127.0.0.1', port: smtpPort });
       const transport: EmailTransportRuntime = {
-        deliveryLayer: (from) => SmtpEmailDeliveryLive({ from, host: '127.0.0.1', port: smtpPort }),
         kind: 'smtp',
         provider: { configured: true, label: 'Owned Mailpit test capture' },
+        providerLayer: capture,
+        testSinkLayer: Option.some(capture),
       };
       const dispatch = dispatchEmailBatchWith(transport, { ONTOS_PUBLIC_URL: 'http://localhost:3020' }).pipe(
         Effect.provideService(PgClient.PgClient, emailSql),

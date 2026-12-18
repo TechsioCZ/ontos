@@ -1,12 +1,12 @@
-import { Effect, Layer } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { Digest } from 'effect/crypto';
 import { describe, expect, it, test } from 'effect-rstest';
 import type { PlannedEmail } from '../../src/dispatcher/contract.ts';
 import { deliveryIdempotencyKey, scheduleScopes, submitEmail } from '../../src/dispatcher/dispatch.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
-import { isUndeliverableRecipient, undeliverableDomainsFor } from '../../src/dispatcher/recipients.ts';
 import { parseDeliveryId } from '../../src/dispatcher/sources.ts';
 import type { PendingDelivery } from '../../src/dispatcher/sources.ts';
+import type { EmailTransportRuntime } from '../../src/transport-runtime.ts';
 
 const tenantA = '70000000-0000-4000-8000-00000000000a';
 const tenantB = '70000000-0000-4000-8000-00000000000b';
@@ -87,8 +87,10 @@ describe('scope schedule', () => {
 });
 
 /** SMTP-shaped transport that records the provider idempotency key of every submission. */
-const recordingTransport = (keys: (string | undefined)[]) => ({
-  deliveryLayer: () =>
+const recordingTransport = (keys: (string | undefined)[]): EmailTransportRuntime => ({
+  kind: 'smtp',
+  provider: { configured: true, label: 'recording transport' },
+  providerLayer: () =>
     Layer.succeed(EmailDeliveryService, {
       send: (message: { readonly idempotencyKey?: string }) =>
         Effect.sync(() => {
@@ -96,8 +98,7 @@ const recordingTransport = (keys: (string | undefined)[]) => ({
           return { accepted: true as const, id: `accepted-${keys.length}` };
         }),
     }),
-  kind: 'smtp' as const,
-  provider: { configured: true, label: 'recording transport' },
+  testSinkLayer: Option.none(),
 });
 
 describe('one person in two companies', () => {
@@ -134,8 +135,8 @@ describe('one person in two companies', () => {
         const transport = recordingTransport(keys);
         const first = agendaEmail({ legalEntityId: entityA, tenantId: tenantA });
         const second = agendaEmail({ legalEntityId: entityB, tenantId: tenantB });
-        yield* submitEmail(first, transport, {});
-        yield* submitEmail(second, transport, {});
+        yield* submitEmail(first, transport);
+        yield* submitEmail(second, transport);
         const providerKey = /^ontos-delivery-v1:[0-9a-f]{64}$/u;
         const [firstKey, secondKey] = keys;
         expect(keys).toHaveLength(2);
@@ -157,20 +158,91 @@ describe('one person in two companies', () => {
   });
 });
 
-describe('undeliverable recipients', () => {
-  test('seeded fake addresses are skipped in every runtime', () => {
-    for (const transport of ['smtp', 'cloudflare'] as const) {
-      const domains = undeliverableDomainsFor(transport, {});
-      for (const address of ['ucetni@demo.ontos', 'management@najempark.demo', 'demo@test.com', 'x@akros.demo']) {
-        expect(isUndeliverableRecipient(address, domains)).toBe(true);
-      }
-      expect(isUndeliverableRecipient('jana.novakova@firma.cz', domains)).toBe(false);
-    }
+const scopeA = { legalEntityId: entityA, tenantId: tenantA };
+
+/** A transport whose provider and test sink record which of them each recipient reached. */
+const recordingRoute = (reached: string[], route: string) => {
+  const send = (message: { readonly to: string }) =>
+    Effect.sync(() => {
+      reached.push(`${route} ${message.to}`);
+      return { accepted: true as const, id: `${route}-${reached.length}` };
+    });
+  const layer = Layer.succeed(EmailDeliveryService, { send });
+  return () => layer;
+};
+
+const routingTransport = (reached: string[], sink: boolean): EmailTransportRuntime => {
+  const recording = (route: string) => recordingRoute(reached, route);
+  return {
+    kind: 'cloudflare-api',
+    provider: { configured: true, label: 'routing transport' },
+    providerLayer: recording('provider'),
+    testSinkLayer: sink ? Option.some(recording('sink')) : Option.none(),
+  };
+};
+
+const routed = (recipient: string, sink: boolean) =>
+  Effect.gen(function* routeOne() {
+    const reached: string[] = [];
+    const outcome = yield* submitEmail(
+      {
+        ...scopeA,
+        dedupeKey: `rent-reminder:${recipient}`,
+        event: 'PAYMENT_REMINDER',
+        eventAt: '2026-10-21T09:00:00.000Z',
+        eventLabel: 'Upomínka',
+        from: 'OntOS <noreply@ontos.web-revolution.cz>',
+        html: '<p>Upomínka</p>',
+        recipient,
+        source: 'rent-reminder',
+        subject: 'Upomínka',
+        subjectId: recipient,
+        subjectNumber: '',
+        text: 'Upomínka',
+      },
+      routingTransport(reached, sink),
+    );
+    return { outcome, reached };
   });
 
-  test('documentation domains reach the local Mailpit but are skipped on Workers', () => {
-    expect(isUndeliverableRecipient('zakaznik@example.com', undeliverableDomainsFor('smtp', {}))).toBe(false);
-    expect(isUndeliverableRecipient('zakaznik@example.com', undeliverableDomainsFor('cloudflare', {}))).toBe(true);
-    expect(undeliverableDomainsFor('smtp', { ONTOS_EMAIL_UNDELIVERABLE_DOMAINS: 'firma.cz' })).toBe('firma.cz');
+describe('recipient routing', () => {
+  it.layer(Digest.layerWebCrypto)((suite) => {
+    for (const recipient of ['martin.testa@firma.cz', 'contest@firma.cz', 'fakturace.audit@firma.cz']) {
+      suite.effect(`${recipient} reaches the real provider even with a test sink configured`, () =>
+        Effect.gen(function* realCustomer() {
+          const { outcome, reached } = yield* routed(recipient, true);
+          expect(outcome.status).toBe('SENT');
+          expect(reached).toEqual([`provider ${recipient}`]);
+        }),
+      );
+    }
+    suite.effect('a reserved test domain reaches only the configured test sink', () =>
+      Effect.gen(function* testSink() {
+        const { outcome, reached } = yield* routed('x@akros-e2e.test', true);
+        expect(outcome.status).toBe('SENT');
+        expect(reached).toEqual(['sink x@akros-e2e.test']);
+      }),
+    );
+    for (const recipient of [
+      'x@akros-e2e.test',
+      'zakaznik@example.com',
+      'management@najempark.demo',
+      'demo@test.com',
+    ]) {
+      suite.effect(`${recipient} is skipped when no test sink is configured`, () =>
+        Effect.gen(function* noSink() {
+          const { outcome, reached } = yield* routed(recipient, false);
+          expect(outcome).toEqual({ errorTag: 'undeliverable_recipient', status: 'SKIPPED' });
+          expect(reached).toEqual([]);
+        }),
+      );
+    }
+    suite.effect('an invalid address is skipped even with a test sink', () =>
+      Effect.gen(function* invalid() {
+        const { outcome, reached } = yield* routed('not-an-address', true);
+        expect(outcome).toEqual({ errorTag: 'undeliverable_recipient', status: 'SKIPPED' });
+        expect(reached).toEqual([]);
+      }),
+    );
   });
 });

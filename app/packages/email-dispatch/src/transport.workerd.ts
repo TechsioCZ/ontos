@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { ConfigProvider, Effect, Option, Schema } from 'effect';
 import type { Config } from 'effect';
 
 import { CloudflareEmailBindingSchema, CloudflareEmailDeliveryLive } from './cloudflare.ts';
@@ -23,8 +23,10 @@ export const emailTransport = Effect.gen(function* workerEmailTransport(): Effec
     Schema.is(CloudflareEmailBindingSchema)(env.EMAIL) &&
     /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(environment.ONTOS_EMAIL_FROM ?? '');
   return {
-    deliveryLayer: (from: string) => CloudflareEmailDeliveryLive(env.EMAIL, from),
     kind: 'cloudflare',
     provider: configured ? { configured: true, label: 'Cloudflare Email Service' } : { configured: false, label: null },
+    providerLayer: (from: string) => CloudflareEmailDeliveryLive(env.EMAIL, from),
+    // A Worker cannot reach an SMTP sink, so test recipients are skipped there.
+    testSinkLayer: Option.none(),
   };
 });

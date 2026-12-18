@@ -89,7 +89,6 @@ const makeReceiptServer = (
               Layer.succeed(
                 ConfigProvider.ConfigProvider,
                 ConfigProvider.fromUnknown({
-                  EMAIL_TEST_SMTP_HOST: 'none',
                   SMTP_HOST: '127.0.0.1',
                   ...configuration,
                 }),
