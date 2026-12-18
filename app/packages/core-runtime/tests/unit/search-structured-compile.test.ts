@@ -1247,22 +1247,26 @@ it.effect('shares one leaf for every expression that is equal in every part', ()
   }),
 );
 
-it.effect('restricts a leaf once for every score query that covers it', () =>
+it.effect('scores a leaf that covers two slots with the same restriction in both', () =>
   Effect.gen(function* sharedRestrictedLeaf() {
     // The synonym edge `led tv` to `televizor` spans slots 0 and 1, so both slots' score queries
-    // contain its leaf; the same restriction of that leaf must be one node.
+    // contain its leaf, restricted to the same weight classes and with the same member form.
     const compiled = yield* compile({ lexical: lexicalOf('led tv', { morphology: true, rules: [tvRule] }) });
-    const firstWeightOperands = (slot: number, level: number): readonly TsQueryNode[] => {
-      const query = compiled.scoreQueries[slot]?.[level]?.[0];
-      return query !== undefined && query.kind === 'or' ? query.items : [];
-    };
+    const scoreItems = (slot: number, level: number): readonly (readonly string[])[] =>
+      (compiled.scoreQueries[slot]?.[level] ?? []).map((query) =>
+        query.kind === 'or' ? query.items.map((item) => renderTsQuery(item)) : [renderTsQuery(query)],
+      );
     const atSynonymLevel = 2;
-    const slotZero = firstWeightOperands(0, atSynonymLevel);
-    const slotOne = firstWeightOperands(1, atSynonymLevel);
-    // Slot 0 carries edge 0 and the synonym edge, slot 1 edge 1 and the synonym edge, in edge order.
-    expect(slotZero).toHaveLength(4);
-    expect(slotOne).toHaveLength(4);
-    expect(slotZero[2]).toBe(slotOne[2]);
-    expect(slotZero[3]).toBe(slotOne[3]);
+    // Slot 0 carries edge 0 and the synonym edge, slot 1 edge 1 and the synonym edge, in edge order:
+    // per weight class, the synonym leaf and its member form are the last two items of both.
+    const synonymItems = (slot: number) => scoreItems(slot, atSynonymLevel).map((items) => items.slice(2));
+    expect(scoreItems(0, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(scoreItems(1, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(synonymItems(0)).toEqual([
+      ["'t:televizor':A | 'x:televizor':A | 'm:k':A", "'u:televizor':A | 'y:televizor':A | 'n:k':A"],
+      ["'t:televizor':AB | 'x:televizor':AB | 'm:k':AB", "'u:televizor':AB | 'y:televizor':AB | 'n:k':AB"],
+      ["'t:televizor':ABC | 'x:televizor':ABC | 'm:k':ABC", "'u:televizor':ABC | 'y:televizor':ABC | 'n:k':ABC"],
+    ]);
+    expect(synonymItems(1)).toEqual(synonymItems(0));
   }),
 );

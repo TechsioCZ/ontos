@@ -135,7 +135,18 @@ const relevance: CoreSearchStructuredOrderInput = {
   kind: 'relevance',
   priorities: ['exact_title', 'historical_code', 'direct', 'morphology', 'synonym', 'typo'],
 };
-const request = (query: string, typo: boolean): CoreSearchStructuredPageRequest =>
+/** `tv` names the television: its target is a form the query also carries. */
+const tvRule = {
+  active: true,
+  from: 'tv',
+  kind: 'directed',
+  ref: 'rule-tv',
+  revision: '1',
+  scope: lexicalScope,
+  to: ['televizor'],
+} as const;
+
+const request = (query: string, typo: boolean, rules: LexicalRequestInput['rules']): CoreSearchStructuredPageRequest =>
   Schema.decodeSync(CoreSearchStructuredPageRequestSchema)({
     binding: 'configuration-1',
     counts: [],
@@ -147,12 +158,12 @@ const request = (query: string, typo: boolean): CoreSearchStructuredPageRequest 
         policy: {
           morphology: { identity: identityInput, kind: 'enabled' },
           prefix: true,
-          synonyms: false,
+          synonyms: rules.length > 0,
           typo: typo
             ? { exceptions: [], kind: 'enabled' as const, long: 2 as const, medium: 1 as const }
             : { kind: 'disabled' as const },
         },
-        rules: [],
+        rules,
         scope: lexicalScope,
         slots: wordSlots(query),
       } satisfies LexicalRequestInput,
@@ -163,12 +174,12 @@ const request = (query: string, typo: boolean): CoreSearchStructuredPageRequest 
     unit,
   });
 
-const compile = (query: string, typo: boolean, lexicon: MorphologyLexicon) =>
+const compile = (query: string, typo: boolean, lexicon: MorphologyLexicon, rules: LexicalRequestInput['rules'] = []) =>
   compileStructuredQuery({
     lexicalScope: Schema.decodeSync(LexicalScopeSchema)(lexicalScope),
     lexicon,
     profile,
-    request: request(query, typo),
+    request: request(query, typo, rules),
     scope,
     scopeId,
     typo: typoSource(new Map([['dreveni', 5]])),
@@ -186,14 +197,15 @@ it.effect('reads each folded form from the lexicon once per compile, whatever as
   }),
 );
 
-it.effect('keeps one read per query token when typo tolerance is off', () =>
-  Effect.gen(function* readsOnceWithoutTypo() {
+it.effect('reads a synonym target the query also carries once, with typo tolerance off', () =>
+  Effect.gen(function* readsSynonymTargetOnce() {
     const counting = countingLexicon();
-    yield* compile('dřevěný stůl televizor', false, counting.lexicon);
+    const compiled = yield* compile('televizor tv', false, counting.lexicon, [tvRule]);
+    // The token `televizor` and the target of `tv` probe the same folded form: one read, not two.
     expect([...counting.calls.entries()].toSorted(([left], [right]) => Order.String(left, right))).toEqual([
-      ['dreveny', 1],
-      ['stul', 1],
       ['televizor', 1],
+      ['tv', 1],
     ]);
+    expect(compiled.edges.some((edge) => edge.synonym !== undefined)).toBe(true);
   }),
 );
