@@ -4,7 +4,7 @@ import { CommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
 import type { Scope } from 'effect';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import type { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
@@ -265,7 +265,7 @@ it.live('proves a stale ledger subject is detected without touching any account 
 );
 
 it.live(
-  'proves a second PostgreSQL password-reset registration for one identifier keeps the earlier live token reconcilable',
+  'keeps a pre-upgrade pending reset token reconcilable and claimable after a new issuance for the same email',
   () =>
     Effect.scoped(
       Effect.gen(function* postgresResetLedgerPerToken() {
@@ -288,38 +288,37 @@ it.live(
         const registerToken = store.registerPasswordResetToken;
         const peekLedger = store.peekPasswordResetLedger;
 
-        // Two requests for the same identifier within the window. Better Auth keeps both tokens
-        // acceptable, so the ledger must keep both bindings: a row keyed by identifier alone would
-        // let the second registration erase the first token's evidence while that token still
-        // works, and submitting it would then skip reconciliation entirely.
-        // A pending row issued by the previous writer must still resolve across the rolling deployment.
+        // Seed the fields left by DROP COLUMN, using the old SHA-256 token key rather than
+        // registering the first token through the current writer. Both links are still live.
         yield* database.executor.insert(recoveryResetLedger).values({
           email,
           expiresAt,
-          identifierDigest: yield* recoveryDigest.hash(email).pipe(Effect.map(bytesToHex)),
           providerSubjectId,
+          state: 'pending',
           tokenDigest: firstDigest,
         });
         const secondRegistered = yield* registerToken({ email, expiresAt, providerSubjectId, token: secondToken });
         expect(secondRegistered).toBe(true);
 
-        const rows = yield* database.executor
-          .select()
-          .from(recoveryResetLedger)
-          .where(inArray(recoveryResetLedger.tokenDigest, [firstDigest, secondDigest]));
+        // Inspect PostgreSQL's actual columns, not just the projection in the new Drizzle schema.
+        const rows = yield* database.executor.execute<{ readonly token_digest: string }>(
+          sql`select * from commerce_auth.recovery_reset_ledger where token_digest in (${firstDigest}, ${secondDigest})`,
+          'objects',
+        );
         expect(rows).toHaveLength(2);
-        expect(rows.find((row) => row.tokenDigest === secondDigest)?.identifierDigest).toBeNull();
+        expect(rows[0]).toHaveProperty('token_digest');
+        expect(rows[0]).not.toHaveProperty('identifier_digest');
 
-        const firstPeek = yield* peekLedger({ token: firstToken });
-        expect(Option.isSome(firstPeek)).toBe(true);
-        if (Option.isSome(firstPeek)) {
-          expect(firstPeek.value).toStrictEqual({ email, expiresAt, providerSubjectId, tokenDigest: firstDigest });
-        }
-        const secondPeek = yield* peekLedger({ token: secondToken });
-        expect(Option.isSome(secondPeek)).toBe(true);
-        if (Option.isSome(secondPeek)) {
-          expect(secondPeek.value).toStrictEqual({ email, expiresAt, providerSubjectId, tokenDigest: secondDigest });
-        }
+        expect(yield* peekLedger({ token: firstToken })).toStrictEqual(
+          Option.some({ email, expiresAt, providerSubjectId, tokenDigest: firstDigest }),
+        );
+        expect(yield* store.dispatchPasswordResetLedger({ token: firstToken })).toBe('claimed');
+        expect(yield* store.peekDispatchedPasswordResetLedger({ token: firstToken })).toStrictEqual(
+          Option.some({ email, providerSubjectId, tokenDigest: firstDigest }),
+        );
+        expect(yield* peekLedger({ token: secondToken })).toStrictEqual(
+          Option.some({ email, expiresAt, providerSubjectId, tokenDigest: secondDigest }),
+        );
         return null;
       }),
     ),
@@ -355,7 +354,6 @@ it.live('proves a repeated PostgreSQL registration of one password-reset token r
         .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
       expect(rows).toHaveLength(1);
       expect(rows[0]?.state).toBe('pending');
-      expect(rows[0]?.identifierDigest).toBeNull();
       return null;
     }),
   ),
@@ -407,7 +405,6 @@ it.live('proves a spent PostgreSQL password-reset token becomes terminal and is 
         .from(recoveryResetLedger)
         .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
       expect(rows[0]?.state).toBe('consumed');
-      expect(rows[0]?.identifierDigest).toBeNull();
       expect(rows[0]?.providerSubjectId).toBeNull();
       expect(rows[0]?.email).toBeNull();
       expect(Option.isNone(yield* store.peekPasswordResetLedger({ token }))).toBe(true);
@@ -536,7 +533,6 @@ it.live(
           .where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
         const [swept] = rowsAfterSweep;
         expect(swept?.state).toBe('expired');
-        expect(swept?.identifierDigest).toBeNull();
         // #6: a terminal row retains only what reconciliation needs to know it existed — never the
         // account subject or the email it named.
         expect(swept?.providerSubjectId).toBeNull();

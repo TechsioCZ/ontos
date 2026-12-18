@@ -1,0 +1,1 @@
+ALTER TABLE "commerce_auth"."recovery_reset_ledger" DROP COLUMN "identifier_digest";

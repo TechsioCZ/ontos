@@ -825,6 +825,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
           error: [
             InvalidCredentialsProblemSchema,
             OntosIdentityForbiddenProblemSchema,
+            ShellRateLimitedProblemSchema,
             AuthenticationUnavailableProblemSchema,
             AuthenticationInternalProblemSchema,
           ],
