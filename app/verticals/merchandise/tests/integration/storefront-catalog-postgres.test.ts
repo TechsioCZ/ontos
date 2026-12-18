@@ -1415,7 +1415,10 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
       expect(summary.products[0]?.variants).toBeUndefined();
       expect(summary.products[0]?.stockOnHand).toBe(5);
       const detail = yield* staffProducts(db, scope, {}, false);
-      expect(detail.products).toHaveLength(2);
+      // A detail page holds up to `limit` products while their variants fit the budget (all four small products).
+      expect(detail.products).toHaveLength(4);
+      expect(detail.truncatedByBudget).toBe(false);
+      expect(detail.nextOffset).toBeUndefined();
       expect(detail.products[0]?.variantRecords?.map((variant) => variant.stockOnHand)).toEqual([5]);
 
       const orderIds = orderIdsFor({ db, scope });

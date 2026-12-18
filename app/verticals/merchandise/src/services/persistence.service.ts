@@ -5188,6 +5188,17 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'UpsertSourceProduct') ||
   (Predicate.isTagged(command, 'ChangeProductImages') && !Predicate.isTagged(command.change, 'Set'));
 
+/** Staff page fields: the next offset when products remain, and whether the detail variant budget cut the page short. */
+const withStaffPageFields = (
+  response: RecordsResponse,
+  page: { readonly nextOffset: number | undefined; readonly truncatedByBudget: boolean },
+): RecordsResponse => {
+  const fields = { productsTruncatedByBudget: page.truncatedByBudget };
+  return page.nextOffset === undefined
+    ? { ...response, ...fields }
+    : { ...response, ...fields, productsNextOffset: page.nextOffset };
+};
+
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
     transaction: ScopedTransactionExecutor,
@@ -5925,7 +5936,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
             },
             symmyProductCount: 0,
           };
-      const staffResponse = {
+      const recordsResponse = {
         ...catalogMetadata,
         ...marketMetadata,
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -5935,14 +5946,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         ...ledger,
         orders: [...orderList.orders],
         products: [...page.products],
-        productsTruncatedByBudget: page.truncatedByBudget,
         revision: head.revision,
         symmyProductCount: totals.symmyProductCount,
         totalProducts: page.total,
       } satisfies RecordsResponse;
-      // Staff only: the storefront answer never carries how many orders the ERP integrator reported.
-      const pagedResponse =
-        page.nextOffset === undefined ? staffResponse : { ...staffResponse, productsNextOffset: page.nextOffset };
+      // Staff only: the storefront answer never says the detail variant budget cut its page short or how many orders
+      // the ERP integrator reported.
+      const staffResponse = staff ? withStaffPageFields(recordsResponse, page) : recordsResponse;
+      const pagedResponse = staffResponse;
       const withErpReports: RecordsResponse =
         'erpReportedOrderCount' in totals
           ? { ...pagedResponse, erpReportedOrderCount: totals.erpReportedOrderCount }
