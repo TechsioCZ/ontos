@@ -7,7 +7,7 @@ import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
 import { guard, jsonBody, problem, requestDictionary, requestOrigin } from "@/ontos/http";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { onlinePaymentRedirectUrl, startOnlinePayment } from "@/ontos/mock-payment";
-import type { PaymentStartProof, PaymentStartRefusal } from "@/ontos/mock-payment";
+import type { PaymentRefusal, PaymentStartProof } from "@/ontos/mock-payment";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +29,7 @@ const refusalAnswers = {
   paid: { message: "paid", status: 409 },
   unavailable: { message: "unavailable", status: 404 },
 } as const satisfies Record<
-  PaymentStartRefusal,
+  PaymentRefusal,
   { message: "notFound" | "notPayable" | "paid" | "unavailable"; status: number }
 >;
 

@@ -3,11 +3,13 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import StoreLink from "@/components/store-link";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { formatPrice } from "@/lib/format";
 import { getDictionary, getMoney } from "@/ontos/active-market";
-import { NOT_PAYABLE, verifyMockPaymentToken } from "@/ontos/mock-payment";
+import { decodeShownPaymentRefusal, verifyMockPaymentToken } from "@/ontos/mock-payment";
 
 export const dynamic = "force-dynamic";
 export const generateMetadata = async (): Promise<Metadata> => {
@@ -19,7 +21,7 @@ const tokenDecoder = Schema.decodeUnknownOption(Schema.String.check(Schema.isMin
 
 /**
  * The demo gateway, in the checkout's look: what is paid, one primary "pay", and the two ways a payment ends unpaid: the
- * shopper cancels it, or the payment fails.
+ * shopper cancels it, or the payment fails. When OntOS recorded no outcome, the page says why and leads back to the order.
  */
 const MockPaymentPage = async ({
   searchParams,
@@ -27,7 +29,7 @@ const MockPaymentPage = async ({
   /** `refused` is MOCK_PAYMENT_REFUSAL_PARAM: why OntOS recorded no outcome of this session. */
   searchParams: Promise<{ refused?: string | string[]; token?: string | string[] }>;
 }) => {
-  const [{ refused, token: rawToken }, { checkout }, market] = await Promise.all([
+  const [{ refused, token: rawToken }, { checkout, server }, market] = await Promise.all([
     searchParams,
     getDictionary(),
     getMoney(),
@@ -38,6 +40,12 @@ const MockPaymentPage = async ({
     notFound();
   }
   const copy = checkout.paymentMock;
+  const shownRefusal = Option.getOrUndefined(decodeShownPaymentRefusal(refused));
+  const refusalText = {
+    "not-found": server.payment.notFound,
+    "not-payable": server.payment.notPayable,
+    paid: server.payment.paid,
+  } as const;
   // The amount is in the order's currency, written the way this market writes money.
   const money = { currency: session.currency, locale: market.locale };
   return (
@@ -72,12 +80,7 @@ const MockPaymentPage = async ({
               </dd>
             </div>
           </dl>
-          {refused === NOT_PAYABLE ? (
-            // OntOS refused the outcome: the order was cancelled after this session was issued.
-            <StatusText role="alert" size="sm" status="error">
-              {copy.notPayable}
-            </StatusText>
-          ) : (
+          {shownRefusal === undefined ? (
             <form
               action="/api/ontos/payments/mock/complete"
               className="grid gap-(--dimension-16) sm:grid-cols-3"
@@ -118,6 +121,21 @@ const MockPaymentPage = async ({
                 {copy.fail}
               </Button>
             </form>
+          ) : (
+            <div className="grid justify-items-start gap-(--dimension-16)">
+              <StatusText size="sm" status={shownRefusal === "paid" ? "success" : "warning"}>
+                {refusalText[shownRefusal]}
+              </StatusText>
+              <LinkButton
+                appearance="outline"
+                as={StoreLink}
+                href={`/potvrzeni-objednavky?order=${encodeURIComponent(session.orderId)}`}
+                severity="primary"
+                size="sm"
+              >
+                {copy.backToOrder}
+              </LinkButton>
+            </div>
           )}
           <StatusText role="note" size="sm">
             {copy.note}
