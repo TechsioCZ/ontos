@@ -8615,16 +8615,26 @@
                                                   "measurement"
                                                 ]
                                               },
-                                              "unit": {
+                                              "unitId": {
+                                                "type": "string",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                "format": "uuid",
+                                                "allOf": [
+                                                  {
+                                                    "pattern": "^[^A-Z]*$"
+                                                  }
+                                                ]
+                                              },
+                                              "unitLabel": {
                                                 "type": "string",
                                                 "minLength": 1,
-                                                "maxLength": 240
+                                                "maxLength": 4000
                                               }
                                             },
                                             "required": [
                                               "amount",
                                               "kind",
-                                              "unit"
+                                              "unitId"
                                             ],
                                             "additionalProperties": false
                                           },
@@ -8651,21 +8661,6 @@
                                               "state"
                                             ],
                                             "additionalProperties": false
-                                          },
-                                          {
-                                            "type": "object",
-                                            "properties": {
-                                              "kind": {
-                                                "type": "string",
-                                                "enum": [
-                                                  "text"
-                                                ]
-                                              }
-                                            },
-                                            "required": [
-                                              "kind"
-                                            ],
-                                            "additionalProperties": false
                                           }
                                         ]
                                       },
@@ -8683,7 +8678,7 @@
                                   ],
                                   "additionalProperties": false
                                 },
-                                "minItems": 1,
+                                "minItems": 2,
                                 "maxItems": 200
                               }
                             },
@@ -10071,16 +10066,26 @@
                                                       "measurement"
                                                     ]
                                                   },
-                                                  "unit": {
+                                                  "unitId": {
+                                                    "type": "string",
+                                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                    "format": "uuid",
+                                                    "allOf": [
+                                                      {
+                                                        "pattern": "^[^A-Z]*$"
+                                                      }
+                                                    ]
+                                                  },
+                                                  "unitLabel": {
                                                     "type": "string",
                                                     "minLength": 1,
-                                                    "maxLength": 240
+                                                    "maxLength": 4000
                                                   }
                                                 },
                                                 "required": [
                                                   "amount",
                                                   "kind",
-                                                  "unit"
+                                                  "unitId"
                                                 ],
                                                 "additionalProperties": false
                                               },
@@ -10107,21 +10112,6 @@
                                                   "state"
                                                 ],
                                                 "additionalProperties": false
-                                              },
-                                              {
-                                                "type": "object",
-                                                "properties": {
-                                                  "kind": {
-                                                    "type": "string",
-                                                    "enum": [
-                                                      "text"
-                                                    ]
-                                                  }
-                                                },
-                                                "required": [
-                                                  "kind"
-                                                ],
-                                                "additionalProperties": false
                                               }
                                             ]
                                           },
@@ -10139,7 +10129,7 @@
                                       ],
                                       "additionalProperties": false
                                     },
-                                    "minItems": 1,
+                                    "minItems": 2,
                                     "maxItems": 200
                                   }
                                 },

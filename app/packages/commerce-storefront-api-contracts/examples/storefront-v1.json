@@ -2866,8 +2866,19 @@
                     {
                       "items": [
                         {
-                          "kind": "controlled",
-                          "valueId": "55555555-5555-4555-8555-555555555555"
+                          "amount": "40",
+                          "kind": "measurement",
+                          "unitId": "66666666-6666-4666-8666-666666666666"
+                        }
+                      ],
+                      "key": "3b8e5d1a7c2f9e4b6d0a8c3f5e7b1d9a2c4e6f8b0d3a5c7e9f1b4d6a8c0e2f5a"
+                    },
+                    {
+                      "items": [
+                        {
+                          "amount": "60",
+                          "kind": "measurement",
+                          "unitId": "66666666-6666-4666-8666-666666666666"
                         }
                       ],
                       "key": "9f2c4c1d5b7a3e8f0d6b2a4c8e1f3a5b7c9d0e2f4a6b8c1d3e5f7a9b0c2d4e6f"
@@ -2885,6 +2896,17 @@
                     }
                   ],
                   "name": "Velká",
+                  "unitId": "33333333-3333-4333-8333-333333333333",
+                  "unitLabel": "ks"
+                },
+                {
+                  "variantId": "77777777-7777-4777-8777-777777777777",
+                  "axisValues": [
+                    {
+                      "axisId": "44444444-4444-4444-8444-444444444444",
+                      "key": "3b8e5d1a7c2f9e4b6d0a8c3f5e7b1d9a2c4e6f8b0d3a5c7e9f1b4d6a8c0e2f5a"
+                    }
+                  ],
                   "unitId": "33333333-3333-4333-8333-333333333333",
                   "unitLabel": "ks"
                 }

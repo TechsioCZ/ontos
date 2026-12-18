@@ -382,7 +382,8 @@ for `contents.product-read` and `contents.variant-read`.
 Remove separate host, address and Guest issuance entries.
 The ordinary Market read uses at most two attempts.
 `ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
-and cursor a storefront holds, and storefronts restart their Content feeds from `0`.
+and cursor a storefront holds, and storefronts restart their Content feeds from `0`. It also keys the public Variant
+Axis value keys of the Product detail (#1303): after a rotation every such key changes; a storefront keeps none.
 Set `search.list` to at least 3 owner attempts for unpriced discovery (Storefront Registry, signed-in Customer
 Context proof, Commerce Search). Signed-in B2C `retail.pricing: "one_unit"` requires 8 total: those 3, storefront
 and customer purchasing contexts, customer Pricing alternatives, then a fresh proof and another Search read.

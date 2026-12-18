@@ -4993,8 +4993,7 @@
           "enum": [
             "controlled",
             "measurement",
-            "special",
-            "text"
+            "special"
           ],
           "required": false,
           "type": "string"
@@ -5013,7 +5012,12 @@
           "required": false,
           "type": "string"
         },
-        "200.product.variantAxes[].values[].items[].unit": {
+        "200.product.variantAxes[].values[].items[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.product.variantAxes[].values[].items[].unitLabel": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -5526,8 +5530,7 @@
           "enum": [
             "controlled",
             "measurement",
-            "special",
-            "text"
+            "special"
           ],
           "required": false,
           "type": "string"
@@ -5546,7 +5549,12 @@
           "required": false,
           "type": "string"
         },
-        "200.variantAxes[].values[].items[].unit": {
+        "200.variantAxes[].values[].items[].unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.variantAxes[].values[].items[].unitLabel": {
           "enum": [],
           "required": false,
           "type": "string"

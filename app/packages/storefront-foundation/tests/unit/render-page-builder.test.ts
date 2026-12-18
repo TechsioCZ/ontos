@@ -250,7 +250,7 @@ it.effect("carries the Variant Axes and each Variant's value on them into the Pr
                   label: 'Dřevo',
                   values: [
                     { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
-                    { items: [{ kind: 'text' }], key: ash },
+                    { items: [{ amount: '42.5', kind: 'measurement', unitId: uuid(32), unitLabel: 'mm' }], key: ash },
                   ],
                 },
               ],
@@ -269,7 +269,7 @@ it.effect("carries the Variant Axes and each Variant's value on them into the Pr
         label: 'Dřevo',
         values: [
           { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
-          { items: [{ kind: 'text' }], key: ash },
+          { items: [{ amount: '42.5', kind: 'measurement', unitId: uuid(32), unitLabel: 'mm' }], key: ash },
         ],
       },
     ]);

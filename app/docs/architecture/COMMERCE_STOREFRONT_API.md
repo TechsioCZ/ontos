@@ -995,11 +995,16 @@ cookie, and none is created. Responses carry allowlisted identity, `name`, `desc
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
 with its identifier, the `unitId` its quantity is stated in and that Unit's `unitLabel`, and its `name`
 in exactly the requested locale. Each of the last three is absent where Catalog holds none (no other
-language is substituted). Where the Product has Current Variant Axes, the detail also states `variantAxes` (in
-Catalog's axis order: `axisId`, a `label` only where Catalog approved and granted one for display in exactly the
-requested locale, and exactly the `values` the listed Variants carry, each a `key` and its `items`) and each Variant's
-`axisValues` (its `key` on every axis); a value only an unlisted Variant carries is never named, and the valid
-combinations are exactly those of the listed Variants. They carry no content, price or availability: those are the Variant routes
+language is substituted). Where the listed Variants differ on Current Variant Axes whose values Catalog discloses, the
+detail also states `variantAxes` (in Catalog's axis order: `axisId`, a `label` only where Catalog approved and granted
+one for display in exactly the requested locale, and exactly the `values` the listed Variants carry, at least two,
+each a `key` and its `items`) and each Variant's `axisValues` (its `key` on every axis). A value is disclosed only as
+Search may publish it: with a current `VARIANT_AXIS_VALUE` grant for `DISPLAY` on every listed Variant, a Controlled
+Attribute Value in effect and ACTIVE or RETIRED, and a measurement as its exact `amount` in the `unitId` its discovery
+unit binding publishes (with that Unit's granted `unitLabel`), never the stored symbol; an axis of text is never
+stated. A value only an unlisted Variant carries is never named, and the valid combinations are exactly those of the
+listed Variants. A `key` is opaque: an HMAC of Catalog's own value identity under a key derived from
+`ONTOS_STOREFRONT_CURSOR_KEY`, bound to the Tenant, Product and axis, the same on every request and in every locale. They carry no content, price or availability: those are the Variant routes
 `GET products/{productId}/variants/{variantId}/availability` (`products.availability`,
 [availability](#availability-of-a-variant)) and `.../price` (`products.price`, [display price](#price)), and
 [Content](#content) has its own routes. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other

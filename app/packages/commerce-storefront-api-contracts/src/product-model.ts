@@ -95,14 +95,20 @@ export const STOREFRONT_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM = 1000;
 
 const variantAxisSelector = Schema.toEncoded(selector.pipe(Schema.brand('VariantAxisId')));
 const attributeValueSelector = Schema.toEncoded(selector.pipe(Schema.brand('AttributeValueId')));
-/** The identity of one value of one axis of this Product: two keys are equal exactly when the values are. */
+const measurementUnitSelector = Schema.toEncoded(selector.pipe(Schema.brand('MeasurementUnitId')));
+/**
+ * The key of one value of one axis of this Product: two keys are equal exactly when the values are. It is opaque and
+ * keyed by the edge, the same for the same value on every request and in every locale; it tells nothing of the value,
+ * of its order or of any other Product, and changes when the deployment key is rotated.
+ */
 const variantAxisValueKey = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
 
 /**
- * One item of an axis value. A `controlled` value has a `label` only where Catalog approved and granted one for display
- * in exactly the requested locale. A `measurement` is its `amount`, as a decimal, in the unit symbol `unit` it was
- * recorded in. A `special` value is a state Catalog recorded explicitly. A `text` has no stated language, so its words
- * are never given: only the value's `key` tells it apart.
+ * One item of an axis value, disclosed only where Catalog grants the display of the Variant's value on the axis. A
+ * `controlled` value has a `label` only where Catalog approved and granted one for display in exactly the requested
+ * locale. A `measurement` is its exact `amount` in the Unit `unitId` its discovery unit binding publishes, the same
+ * Unit Search answers it in, with that Unit's `unitLabel` under the same rule. A `special` value is a state Catalog
+ * recorded explicitly. A value of text is never stated: Catalog holds no label it could approve for it.
  */
 export const StorefrontVariantAxisValueItemSchema = Schema.Union([
   Schema.Struct({
@@ -113,17 +119,18 @@ export const StorefrontVariantAxisValueItemSchema = Schema.Union([
   Schema.Struct({
     amount: Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
     kind: Schema.Literal('measurement'),
-    unit: text(240),
+    unitId: measurementUnitSelector,
+    unitLabel: Schema.optionalKey(text(4000)),
   }),
   Schema.Struct({ kind: Schema.Literal('special'), state: Schema.Literals(['NONE', 'NOT_APPLICABLE', 'UNKNOWN']) }),
-  Schema.Struct({ kind: Schema.Literal('text') }),
 ]);
 export type StorefrontVariantAxisValueItem = typeof StorefrontVariantAxisValueItemSchema.Type;
 
 /**
- * One Variant Axis of the Product, in Catalog's axis order: the Attribute it is, its `label` where Catalog approved and
- * granted one for display in exactly the requested locale, and exactly the values the listed Variants carry on it, each
- * once, in the order the listed Variants first carry them. No other value of the axis is stated.
+ * One Variant Axis of the Product on which the listed Variants differ, in Catalog's axis order: the Attribute it is,
+ * its `label` where Catalog approved and granted one for display in exactly the requested locale, and exactly the
+ * values the listed Variants carry on it, each once and at least two, in Catalog's value order (measurements by
+ * amount, then Controlled values, then the special states). No other value of the axis is stated.
  */
 export const StorefrontVariantAxisSchema = Schema.Struct({
   axisId: variantAxisSelector,
@@ -136,7 +143,7 @@ export const StorefrontVariantAxisSchema = Schema.Struct({
       ),
       key: variantAxisValueKey,
     }),
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(STOREFRONT_PRODUCT_VARIANT_MAXIMUM)),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(STOREFRONT_PRODUCT_VARIANT_MAXIMUM)),
 });
 export type StorefrontVariantAxis = typeof StorefrontVariantAxisSchema.Type;
 
@@ -196,8 +203,8 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   /** The owner capability each component of this answer comes from. */
   provenance: StorefrontProductProvenanceSchema,
   /**
-   * The Variant Axes the listed Variants are told apart by, for choosing one option at a time; absent when no Variant is
-   * listed or the Product has no Variant Axis. Only valid combinations exist: those of the listed Variants.
+   * The Variant Axes on which the listed Variants differ, for choosing one option at a time; absent when there is none,
+   * as for a Product with one listed Variant. Only valid combinations exist: those of the listed Variants.
    */
   variantAxes: Schema.optionalKey(
     Schema.Array(StorefrontVariantAxisSchema).check(

@@ -167,24 +167,29 @@ export interface RenderBreadcrumb {
 }
 
 /**
- * One item of an axis value, as Catalog stated it. A `controlled` value's `label` is in the page's language or absent; a
- * `measurement` is an amount in a unit symbol; a `text` has no stated language, so its words are never given.
+ * One item of an axis value, as Catalog disclosed it. A `controlled` value's `label` is in the page's language or
+ * absent; a `measurement` is an exact amount in the Unit `unitId` Catalog publishes it in, with that Unit's `unitLabel`
+ * in the page's language or none; a `special` value is a state Catalog recorded.
  */
 export type RenderVariantAxisItem =
   | { readonly kind: 'controlled'; readonly label?: string | undefined; readonly valueId: string }
-  | { readonly amount: string; readonly kind: 'measurement'; readonly unit: string }
-  | { readonly kind: 'special'; readonly state: 'NONE' | 'NOT_APPLICABLE' | 'UNKNOWN' }
-  | { readonly kind: 'text' };
+  | {
+      readonly amount: string;
+      readonly kind: 'measurement';
+      readonly unitId: string;
+      readonly unitLabel?: string | undefined;
+    }
+  | { readonly kind: 'special'; readonly state: 'NONE' | 'NOT_APPLICABLE' | 'UNKNOWN' };
 
-/** One value of one axis; `key` tells it apart from the axis's other values. */
+/** One value of one axis; `key`, opaque, tells it apart from the axis's other values. */
 export interface RenderVariantAxisValue {
   readonly items: readonly RenderVariantAxisItem[];
   readonly key: string;
 }
 
 /**
- * One Variant Axis of the Product, in Catalog's order: its `label` in the page's language where there is one, and
- * exactly the values the listed Variants carry on it, in the order they first carry them.
+ * One Variant Axis on which the listed Variants differ, in Catalog's order: its `label` in the page's language where
+ * there is one, and exactly the values the listed Variants carry on it, at least two, in Catalog's value order.
  */
 export interface RenderVariantAxis {
   readonly id: string;
@@ -280,8 +285,8 @@ export interface RenderProduct {
   /** The scope every answer for this page is read for: the audience and the Market of the request that made it. */
   readonly purchaseScope: string;
   /**
-   * The Variant Axes the listed Variants are told apart by, for choosing one option at a time; absent when the Product
-   * has none. The valid combinations are exactly those of `variants`.
+   * The Variant Axes on which the listed Variants differ, for choosing one option at a time; absent when there is none.
+   * The valid combinations are exactly those of `variants`.
    */
   readonly variantAxes?: readonly RenderVariantAxis[] | undefined;
   /** The query parameter of this deployment that names a Variant: a link or an ask for it is made with it. */
