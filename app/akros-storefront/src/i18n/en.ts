@@ -284,7 +284,7 @@ export const en: Dictionary = {
       failed:
         "The original registration was rejected. You can start a new account application with the same verified account; details already confirmed are kept and the rejected step is not repeated.",
       intro:
-        "Your registration completes by itself after you sign in, usually within a few seconds. You can shop right away. Here you can see its state and resume it if it stops.",
+        "Your registration completes by itself after you sign in, usually within a few seconds. Until it does, the account cannot place orders yet. Here you can see its state and resume it if it stops.",
       logIn: "Sign in with a verified account",
       restart: "Start a new account application",
       resume: "Resume registration",

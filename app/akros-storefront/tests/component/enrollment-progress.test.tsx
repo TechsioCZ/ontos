@@ -287,29 +287,88 @@ it("observes accepted pending progress beyond worker discovery and routes only o
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
     Response.json({ revision: 3, state: "IN_PROGRESS" }),
   );
-  for (let read = 0; read < 19; read += 1) {
+  for (let read = 0; read < 6; read += 1) {
     answers.push(Response.json({ revision: 3, state: "IN_PROGRESS" }));
   }
   answers.push(
     Response.json({ revision: 12, state: "COMPLETE" }),
+    Response.json({ revision: 12, state: "COMPLETE" }),
     Response.json({ state: "ADMITTED" }),
   );
   render(<EnrollmentProgress />);
+  // The automatic checks back off: 2, 3, 5, 10, 20, 30 and 30 s apart, eight reads in 100 s instead of twenty.
   await advance(95_000);
   await settle();
-  expect(progressRequests()).toHaveLength(21);
+  expect(progressRequests()).toHaveLength(8);
   await settle();
   expect(accountRequests()).toHaveLength(0);
   expect(replaceAccount).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Ověřuji…" }).hasAttribute("disabled")).toBe(true);
-  await advance(5000);
+  // Waiting for the next automatic check never holds the controls.
+  expect(screen.getByRole("button", { name: "Ověřit stav" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "Obnovit registraci" }).hasAttribute("disabled")).toBe(
+    false,
+  );
+  await advance(6000);
   await settle();
   expect(replaceAccount).toHaveBeenCalledExactlyOnceWith("/muj-ucet");
   expect(window.location.pathname).toBe("/muj-ucet");
   expect(progressRequests().map((request) => request.method)).toEqual([
     "GET",
     "POST",
-    ...Array.from({ length: 21 }, () => "GET"),
+    ...Array.from({ length: 9 }, () => "GET"),
+  ]);
+});
+
+it("waits out a throttled automatic check instead of showing the shopper a rate-limit error", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  answers.push(
+    Response.json({ revision: 3, state: "IN_PROGRESS" }),
+    Response.json({ revision: 3, state: "IN_PROGRESS" }),
+    Response.json(
+      { message: "Příliš mnoho pokusů. Zkuste to prosím později." },
+      { headers: { "retry-after": "20" }, status: 429 },
+    ),
+    Response.json({ revision: 4, state: "FAILED" }),
+  );
+  render(<EnrollmentProgress />);
+  await advance(2000);
+  await settle();
+  expect(progressRequests()).toHaveLength(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+  // The next check waits the 20 s the server asked for, not the 3 s of the schedule.
+  await advance(19_000);
+  await settle();
+  expect(progressRequests()).toHaveLength(3);
+  await advance(1000);
+  await settle();
+  expect(progressRequests()).toHaveLength(4);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("nové přijetí");
+  expect(
+    screen.getByRole("button", { name: "Zahájit nové přijetí účtu" }).hasAttribute("disabled"),
+  ).toBe(false);
+});
+
+it("lets the shopper act between two automatic checks, replacing the observation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  answers.push(
+    Response.json({ revision: 3, state: "IN_PROGRESS" }),
+    Response.json({ revision: 3, state: "IN_PROGRESS" }),
+    Response.json({ revision: 3, state: "IN_PROGRESS" }),
+  );
+  answer = () => Response.json({ revision: 3, state: "IN_PROGRESS" });
+  render(<EnrollmentProgress />);
+  await advance(2500);
+  await settle();
+  expect(progressRequests()).toHaveLength(3);
+  fireEvent.click(screen.getByRole("button", { name: "Obnovit registraci" }));
+  await advance(0);
+  await settle();
+  expect(progressRequests().map((request) => request.method)).toEqual([
+    "GET",
+    "POST",
+    "GET",
+    "POST",
   ]);
 });
 
@@ -319,11 +378,11 @@ it("bounds pending observation at 100 seconds and preserves manual read-only rec
   render(<EnrollmentProgress />);
   await advance(99_999);
   await settle();
-  expect(progressRequests()).toHaveLength(21);
-  expect(screen.getByRole("button", { name: "Ověřuji…" }).hasAttribute("disabled")).toBe(true);
+  expect(progressRequests()).toHaveLength(8);
+  expect(screen.getByRole("button", { name: "Ověřit stav" }).hasAttribute("disabled")).toBe(false);
   await advance(1);
   await settle();
-  expect(progressRequests()).toHaveLength(22);
+  expect(progressRequests()).toHaveLength(9);
   expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Obnovit registraci" }).hasAttribute("disabled")).toBe(
     false,
@@ -333,13 +392,13 @@ it("bounds pending observation at 100 seconds and preserves manual read-only rec
   expect(replaceAccount).not.toHaveBeenCalled();
   await advance(120_000);
   await settle();
-  expect(progressRequests()).toHaveLength(22);
+  expect(progressRequests()).toHaveLength(9);
   fireEvent.click(screen.getByRole("button", { name: "Ověřit stav" }));
   await advance(120_000);
   await settle();
-  expect(progressRequests()).toHaveLength(23);
-  expect(progressRequests()[22]?.method).toBe("GET");
-  expect(fetchProgress.mock.calls[22]?.[1]).toMatchObject({ cache: "no-store", method: "GET" });
+  expect(progressRequests()).toHaveLength(10);
+  expect(progressRequests()[9]?.method).toBe("GET");
+  expect(fetchProgress.mock.calls[9]?.[1]).toMatchObject({ cache: "no-store", method: "GET" });
   await settle();
   expect(accountRequests()).toHaveLength(0);
   expect(replaceAccount).not.toHaveBeenCalled();
@@ -347,23 +406,23 @@ it("bounds pending observation at 100 seconds and preserves manual read-only rec
 
 it("keeps both pending and existing COMPLETE admission observation finite", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  for (let read = 0; read < 21; read += 1) {
+  for (let read = 0; read < 8; read += 1) {
     answers.push(Response.json({ state: "IN_PROGRESS" }));
   }
   answer = () => Response.json({ state: "COMPLETE" });
   render(<EnrollmentProgress />);
   await advance(109_999);
   await settle();
-  expect(progressRequests()).toHaveLength(32);
+  expect(progressRequests()).toHaveLength(19);
   expect(screen.getByRole("status").textContent).toContain("Ověřuji přístup");
   await settle();
   expect(accountRequests()).toHaveLength(0);
   expect(replaceAccount).not.toHaveBeenCalled();
   await advance(60_001);
   await settle();
-  expect(progressRequests()).toHaveLength(33);
+  expect(progressRequests()).toHaveLength(20);
   expect(progressRequests().filter((request) => request.method === "POST")).toHaveLength(1);
-  expect(progressRequests().filter((request) => request.method === "GET")).toHaveLength(32);
+  expect(progressRequests().filter((request) => request.method === "GET")).toHaveLength(19);
   expect(screen.getByRole("status").textContent).toContain("přístup k účtu nyní není povolen");
   expect(screen.getByRole("button", { name: "Ověřit stav" }).hasAttribute("disabled")).toBe(false);
   await settle();
@@ -415,7 +474,8 @@ it("does not observe or replay when the accepted resume still requires verificat
   expect(replaceAccount).not.toHaveBeenCalled();
 });
 
-it.each([401, 403, 429, 503])(
+// A throttled automatic check (429) waits and keeps observing: see the rate-limit test above.
+it.each([401, 403, 503])(
   "stops pending observation on an authoritative refusal or error (%s)",
   async (status) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -608,7 +668,7 @@ it.each([
   expect(screen.getByRole("button", { name: "Ověřit stav" }).hasAttribute("disabled")).toBe(false);
 });
 
-it.each([401, 403, 429, 503])(
+it.each([401, 403, 503])(
   "stops on an authoritative refusal or error (%s) during rechecks",
   async (status) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -662,7 +722,7 @@ it("observes accepted pending progress after an explicit reconciliation resume",
   render(<EnrollmentProgress />);
   await advance(0);
   fireEvent.click(screen.getByRole("button", { name: "Obnovit registraci" }));
-  await advance(5000);
+  await advance(2000);
   await settle();
   expect(progressRequests()).toHaveLength(4);
   expect(screen.getByRole("status").textContent).toContain("Ověřuji přístup");
