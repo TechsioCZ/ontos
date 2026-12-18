@@ -3,6 +3,7 @@ import type { SchemaAST } from 'effect';
 
 import { CapabilityKeySchema, CommerceSearchCapabilityStatesSchema } from '../src/capabilities/registry.ts';
 import { ValueOriginSchema } from '../src/configuration/policy/effective.ts';
+import { LANE_RECLAMATION_FAILURES } from '../src/database/lane-reclamation-failures.ts';
 import { ActivateTenantSearchConfigurationPayloadSchema } from './actions/activate-tenant-search-configuration.ts';
 import { ProjectionWorkTupleSchema } from './actions/request-search-projection-work.ts';
 import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './actions/save-search-configuration-draft.ts';
@@ -160,9 +161,22 @@ const ProjectionRunSchema = Schema.Struct({
   startedAt: Instant,
   status: Schema.Literals(['RUNNING', 'ACTIVATED', 'ABANDONED']),
 });
+/**
+ * The physical removal of a retired slice's lane (#1703): `PENDING` until its Core unit holds no row of the company or
+ * Guest tuple, then `RECLAIMED`. A lane whose last step failed names why and when it is tried again; any step that
+ * works clears its failed attempts.
+ */
+const ProjectionLaneReclamationSchema = Schema.Struct({
+  failedAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  failure: Schema.optionalKey(Schema.Literals(LANE_RECLAMATION_FAILURES)),
+  retryAt: Schema.optionalKey(Instant),
+  state: Schema.Literals(['PENDING', 'RECLAIMED']),
+});
 const ProjectionLaneSchema = Schema.Struct({
   laneId: Id,
   profileFingerprint: RevisionText,
+  /** Present on every retired lane of a retired slice: the lanes whose stored index is removed. */
+  reclamation: Schema.optionalKey(ProjectionLaneReclamationSchema),
   state: Schema.Literals(['REQUESTED', 'VERIFIED', 'SERVING', 'RETIRED']),
 });
 /**

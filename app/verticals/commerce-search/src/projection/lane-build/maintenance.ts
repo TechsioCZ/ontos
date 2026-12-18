@@ -391,8 +391,8 @@ const retireTuple = Effect.fn('CommerceSearch.retireDiscoveryTuple')(function* r
   return false;
 });
 
-/** How soon an unfinished reclamation of retired lanes continues: storage work, never on a shopper's path. */
-const RECLAIM_FOLLOW_UP_MS = 30_000;
+/** How soon a reclamation pass that could not even read or record its lanes is tried again. */
+const RECLAIM_RETRY_MS = 30_000;
 
 /**
  * A RETIRE asks to check one tuple's Guest slice. Customer Context decides: NOT_APPLICABLE retires the live slice and
@@ -401,12 +401,13 @@ const RECLAIM_FOLLOW_UP_MS = 30_000;
  * enrolment at every reconciliation pass.
  *
  * Every turn then reclaims the Core units of the seller's retired lanes, Guest and company alike, whichever step retired
- * them. A failure or an unfinished batch settles no request and only asks for a later wake.
+ * them. It settles no request: it only asks for the wake its unfinished or backing-off lanes need. A pass that fails as
+ * a whole (its lanes could not be read or recorded) is logged and tried again shortly.
  */
 export const retireStep = (
   runState: RunStateService['Service'],
   owners: Owners,
-  reclaim: (input: StepInput) => Effect.Effect<boolean, Unavailable | CoreSearchProjectionInvalid>,
+  reclaim: (input: StepInput) => Effect.Effect<Option.Option<number>, Unavailable | CoreSearchProjectionInvalid>,
 ): RunnerSteps<Unavailable>['retire'] =>
   Effect.fn('CommerceSearch.retireDiscoveryTuples')(function* retire(input: StepInput) {
     const { requests, runnerId, withLease } = input;
@@ -425,13 +426,14 @@ export const retireStep = (
       );
       pending = outcomes.some(Boolean);
     }
-    const reclaimed = yield* reclaim(input).pipe(
+    const wake = yield* reclaim(input).pipe(
       Effect.catch((error) =>
-        Effect.logWarning('commerce-search.lane-reclamation-failed').pipe(
+        Effect.logWarning('commerce-search.lane-reclamation-pass-failed').pipe(
           Effect.annotateLogs({ reason: error.reason }),
-          Effect.as(false),
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((now) => Option.some(now + RECLAIM_RETRY_MS)),
         ),
       ),
     );
-    return reclaimed ? { pending } : { pending, wakeAtMs: (yield* Clock.currentTimeMillis) + RECLAIM_FOLLOW_UP_MS };
+    return Option.match(wake, { onNone: () => ({ pending }), onSome: (wakeAtMs) => ({ pending, wakeAtMs }) });
   });

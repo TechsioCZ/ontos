@@ -40,7 +40,7 @@ import {
   DISCOVERY_TUPLE_ROUTINE_SQL,
   GROUP_POINTER_GENERATION_SQL,
   GROUP_UNIT_ROUTINE_SQL,
-  LANE_RECLAMATION_ROUTINE_SQL,
+  LANE_RECLAMATION_FENCE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
   RECOVER_SELLER_SQL,
   runRoutines,
@@ -401,11 +401,12 @@ describe('Commerce Search database contract', () => {
       'read_reconcile_lanes(uuid, uuid)',
       'read_reconcile_schedule(uuid, uuid, text)',
       'read_requests(uuid, uuid, text)',
-      'read_retired_lanes(uuid, uuid, text)',
+      'read_retired_lanes(uuid, uuid, text, integer)',
       'read_run_pages(uuid, uuid, uuid)',
       'read_run_record(uuid, uuid, uuid)',
       'read_slices(uuid, uuid)',
       'record_discovery_tuple(uuid, uuid, text, text, text)',
+      'record_lane_reclamation_attempt(uuid, uuid, text, uuid, text, integer)',
       'record_run_page(uuid, uuid, uuid, integer, jsonb, text, integer, text)',
       'recover_seller(uuid, uuid, text, uuid)',
       'release_runner_lease(uuid, uuid, text)',
@@ -813,21 +814,14 @@ describe('Commerce Search database contract', () => {
     const [pointers, folder] = folders.slice(14, 16);
     expect(pointers).toMatch(/_group_unit_pointers$/u);
     expect(folder).toMatch(/_group_pointer_serving$/u);
-    // Attach was replaced again by later migrations, so the code no longer renders this file: it is pinned byte for byte
-    // as applied. The slice retirement is still the current one, replaced in place (its grants kept).
+    // Attach and the slice retirement were both replaced by later migrations (group_pointer_generation and
+    // lane_reclamation_fences), so the code no longer renders this file: it is pinned byte for byte as applied.
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
     expectApplied(folder, 'd240317b1470198011cfac2479c27c06d2d203aabad00e43056633145088b7e4');
     expect(installed.split('\n--> statement-breakpoint\n').map((statement) => statement.split('\n')[0])).toEqual([
       `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.attachGroupUnits.name}(uuid, uuid, text, jsonb)`,
       `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.retireSlice.name}(uuid, uuid, uuid)`,
     ]);
-    expect(installed).toContain(
-      `CREATE OR REPLACE FUNCTION commerce_search.${runRoutines.retireSlice.name}(${
-        COMMERCE_SEARCH_ROUTINE_SQL.split(`CREATE FUNCTION commerce_search.${runRoutines.retireSlice.name}(`)[1]?.split(
-          '\n--> statement-breakpoint',
-        )[0]
-      }`,
-    );
     const predecessor = decodeSnapshot(snapshot(pointers));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
@@ -881,15 +875,24 @@ describe('Commerce Search database contract', () => {
 
   it('adds the reclamation of retired lanes after the group pointers, written by runner routines alone', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(17);
-    const [pointers, folder] = folders.slice(15);
+    const [pointers, folder] = folders.slice(15, 17);
     expect(pointers).toMatch(/_group_pointer_serving$/u);
     expect(folder).toMatch(/_lane_reclamation$/u);
-    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
-      `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclamation" jsonb;--> statement-breakpoint\n` +
-        `CREATE INDEX "commerce_search_slice_lanes_reclaim_idx" ON "commerce_search"."slice_lanes" ("tenant_id","slice_id") WHERE "state" = 'RETIRED' and ("reclamation" ->> 'state') is distinct from 'RECLAIMED';--> statement-breakpoint\n` +
-        `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclamation_ck" CHECK ("reclamation" is null or ("state" = 'RETIRED' and jsonb_typeof("reclamation") = 'object'));\n` +
-        `--> statement-breakpoint\n${LANE_RECLAMATION_ROUTINE_SQL}\n`,
+    const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
+    expect(
+      installed.startsWith(
+        `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclamation" jsonb;--> statement-breakpoint\n` +
+          `CREATE INDEX "commerce_search_slice_lanes_reclaim_idx" ON "commerce_search"."slice_lanes" ("tenant_id","slice_id") WHERE "state" = 'RETIRED' and ("reclamation" ->> 'state') is distinct from 'RECLAIMED';--> statement-breakpoint\n` +
+          `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclamation_ck" CHECK ("reclamation" is null or ("state" = 'RETIRED' and jsonb_typeof("reclamation") = 'object'));\n` +
+          `--> statement-breakpoint\n`,
+      ),
+    ).toBe(true);
+    // Both routines were replaced by the lane reclamation fences, the read with a new signature.
+    expect(installed).toContain(
+      'CREATE FUNCTION commerce_search.commerce_search_read_retired_lanes(uuid, uuid, text)\n',
+    );
+    expect(installed).toContain(
+      'CREATE FUNCTION commerce_search.commerce_search_write_lane_reclamation(uuid, uuid, text, uuid, jsonb, jsonb)\n',
     );
     const predecessor = decodeSnapshot(snapshot(pointers));
     const current = decodeSnapshot(snapshot(folder));
@@ -919,6 +922,61 @@ describe('Commerce Search database contract', () => {
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);
     expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('fences and backs off the reclamation of retired lanes after it, recording each lane failure on the lane', () => {
+    const folders = migrationFolders();
+    expect(folders).toHaveLength(18);
+    const [reclamation, folder] = folders.slice(16);
+    expect(reclamation).toMatch(/_lane_reclamation$/u);
+    expect(folder).toMatch(/_lane_reclamation_fences$/u);
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_failed_attempts" integer DEFAULT 0 NOT NULL;--> statement-breakpoint\n` +
+        `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_failure" text;--> statement-breakpoint\n` +
+        `ALTER TABLE "commerce_search"."slice_lanes" ADD COLUMN "reclaim_retry_at" timestamp with time zone;--> statement-breakpoint\n` +
+        `ALTER TABLE "commerce_search"."slice_lanes" ADD CONSTRAINT "commerce_search_slice_lanes_reclaim_attempts_ck" CHECK (("reclaim_failed_attempts" = 0 and "reclaim_failure" is null and "reclaim_retry_at" is null) or (\n` +
+        `        "reclaim_failed_attempts" > 0 and "reclaim_failure" in ('CORE_REFUSED', 'MALFORMED_RECORD', 'UNAVAILABLE')\n` +
+        `        and "reclaim_retry_at" is not null and "state" = 'RETIRED'));\n` +
+        `--> statement-breakpoint\n${LANE_RECLAMATION_FENCE_SQL}\n`,
+    );
+    // The batch size is the runner's: the read takes it as a parameter and writes no literal limit.
+    expect(LANE_RECLAMATION_FENCE_SQL).toContain('LIMIT $4');
+    // Retiring a slice abandons its running runs; a run of a retired lane or slice records no page or activation.
+    expect(LANE_RECLAMATION_FENCE_SQL).toContain(
+      `abandoned AS (\n      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED'`,
+    );
+    const predecessor = decodeSnapshot(snapshot(reclamation));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(expect.arrayContaining([...predecessor.ddl]));
+    expect(current.ddl).toHaveLength(predecessor.ddl.length + 4);
+    expect(current.ddl).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          default: '0',
+          entityType: 'columns',
+          name: 'reclaim_failed_attempts',
+          notNull: true,
+          table: 'slice_lanes',
+          type: 'integer',
+        }),
+        expect.objectContaining({
+          entityType: 'columns',
+          name: 'reclaim_failure',
+          notNull: false,
+          table: 'slice_lanes',
+          type: 'text',
+        }),
+        expect.objectContaining({
+          entityType: 'columns',
+          name: 'reclaim_retry_at',
+          notNull: false,
+          table: 'slice_lanes',
+          type: 'timestamp with time zone',
+        }),
+        expect.objectContaining({ name: 'commerce_search_slice_lanes_reclaim_attempts_ck', table: 'slice_lanes' }),
+      ]),
+    );
   });
 
   it('restricts the effective scoped routines and drops obsolete overloads', () => {
@@ -1354,6 +1412,9 @@ describe('Commerce Search projection schema', () => {
         'lane_id:uuid:true',
         'policy_epoch:text:false',
         'profile_fingerprint:text:true',
+        'reclaim_failed_attempts:integer:true',
+        'reclaim_failure:text:false',
+        'reclaim_retry_at:timestamp with time zone:false',
         'reclamation:jsonb:false',
         'release_deadline:timestamp with time zone:false',
         'seal_revision:bigint:true',

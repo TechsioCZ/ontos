@@ -19,6 +19,13 @@ const correlationId = 'discovery-1709';
 const instant = '2026-12-04T10:15:00.000Z';
 const laneId = '11111111-1111-4111-8111-111111111111';
 const lane = { laneId, profileFingerprint: 'a'.repeat(64), state: 'SERVING' };
+// A superseded lane the slice retired: the operator reads how far the removal of its stored index got.
+const retiredLane = {
+  laneId: '66666666-6666-4666-8666-666666666666',
+  profileFingerprint: 'c'.repeat(64),
+  reclamation: { failedAttempts: 2, failure: 'CORE_REFUSED', retryAt: instant, state: 'PENDING' },
+  state: 'RETIRED',
+};
 const run = {
   finishedAt: instant,
   laneId,
@@ -41,7 +48,7 @@ const slice = {
   categoryUnitId: groupUnit.unitId,
   contentUnitId: '55555555-5555-4555-8555-555555555555',
   freshness: 'READY',
-  lanes: [lane],
+  lanes: [lane, retiredLane],
   languageTag: 'cs-CZ',
   lastVerifiedAt: instant,
   marketId: 'cz-retail',
@@ -112,7 +119,13 @@ describe('D26 discovery diagnostics #1709', () => {
       const problem = yield* makeStorefrontProblem({ code: 'SEARCH_UNAVAILABLE' }, correlationId);
       const encoded = yield* Schema.encodeEffect(StorefrontProblemSchema)(problem);
       expect(Option.isSome(decode(encoded))).toBe(true);
-      for (const [key, value] of Object.entries({ ...status, ...slice, ...lane, ...run, ...privateFields })) {
+      for (const [key, value] of Object.entries({
+        ...status,
+        ...slice,
+        ...retiredLane,
+        ...run,
+        ...privateFields,
+      })) {
         if (key !== 'status') {
           expect(Option.isNone(decode({ ...encoded, [key]: value }))).toBe(true);
         }
@@ -137,7 +150,7 @@ describe('D26 discovery diagnostics #1709', () => {
     const sliceFields = fields.slices.value.fields;
     expect(Object.keys(fields).toSorted()).toEqual(Object.keys(status).toSorted());
     expect(Object.keys(sliceFields).toSorted()).toEqual(Object.keys(slice).toSorted());
-    expect(Object.keys(sliceFields.lanes.value.fields).toSorted()).toEqual(Object.keys(lane).toSorted());
+    expect(Object.keys(sliceFields.lanes.value.fields).toSorted()).toEqual(Object.keys(retiredLane).toSorted());
     expect(Object.keys(sliceFields.runs.value.fields).toSorted()).toEqual(Object.keys(run).toSorted());
     expect(Object.keys(fields.groupUnits.value.fields).toSorted()).toEqual(Object.keys(groupUnit).toSorted());
     const request = Schema.decodeUnknownOption(SearchProjectionStatusRequestSchema);

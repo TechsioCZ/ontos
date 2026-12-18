@@ -4,8 +4,9 @@ import type {
   CoreSearchStructuredRetireInput,
   CoreSearchStructuredStoreService,
 } from '@app/core-runtime/search/structured/contracts';
-import { Clock, Effect, Result } from 'effect';
+import { Clock, Effect } from 'effect';
 
+import type { LaneReclamationFailure } from '../../database/lane-reclamation-failures.ts';
 import { encodeDiscoveryRetirementCoverage } from '../run/activation-proof.ts';
 import { discoveryProjectionUnit } from '../run/registration.ts';
 
@@ -133,6 +134,26 @@ const activateReservedEmpty = Effect.fn('CommerceSearch.activateReservedEmpty')(
   );
 });
 
+/**
+ * What one pass did to one lane: `RECLAIMED` (no row of another generation is left), `CONTINUES` (a batch was deleted
+ * and more remain), `DEFERRED` (the pass deadline came first), `REFUSED` (the empty generation was not confirmed: the
+ * lane, its reservation or Core's fences moved) or `FAILED`: a stored record or identity that does not encode, Core
+ * refusing, or a store unavailable, with the static reason of the failure.
+ */
+export type DiscoveryRetirementOutcome =
+  | { readonly laneId: string; readonly outcome: 'CONTINUES' | 'DEFERRED' | 'RECLAIMED' | 'REFUSED' }
+  | {
+      readonly failure: LaneReclamationFailure;
+      readonly laneId: string;
+      readonly outcome: 'FAILED';
+      readonly reason: string;
+    };
+
+const failed =
+  (laneId: string, failure: LaneReclamationFailure) =>
+  (reason: string): DiscoveryRetirementOutcome => ({ failure, laneId, outcome: 'FAILED', reason });
+
+/** Each lane's step runs on its own: a lane that fails or is refused never stops the lanes after it. */
 export const retireDiscoveryLanes = Effect.fn('CommerceSearch.retireDiscoveryLanes')(function* retire(
   input: { readonly context: OutboxWorkerHandlerContext; readonly deadlineMs: number },
   ports: DiscoveryRetirementPorts,
@@ -141,7 +162,7 @@ export const retireDiscoveryLanes = Effect.fn('CommerceSearch.retireDiscoveryLan
   const lanes = prioritizeRetirement(yield* ports.readLanes());
   const reclaim = Effect.fn('CommerceSearch.reclaimDiscoveryUnit')(function* reclaim(lane: DiscoveryRetirementLane) {
     if ((yield* Clock.currentTimeMillis) >= deadlineMs) {
-      return false;
+      return 'DEFERRED' as const;
     }
     const unit = yield* discoveryProjectionUnit({ laneId: lane.laneId, tenantId: context.tenantId });
     if (lane.state === 'RETIRED') {
@@ -154,15 +175,31 @@ export const retireDiscoveryLanes = Effect.fn('CommerceSearch.retireDiscoveryLan
         activateReservedEmpty(lane, unit, context, ports, intent),
       );
       if (!confirmed) {
-        return false;
+        return 'REFUSED' as const;
       }
     }
     const result = yield* ports.core.retireGenerations({ maxRows: retirementBatchRows, unit }, context);
-    if (result.done) {
-      yield* ports.finish(lane);
+    if (!result.done) {
+      return 'CONTINUES' as const;
     }
-    return result.done;
+    yield* ports.finish(lane);
+    return 'RECLAIMED' as const;
   });
-  const outcomes = yield* Effect.forEach(lanes.values(), (lane) => Effect.result(reclaim(lane)), { concurrency: 1 });
-  return { pending: !outcomes.every((outcome) => Result.isSuccess(outcome) && outcome.success) };
+  const outcomes = yield* Effect.forEach(
+    lanes.values(),
+    (lane) =>
+      reclaim(lane).pipe(
+        Effect.map((outcome): DiscoveryRetirementOutcome => ({ laneId: lane.laneId, outcome })),
+        Effect.catchTags({
+          CoreSearchProjectionInvalid: ({ reason }) => Effect.succeed(failed(lane.laneId, 'CORE_REFUSED')(reason)),
+          CoreSearchProjectionUnavailable: ({ reason }) => Effect.succeed(failed(lane.laneId, 'UNAVAILABLE')(reason)),
+          SchemaError: () =>
+            Effect.succeed(
+              failed(lane.laneId, 'MALFORMED_RECORD')('The lane identity or its reservation does not encode'),
+            ),
+        }),
+      ),
+    { concurrency: 1 },
+  );
+  return { lanes: outcomes, pending: outcomes.some(({ outcome }) => outcome !== 'RECLAIMED') };
 });

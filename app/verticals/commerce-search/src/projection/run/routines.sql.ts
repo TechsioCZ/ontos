@@ -54,6 +54,20 @@ const lockRun = `
     IF NOT FOUND THEN RETURN; END IF;`;
 
 const liveSlice = `${sliceScope} AND s.state <> 'RETIRED'`;
+// The run's lane and its slice are both live: a run of a retired lane or slice records no build progress.
+const liveRunLane = `EXISTS (
+      SELECT 1 FROM commerce_search.slice_lanes l
+      JOIN commerce_search.discovery_slices s ON s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id
+      WHERE l.tenant_id = r.tenant_id AND l.lane_id = r.lane_id AND l.state <> 'RETIRED' AND ${liveSlice}
+    )`;
+// A retired lane of the seller's retired slice, joined as l and s: the only lanes reclamation reads or writes.
+const reclaimableLane = `l.tenant_id = $1 AND l.state = 'RETIRED'
+      AND ${sliceScope} AND s.slice_id = l.slice_id AND s.state = 'RETIRED'`;
+const lockLane = `
+    PERFORM 1 FROM commerce_search.slice_lanes l
+    WHERE ${laneScope} AND l.lane_id = $4
+    FOR UPDATE OF l;
+    IF NOT FOUND THEN RETURN; END IF;`;
 const sliceById = 's.slice_id = $3';
 const sliceByLane = `EXISTS (
       SELECT 1 FROM commerce_search.slice_lanes l
@@ -281,6 +295,7 @@ export const runRoutines = {
     VALUES ($1, $2, '', ${releasedLease}, clock_timestamp())
     ON CONFLICT (tenant_id, selling_legal_entity_id) DO NOTHING;${lockRunner()}`,
   ),
+  // A run activates only while its lane and slice are live; abandoning a run is always its owner's to record.
   finishRun: routine(
     'finish_run',
     [uuid, text, text],
@@ -289,7 +304,7 @@ export const runRoutines = {
     UPDATE commerce_search.slice_runs r SET status = $5, updated_at = statement_timestamp()
     WHERE ${runScope} AND r.run_id = $3 AND r.lease_owner = $4
       AND r.lease_expires_at > clock_timestamp() AND r.status = 'RUNNING'
-      AND $5 IN ('ACTIVATED', 'ABANDONED')
+      AND ($5 = 'ABANDONED' OR ($5 = 'ACTIVATED' AND ${liveRunLane}))
     RETURNING true`,
     lockRun,
   ),
@@ -631,7 +646,7 @@ export const runRoutines = {
     SELECT $1, r.run_id, $4, $5, $6, $7
     FROM commerce_search.slice_runs r
     WHERE ${runScope} AND r.run_id = $3 AND r.status = 'RUNNING' AND $4 >= 0 AND $7 >= 0
-      AND r.lease_owner = $8 AND r.lease_expires_at > clock_timestamp()
+      AND r.lease_owner = $8 AND r.lease_expires_at > clock_timestamp() AND ${liveRunLane}
     ON CONFLICT DO NOTHING
     RETURNING true`,
     lockRun,
@@ -776,6 +791,8 @@ export const runRoutines = {
     `${leaseInput}
     IF $4 IS NULL OR $5 IS NULL THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
   ),
+  // Retiring a slice retires its lanes and abandons their running builds in the same statement, so a build cut short
+  // records no page and no activation of the retired slice afterwards.
   retireSlice: routine(
     'retire_slice',
     [uuid],
@@ -791,9 +808,18 @@ export const runRoutines = {
       UPDATE commerce_search.slice_lanes l SET state = 'RETIRED'
       FROM retired_slice s
       WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id AND l.state <> 'RETIRED'
+    ), abandoned AS (
+      UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
+      FROM retired_slice s, commerce_search.slice_lanes l
+      WHERE l.tenant_id = s.tenant_id AND l.slice_id = s.slice_id
+        AND r.tenant_id = l.tenant_id AND r.lane_id = l.lane_id AND r.status = 'RUNNING'
     )
     SELECT true FROM retired_slice`,
-    `${lockConfigurationHead}${lockLiveSlice(sliceById)}`,
+    `${lockConfigurationHead}${lockLiveSlice(sliceById)}
+    PERFORM 1 FROM commerce_search.slice_runs r
+    JOIN commerce_search.slice_lanes l ON l.tenant_id = r.tenant_id AND l.lane_id = r.lane_id
+    WHERE r.tenant_id = $1 AND l.slice_id = $3 AND r.status = 'RUNNING'
+    ORDER BY r.run_id FOR UPDATE OF r;`,
   ),
   // Moves the named pending entries to the tail in their relative order, so later work gets a turn.
   rotateRequests: routine(
@@ -969,42 +995,68 @@ export const runRoutines = {
     `${leaseInput}
     IF $4 IS NULL OR jsonb_typeof($4) <> 'object' OR $5 IS NULL OR $6 IS NULL OR $6 < 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}`,
   ),
-  // The retired lanes of the seller's retired slices whose Core unit is not reclaimed yet, a bounded batch under the
-  // live lease. A revived slice keeps its retired lanes out of the batch until it retires again.
+  // The retired lanes of the seller's retired slices whose Core unit is not reclaimed yet, at most $4 under the live
+  // lease. Lanes due now come first, those never failed before those whose backoff ended; a failing lane waits behind
+  // them until its retry instant, so it never holds the batch. A revived slice keeps its retired lanes out of the batch
+  // until it retires again.
   readRetiredLanes: routine(
     'read_retired_lanes',
-    [text],
-    '"laneId" uuid, "sliceId" uuid, reclamation jsonb',
+    [text, integer],
+    '"laneId" uuid, "sliceId" uuid, reclamation jsonb, "failedAttempts" integer, "retryAtMs" text, due boolean',
     `
-    SELECT l.lane_id, l.slice_id, l.reclamation
+    SELECT l.lane_id, l.slice_id, l.reclamation, l.reclaim_failed_attempts, ${epochMs('l.reclaim_retry_at')}::text,
+      l.reclaim_retry_at IS NULL OR l.reclaim_retry_at <= clock_timestamp()
     FROM commerce_search.slice_lanes l
     JOIN commerce_search.discovery_slices s ON s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id
-    WHERE l.tenant_id = $1 AND l.state = 'RETIRED' AND (l.reclamation ->> 'state') IS DISTINCT FROM 'RECLAIMED'
-      AND ${sliceScope} AND s.state = 'RETIRED'
-    ORDER BY l.lane_id
-    LIMIT 64`,
-    groupLease,
+    WHERE ${reclaimableLane} AND (l.reclamation ->> 'state') IS DISTINCT FROM 'RECLAIMED'
+    ORDER BY l.reclaim_retry_at NULLS FIRST, l.lane_id
+    LIMIT $4`,
+    `${groupLease}
+    IF $4 IS NULL OR $4 <= 0 THEN RETURN; END IF;`,
+  ),
+  // The outcome of one retired lane's reclamation step under the live lease: a failure, named by $5, counts one more
+  // failed attempt and keeps the lane out of the batch for $6 milliseconds; a step that worked (null) clears them.
+  recordLaneReclamationAttempt: routine(
+    'record_lane_reclamation_attempt',
+    [text, uuid, { ...text, nullable: true }, { ...integer, nullable: true }],
+    '"retryAtMs" text',
+    `
+    UPDATE commerce_search.slice_lanes l
+    SET reclaim_failed_attempts = CASE WHEN $5 IS NULL THEN 0 ELSE l.reclaim_failed_attempts + 1 END,
+        reclaim_failure = $5,
+        reclaim_retry_at = CASE WHEN $5 IS NULL THEN NULL
+          ELSE date_trunc('milliseconds', clock_timestamp()) + $6 * interval '1 millisecond' END
+    FROM commerce_search.discovery_slices s
+    WHERE ${reclaimableLane} AND l.lane_id = $4
+    RETURNING ${epochMs('l.reclaim_retry_at')}::text`,
+    `${leaseInput}
+    IF $4 IS NULL OR ($5 IS NULL) <> ($6 IS NULL) OR $6 <= 0 THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}${lockLane}`,
   ),
   // A compare-and-set of one retired lane's reclamation under the live lease, only while its slice is retired.
-  // Writing the stored value again is an exact replay, which also proves the slice is still retired.
+  // Writing the stored value again is an exact replay, which also proves the slice is still retired. The write that
+  // ends the reclamation deletes the lane's runs and their pages with it: their records and cursors name the Products
+  // of the company's assortment.
   writeLaneReclamation: routine(
     'write_lane_reclamation',
     [text, uuid, { ...json, nullable: true }, json],
     applied,
     `
+    SELECT true`,
+    `${leaseInput}
+    IF $4 IS NULL OR $6 IS NULL OR jsonb_typeof($6) <> 'object' THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}${lockLane}
     UPDATE commerce_search.slice_lanes l
     SET reclamation = $6
     FROM commerce_search.discovery_slices s
-    WHERE l.tenant_id = $1 AND l.lane_id = $4 AND l.state = 'RETIRED'
-      AND ${sliceScope} AND s.slice_id = l.slice_id AND s.state = 'RETIRED'
-      AND (l.reclamation IS NOT DISTINCT FROM $5 OR l.reclamation = $6)
-    RETURNING true`,
-    `${leaseInput}
-    IF $4 IS NULL OR $6 IS NULL OR jsonb_typeof($6) <> 'object' THEN RETURN; END IF;${lockRunner()}${requireRunnerLease}
-    PERFORM 1 FROM commerce_search.slice_lanes l
-    WHERE ${laneScope} AND l.lane_id = $4
-    FOR UPDATE OF l;
-    IF NOT FOUND THEN RETURN; END IF;`,
+    WHERE ${reclaimableLane} AND l.lane_id = $4
+      AND (l.reclamation IS NOT DISTINCT FROM $5 OR l.reclamation = $6);
+    IF NOT FOUND THEN RETURN; END IF;
+    IF $6 ->> 'state' = 'RECLAIMED' THEN
+      DELETE FROM commerce_search.slice_run_pages p
+      WHERE p.tenant_id = $1 AND EXISTS (
+        SELECT 1 FROM commerce_search.slice_runs r WHERE r.tenant_id = $1 AND r.run_id = p.run_id AND r.lane_id = $4
+      );
+      DELETE FROM commerce_search.slice_runs r WHERE r.tenant_id = $1 AND r.lane_id = $4;
+    END IF;`,
   ),
   // Typed write-ahead records of one run in slice_runs.owner_cursor: a compare-and-set of one section
   // under the seller lease and the section's fence. Writing the stored value again is an exact replay.
@@ -1117,7 +1169,21 @@ export const GROUP_POINTER_GENERATION_SQL = [
   renderRoutine(runRoutines.attachGroupUnits),
 ].join(statementBreakpoint);
 
-/** The reclamation of retired lanes' Core units (#1703): the end of the migration that adds the reclamation column. */
-export const LANE_RECLAMATION_ROUTINE_SQL = [runRoutines.readRetiredLanes, runRoutines.writeLaneReclamation]
-  .map((definition) => renderRoutine(definition))
-  .join(statementBreakpoint);
+/**
+ * The reclamation of retired lanes made independent and fenced (#1703): each lane's failure is recorded on the lane and
+ * backs it off, the batch size is the runner's, ending a reclamation deletes the lane's runs and pages, retiring a slice
+ * abandons its running builds, and no build of a retired lane or slice records a page or an activation. Runs left
+ * RUNNING by a slice retired before this migration are abandoned here.
+ */
+export const LANE_RECLAMATION_FENCE_SQL = [
+  'DROP FUNCTION commerce_search.commerce_search_read_retired_lanes(uuid, uuid, text);',
+  renderRoutine(runRoutines.readRetiredLanes),
+  renderRoutine(runRoutines.recordLaneReclamationAttempt),
+  ...[runRoutines.writeLaneReclamation, runRoutines.retireSlice, runRoutines.recordRunPage, runRoutines.finishRun].map(
+    (definition) => renderRoutine(definition, replaceKeepAcl),
+  ),
+  `UPDATE commerce_search.slice_runs r SET status = 'ABANDONED', updated_at = statement_timestamp()
+FROM commerce_search.slice_lanes l, commerce_search.discovery_slices s
+WHERE r.status = 'RUNNING' AND l.tenant_id = r.tenant_id AND l.lane_id = r.lane_id
+  AND s.tenant_id = l.tenant_id AND s.slice_id = l.slice_id AND s.state = 'RETIRED';`,
+].join(statementBreakpoint);

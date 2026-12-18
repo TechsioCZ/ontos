@@ -19,6 +19,7 @@ export const PROJECTION_RECONCILIATION_INTERVAL_MS = 900_000;
 /** The latest runs reported per slice. */
 const RUNS_PER_SLICE = 10;
 const RUNNING = 'RUNNING';
+const RETIRED = 'RETIRED';
 // Compare all seal edges at the same database instant, without rounding to JavaScript milliseconds.
 const readAt = sql`read_instant.read_at`;
 const currentSeal = and(
@@ -32,8 +33,12 @@ const decodeStatus = Schema.decodeUnknownEffect(ProjectionStatusSchema, CONFIGUR
 type SqlInstant = typeof Schema.DateTimeUtcFromString.Encoded;
 interface LaneStatusRow {
   readonly current: boolean | null;
+  readonly failedAttempts: number;
+  readonly failure: string | null;
   readonly laneId: string;
   readonly profileFingerprint: string;
+  readonly reclaimed: boolean;
+  readonly retryAt: SqlInstant | null;
   readonly sliceId: string;
   readonly state: string;
   readonly validFrom: SqlInstant | null;
@@ -71,6 +76,19 @@ interface RunnerStatusRow {
   readonly heartbeatAt: SqlInstant | null;
   readonly nextReconcileAt: SqlInstant | null;
 }
+
+/** A retired lane of a retired slice carries its reclamation: what the operator reads of the stored index removal. */
+const laneStatusOf = (lane: LaneStatusRow, sliceRetired: boolean) => {
+  const { failedAttempts, failure, laneId, profileFingerprint, reclaimed, retryAt, state } = lane;
+  return sliceRetired && state === RETIRED
+    ? {
+        laneId,
+        profileFingerprint,
+        reclamation: withoutNulls({ failedAttempts, failure, retryAt, state: reclaimed ? 'RECLAIMED' : 'PENDING' }),
+        state,
+      }
+    : { laneId, profileFingerprint, state };
+};
 
 const freshnessOf = (serving: LaneStatusRow | undefined) =>
   serving?.state !== 'SERVING' || serving.validFrom === null
@@ -130,8 +148,12 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
     .select({
       entry: jsonObject({
         current: sql`${currentSeal}`,
+        failedAttempts: sliceLanes.reclaimFailedAttempts,
+        failure: sliceLanes.reclaimFailure,
         laneId: sliceLanes.laneId,
         profileFingerprint: sliceLanes.profileFingerprint,
+        reclaimed: sql`coalesce((${sliceLanes.reclamation} ->> 'state') = 'RECLAIMED', false)`,
+        retryAt: utcInstantText(sliceLanes.reclaimRetryAt),
         sliceId: sliceLanes.sliceId,
         state: sliceLanes.state,
         validFrom: utcInstantText(sliceLanes.validFrom),
@@ -174,7 +196,7 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
       and(
         eq(discoveryGroupUnits.tenantId, tenantId),
         eq(discoveryGroupUnits.sellingLegalEntityId, legalEntityId),
-        ne(discoveryGroupUnits.state, 'RETIRED'),
+        ne(discoveryGroupUnits.state, RETIRED),
       ),
     )
     .orderBy(
@@ -218,7 +240,7 @@ const readProjectionStatus = Effect.fn('CommerceSearch.readProjectionStatus')(fu
         return withoutNulls({
           ...slice,
           ...freshnessOf(sliceLanesOf.find(({ laneId }) => laneId === servingLaneId)),
-          lanes: sliceLanesOf.map(({ laneId, profileFingerprint, state }) => ({ laneId, profileFingerprint, state })),
+          lanes: sliceLanesOf.map((lane) => laneStatusOf(lane, slice.state === RETIRED)),
           runs: runs.flatMap(({ laneId, runId, sliceId: runSliceId, startedAt, status, updatedAt }) =>
             runSliceId === sliceId
               ? [withoutNulls({ finishedAt: status === RUNNING ? null : updatedAt, laneId, runId, startedAt, status })]

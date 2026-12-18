@@ -1506,20 +1506,24 @@ it.effect('confirms empty activation before one Core retirement batch in either 
             ),
         };
         const turn = retireDiscoveryLanes({ context, deadlineMs }, ports);
-        expect(yield* turn).toEqual({ pending: true });
+        const failed = {
+          lanes: [{ failure: 'UNAVAILABLE', laneId, outcome: 'FAILED', reason: failure.reason }],
+          pending: true,
+        };
+        expect(yield* turn).toEqual(failed);
         expect((yield* read()).activeGenerationKey).toBe(sealId);
         expect(yield* Ref.get(batches)).toBe(0);
         yield* Ref.set(wrongSlice, true);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'REFUSED' }], pending: true });
         expect(yield* Ref.get(confirmations)).toBe(0);
         expect(yield* Ref.get(batches)).toBe(0);
         yield* Ref.set(wrongSlice, false);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual(failed);
         expect((yield* read()).activeGenerationKey).toBe(sealId);
         expect(yield* Ref.get(batches)).toBe(0);
-        expect(yield* turn).toEqual({ pending: true });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'CONTINUES' }], pending: true });
         expect(yield* Ref.get(batches)).toBe(1);
-        expect(yield* turn).toEqual({ pending: false });
+        expect(yield* turn).toEqual({ lanes: [{ laneId, outcome: 'RECLAIMED' }], pending: false });
         expect(yield* Ref.get(batches)).toBe(2);
         expect(yield* Ref.get(attempts)).toBe(3);
         expect((yield* read()).activeRevision).toBe('2');
@@ -1564,7 +1568,10 @@ it.effect('refuses empty activation when protected retirement evidence is missin
               expect(reserved).toBe(intent);
             }).pipe(Effect.andThen(Ref.update(reservations, increment)), Effect.andThen(work)),
         };
-        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: true });
+        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+          lanes: [{ failure: 'CORE_REFUSED', laneId, outcome: 'FAILED', reason: expect.any(String) }],
+          pending: true,
+        });
         const after = yield* read();
         expect(yield* Ref.get(reservations)).toBe(1);
         expect(yield* Ref.get(protectedReads)).toBe(initialProtectedReads + 1);
@@ -1625,7 +1632,14 @@ it.effect('rejects wrong retirement jobs without displacing re-enrolled staging 
               ),
             ),
         };
-        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: true });
+        expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+          lanes: [
+            mismatch === 'fence'
+              ? { failure: 'CORE_REFUSED', laneId, outcome: 'FAILED', reason: expect.any(String) }
+              : { laneId: mismatch === 'unit' ? sealId : laneId, outcome: 'REFUSED' },
+          ],
+          pending: true,
+        });
         expect(yield* read()).toEqual(before);
       }),
     { concurrency: 1, discard: true },
@@ -1657,7 +1671,10 @@ it.effect('reclaims superseded rows without replacing active or staging generati
       readLanes: () => Effect.succeed([{ laneId, sliceId: laneId, state: 'SUPERSEDED' }]),
       withRetirementIntent: unexpected,
     };
-    expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({ pending: false });
+    expect(yield* retireDiscoveryLanes({ context, deadlineMs }, ports)).toEqual({
+      lanes: [{ laneId, outcome: 'RECLAIMED' }],
+      pending: false,
+    });
     expect(yield* Ref.get(deleted)).toBeGreaterThan(0);
     expect(yield* read()).toEqual(before);
   }),
