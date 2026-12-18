@@ -8,6 +8,7 @@ import { streamMediaObject } from './byte-stream.ts';
 import { isCallersReservation } from './byte-source-contract.ts';
 import type { MediaByteSourceOffer } from './byte-source-contract.ts';
 import { confirmReservedUpload } from './confirm-upload.ts';
+import { eraseLateMediaWrite, isMediaDisposalMarked } from './disposal-executor.ts';
 import {
   MediaContentConflict,
   MediaIngestUncertain,
@@ -15,6 +16,7 @@ import {
   MediaLengthRequired,
   MediaUnavailable,
   mediaAssetNotFound,
+  mediaContentErased,
 } from './errors.ts';
 import { reconcileUncertainUpload } from './reconciliation.ts';
 import { deriveMediaStorageKey } from './storage-key.ts';
@@ -33,6 +35,8 @@ import type { MediaStoredObjectVerification } from './verification.ts';
  *     same reconciliation a recovery uses: read back, verified, and sealed by the confirm Action. So a retry after
  *     an uncertain end completes the ORIGINAL asset, never a second one.
  *  3. Only `ready` is a success. A proven mismatch is an integrity failure, anything not provable is uncertain.
+ *  4. A disposal of the content accepted while the bytes were on their way wins: however the transfer ended, the
+ *     ingest removes what it wrote and answers that the content was disposed of (ADR-0042).
  */
 
 type ConfirmResult = typeof ConfirmAssetResultSchema.Type;
@@ -40,7 +44,13 @@ type ConfirmResult = typeof ConfirmAssetResultSchema.Type;
 /** The confirm Action's answers about the row itself, as opposed to a refusal of the caller. */
 const isRowAnswer = Schema.is(Schema.Union([MediaIntegrityFailed, MediaIngestUncertain, MediaUnavailable]));
 
-export interface IngestMediaBytesInput<BodyError, ConfirmFailure extends { readonly _tag: string }, ConfirmServices> {
+export interface IngestMediaBytesInput<
+  BodyError,
+  ConfirmFailure extends { readonly _tag: string },
+  ConfirmServices,
+  DisposalFailure extends { readonly _tag: string } = never,
+  DisposalServices = never,
+> {
   /** The reserved row the byte-source Read offered, read in the trusted tenant scope. */
   readonly asset: MediaByteSourceOffer;
   readonly body: Stream.Stream<Uint8Array, BodyError>;
@@ -48,6 +58,11 @@ export interface IngestMediaBytesInput<BodyError, ConfirmFailure extends { reado
   readonly confirm: (
     verification: MediaStoredObjectVerification,
   ) => Effect.Effect<ConfirmResult, ConfirmFailure | MediaIngestUncertain | MediaIntegrityFailed, ConfirmServices>;
+  /**
+   * Reads the row again, after the bytes were sent: whether a disposal of the content was accepted meanwhile. When it
+   * fails, the disposal marker answers instead.
+   */
+  readonly contentDisposed: Effect.Effect<boolean, DisposalFailure, DisposalServices>;
   /** The request's own `Content-Length`; undefined when it stated none. */
   readonly contentLength: number | undefined;
   readonly mediaAssetRef: MediaAssetRef;
@@ -116,7 +131,9 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
   BodyError,
   ConfirmFailure extends { readonly _tag: string },
   ConfirmServices,
->(input: IngestMediaBytesInput<BodyError, ConfirmFailure, ConfirmServices>) {
+  DisposalFailure extends { readonly _tag: string },
+  DisposalServices,
+>(input: IngestMediaBytesInput<BodyError, ConfirmFailure, ConfirmServices, DisposalFailure, DisposalServices>) {
   const { asset } = input;
   // The row must be the very asset the caller named, in the caller's tenant: its storage key is a pure function of
   // that identity, so a row offered for another tenant or another asset id never gets a byte written to its key.
@@ -130,7 +147,7 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
   }
   // A request on an asset past `uploaded` is decided by the Action under the confirm capability (it follows the row, so
   // it needs no evidence about the object), before a body byte is read or anything of the row is told.
-  if (asset.processingStatus !== 'uploaded') {
+  if (asset.processingStatus !== 'uploaded' || asset.contentDisposalRequestedAt !== null) {
     const decision = confirmReservedUpload({
       asset,
       confirm: input.confirm,
@@ -160,11 +177,41 @@ export const ingestMediaBytes = Effect.fn('MediaIngest.ingest')(function* ingest
     ),
     input.contentLength,
   );
-  yield* streamMediaObject({ asset, body, principalId: input.principalId }).pipe(
-    // Whether the bytes are stored is unknown, not "not stored": the reconciliation below reads the object back.
+  const transfer = streamMediaObject({ asset, body, principalId: input.principalId }).pipe(
+    // Whether the bytes are stored is unknown, not "not stored": the reconciliation reads the object back.
     Effect.catchTag('MediaIngestUncertain', () => Effect.void),
+    Effect.andThen(reconcileUncertainUpload({ asset, confirm: input.confirm })),
   );
-  const reconciliation = yield* reconcileUncertainUpload({ asset, confirm: input.confirm });
+  const disposedMeanwhile = Effect.matchEffect(input.contentDisposed, {
+    onFailure: (error) =>
+      Effect.logWarning('core.media.upload.disposal-unread').pipe(
+        Effect.annotateLogs({ failure: error._tag }),
+        Effect.andThen(
+          isMediaDisposalMarked({
+            mediaAssetId: input.mediaAssetRef.resourceId,
+            tenantId: input.mediaAssetRef.tenantId,
+          }),
+        ),
+      ),
+    onSuccess: Effect.succeed,
+  });
+  // Only an `uploaded` asset that was not disposed of is written to. The check also runs when the transfer failed or
+  // was interrupted: the provider may hold the bytes anyway.
+  const reconciliation = yield* asset.processingStatus === 'uploaded' && asset.contentDisposalRequestedAt === null
+    ? Effect.uninterruptibleMask((restore) =>
+        Effect.exit(restore(transfer)).pipe(
+          Effect.flatMap((transferred) =>
+            disposedMeanwhile.pipe(
+              Effect.flatMap((disposed) =>
+                disposed
+                  ? eraseLateMediaWrite(namedKey).pipe(Effect.andThen(Effect.fail(mediaContentErased())))
+                  : transferred,
+              ),
+            ),
+          ),
+        ),
+      )
+    : transfer;
   if (reconciliation.outcome === 'completed') {
     return {
       byteSize: reconciliation.byteSize,

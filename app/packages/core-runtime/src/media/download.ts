@@ -2,7 +2,7 @@ import { Effect, Schema, Stream } from 'effect';
 
 import { actionErrorSchema } from '../actions/error-schema.ts';
 import type { AssetDownloadAuthorization } from './download-contract.ts';
-import { MediaIntegrityFailed, MediaNotReady, mediaUnavailable } from './errors.ts';
+import { MediaIntegrityFailed, MediaNotReady, mediaContentErased, mediaUnavailable } from './errors.ts';
 import { MediaIntegrityRecorder } from './integrity-recorder.ts';
 import { logMediaRecovery, mediaRecoveryRef } from './recovery-log.ts';
 import { openVerifiedMediaStream, statRecordedObject, verifyReadyMediaAsset } from './verified-read.ts';
@@ -13,12 +13,13 @@ import type { MediaVerifiableAsset, MediaUnverifiedRead } from './verified-read.
  * `download` Read allowed THIS request (the host runs the Read, offers its stored-object facts here, and calls
  * `streamConfirmedBytes`). Nothing survives a request: no URL, no ticket, no token, no cache entry, no decision.
  * Reconnecting, retrying or asking for a range is another request and another decision; a transfer already
- * authorized at its start may finish after the Permission is revoked, because no further decision is taken while
- * it streams (it ends by completion, disconnect or a failure only).
+ * authorized at its start may finish after the Permission is revoked or after a disposal of the content was
+ * accepted (ADR-0042), because no further decision is taken while it streams (it ends by completion, disconnect or
+ * a failure only; an erasure of the stored object is such a failure).
  *
  * Distinct outcomes, none of them a guess:
- * - Before the first byte: `MediaNotReady`, `MediaUnavailable` (provider outage, missing object, doubtful
- *   framing: request level, nothing durable) and `MediaIntegrityFailed` (proven corruption, 422).
+ * - Before the first byte: `MediaContentErased`, `MediaNotReady`, `MediaUnavailable` (provider outage, missing
+ *   object, doubtful framing: request level, nothing durable) and `MediaIntegrityFailed` (proven corruption, 422).
  * - After the first byte only an abort is possible: the stream ends with `MediaDownloadAborted`, never cleanly.
  *   Only a fully read object of another size or digest than the sealed identity is corruption; it is handed to the
  *   integrity Action (a read never changes status), and a short, doubtful or interrupted read is not.
@@ -59,6 +60,9 @@ const reportUnverified = (asset: MediaVerifiableAsset, read: MediaUnverifiedRead
 const isNotReady = (read: MediaUnverifiedRead): boolean =>
   read.outcome === 'inconsistent_metadata' && (read.reason === 'not_ready' || read.reason === 'not_sealed');
 
+const isDisposed = (read: MediaUnverifiedRead): boolean =>
+  read.outcome === 'inconsistent_metadata' && read.reason === 'content_disposed';
+
 const notReady = () =>
   new MediaNotReady({
     code: 'media_not_ready',
@@ -67,9 +71,17 @@ const notReady = () =>
 
 const bytesUnavailable = () => mediaUnavailable('The stored bytes are temporarily unavailable');
 
+/** A refusal that reads no byte and proves nothing about the object: erased, not ready, or unavailable. */
+const refusalOf = (read: MediaUnverifiedRead) => {
+  if (isDisposed(read)) {
+    return mediaContentErased();
+  }
+  return isNotReady(read) ? notReady() : bytesUnavailable();
+};
+
 /**
- * The answer to an allowed request that wants no bytes (HEAD), from a stat alone: not ready, or unavailable for
- * everything a download would refuse before its first byte. It reads no byte, so it never proves corruption and
+ * The answer to an allowed request that wants no bytes (HEAD), from a stat alone: erased, not ready, or unavailable
+ * for everything a download would refuse before its first byte. It reads no byte, so it never proves corruption and
  * records nothing: where a download reads an object of another size in full and may answer corrupt, this one answers
  * unavailable.
  */
@@ -78,9 +90,7 @@ export const checkConfirmedBytes = Effect.fn('MediaDownload.check')(function* ch
 ) {
   yield* statRecordedObject(asset).pipe(
     Effect.catchTag('MediaVerifiedReadInterrupted', ({ read }) =>
-      reportUnverified(asset, read).pipe(
-        Effect.andThen(Effect.failSync(() => (isNotReady(read) ? notReady() : bytesUnavailable()))),
-      ),
+      reportUnverified(asset, read).pipe(Effect.andThen(Effect.failSync(() => refusalOf(read)))),
     ),
   );
 });
@@ -103,9 +113,6 @@ export const streamConfirmedBytes = Effect.fn('MediaDownload.stream')(function* 
       yield* recorder.record(read.finding, mediaAssetRef);
       return yield* corrupt();
     }
-    if (isNotReady(read)) {
-      return yield* notReady();
-    }
     if (read.outcome === 'inconsistent_metadata' && read.reason === 'declared_size_differs') {
       // The provider declares another object than the confirmed one: only a complete read can prove it. It is
       // read here with nothing delivered, so proven corruption closes the asset and a doubtful read does not.
@@ -115,7 +122,7 @@ export const streamConfirmedBytes = Effect.fn('MediaDownload.stream')(function* 
         return yield* corrupt();
       }
     }
-    return yield* bytesUnavailable();
+    return yield* refusalOf(read);
   });
 
   const opened = yield* openVerifiedMediaStream(asset).pipe(

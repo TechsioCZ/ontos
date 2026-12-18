@@ -392,6 +392,7 @@ const hopAssetOf = Effect.fn('CoreMediaAcceptance.hopAsset')(function* hopAssetO
   }
   return {
     byteSize: asset.byte_size,
+    contentDisposalRequestedAt: null,
     contentSha256: asset.content_sha256,
     ingestedByPrincipalId: asset.ingested_by_principal_id,
     mimeType: asset.mime_type,

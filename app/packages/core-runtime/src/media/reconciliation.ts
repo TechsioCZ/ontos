@@ -35,7 +35,7 @@ const isIntegrityFailed = Schema.is(MediaIntegrityFailed);
 /** The row facts reconciliation reads. It never needs, and so never receives, anything else. */
 export type ReconcilableMediaAsset = Pick<
   MediaAssetRecord,
-  'byteSize' | 'contentSha256' | 'processingStatus' | 'storageKey' | 'storageProvider'
+  'byteSize' | 'contentDisposalRequestedAt' | 'contentSha256' | 'processingStatus' | 'storageKey' | 'storageProvider'
 >;
 
 type UnresolvedReason =
@@ -43,6 +43,8 @@ type UnresolvedReason =
   | 'evidence_disagrees'
   /** The row holds a size, digest or key Core could not have written: nothing is read or guessed from it. */
   | 'row_inconsistent'
+  /** A disposal of the content was accepted: the upload is not settled and the object is not read. */
+  | 'content_disposed'
   | 'state_not_recoverable';
 
 export type MediaUploadReconciliation =
@@ -90,6 +92,9 @@ export const reconcileUncertainUpload = Effect.fn('MediaReconciliation.reconcile
   Requirements,
 >(input: ReconcileUploadInput<Failure, Requirements>) {
   const { asset } = input;
+  if (asset.contentDisposalRequestedAt !== null) {
+    return yield* conciliated({ outcome: 'unresolved', reason: 'content_disposed' }, asset.storageKey);
+  }
   if (asset.processingStatus === 'ready') {
     const sealed = yield* Schema.decodeUnknownEffect(SealedIdentitySchema)({
       byteSize: Number(asset.byteSize),

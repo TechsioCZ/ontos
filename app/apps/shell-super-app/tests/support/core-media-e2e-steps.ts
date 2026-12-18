@@ -12,6 +12,7 @@ import type { E2eActor, MediaE2eWorld, ShellEdge } from './core-media-e2e-fixtur
  */
 
 const CORE_MEDIA_MODULE = 'core.media';
+const JSON_MEDIA_TYPE = 'application/json';
 const CORE_MEDIA_RESOURCE_TYPE = 'core.media.asset';
 
 export const digestOf = (bytes: Uint8Array): string => Hex.encode(sha256(bytes));
@@ -39,6 +40,12 @@ export interface ReservationOptions {
 const JsonText = Schema.fromJsonString(Schema.Json);
 export const parseJson = (bytes: Uint8Array): typeof Schema.Json.Type =>
   Schema.decodeUnknownSync(JsonText)(textOf(bytes));
+
+/** The answer with its body parsed, when it says the body is JSON. */
+const withJson = <Response extends { readonly bytes: Uint8Array; readonly headers: Headers }>(response: Response) => ({
+  ...response,
+  json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
+});
 
 /** The reservation Action, run as the actor through the governed runtime over the real gate. */
 export const reservationPayload = (bytes: Uint8Array, options: Omit<ReservationOptions, 'idempotencyKey'> = {}) => {
@@ -98,16 +105,11 @@ export const metadataOf = (edge: ShellEdge, actor: E2eActor, mediaAssetId: strin
           tenantId,
         },
       }),
-      headers: { 'content-type': 'application/json', 'x-correlation-id': `e2e-meta-${mediaAssetId}` },
+      headers: { 'content-type': JSON_MEDIA_TYPE, 'x-correlation-id': `e2e-meta-${mediaAssetId}` },
       method: 'POST',
       path: '/core/reads/asset-metadata',
     })
-    .pipe(
-      Effect.map((response) => ({
-        ...response,
-        json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
-      })),
-    );
+    .pipe(Effect.map(withJson));
 
 export interface AssetRow {
   readonly byte_size: string | null;
@@ -258,18 +260,13 @@ const coreActionOf = (
   idempotencyKey: string | null,
 ) => {
   const base = {
-    'content-type': 'application/json',
+    'content-type': JSON_MEDIA_TYPE,
     'x-correlation-id': `e2e-${action}-${idempotencyKey ?? 'keyless'}`,
   };
   const headers = idempotencyKey === null ? base : { ...base, 'idempotency-key': idempotencyKey };
   return edge
     .request({ actor, body: JSON.stringify(payload), headers, method: 'POST', path: `/core/actions/${action}` })
-    .pipe(
-      Effect.map((response) => ({
-        ...response,
-        json: response.headers.get('content-type')?.includes('json') === true ? parseJson(response.bytes) : null,
-      })),
-    );
+    .pipe(Effect.map(withJson));
 };
 
 /** The reservation over HTTP: the answer carries the media asset reference, whose id the bytes are then sent to. */
@@ -311,3 +308,38 @@ export const renameOverHttp = (
     { displayFilename, mediaAssetRef: refOf(actor.tenantId, mediaAssetId) },
     idempotencyKey,
   );
+
+/** The disposal decision a scenario states; `revision` tells another decision apart from the same one again. */
+export const disposalDecision = (
+  revision = 1,
+  blockers: readonly { readonly blockerRef: string; readonly kind: 'LEGAL_HOLD' | 'RETENTION_OBLIGATION' }[] = [],
+) => ({
+  blockerAssessment: { assessedByRef: 'assessment-e2e', blockers },
+  decisionRef: 'privacy-decision-e2e',
+  decisionRevision: revision,
+  disposition: 'DELETE' as const,
+});
+
+/** The disposal route of one asset. A null key sends none. */
+export const disposeOverHttp = (
+  edge: ShellEdge,
+  actor: E2eActor | undefined,
+  mediaAssetId: string,
+  idempotencyKey: string | null,
+  decision: ReturnType<typeof disposalDecision> = disposalDecision(),
+) => {
+  const base = {
+    'content-type': JSON_MEDIA_TYPE,
+    'x-correlation-id': `e2e-dispose-${idempotencyKey ?? 'keyless'}`,
+  };
+  const headers = idempotencyKey === null ? base : { ...base, 'idempotency-key': idempotencyKey };
+  return edge
+    .request({
+      actor,
+      body: JSON.stringify({ decision }),
+      headers,
+      method: 'POST',
+      path: `/core/media/assets/${mediaAssetId}/disposal`,
+    })
+    .pipe(Effect.map(withJson));
+};

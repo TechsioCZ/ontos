@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Cause, DateTime, Effect, Exit, Option, Predicate, Ref, Schema, Stream } from 'effect';
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Option, Predicate, Ref, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
@@ -15,7 +15,7 @@ import { confirmAssetRequest, ingestMediaBytes, parseContentLength } from '../..
 import { TenantMediaAssetKeySchema, mediaAssetRefFor } from '../../src/media/identity.ts';
 import { ObjectStorage, ObjectStorageNetworkError } from '../../src/media/object-storage.ts';
 import { MediaByteSizeSchema, MediaContentSha256Schema } from '../../src/media/public-contract.ts';
-import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
+import { deriveMediaDisposalMarkerKey, deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import type { ConfirmAssetResultSchema } from '../../src/media/upload-contract.ts';
 import type { MediaStoredObjectVerification } from '../../src/media/verification.ts';
 import { makeInMemoryObjectStorage, withObjectStorageFaults } from '../../src/testing/media-object-storage.ts';
@@ -43,6 +43,7 @@ const sealedAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
 
 const reserved = (overrides: Partial<MediaByteSourceOffer> = {}): MediaByteSourceOffer => ({
   byteSize: BigInt(content.byteLength),
+  contentDisposalRequestedAt: null,
   contentSha256: digestOf(content),
   ingestedByPrincipalId: reserving,
   legalEntityId: null,
@@ -111,6 +112,8 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
     options: {
       readonly asset?: MediaByteSourceOffer;
       readonly body?: Stream.Stream<Uint8Array, unknown>;
+      /** What the row says after the bytes were sent. */
+      readonly contentDisposed?: Effect.Effect<boolean, MediaUnavailable>;
       readonly contentLength?: number | 'absent';
       readonly principalId?: string;
       /** The decision for a row past `uploaded`; a refusal stands for a caller without the confirm capability. */
@@ -133,6 +136,7 @@ const setup = Effect.fn('IngestTest.setup')(function* setup() {
         (options.asset?.processingStatus ?? 'uploaded') === 'uploaded'
           ? confirm(verification)
           : Ref.update(confirms, (all) => [...all, verification.outcome]).pipe(Effect.andThen(sealedAnswer)),
+      contentDisposed: options.contentDisposed ?? Effect.succeed(false),
       contentLength: lengthOf(options.contentLength),
       mediaAssetRef,
       principalId: options.principalId ?? reserving,
@@ -459,6 +463,115 @@ it.effect('hands the provider no more bytes than the reserved size, whatever the
       ),
     ).toBe('MediaContentConflict');
     expect(yield* Ref.get(received)).toBe(0);
+  }),
+);
+
+const disposedAsset = (overrides: Partial<MediaByteSourceOffer> = {}) =>
+  reserved({ contentDisposalRequestedAt: sealedAt, ...overrides });
+
+it.effect('takes no byte for a disposed asset, whatever its status', () =>
+  Effect.gen(function* disposed() {
+    const { callsOf, ingest } = yield* setup();
+    const pulled = yield* Ref.make(0);
+    for (const processingStatus of closedStatuses) {
+      const exit = yield* Effect.exit(
+        ingest({
+          asset: disposedAsset({ processingStatus }),
+          body: pieces(content).pipe(Stream.tap(() => Ref.update(pulled, (count) => count + 1))),
+          sealedDecision: Effect.fail(new MediaForbidden({ code: 'media_forbidden', reason: 'revoked' })),
+        }),
+      );
+      // A closed asset is decided under the confirm capability first, as every replay is.
+      expect(failureTag(exit)).toBe(processingStatus === 'uploaded' ? 'MediaContentErased' : 'MediaForbidden');
+    }
+    expect(yield* Ref.get(pulled)).toBe(0);
+    expect(yield* callsOf).toEqual([]);
+  }),
+);
+
+it.effect('erases what it wrote when the disposal was accepted while the bytes were on their way', () =>
+  Effect.gen(function* lateWrite() {
+    const { callsOf, ingest, storage } = yield* setup();
+    const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true) }));
+    expect(failureTag(exit)).toBe('MediaContentErased');
+    expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
+    expect((yield* callsOf).at(-1)).toBe('erase');
+  }),
+);
+
+it.effect('asks the marker when the row cannot be read again, and erases only an asset it marks', () =>
+  Effect.gen(function* unreadRow() {
+    const { ingest, storage } = yield* setup();
+    const unread = Effect.fail(mediaUnavailable('injected'));
+    // Nothing was marked, so no erasure has begun: the upload settles as it always does.
+    yield* ingest({ contentDisposed: unread });
+    expect(Option.isSome(yield* storage.peek(storageKey))).toBe(true);
+    yield* storage.service.put({
+      body: Stream.succeed(content),
+      contentType: 'text/plain',
+      key: deriveMediaDisposalMarkerKey({ mediaAssetId: assetId, tenantId }),
+    });
+    const exit = yield* Effect.exit(ingest({ contentDisposed: unread }));
+    expect(failureTag(exit)).toBe('MediaContentErased');
+    expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
+  }),
+);
+
+it.effect('erases its write too when the provider kept the bytes but never confirmed them', () =>
+  Effect.gen(function* uncertainLateWrite() {
+    const { ingest, storage } = yield* setup();
+    const faulty = yield* withObjectStorageFaults([
+      {
+        failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'injected' }),
+        operation: 'put',
+        when: 'after',
+      },
+    ]).pipe(Effect.provideService(ObjectStorage, storage.service));
+    const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true), storageOverride: faulty }));
+    expect(failureTag(exit)).toBe('MediaContentErased');
+    expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
+  }),
+);
+
+it.effect('erases its write when the request is interrupted after the provider took the bytes', () =>
+  Effect.gen(function* interruptedLateWrite() {
+    const { ingest, storage } = yield* setup();
+    const stored = yield* Deferred.make<boolean>();
+    const hanging: typeof storage.service = {
+      ...storage.service,
+      put: (request) =>
+        storage.service.put(request).pipe(Effect.andThen(Deferred.succeed(stored, true)), Effect.andThen(Effect.never)),
+    };
+    const transfer = yield* Effect.forkChild(
+      ingest({ contentDisposed: Effect.succeed(true), storageOverride: hanging }),
+    );
+    yield* Deferred.await(stored);
+    expect(Option.isSome(yield* storage.peek(storageKey))).toBe(true);
+    yield* Fiber.interrupt(transfer);
+    expect(Option.isNone(yield* storage.peek(storageKey))).toBe(true);
+  }),
+);
+
+it.effect('still answers that the content was disposed of when its own write cannot be erased', () =>
+  Effect.gen(function* unerasedLateWrite() {
+    const { ingest, storage } = yield* setup();
+    const faulty = yield* withObjectStorageFaults([
+      {
+        failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'injected' }),
+        operation: 'erase',
+      },
+    ]).pipe(Effect.provideService(ObjectStorage, storage.service));
+    const exit = yield* Effect.exit(ingest({ contentDisposed: Effect.succeed(true), storageOverride: faulty }));
+    expect(failureTag(exit)).toBe('MediaContentErased');
+  }),
+);
+
+it.effect('erases nothing without an accepted disposal, and nothing on a replay that wrote no byte', () =>
+  Effect.gen(function* noErase() {
+    const { callsOf, ingest } = yield* setup();
+    yield* ingest();
+    yield* ingest({ asset: reserved({ processingStatus: 'ready', sealedAt }), contentDisposed: Effect.succeed(true) });
+    expect(yield* callsOf).not.toContain('erase');
   }),
 );
 

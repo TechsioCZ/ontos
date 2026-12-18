@@ -12,6 +12,10 @@ import { ExternalIdentityApiGroup } from '@app/shared-contracts/external-identit
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { LinkedDocumentRefSchema } from '@app/core-runtime/media/linked-owner';
 import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
+import {
+  MediaDisposalRequestBodySchema,
+  RequestAssetDisposalResultSchema,
+} from '@app/core-runtime/media/disposal-contract';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, Schema } from '@modern-js/bff-effect/effect-client';
 import { coreHostedOperationErrors } from './core-hosted-operations.ts';
 // @ontos-codesmith-core-read-contract-imports:start
@@ -372,7 +376,7 @@ export type IdentityProblem =
   | ShellCapabilityUnavailableProblem
   | ShellInternalProblem;
 
-/** Every failure of an Action that writes against a Media Asset: the identity problems and disposed content, `410`. */
+/** Every failure of an operation that reads or writes the content of a Media Asset: identity and disposed, `410`. */
 export type MediaActionProblem = IdentityProblem | ShellContentErasedProblem;
 /** Every failure of the byte-upload edge: those and its own `411`. */
 export type MediaUploadProblem = MediaActionProblem | ShellLengthRequiredProblem;
@@ -1222,7 +1226,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreActionChangeDocumentLink').add(
       HttpApiEndpoint.post('executeChangeDocumentLink', '/core/actions/change-document-link', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: IdentityRequestHeadersSchema,
         payload: ChangeDocumentLinkRequestSchema,
         success: ChangeDocumentLinkResultSchema,
@@ -1261,7 +1265,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreMediaDownload').add(
       HttpApiEndpoint.get('downloadAsset', '/core/media/assets/:mediaAssetId/content', {
-        error: identityErrors,
+        error: mediaActionErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
         success: HttpApiSchema.StreamUint8Array({ contentType: 'application/octet-stream' }),
       }),
@@ -1272,7 +1276,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(
     HttpApiGroup.make('coreMediaDocumentDownload').add(
       HttpApiEndpoint.post('downloadDocumentAsset', '/core/media/document-downloads', {
-        error: identityErrors,
+        error: mediaActionErrors,
         headers: Schema.Struct({ 'x-api-key': Schema.optionalKey(Schema.String) }),
         // `statOnly` answers as HEAD does: the whole decision and the stored object's facts, and no byte.
         payload: Schema.Struct({
@@ -1308,6 +1312,19 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         error: mediaUploadErrors,
         params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
         success: MediaBytesUploadedResponseSchema,
+      }),
+    ),
+  )
+  // The disposal of one asset's content (ADR-0042, #1558): the request, the erasure with no Core transaction held and
+  // its record, all under the calling principal. A repeat call resumes it and verifies an erased asset again.
+  .add(
+    HttpApiGroup.make('coreMediaDisposal').add(
+      HttpApiEndpoint.post('disposeAsset', '/core/media/assets/:mediaAssetId/disposal', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        params: { mediaAssetId: Schema.String.check(Schema.isUUID()) },
+        payload: Schema.toEncoded(MediaDisposalRequestBodySchema),
+        success: RequestAssetDisposalResultSchema,
       }),
     ),
   )

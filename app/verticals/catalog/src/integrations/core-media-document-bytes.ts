@@ -57,8 +57,8 @@ const askShell = Effect.fn('CatalogDocumentBytes.ask')(function* askForBytes(
 export const fetchCatalogDocumentBytes = (asset: CatalogDocumentAsset, requestCorrelation: string) =>
   askShell(asset, requestCorrelation, false).pipe(Effect.map((response) => response.stream));
 
-/** Not found or not linked, not ready, and proven corrupt: the asset's content is not available to this owner. */
-const contentUnavailableStatuses = new Set([404, 409, 422]);
+/** Not found or not linked, not ready, disposed and proven corrupt: the content is not available to this owner. */
+const contentUnavailableStatuses = new Set([404, 409, 410, 422]);
 
 /**
  * Whether Core Media would hand this owner the asset's content now: the whole download decision and the stored

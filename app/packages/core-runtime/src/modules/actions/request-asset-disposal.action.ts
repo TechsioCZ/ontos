@@ -3,7 +3,7 @@
 // @ontos-action-slug request-asset-disposal
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import type { ActionHandlerContext } from '../../actions/context.ts';
 import { defineAction } from '../../actions/definition.ts';
@@ -19,7 +19,6 @@ import {
   MediaContentConflict,
   MediaDisposalBlocked,
   MediaUnavailable,
-  mediaUnavailable,
 } from '../../media/errors.ts';
 import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
 import { mediaPublicUseStoreFromTransaction } from '../../media/public-use-store.ts';
@@ -101,22 +100,14 @@ const handleRequestAssetDisposal = Effect.fn('RequestAssetDisposalAction.handle'
   });
 
   if (asset.contentDisposalRequestedAt !== null) {
-    const recorded = yield* disposals.find(mediaAssetId);
-    if (Option.isNone(recorded)) {
-      return yield* mediaUnavailable('A disposed asset carries no disposal record');
-    }
-    const { decisionRef, decisionRevision, status } = recorded.value;
+    const { decisionRef, decisionRevision, status } = yield* disposals.findAccepted(mediaAssetId);
     if (decisionRef !== decision.decisionRef || decisionRevision !== decision.decisionRevision) {
       return yield* new MediaContentConflict({
         code: 'media_content_conflict',
         reason: 'The content of this asset is being disposed of under another decision',
       });
     }
-    return yield* answer(
-      yield* Schema.decodeUnknownEffect(MediaDisposalStatusSchema)(status).pipe(
-        Effect.mapError((cause) => mediaUnavailable('The recorded disposal status is not readable', cause)),
-      ),
-    );
+    return yield* answer(status);
   }
 
   yield* disposals.recordRequest({
