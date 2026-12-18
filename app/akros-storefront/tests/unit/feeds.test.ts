@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -162,6 +163,10 @@ const parseCatalogRead = Schema.decodeUnknownSync(
 );
 type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalog"];
 let catalogReads: CatalogRead[];
+// Extra products with variants on the listing page, and how many owner product reads ran at once at most.
+let extraGroups: number;
+let reading: number;
+let mostReading: number;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 const marketCatalog = () => {
@@ -210,20 +215,43 @@ const merchandiseRecords = (catalog: CatalogRead) => {
       total: 1,
     };
   }
-  return { market, page: 1, pageSize: 250, products: [grouped, standalone], revision: 1, total: 2 };
+  const extra = Array.from({ length: extraGroups }, (_, index) => ({
+    ...grouped,
+    id: `p-extra-${index}`,
+    slug: `extra-${index}`,
+  }));
+  return {
+    market,
+    page: 1,
+    pageSize: 250,
+    products: [grouped, standalone, ...extra],
+    revision: 1,
+    total: 2 + extraGroups,
+  };
 };
 
 beforeEach(async () => {
   vi.resetModules();
   catalogReads = [];
+  extraGroups = 0;
+  reading = 0;
+  mostReading = 0;
   network = await serveHttp(
-    ownerDouble((owner) =>
-      Response.json(
-        owner.owner === "commerce-market-catalog"
-          ? marketCatalog()
-          : merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
-      ),
-    ),
+    ownerDouble(async (owner) => {
+      if (owner.owner === "commerce-market-catalog") {
+        return Response.json(marketCatalog());
+      }
+      reading += 1;
+      mostReading = Math.max(mostReading, reading);
+      try {
+        await delay(5);
+        return Response.json(
+          merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
+        );
+      } finally {
+        reading -= 1;
+      }
+    }),
   );
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
@@ -289,6 +317,18 @@ describe("feed route", () => {
     expect(unchanged.status).toBe(304);
     // Every feed of the market came from the one walk.
     expect(catalogReads).toHaveLength(reads);
+  });
+
+  it("reads products with variants two at a time, never more than two owner reads at once", async () => {
+    extraGroups = 7;
+    const response = await get("cs", "google.xml");
+    const xml = await response.text();
+    expect(xml.match(/<item>/gu)).toHaveLength(3);
+    // The fixture answers every product read with p1, so the eight products with variants list p1's offers once.
+    expect(
+      catalogReads.filter((read) => read.fields === "full").map((read) => read.productIds),
+    ).toHaveLength(4);
+    expect(mostReading).toBe(2);
   });
 
   it("answers 404 for a market or a feed that does not exist", async () => {
