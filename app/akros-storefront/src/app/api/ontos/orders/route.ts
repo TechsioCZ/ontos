@@ -31,6 +31,7 @@ import {
   isCheckoutDraft,
   validateAddresses,
   getDeliveryAddress,
+  getPayment,
 } from "@/features/checkout/checkout-state";
 
 const ORDER_UNCONFIRMED = "Uložení objednávky nebylo potvrzeno.";
@@ -83,7 +84,8 @@ const parseOrderBody = async (
   if (delivery === undefined) {
     throw new RequestError(400, t.server.orders.invalidDelivery);
   }
-  const payment = options.paymentMethods.find((method) => method.id === draft.paymentMethodId);
+  // Only a payment that goes with the chosen delivery (OntOS refuses any other pairing too).
+  const payment = getPayment(draft, options.paymentMethods);
   if (payment === undefined) {
     throw new RequestError(400, t.server.orders.invalidPayment);
   }

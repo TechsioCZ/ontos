@@ -635,13 +635,14 @@ export const cs = {
     methods: {
       payment: {
         BANK_TRANSFER_ADVANCE: "Bankovní převod",
+        CASH_AT_STORE: "Platba v prodejně při převzetí",
         CASH_ON_DELIVERY: "Dobírka (platba při převzetí)",
         ONLINE_GATEWAY: "Platba kartou (demo)",
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručení na adresu",
         DPD: "DPD – doručení na adresu",
-        OSOBNI_ODBER: "Osobní odběr",
+        OSOBNI_ODBER: "Osobní odběr v prodejně",
         PPL: "PPL – doručení na adresu",
         TOPTRANS: "Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)",
         ZASILKOVNA: "Zásilkovna – výdejní místo",
@@ -1217,6 +1218,8 @@ export const cs = {
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: objednejte násobky ${step} ${unit}.`,
       paymentPriceChanged: (price: string) => `Cena platby se změnila na ${price}.`,
+      paymentShippingMismatch:
+        "Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.",
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: cena se změnila z ${previous} na ${current}. Potvrďte prosím novou cenu.`,
       priceChangedPlain: (label: string) =>

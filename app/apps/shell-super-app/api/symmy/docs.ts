@@ -150,12 +150,14 @@ Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up 
 checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
 \`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` is cash on delivery,
 dobírka: the carrier collects the money when it delivers \`shipping.method\`, never payment at a store;
-\`BANK_TRANSFER_ADVANCE\` for bank transfer in advance, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
+\`CASH_AT_STORE\` is payment at AKROS's own store when the customer picks the order up, only with
+\`shipping.method\` \`OSOBNI_ODBER\`; \`BANK_TRANSFER_ADVANCE\` for bank transfer in advance, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
 \`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
 \`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
 \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
 settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
-Older orders may omit it or its status; cash on delivery and bank transfer are not recorded as paid at order placement.
+Older orders may omit it or its status; cash on delivery, cash at the store and bank transfer are not recorded as paid
+at order placement.
 They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
 reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
 Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
@@ -174,6 +176,7 @@ a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 | --- | --- |
 | \`BANK_TRANSFER_ADVANCE\` | |
 | \`CASH_ON_DELIVERY\` | |
+| \`CASH_AT_STORE\` | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
@@ -544,7 +547,8 @@ imported) and \`observedAt\` (the UTC moment you read ABRA). Everything else is 
 - \`abraStatus\`: the raw ABRA \`X_Status\` text, stored as reported for tracing.
 - \`payment\` {\`currencyCode\`, \`paidMinor\`, \`paidAt\`, \`documentNumber\`}: the amount ABRA holds as paid (the
   \`paidamount\` of the deposit invoice or invoice) in the order's currency. Only bank transfer
-  (\`BANK_TRANSFER_ADVANCE\`) and cash on delivery (\`CASH_ON_DELIVERY\`) orders accept it. The payment becomes
+  (\`BANK_TRANSFER_ADVANCE\`), cash on delivery (\`CASH_ON_DELIVERY\`) and cash at the store (\`CASH_AT_STORE\`) orders
+  accept it. The payment becomes
   \`PAID\` once \`paidMinor\` reaches the order total. A lower amount than one already reported, a payment on a
   cancelled order and any payment on a card order answer \`409\`. A document existing is not a payment.
 - \`shipments[]\` {\`carrier\`, \`trackingNumber\`, \`trackingUrl\` (https), \`packageState\`, \`shippedAt\`}, at

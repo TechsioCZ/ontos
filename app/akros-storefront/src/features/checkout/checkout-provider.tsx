@@ -62,6 +62,7 @@ const methodsSchema = Schema.fromJsonString(
       Schema.Struct({
         id: Schema.String,
         priceMinor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        shippingMethodIds: Schema.Array(Schema.String),
         title: Schema.String,
       }),
     ),

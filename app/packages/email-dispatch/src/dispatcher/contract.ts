@@ -175,6 +175,7 @@ export type AkrosOrderShippingMethod = typeof AkrosOrderShippingMethodSchema.Typ
 export const AkrosOrderPaymentMethodSchema = Schema.Literals([
   'BANK_TRANSFER_ADVANCE',
   'CASH_ON_DELIVERY',
+  'CASH_AT_STORE',
   'ONLINE_GATEWAY',
 ]);
 export type AkrosOrderPaymentMethod = typeof AkrosOrderPaymentMethodSchema.Type;

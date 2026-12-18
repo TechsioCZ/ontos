@@ -19,6 +19,34 @@ import { NextRouter } from "../support/router";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let signedIn = false;
+/** The pickup checkout: carriers and personal pickup, each payment naming the shipping it goes with. */
+let pickupCheckout = false;
+const pickupOptions = {
+  paymentMethods: [
+    {
+      id: "BANK_TRANSFER_ADVANCE",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL", "OSOBNI_ODBER"],
+      title: "Bankovní převod",
+    },
+    {
+      id: "CASH_ON_DELIVERY",
+      priceMinor: 0,
+      shippingMethodIds: ["PPL"],
+      title: "Dobírka (platba při převzetí)",
+    },
+    {
+      id: "CASH_AT_STORE",
+      priceMinor: 0,
+      shippingMethodIds: ["OSOBNI_ODBER"],
+      title: "Platba v prodejně při převzetí",
+    },
+  ],
+  shippingMethods: [
+    { id: "PPL", priceMinor: 12_900, title: "PPL – doručení na adresu" },
+    { id: "OSOBNI_ODBER", priceMinor: 0, title: "Osobní odběr" },
+  ],
+};
 afterEach(async () => {
   cleanup();
   await network.idle();
@@ -26,16 +54,35 @@ afterEach(async () => {
 });
 beforeEach(async () => {
   signedIn = false;
+  pickupCheckout = false;
   localStorage.clear();
   sessionStorage.clear();
   network = await serveHttp((request) => {
     const { pathname } = new URL(request.url);
+    if (request.method === "GET" && pathname === "/api/ontos/checkout" && pickupCheckout) {
+      return Response.json(pickupOptions);
+    }
     if (request.method === "GET" && pathname === "/api/ontos/checkout") {
       return Response.json({
         paymentMethods: [
-          { id: "BANK_TRANSFER_ADVANCE", priceMinor: 0, title: "Bankovní převod" },
-          { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Dobírka (platba při převzetí)" },
-          { id: "OWNER_ONLY", priceMinor: 0, title: "Owner payment" },
+          {
+            id: "BANK_TRANSFER_ADVANCE",
+            priceMinor: 0,
+            shippingMethodIds: ["PPL", "OWNER_ONLY"],
+            title: "Bankovní převod",
+          },
+          {
+            id: "CASH_ON_DELIVERY",
+            priceMinor: 0,
+            shippingMethodIds: ["PPL", "OWNER_ONLY"],
+            title: "Dobírka (platba při převzetí)",
+          },
+          {
+            id: "OWNER_ONLY",
+            priceMinor: 0,
+            shippingMethodIds: ["PPL", "OWNER_ONLY"],
+            title: "Owner payment",
+          },
         ],
         shippingMethods: [
           { id: "PPL", priceMinor: 12_900, title: "PPL – doručení na adresu" },
@@ -108,6 +155,51 @@ it("offers owner shipping and payment methods without fictitious pickup location
   expect(
     network.requests.some((request) => new URL(request.url).pathname === "/cs/kosik/dodaci-udaje"),
   ).toBe(true);
+});
+/** The names of the listed payment radios, in order. */
+const paymentNames = () =>
+  screen
+    .getAllByRole("radio")
+    .filter((radio) => radio.getAttribute("name") === "payment")
+    .map((radio) => radio.closest("label")?.textContent ?? "");
+it("offers cash at the store only with personal pickup and cash on delivery only with a carrier", async () => {
+  pickupCheckout = true;
+  const user = userEvent.setup();
+  await renderStep(
+    <NextRouter>
+      <DeliveryPaymentStep />
+    </NextRouter>,
+  );
+  await screen.findByRole("radio", { name: /Osobní odběr v prodejně/u });
+  // Before a delivery is chosen every payment is listed.
+  expect(paymentNames()).toHaveLength(3);
+  await user.click(screen.getByRole("radio", { name: /Dobírka/u }));
+  await user.click(screen.getByRole("radio", { name: /Osobní odběr v prodejně/u }));
+  // Pickup drops dobírka and offers cash at the store; the dropped choice is no longer selected.
+  expect(paymentNames()).toEqual([
+    expect.stringContaining("Bankovní převod"),
+    expect.stringContaining("Platba v prodejně při převzetí"),
+  ]);
+  expect(
+    screen.getAllByRole<HTMLInputElement>("radio").filter((input) => input.checked),
+  ).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", true);
+  expect(screen.getByText("Vyberte způsob platby z nabídky OntOS.")).toBeTruthy();
+  await user.click(screen.getByRole("radio", { name: /Platba v prodejně při převzetí/u }));
+  expect(storedDraft()).toMatchObject({
+    deliveryId: "OSOBNI_ODBER",
+    paymentMethodId: "CASH_AT_STORE",
+  });
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", false),
+  );
+  // A carrier drops cash at the store again.
+  await user.click(screen.getByRole("radio", { name: /PPL – doručení na adresu/u }));
+  expect(paymentNames()).toEqual([
+    expect.stringContaining("Bankovní převod"),
+    expect.stringContaining("Dobírka (platba při převzetí)"),
+  ]);
+  expect(screen.getByRole("button", { name: "Dodací údaje" })).toHaveProperty("disabled", true);
 });
 it("names shipping and payment methods in the market's language by their code", async () => {
   browserAt(`${network.origin}/en/cart/shipping-payment`);

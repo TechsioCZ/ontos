@@ -79,6 +79,7 @@ import {
   VariantIdSchema,
   grossUnitPriceMinor,
   orderCurrency,
+  paymentFitsShipping,
   sameSku,
   shippingMethodFor,
   shippingMethods,
@@ -3045,20 +3046,26 @@ const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
 
 const offeredPaymentMethods = (demoCardGateway: boolean) =>
   demoCardGateway
-    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY'] as const)
-    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY'] as const);
+    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const)
+    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const);
+
+/**
+ * The carriers the checkout offers, then personal pickup at the e-shop's own single store (no pickup-point network:
+ * the store is the company's own, so no location registry is needed).
+ */
+const offeredShippingMethods = ['PPL', 'DPD', 'TOPTRANS', 'OSOBNI_ODBER'] as const;
 
 const checkoutPaymentMethods = (demoCardGateway: boolean) =>
   offeredPaymentMethods(demoCardGateway).map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
+    shippingMethodIds: offeredShippingMethods.filter((shipping) => paymentFitsShipping(id, shipping)),
     title: storefrontPaymentMethods[id].label,
   }));
 
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
 const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
-  // No pickup-point registry exists. Do not offer a pickup method without real locations.
-  (['PPL', 'DPD', 'TOPTRANS'] as const).map((id) => ({
+  offeredShippingMethods.map((id) => ({
     id,
     priceMinor: Option.match(pricing, {
       onNone: () => shippingMethods[id].grossPriceMinor,
@@ -3502,6 +3509,11 @@ const checkedStorefrontPayment = (
     issues.push({
       code: 'PAYMENT_UNAVAILABLE',
       message: 'Zvolený způsob platby není k dispozici. Vyberte prosím jiný.',
+    });
+  } else if (value.paymentMethod !== undefined && !paymentFitsShipping(value.paymentMethod, value.shippingMethod)) {
+    issues.push({
+      code: 'PAYMENT_SHIPPING_MISMATCH',
+      message: 'Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.',
     });
   }
   const payment = storefrontPaymentOf(value.paymentMethod);

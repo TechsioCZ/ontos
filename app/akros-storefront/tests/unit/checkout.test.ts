@@ -33,9 +33,21 @@ const cart: CartState = {
 };
 
 const methods = [{ id: "PPL", priceMinor: 12_900, title: "Doprava z owneru" }];
-const paymentMethods = [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }];
+const paymentMethods = [
+  {
+    id: "CASH_ON_DELIVERY",
+    priceMinor: 0,
+    shippingMethodIds: ["PPL"],
+    title: "Platba v hotovosti",
+  },
+];
 const feePaymentMethods = [
-  { id: "ONLINE_GATEWAY", priceMinor: 250, title: "Platba kartou (demo)" },
+  {
+    id: "ONLINE_GATEWAY",
+    priceMinor: 250,
+    shippingMethodIds: ["PPL"],
+    title: "Platba kartou (demo)",
+  },
 ];
 const validDraft = () => ({
   ...createCheckoutDraft(),

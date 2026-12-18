@@ -9328,6 +9328,7 @@
         "200.checkout.paymentMethods[].id": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -9338,6 +9339,23 @@
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds[]": {
+          "enum": [
+            "CESKA_POSTA",
+            "DPD",
+            "OSOBNI_ODBER",
+            "PPL",
+            "TOPTRANS",
+            "ZASILKOVNA"
+          ],
+          "required": true,
+          "type": "string"
         },
         "200.checkout.paymentMethods[].title": {
           "enum": [],
@@ -10045,6 +10063,7 @@
         "200.orders[].payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -10176,6 +10195,7 @@
         "200.orderStatus.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -12387,6 +12407,7 @@
         "200.checkout.paymentMethods[].id": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -12397,6 +12418,23 @@
           "enum": [],
           "required": true,
           "type": "integer"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds": {
+          "enum": [],
+          "required": true,
+          "type": "array"
+        },
+        "200.checkout.paymentMethods[].shippingMethodIds[]": {
+          "enum": [
+            "CESKA_POSTA",
+            "DPD",
+            "OSOBNI_ODBER",
+            "PPL",
+            "TOPTRANS",
+            "ZASILKOVNA"
+          ],
+          "required": true,
+          "type": "string"
         },
         "200.checkout.paymentMethods[].title": {
           "enum": [],
@@ -13104,6 +13142,7 @@
         "200.orders[].payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -13235,6 +13274,7 @@
         "200.orderStatus.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -15287,6 +15327,7 @@
         "body.command.paymentMethod": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],
@@ -15389,6 +15430,7 @@
             "OUT_OF_STOCK",
             "PACKAGE_QUANTITY",
             "PAYMENT_PRICE_CHANGED",
+            "PAYMENT_SHIPPING_MISMATCH",
             "PAYMENT_UNAVAILABLE",
             "PRICE_CHANGED",
             "PRICE_UNAVAILABLE",
@@ -15667,6 +15709,7 @@
         "200.payment.method": {
           "enum": [
             "BANK_TRANSFER_ADVANCE",
+            "CASH_AT_STORE",
             "CASH_ON_DELIVERY",
             "ONLINE_GATEWAY"
           ],

@@ -51,6 +51,18 @@ const ShippingPage = async () => {
                       <strong>{formatPrice(method.priceMinor, money)}</strong>
                     )}
                   </div>
+                  {method.shippingMethodIds.length < options.shippingMethods.length && (
+                    <p>
+                      {copy.paymentWith}{" "}
+                      {options.shippingMethods
+                        .flatMap((shipping) =>
+                          method.shippingMethodIds.includes(shipping.id)
+                            ? [methodName(names, "shipping", shipping.id, shipping.title)]
+                            : [],
+                        )
+                        .join(", ")}
+                    </p>
+                  )}
                 </article>
               ))}
             </div>

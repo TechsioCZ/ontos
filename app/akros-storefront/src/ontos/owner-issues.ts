@@ -76,6 +76,13 @@ const quantityMessage = (
 ): string =>
   positive(quantity) ? format(label, quantity, unit) : messages.quantityRejected(label);
 
+/** Issues worded the same whatever line or amount they carry. */
+const fixedIssueText = (code: string, messages: Dictionary["server"]["cart"]): string | undefined =>
+  ({
+    MARKET_UNAVAILABLE: messages.marketUnavailable,
+    PAYMENT_SHIPPING_MISMATCH: messages.paymentShippingMismatch,
+  })[code];
+
 /** The issue in the market language; `line` is undefined when the issue names no known cart line. */
 export const ownerIssueText = (
   issue: OwnerIssue,
@@ -86,7 +93,12 @@ export const ownerIssueText = (
   const messages = t.server.cart;
   const { label: lineLabel, minimumQuantity, packageQuantity, unit = "" } = line ?? { label: "" };
   const label = lineLabel === "" ? messages.fallbackItem : lineLabel;
-  switch (issue.code ?? "") {
+  const code = issue.code ?? "";
+  const fixed = fixedIssueText(code, messages);
+  if (fixed !== undefined) {
+    return fixed;
+  }
+  switch (code) {
     case "NOT_FOUND":
     case "NOT_AVAILABLE":
     case "NOT_OFFERED_IN_MARKET": {
@@ -123,9 +135,6 @@ export const ownerIssueText = (
       return amount(issue.currentUnitPriceMinor)
         ? t.server.cart.paymentPriceChanged(formatPrice(issue.currentUnitPriceMinor, money))
         : t.server.orders.cartChanged;
-    }
-    case "MARKET_UNAVAILABLE": {
-      return messages.marketUnavailable;
     }
     default: {
       return messages.ownerRejected(label);

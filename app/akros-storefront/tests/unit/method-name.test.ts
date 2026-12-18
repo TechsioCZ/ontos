@@ -53,6 +53,7 @@ describe("shipping and payment method names", () => {
       ]);
       expect(Object.keys(names(locale).payment).toSorted()).toEqual([
         "BANK_TRANSFER_ADVANCE",
+        "CASH_AT_STORE",
         "CASH_ON_DELIVERY",
         "ONLINE_GATEWAY",
       ]);
