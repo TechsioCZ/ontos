@@ -4,7 +4,11 @@ import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
-import { StorefrontListingResponseSchema } from '@app/commerce-search-contracts/domain/storefront-search';
+import {
+  StorefrontFullSearchResponseSchema,
+  StorefrontListingResponseSchema,
+  StorefrontSuggestionsResponseSchema,
+} from '@app/commerce-search-contracts/domain/storefront-search';
 import { QueryUnavailable, RestartRequired, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import {
   DiscoveryIntentSchema,
@@ -26,12 +30,6 @@ const catalogRef = <const ResourceType extends string>(resourceType: ResourceTyp
 const category = catalogRef('commerce.catalog.product-category');
 const definition = catalogRef('commerce.catalog.attribute-definition');
 const unit = catalogRef('commerce.catalog.unit');
-const productAt = (index: number) => ({
-  moduleId: 'commerce.catalog' as const,
-  resourceId: `ab3${String(index).padStart(5, '0')}-3333-4333-8333-333333333333`,
-  resourceType: 'commerce.catalog.product',
-  tenantId,
-});
 const hitFixture = {
   identity: { kind: 'product', productRef: catalogRef('commerce.catalog.product') },
   matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'direct' }],
@@ -415,28 +413,61 @@ describe('public outcome mapping', () => {
     }),
   );
 
-  it.effect('answers a full page of 24 hits with facets as the published response, validating each hit once', () =>
+  it.effect('each operation answers only members its published response admits under a strict decode', () =>
     Effect.gen(function* scenario() {
-      const include = yield* decodeListing({ ...request, facets: 'include' });
-      const hits = Array.from({ length: 24 }, (_, index) => ({
-        identity: { kind: 'product' as const, productRef: productAt(index) },
-        matchReasons: [
-          { field: 'PRODUCT_TITLE' as const, kind: 'text' as const, mechanism: 'direct' as const },
-          { field: 'BRAND_NAME' as const, kind: 'text' as const, mechanism: 'morphology' as const },
-        ],
-        title: `Vrták ${index}`,
-      }));
-      const page = { appliedSort: 'TITLE_ASC', products: { hits, total: { kind: 'exact' as const, value: 24 } } };
-      const response = yield* mapDiscoveryOutcome(include, { ...page, facets, kind: 'listing' });
-      expect(Schema.is(StorefrontListingResponseSchema)(response)).toBe(true);
-      expect(response.state === 'results' && response.products.hits.length).toBe(24);
-      // Every member is still decoded by the one decode: a hit of an unknown Tenant or a blank title is refused.
-      yield* expectUnavailable(include, {
-        ...page,
-        facets,
-        kind: 'listing',
-        products: { ...page.products, hits: [{ ...hits[0], title: ' ' }] },
-      });
+      // The mapping is the only gate between internal outcomes and the wire: it must drop every internal member (the
+      // outcome `kind`, a disabled group's `setting`, a suppression's `limit`, an unready result) itself.
+      const strict = { onExcessProperty: 'error' } as const;
+      const hit = yield* Schema.decodeUnknownEffect(DiscoveryProductHitSchema, QUERY_PARSE_OPTIONS)(hitFixture);
+      const categoryHit = { identity: { categoryRef: category, kind: 'category' }, title: 'Vrtáky' };
+      const products = { hits: [hit], next: cursor, total: { kind: 'exact', value: 2 } };
+      const full = yield* decodeFullSearch(request);
+      const fullAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(full, { ...fullZero, categories: disabled, content: disabled, products }),
+        mapDiscoveryOutcome(full, {
+          ...fullZero,
+          categories: { hits: [categoryHit], state: 'ready' },
+          content: { setting: 'STOREFRONT', state: 'disabled' },
+          products,
+        }),
+        mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, cursor }), { kind: 'restart_required' }),
+        mapDiscoveryOutcome(yield* decodeFullSearch({ ...request, query: ' ' }), { kind: 'empty_query' }),
+      ]);
+      const listingOutcome = { appliedSort: 'TITLE_ASC', kind: 'listing', products };
+      const listingAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(yield* decodeListing({ ...request, facets: 'include' }), { ...listingOutcome, facets }),
+        mapDiscoveryOutcome(yield* decodeListing(request), listingOutcome),
+        mapDiscoveryOutcome(yield* decodeListing({ ...request, cursor }), new RestartRequired({})),
+      ]);
+      const suggestionIntent = yield* decodeSuggestions(request);
+      const suggestionAnswers = yield* Effect.all([
+        mapDiscoveryOutcome(suggestionIntent, {
+          ...suggestions,
+          groups: [
+            { group: 'CATEGORIES', result: { hits: [categoryHit], state: 'ready' } },
+            { group: 'CONTENT', result: disabled },
+            { group: 'PRODUCTS', result: { limit: 0, state: 'disabled' } },
+          ],
+        }),
+        mapDiscoveryOutcome(suggestionIntent, {
+          ...suggestions,
+          groups: [{ ...readyProducts, result: { hits: [hit], state: 'ready' } }, categoriesOff, contentOff],
+        }),
+        mapDiscoveryOutcome(suggestionIntent, { kind: 'disabled', setting: 'STOREFRONT' }),
+      ]);
+      const fullSearchResponse = Schema.decodeUnknownEffect(StorefrontFullSearchResponseSchema, strict);
+      const listingResponse = Schema.decodeUnknownEffect(StorefrontListingResponseSchema, strict);
+      const suggestionsResponse = Schema.decodeUnknownEffect(StorefrontSuggestionsResponseSchema, strict);
+      const concurrency = { concurrency: 'unbounded' } as const;
+      expect(yield* Effect.forEach(fullAnswers, (answer) => fullSearchResponse(answer), concurrency)).toEqual(
+        fullAnswers,
+      );
+      expect(yield* Effect.forEach(listingAnswers, (answer) => listingResponse(answer), concurrency)).toEqual(
+        listingAnswers,
+      );
+      expect(yield* Effect.forEach(suggestionAnswers, (answer) => suggestionsResponse(answer), concurrency)).toEqual(
+        suggestionAnswers,
+      );
     }),
   );
 
