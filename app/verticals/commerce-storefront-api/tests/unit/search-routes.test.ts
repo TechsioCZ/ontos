@@ -75,6 +75,7 @@ import {
   productSearchQuestion,
   searchChannelEntrypoint,
 } from '../../api/ingress/search-ingress.ts';
+import { PRICING_ANSWER_RESERVE_MILLIS } from '../../api/ingress/retail-pricing-alternatives.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { failedRead, isFailedRead, pricingOutageScenario } from './search-pricing-outage.ts';
 import type { ListingRead } from './search-pricing-outage.ts';
@@ -171,8 +172,12 @@ type SearchAnswer =
 
 /** Scripted owner answers, changed before sending a request. */
 interface OwnerAnswers {
+  /** Shell's declared problem for the customer exchange of this audience. */
+  exchangeProblem?: { readonly audience: string; readonly body: Schema.JsonObject; readonly status: number };
   failedExchange?: string;
   listingReads?: ListingRead[];
+  /** Completed when a listing read that never answers has been sent. */
+  noAnswer?: Deferred.Deferred<boolean>;
   proof: Schema.JsonObject | 'network failure';
   /** Customer Context's answer for the selection the proof request names, when it depends on it. */
   proofFor?: (body: string) => Schema.JsonObject;
@@ -194,6 +199,30 @@ const limited = (headers: Readonly<Record<string, string>>): SearchAnswer => ({
 });
 
 const decodeExchange = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ audience: Schema.String })));
+
+/** One scripted listing read: its JSON, a declared problem, a transport failure, or no answer until abandoned. */
+const listingAnswer = (
+  answer: ListingRead | undefined,
+  request: Request,
+  body: string,
+  noAnswer: Deferred.Deferred<boolean> | undefined,
+) => {
+  if (!isFailedRead(answer)) {
+    return answer === undefined ? new Response(null, { status: 404 }) : json(200, answer);
+  }
+  if (answer.answer === 'network failure') {
+    throw new TypeError(`connection reset: ${body}`);
+  }
+  if (answer.answer !== 'no answer') {
+    return json(answer.answer.status, answer.answer.body);
+  }
+  if (noAnswer !== undefined) {
+    Deferred.doneUnsafe(noAnswer, Exit.succeed(true));
+  }
+  const { promise, reject } = Promise.withResolvers<Response>();
+  request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  return promise;
+};
 
 /** All upstreams behind one transport that records every outbound call. */
 const makeOwners = (compositionRevision: string, issuedMillis: number) => {
@@ -241,6 +270,9 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       if (answers.failedExchange === audience) {
         throw new TypeError(`gateway ${body}`);
       }
+      if (answers.exchangeProblem?.audience === audience) {
+        return json(answers.exchangeProblem.status, answers.exchangeProblem.body);
+      }
       return json(200, {
         apiBaseUrl: `/${audience}-api`,
         compositionRevision: answers.wrongRelease === audience ? 'a'.repeat(64) : compositionRevision,
@@ -254,14 +286,7 @@ const makeOwners = (compositionRevision: string, issuedMillis: number) => {
       !pathname.startsWith('/storefront-registry-api/')
     ) {
       calls.push({ ...sent, kind: 'read' });
-      const answer = answers.listingReads.shift();
-      if (isFailedRead(answer)) {
-        if (answer.answer === 'network failure') {
-          throw new TypeError(`connection reset: ${body}`);
-        }
-        return json(answer.answer.status, answer.answer.body);
-      }
-      return answer === undefined ? new Response(null, { status: 404 }) : json(200, answer);
+      return await listingAnswer(answers.listingReads.shift(), request, body, answers.noAnswer);
     }
     if (pathname === '/commerce-customer-context-api/reads/issue-storefront-discovery-proof') {
       calls.push({ ...sent, kind: 'proof' });
@@ -1339,14 +1364,9 @@ const pricedListingScript = (renewal: 'fresh' | 'replayed' | 'faceted' = 'fresh'
         tenantId,
         visibility: 'PUBLIC',
       },
-      ...(faceted
-        ? {
-            priceCohorts: [
-              { productRef: group.productRef, selections: group.selections.map(({ selection }) => selection) },
-            ],
-            priceFacet: true,
-          }
-        : undefined),
+      // Both the bare Variant and its package are relevant: the Product shows and is ordered by both prices.
+      priceCohorts: [{ productRef: wire.productRef, selections: group.selections.map(({ selection }) => selection) }],
+      ...(faceted ? ({ priceFacet: true } as const) : undefined),
       publication: 'b'.repeat(64),
       validUntil,
     },
@@ -1941,8 +1961,12 @@ describe('Retail public Product listing', () => {
 });
 
 /** Pricing's own declared problem, as its published contract encodes it. */
-const pricingProblem = (status: 403 | 503): Schema.JsonObject => {
+const pricingProblem = (status: 403 | 503, retryAfterSeconds?: number): Schema.JsonObject => {
   const problem = { detail: 'Refused by Pricing', status, title: 'Refused', type: 'about:blank' };
+  if (retryAfterSeconds !== undefined) {
+    // Pricing states a delay for its outage, as the Shell's problems do in their body.
+    return { _tag: 'CurrentPricingAlternativesUnavailableProblem', ...problem, retryable: true, retryAfterSeconds };
+  }
   return decodeJsonObject(
     status === 403
       ? Schema.encodeUnknownSync(CurrentPricingAlternativesForbiddenProblemSchema)({
@@ -1957,15 +1981,53 @@ const pricingProblem = (status: 403 | 503): Schema.JsonObject => {
   );
 };
 const pricingDenied = failedRead({ body: pricingProblem(403), status: 403 });
-const pricingOutage = failedRead({ body: pricingProblem(503), headers: { 'retry-after': '30' }, status: 503 });
-/** Every way Pricing alone can release no price: refused, out, unreachable, its own declared states, or unpairable. */
+// A refusal never repeats the delay Pricing stated for its outage.
+const pricingOutage = failedRead({ body: pricingProblem(503, 30), headers: { 'retry-after': '30' }, status: 503 });
+/** Pricing's answer naming an occurrence it was never asked for: possibly another customer's. */
+const pricingMismatch = ({ prices }: ReturnType<typeof pricedListingScript>['prices']) => ({
+  kind: 'verified',
+  noApplicablePrice: [],
+  prices: prices.map((price, index) =>
+    index === 0 ? { ...price, occurrenceId: '99999999-9999-4999-8999-999999999999' } : price,
+  ),
+});
+/** Shell's declared problem for the customer's Pricing grant. */
+const shellProblem = (tag: string, status: number, refusal?: 'workload') => ({
+  audience: 'pricing',
+  body:
+    refusal === undefined
+      ? { _tag: tag, detail: 'Refused', status, title: 'Refused', type: 'about:blank' }
+      : { _tag: tag, detail: 'Refused', refusal, status, title: 'Refused', type: 'about:blank' },
+  status,
+});
+/** Pricing's declared problem of the customer or the question. */
+const pricingOwnProblem = (tag: string, status: number) =>
+  failedRead({ body: { _tag: tag, detail: 'No', status, title: 'No', type: 'about:blank' }, status });
+/**
+ * Every way Pricing alone can release no price, with the closed reason the operator's record states: refused, out,
+ * unreachable, its own declared states. An answer that does not pair with the purchases is one more (`pricingMismatch`).
+ */
 const pricingFailures = [
-  ['denied', pricingDenied],
-  ['outage', pricingOutage],
-  ['unreachable', failedRead('network failure')],
-  ['unavailable', { kind: 'unavailable' }],
-  ['incomplete', { kind: 'incomplete' }],
+  ['pricing_denied', pricingDenied],
+  ['pricing_unavailable', pricingOutage],
+  ['pricing_unavailable', failedRead('network failure')],
+  ['pricing_unavailable', { kind: 'unavailable' }],
+  ['pricing_incomplete', { kind: 'incomplete' }],
 ] as const;
+
+/** An answer as a client compares two of them: everything but the identity of the request itself. */
+const comparable = ({
+  headers,
+  status,
+  text,
+}: {
+  readonly headers: readonly (readonly [string, string])[];
+  readonly status: number;
+  readonly text: string;
+}) => {
+  const { correlationId: _request, ...body } = decodeJsonObject(JSON.parse(text));
+  return { body, headers: headers.filter(([name]) => name !== 'x-correlation-id'), status };
+};
 
 /** The whole edge for one customer's priced listings, each read of every owner scripted per question. */
 const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
@@ -1990,9 +2052,10 @@ const pricedEdge = Effect.fnUntraced(function* pricedEdge() {
       '12.50',
       ...listing.handoffs.map(({ evidence }) => evidence.membership.attestationId),
     ]);
-    return { answer, called: kindsOf(edge.owners.calls), record: recordsOf(edge.logs).at(-1) };
+    const logged = edge.logs.findLast(({ message }) => message === 'Commerce storefront request');
+    return { answer, called: kindsOf(edge.owners.calls), level: logged?.level, record: logged?.annotations };
   });
-  return { ask, listing };
+  return { ask, edge, listing };
 });
 
 describe('Retail priced listing when Pricing alone releases no price', () => {
@@ -2001,8 +2064,8 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
       const { ask, listing } = yield* pricedEdge();
       const steps = ['storefront-registry', 'registry', 'session'];
       const texts = new Set<string>();
-      for (const [, pricing] of pricingFailures) {
-        const { answer, called, record } = yield* ask(listing.reads(pricing));
+      for (const [partialReason, pricing] of pricingFailures) {
+        const { answer, called, level, record } = yield* ask(listing.reads(pricing));
         expect(answer.status).toBe(200);
         expect(JSON.parse(answer.text)).toStrictEqual({
           items: [{ ...publicProduct, productId: listing.wire.productRef.resourceId }],
@@ -2020,14 +2083,135 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
           ]),
         ]);
         expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
-        expect(record).toMatchObject({ outcomeClass: 'partial', outcomeCode: 'PARTIAL', status: 200 });
+        // The operator learns why, as a closed reason: never a search word or an identifier.
+        expect(record).toMatchObject({ outcomeClass: 'partial', outcomeCode: 'PARTIAL', partialReason, status: 200 });
+        expect(level).toBe('INFO');
         expect(record).not.toHaveProperty('failedOwner');
         texts.add(answer.text);
       }
-      const { answer, called } = yield* ask(listing.reads(listing.prices), listing.body, 'pricing');
-      expect(called.at(-1)).toBe('pricing');
-      texts.add(answer.text);
+      // Shell issued no Pricing grant to this edge: Pricing's step failed, not the customer.
+      const ungranted = yield* ask(listing.reads(listing.prices), listing.body, 'pricing');
+      expect(ungranted.called.at(-1)).toBe('pricing');
+      expect(ungranted.record).toMatchObject({ partialReason: 'pricing_grant_unavailable' });
+      texts.add(ungranted.answer.text);
+      // An answer for an occurrence never asked may be another customer's: the same page, and an error to alert on.
+      const foreign = yield* ask(listing.reads(pricingMismatch(listing.prices)));
+      expect(foreign.record).toMatchObject({ outcomeCode: 'PARTIAL', partialReason: 'pricing_mismatch' });
+      expect(foreign.level).toBe('ERROR');
+      texts.add(foreign.answer.text);
       expect(texts.size).toBe(1);
+    }),
+  );
+
+  it.effect('answers a Pricing refusal and outage byte for byte, headers included, on every path', () =>
+    Effect.gen(function* indistinguishable() {
+      const { ask, listing } = yield* pricedEdge();
+      const faceted = pricedListingScript('faceted');
+      for (const [body, page] of [
+        [listing.body, listing.original],
+        [faceted.body, faceted.original],
+        [
+          { ...listing.body, sort: 'PRICE_ASC' },
+          { ...listing.original, appliedSort: 'PRICE_ASC' },
+        ],
+        [{ ...listing.body, filters: { price: { max: '500', min: '150' } } }, listing.original],
+      ] as const) {
+        const answers = [];
+        for (const pricing of [pricingDenied, pricingOutage, failedRead('network failure'), { kind: 'unavailable' }]) {
+          const { answer } = yield* ask(listing.reads(pricing, page), body);
+          expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
+          answers.push(comparable(answer));
+        }
+        const [denied, ...others] = answers;
+        for (const other of others) {
+          expect(other).toStrictEqual(denied);
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses as before when Shell refuses the customer itself for Pricing, and degrades its own refusal', () =>
+    Effect.gen(function* pricingGrant() {
+      const { ask, edge, listing } = yield* pricedEdge();
+      for (const [problem, status, code] of [
+        [shellProblem('ExternalIdentityUnauthorizedProblem', 401), 401, 'STOREFRONT_AUTHENTICATION_FAILED'],
+        [shellProblem('ExternalIdentityNotFoundProblem', 404), 403, 'PROFILE_ACCESS_DENIED'],
+        [shellProblem('ExternalIdentityIneligibleProblem', 422), 403, 'PROFILE_ACCESS_DENIED'],
+        [shellProblem('ExternalIdentityForbiddenProblem', 403), 403, 'PROFILE_ACCESS_DENIED'],
+      ] as const) {
+        edge.owners.answers.exchangeProblem = problem;
+        const { answer, called } = yield* ask(listing.reads(listing.prices));
+        expect([answer.status, problemCode(answer.text)]).toEqual([status, code]);
+        expect(called.at(-1)).toBe('pricing');
+        expect(answer.text).not.toContain('Drill');
+      }
+      // Shell refusing this edge's workload a Pricing grant, or being out, is Pricing's step failing.
+      for (const problem of [
+        shellProblem('ExternalIdentityForbiddenProblem', 403, 'workload'),
+        {
+          audience: 'pricing',
+          body: {
+            _tag: 'ExternalIdentityUnavailableProblem',
+            detail: 'Out',
+            retryable: true,
+            status: 503,
+            title: 'Out',
+            type: 'about:blank',
+          },
+          status: 503,
+        },
+      ]) {
+        edge.owners.answers.exchangeProblem = problem;
+        const { answer, record } = yield* ask(listing.reads(listing.prices));
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.text)).toMatchObject({ pricing: { state: 'unavailable' } });
+        expect(record).toMatchObject({ partialReason: 'pricing_grant_unavailable' });
+      }
+      delete edge.owners.answers.exchangeProblem;
+    }),
+  );
+
+  it.effect('refuses as before when Pricing answers a problem of the customer or of the question', () =>
+    Effect.gen(function* pricingProblems() {
+      const { ask, listing } = yield* pricedEdge();
+      for (const [pricing, status, code] of [
+        // A request Pricing rejects is an edge defect: it is never hidden in a partial answer.
+        [pricingOwnProblem('CurrentPricingAlternativesInvalidProblem', 400), 400, 'REQUEST_INVALID'],
+        [pricingOwnProblem('CurrentPricingAlternativesNotFoundProblem', 404), 404, 'CUSTOMER_DATA_NOT_FOUND'],
+        [
+          pricingOwnProblem('CurrentPricingAlternativesPolicyConflictProblem', 409),
+          409,
+          'PROFILE_RECONCILIATION_REQUIRED',
+        ],
+        [pricingOwnProblem('CurrentPricingAlternativesPolicyProblem', 422), 409, 'PROFILE_RECONCILIATION_REQUIRED'],
+      ] as const) {
+        const { answer, called, record } = yield* ask(listing.reads(pricing));
+        expect([answer.status, problemCode(answer.text)]).toEqual([status, code]);
+        expect(called.slice(-2)).toEqual(['pricing', 'read']);
+        expect(record).toMatchObject({ failedOwner: 'pricing', outcomeCode: code });
+        expect(answer.text).not.toContain('Drill');
+      }
+    }),
+  );
+
+  it.effect('answers without prices when Pricing does not answer within its share of the deadline', () =>
+    Effect.gen(function* slowPricing() {
+      const { edge, listing } = yield* pricedEdge();
+      const reached = yield* Deferred.make<boolean>();
+      edge.owners.answers.noAnswer = reached;
+      edge.owners.answers.listingReads = listing.reads(failedRead('no answer'));
+      const request = yield* Effect.forkChild(edge.send('search.list', { body: listing.body, headers: signedHeaders }));
+      yield* Deferred.await(reached);
+      // Pricing's share ends short of the route deadline, leaving the time to answer the verified page.
+      yield* TestClock.adjust(deadlineFor('search.list') - PRICING_ANSWER_RESERVE_MILLIS);
+      const answer = yield* Fiber.join(request);
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.text)).toMatchObject({ pricing: { state: 'unavailable' }, total: 1 });
+      expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
+      expect(recordsOf(edge.logs).at(-1)).toMatchObject({
+        outcomeCode: 'PARTIAL',
+        partialReason: 'pricing_unavailable',
+      });
     }),
   );
 
@@ -2051,6 +2235,7 @@ describe('Retail priced listing when Pricing alone releases no price', () => {
         for (const pricing of [pricingDenied, pricingOutage]) {
           const { answer, called } = yield* ask(listing.reads(pricing, page), body);
           expect([answer.status, problemCode(answer.text)]).toEqual([503, 'CUSTOMER_DATA_UNAVAILABLE']);
+          expect(headerOf(answer.headers, 'retry-after')).toBeUndefined();
           expect(called.slice(-2)).toEqual(['pricing', 'read']);
           expect(answer.text).not.toContain('Drill');
           expect(answer.text).not.toContain(listing.wire.productRef.resourceId);

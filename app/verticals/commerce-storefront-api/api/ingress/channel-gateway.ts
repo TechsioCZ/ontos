@@ -93,7 +93,12 @@ import type {
   ReadRouteKey,
 } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, ownerFailureOf, recordChannelRequest } from './channel-telemetry.ts';
-import type { ChannelRequestRecord, OwnerTrail, StorefrontConfigurationReason } from './channel-telemetry.ts';
+import type {
+  ChannelRequestRecord,
+  OwnerTrail,
+  StorefrontConfigurationReason,
+  StorefrontPartialReason,
+} from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
@@ -153,6 +158,8 @@ export class ChannelRequestState extends Context.Service<
   {
     readonly answered: Ref.Ref<Outcome>;
     readonly owners: Ref.Ref<OwnerTrail>;
+    /** Why the handler chose a partial answer, recorded only when the request is answered as `PARTIAL`. */
+    readonly partialReason?: Ref.Ref<StorefrontPartialReason | null>;
     /** Whether this request repeats a change its owner had already recorded: `Idempotent-Replayed`. */
     readonly replayed?: Ref.Ref<boolean>;
     /** The delay an owner's typed problem stated, for the refusal to state in its turn. */
@@ -229,6 +236,17 @@ export const markIdempotentReplay = Effect.serviceOption(ChannelRequestState).pi
     }),
   ),
 );
+
+/** States, for the operator only, why the answer the handler is about to give is partial. */
+export const notePartialReason = (reason: StorefrontPartialReason) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: ({ partialReason }) => (partialReason === undefined ? Effect.void : Ref.set(partialReason, reason)),
+      }),
+    ),
+  );
 
 const noteAnswer = <Answer>(answer: Answer) =>
   Effect.serviceOption(ChannelRequestState).pipe(
@@ -991,7 +1009,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
   const configurationReason = yield* Ref.make<StorefrontConfigurationReason | null>(null);
-  const state = { answered, owners, replayed, retryAfter };
+  const partialReason = yield* Ref.make<StorefrontPartialReason | null>(null);
+  const state = { answered, owners, partialReason, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
       Effect.map((repeat) =>
@@ -1158,9 +1177,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         ? (yield* Clock.currentTimeMillis) - startedAt
         : elapsedMillis(question.start, yield* Clock.monotonicTimeNanos);
     const reason = yield* Ref.get(configurationReason);
+    const partial = outcome.outcomeCode === 'PARTIAL' ? yield* Ref.get(partialReason) : null;
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
       ...(reason === null ? undefined : { configurationReason: reason }),
+      ...(partial === null ? undefined : { partialReason: partial }),
       ...(question === undefined ? undefined : yield* Ref.get(question.timings)),
       ...outcome,
       ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),

@@ -5,7 +5,7 @@ import {
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import type { CatalogRetailSearchPricingResponse } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { RETAIL_PRICING_TOO_MANY } from '@app/commerce-search-contracts/storefront-product-search';
-import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailPublishedPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import {
   decodeGuestSearchFenceRow,
   guestSearchFenceVerdict,
@@ -270,14 +270,18 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     }
     const request = { amount: '1', expectedBasis: catalogBasis, productRefs: ordered } as const;
     const catalog = yield* admission.pricing(request).pipe(Effect.catch(unavailableCoreQuery));
+    const now = yield* DateTime.now;
+    // Catalog's statement is about this page and this basis: it is released only while both still hold.
+    if (DateTime.isLessThan(now, start) || !DateTime.isLessThan(now, end)) {
+      return yield* unavailableCoreQuery();
+    }
     if (catalog.kind === 'too_many') {
       // Catalog verified more selections than one priced batch holds: the page is released without prices, saying so.
-      return RETAIL_PRICING_TOO_MANY;
+      return catalogRetailBasisCurrent(now, catalogBasis.nextBoundary)
+        ? RETAIL_PRICING_TOO_MANY
+        : yield* unavailableCoreQuery();
     }
-    const now = yield* DateTime.now;
     if (
-      DateTime.isLessThan(now, start) ||
-      !DateTime.isLessThan(now, end) ||
       !catalogRetailSearchPricingMatchesRequest(request, catalog) ||
       !catalogRetailSearchPricingCurrent(catalog, now)
     ) {
@@ -295,7 +299,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
       pin,
       storefrontApplicationId: context.storefrontApplicationId,
     });
-    return (renewedUntil: DateTime.Utc): RetailListingPricing => ({
+    return (renewedUntil: DateTime.Utc): RetailPublishedPricing => ({
       catalog,
       context,
       publication,

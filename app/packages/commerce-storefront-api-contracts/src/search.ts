@@ -163,12 +163,12 @@ const filterList = <Item extends Schema.Top>(item: Item) =>
 /** A price is never below zero: an exact decimal in text form, without a sign. */
 const priceBound = Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^(?:0|[1-9]\d*)(?:\.\d+)?$/u));
 const priceRangeDescription =
-  'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest comparable one-unit pre-tax price of its relevant Variants and packages lies within the bounds, both inclusive. A Product without such a price never matches.';
+  'Signed-in B2C listings with `retail.pricing: "one_unit"` only. Matches a Product whose lowest one-unit pre-tax price among the `prices` it shows (those of its relevant Variants and packages; of an exact choice, that choice alone) lies within the bounds, both inclusive. A Product that shows no price (`prices: []`) never matches.';
 
 /**
  * The Product price range, inclusive at both bounds: at least one bound, never a lower bound above the upper one. It
- * compares the lowest comparable price of each Product's relevant Variants and packages in the customer's own
- * one-unit price basis; a Product without such a price never matches.
+ * compares the lowest of the prices each Product shows, those of its relevant Variants and packages in the customer's
+ * own one-unit price basis; a Product that shows no price never matches.
  */
 export const StorefrontSearchPriceRangeSchema = Schema.Union([
   Schema.Struct({ max: Schema.optionalKey(priceBound), min: priceBound }).check(
@@ -189,8 +189,9 @@ export const StorefrontSearchFiltersSchema = Schema.Struct({
 export type StorefrontSearchFilters = typeof StorefrontSearchFiltersSchema.Type;
 
 /**
- * The orders a storefront may ask for. `PRICE_ASC` and `PRICE_DESC` order by the same lowest comparable price of each
- * Product, with Products without one last; only signed-in B2C listings with `retail.pricing: "one_unit"` have it.
+ * The orders a storefront may ask for. `PRICE_ASC` and `PRICE_DESC` order by the same lowest price each Product shows,
+ * with Products that show none last, ties and those by Product id; only signed-in B2C listings with
+ * `retail.pricing: "one_unit"` have it.
  */
 export const StorefrontSearchSortSchema = Schema.Literals([
   'RELEVANCE',
@@ -386,7 +387,10 @@ const listingPriceMaximum = 30;
 const listingProduct = Schema.Struct({
   ...StorefrontSearchProductSchema.fields,
   prices: Schema.optionalKey(
-    Schema.Array(StorefrontSearchDisplayPriceSchema).check(Schema.isMaxLength(listingPriceMaximum)),
+    Schema.Array(StorefrontSearchDisplayPriceSchema).check(Schema.isMaxLength(listingPriceMaximum)).annotate({
+      description:
+        'Only on a signed-in `retail.pricing: "one_unit"` answer whose prices were released: the customer\'s own price of each relevant Variant and package of the Product, or of an `exactTarget` that choice alone. The same prices order it and match it against a price range. `[]`: this customer has no price for any of them, because Pricing proved there is none, or Catalog hands over none of them to price. Never zero, and no availability.',
+    }),
   ),
 });
 
@@ -474,12 +478,12 @@ export const StorefrontSearchEmptyQuerySchema = Schema.Struct({ state: Schema.Li
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal('disabled') });
 
 /**
- * A priced question whose prices Pricing could not release now, whether it refused or failed: the verified Products are
- * still answered, each without `prices`. Unknown, never zero, and no availability.
+ * A priced question whose prices Pricing could not release now, whether it refused, failed or did not answer in time:
+ * the verified Products are still answered, each without `prices`. Unknown, never zero, and no availability.
  */
 export const StorefrontSearchPricingSchema = Schema.Struct({ state: Schema.Literal('unavailable') }).annotate({
   description:
-    'Present only on a signed-in `retail.pricing: "one_unit"` answer whose prices could not be released now: the Products are the verified page, none has `prices`, and a missing price is unknown, never zero. Retry later for prices.',
+    'Present only on a signed-in `retail.pricing: "one_unit"` answer whose prices could not be released now, whatever kept Pricing from answering: the Products are the complete verified page, none has `prices`, and a missing price is unknown, never zero. Retry later for prices.',
 });
 export type StorefrontSearchPricing = typeof StorefrontSearchPricingSchema.Type;
 
@@ -491,6 +495,15 @@ export const StorefrontProductSearchResultsSchema = Schema.Struct({
   sort: StorefrontSearchSortSchema,
   state: Schema.Literal('results'),
 }).check(
+  // `pricing` states the degraded answer of a priced question, which is always a complete, nonempty page.
+  Schema.makeFilter(
+    ({ items, nextCursor, pricing, total }) =>
+      pricing === undefined ||
+      (nextCursor === undefined &&
+        items.length > 0 &&
+        total === items.length &&
+        items.every(({ prices }) => prices === undefined)),
+  ),
   Schema.makeFilter(
     ({ items, nextCursor, pricing, total }) =>
       items.every(({ prices }) => prices === undefined) ||
@@ -653,7 +666,7 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
           permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits and at most 30 selections; no match answers empty results, and more matches, or more Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE (narrow the question). A Product or exact choice that Pricing proves has no applicable price for the customer is answered with `prices: []` beside the priced ones, never as zero. When Pricing alone refuses or fails, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`; a refused or failed customer, profile or discovery check is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by its lowest comparable price of its relevant Variants and packages, across the complete answer; Products without such a price never match a price range and come last in a price order, and a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest such price over the Products that have a price for this customer; Products without one are left out. A price order, a price range or the Price facet range without released prices answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
             `${companyPurpose} \`b2b\` never combines with \`retail\`.`,
         }),
         suggestions: publicRead({

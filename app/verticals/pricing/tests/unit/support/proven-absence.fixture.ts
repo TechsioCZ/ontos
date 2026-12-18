@@ -6,23 +6,40 @@ const decodeInternalOutcome = Schema.decodeUnknownSync(PricingNoApplicablePriceS
   onExcessProperty: 'error',
 });
 
+interface ProvenAbsence {
+  /** The revision of the exact key's empty price set: another one is changed material. */
+  readonly priceSetRevision?: string;
+  /** When a price of the exact key starts, ending the absence. */
+  readonly priceStartsAt?: DateTime.Utc;
+  /** When the evaluation verified its proofs together; four seconds after the decision's operation time by default. */
+  readonly verifiedAt?: DateTime.Utc;
+}
+
 /** The canonical owner-proven exact-path absence (NO_APPLICABLE_PRICE) of a one-line decision. */
-export const makeProvenAbsentOutcome = (decision: PricingDecision) => {
+export const makeProvenAbsentOutcome = (
+  decision: PricingDecision,
+  { priceSetRevision = 'pricing-price-set:790', priceStartsAt, verifiedAt }: ProvenAbsence = {},
+) => {
   // Observed three seconds and revalidated four seconds after the decision's own operation time.
   const after = (seconds: number) =>
     DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(decision.operationTime), { seconds }));
-  const observedAt = after(3);
-  const revalidatedAt = after(4);
+  const verified = verifiedAt === undefined ? undefined : DateTime.formatIso(verifiedAt);
+  const observedAt = verified ?? after(3);
+  const revalidatedAt = verified ?? after(4);
   const [line] = decision.lines;
   if (line === undefined) {
     throw new Error('Issue #790 proven-absence fixture requires one Pricing Line');
   }
   const pricePredicateRef = 'pricing-price:exact:none:790';
-  const priceCompleteness = {
+  const priceSet = {
     observedAt,
-    ownerRevision: 'pricing-price-set:790',
+    ownerRevision: priceSetRevision,
     scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: pricePredicateRef },
   };
+  const priceCompleteness =
+    priceStartsAt === undefined
+      ? priceSet
+      : { ...priceSet, nextApplicabilityBoundary: DateTime.formatIso(priceStartsAt) };
   const supportRootRef = {
     moduleId: 'commerce.pricing' as const,
     resourceId: '79000000-0000-4000-8000-000000000010',

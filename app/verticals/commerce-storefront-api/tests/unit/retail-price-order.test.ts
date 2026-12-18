@@ -1,9 +1,10 @@
 import { RetailPriceCohortSchema } from '@app/commerce-search-contracts/domain/retail-price-order';
+import type { RetailPriceCohort } from '@app/commerce-search-contracts/domain/retail-price-order';
 import type { StorefrontProductSearchResults } from '@app/commerce-storefront-api-contracts/search';
 import { Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
-import { orderRetailPrices } from '../../api/ingress/retail-display-prices.ts';
+import { orderRetailPrices, retailPriceDomains } from '../../api/ingress/retail-display-prices.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const id = (digit: string) =>
@@ -28,8 +29,12 @@ const pair = (chosen: typeof drillBare, amount: string, unitRef = piece) => ({
   price: { amount, currencyCode: 'CZK' },
   purchase: { decision: { lines: [{ catalog: { selection: chosen, unitRef } }] } },
 });
-// Drill: 100 and 900, Saw: 150, Lamp: no price at all (its Variant is relevant but unpriced).
+// Drill: 100 and 900, Saw: 150, Lamp: no price at all (Pricing proved its relevant Variant has none).
 const pairs = [pair(drillBare, '100'), pair(drillLong, '900'), pair(sawOnly, '150')];
+/** Pricing proved these selections have no applicable price for the customer. */
+const absent = (...chosen: (typeof drillBare)[]) =>
+  chosen.map((choice) => ({ decision: { lines: [{ catalog: { selection: choice, unitRef: piece } }] } }));
+const lampAbsent = absent(lampOnly);
 const decodeCohort = Schema.decodeUnknownSync(RetailPriceCohortSchema);
 const cohort = (productRef: typeof drill, ...selections: (typeof drillBare)[]) =>
   decodeCohort({ productRef, selections });
@@ -51,46 +56,47 @@ const priceRange = (min: string, max: string) =>
   ({ currencyCode: 'CZK', key: { kind: 'price' }, kind: 'range', max, min, unitId: piece.resourceId }) as const;
 const ids = (answer: StorefrontProductSearchResults | undefined) => answer?.items.map(({ productId }) => productId);
 const idsOf = (...products: (typeof drill)[]) => products.map(({ resourceId }) => resourceId);
-type Cohorts = typeof cohorts;
-// What Search sends: the cohorts a price question needs, and whether the storefront offers the Price facet.
-const named = (priceCohorts: Cohorts) => ({ priceCohorts });
-const faceted = (priceCohorts: Cohorts) => ({ priceCohorts, priceFacet: true }) as const;
+// What the edge compares: each item's price domain, and whether Search says the storefront offers the Price facet.
+const named = (domains: readonly RetailPriceCohort[]) => ({ domains });
+const faceted = (domains: readonly RetailPriceCohort[]) => ({ domains, priceFacet: true }) as const;
 
 it('orders a complete priced answer by the same Product minimum both ways, unpriced Products last', () => {
-  const ascending = orderRetailPrices({ ...results('PRICE_ASC'), facets }, named(cohorts), pairs, [], {
+  const ascending = orderRetailPrices({ ...results('PRICE_ASC'), facets }, named(cohorts), pairs, lampAbsent, {
     sort: 'PRICE_ASC',
   });
   expect(ids(ascending)).toEqual(idsOf(drill, saw, lamp));
   // A price order keeps the counted facet groups: it removes no Product.
   expect(ascending?.facets).toEqual(facets);
   expect(ascending?.total).toBe(3);
-  const descending = orderRetailPrices(results('PRICE_DESC'), named(cohorts), pairs, [], { sort: 'PRICE_DESC' });
+  const descending = orderRetailPrices(results('PRICE_DESC'), named(cohorts), pairs, lampAbsent, {
+    sort: 'PRICE_DESC',
+  });
   expect(ids(descending)).toEqual(idsOf(saw, drill, lamp));
 });
 
 it('states the Price facet beside a price order only where Search says the storefront offers it', () => {
   const asked = { ...results('PRICE_ASC'), facets };
-  // Search names the cohorts for any price order, but a price order alone never needs the Price facet.
-  expect(orderRetailPrices(asked, named(cohorts), pairs, [], { sort: 'PRICE_ASC' })?.facets).toEqual(facets);
-  const offered = orderRetailPrices(asked, faceted(cohorts), pairs, [], { sort: 'PRICE_ASC' });
+  // A price order alone never needs the Price facet.
+  expect(orderRetailPrices(asked, named(cohorts), pairs, lampAbsent, { sort: 'PRICE_ASC' })?.facets).toEqual(facets);
+  const offered = orderRetailPrices(asked, faceted(cohorts), pairs, lampAbsent, { sort: 'PRICE_ASC' });
   expect(offered?.facets).toEqual({ items: [priceRange('100', '150')], state: 'ready' });
   expect(ids(offered)).toEqual(idsOf(drill, saw, lamp));
   // Facets left out: there is nowhere to state it.
   expect(
-    orderRetailPrices(results('PRICE_ASC'), faceted(cohorts), pairs, [], { sort: 'PRICE_ASC' }),
+    orderRetailPrices(results('PRICE_ASC'), faceted(cohorts), pairs, lampAbsent, { sort: 'PRICE_ASC' }),
   ).not.toHaveProperty('facets');
 });
 
 it('narrows by the minimum, counts only what remains and withholds facet counts it can no longer state', () => {
-  for (const pricing of [named(cohorts), faceted(cohorts)]) {
-    const ranged = orderRetailPrices({ ...results('RELEVANCE'), facets }, pricing, pairs, [], {
+  for (const question of [named(cohorts), faceted(cohorts)]) {
+    const ranged = orderRetailPrices({ ...results('RELEVANCE'), facets }, question, pairs, lampAbsent, {
       filters: { price: { max: '500', min: '150' } },
     });
     expect(ids(ranged)).toEqual(idsOf(saw));
     expect(ranged?.total).toBe(1);
     expect(ranged?.facets).toEqual({ state: 'unavailable' });
   }
-  const none = orderRetailPrices(results('PRICE_ASC'), named(cohorts), pairs, [], {
+  const none = orderRetailPrices(results('PRICE_ASC'), named(cohorts), pairs, lampAbsent, {
     filters: { price: { max: '99' } },
     sort: 'PRICE_ASC',
   });
@@ -100,79 +106,69 @@ it('narrows by the minimum, counts only what remains and withholds facet counts 
 
 it('leaves an answer without a price question or the Price facet untouched', () => {
   const answer = { ...results('RELEVANCE'), facets };
-  expect(orderRetailPrices(answer, {}, pairs, [], {})).toBe(answer);
+  expect(orderRetailPrices(answer, named(cohorts), pairs, lampAbsent, {})).toBe(answer);
 });
 
-it('refuses rather than guesses without cohorts, past a cursor, on another order or across Units', () => {
+it('refuses rather than guesses without cohorts, past a cursor, on another order, unanswered or across Units', () => {
   const asked = { sort: 'PRICE_ASC' } as const;
-  expect(orderRetailPrices(results('PRICE_ASC'), {}, pairs, [], asked)).toBeUndefined();
-  expect(orderRetailPrices(results('RELEVANCE'), named(cohorts), pairs, [], asked)).toBeUndefined();
+  expect(retailPriceDomains(results('PRICE_ASC').items)).toBeUndefined();
+  expect(retailPriceDomains(results('PRICE_ASC').items, cohorts.slice(1))).toBeUndefined();
+  expect(orderRetailPrices(results('RELEVANCE'), named(cohorts), pairs, lampAbsent, asked)).toBeUndefined();
   expect(
-    orderRetailPrices({ ...results('PRICE_ASC'), nextCursor: 'more' }, named(cohorts), pairs, [], asked),
+    orderRetailPrices({ ...results('PRICE_ASC'), nextCursor: 'more' }, named(cohorts), pairs, lampAbsent, asked),
   ).toBeUndefined();
-  expect(orderRetailPrices(results('PRICE_ASC'), named(cohorts.slice(1)), pairs, [], asked)).toBeUndefined();
+  expect(orderRetailPrices(results('PRICE_ASC'), named(cohorts.slice(1)), pairs, lampAbsent, asked)).toBeUndefined();
+  // A relevant selection Pricing answered neither way is never ordered as if it had no price.
+  expect(orderRetailPrices(results('PRICE_ASC'), named(cohorts), pairs, [], asked)).toBeUndefined();
   const mixed = [...pairs, pair(lampOnly, '120', ref('product-unit', '8'))];
   expect(orderRetailPrices(results('PRICE_ASC'), named(cohorts), mixed, [], asked)).toBeUndefined();
 });
 
 it('states the Price facet range of the whole answer before any range, and only where Search offers it', () => {
   const asked = { ...results('RELEVANCE'), facets };
-  // Drill's 900 is not its minimum and the unpriced Lamp adds nothing: the range is 100 to 150, in Search's order.
-  const bounded = orderRetailPrices(asked, faceted(cohorts), pairs, [], {});
+  // Drill's 900 is not its minimum and the Lamp without a price adds nothing: the range is 100 to 150, in Search's order.
+  const bounded = orderRetailPrices(asked, faceted(cohorts), pairs, lampAbsent, {});
   expect(bounded?.facets).toEqual({ items: [priceRange('100', '150')], state: 'ready' });
   expect(ids(bounded)).toEqual(idsOf(lamp, drill, saw));
-  // Cohorts alone do not offer the Price facet; without counted groups there is nowhere to state it.
-  expect(orderRetailPrices(asked, named(cohorts), pairs, [], {})).toBe(asked);
+  // Domains alone do not offer the Price facet; without counted groups there is nowhere to state it.
+  expect(orderRetailPrices(asked, named(cohorts), pairs, lampAbsent, {})).toBe(asked);
   const uncounted = { ...results('RELEVANCE'), facets: { state: 'unavailable' } } as const;
-  expect(orderRetailPrices(uncounted, faceted(cohorts), pairs, [], {})).toEqual(uncounted);
-  // No provable minimum, or minima in two Units: no single range, so no Price facet, and the Products still answer.
+  expect(orderRetailPrices(uncounted, faceted(cohorts), pairs, lampAbsent, {})).toEqual(uncounted);
+  // No Product with a price, or minima in two Units: no single range, so no Price facet, and the Products still answer.
   const unpriced = [cohort(lamp, lampOnly), cohort(drill), cohort(saw)];
-  expect(orderRetailPrices(asked, faceted(unpriced), pairs, [], {})).toEqual(asked);
+  expect(orderRetailPrices(asked, faceted(unpriced), pairs, lampAbsent, {})).toEqual(asked);
   const mixed = [...pairs, pair(lampOnly, '120', ref('product-unit', '8'))];
   expect(orderRetailPrices(asked, faceted(cohorts), mixed, [], {})).toEqual(asked);
 });
 
-it('bounds exactly the domain a price range filters: choosing min to max keeps every priced Product', () => {
-  // Broad Variant compatibility: an exact code hit on the Drill's dearer Variant shows only that price, yet its cohort
-  // holds every matched Variant, so the range, both price orders and the bounds all compare its minimum of 100.
-  const shown = {
-    amount: '900',
-    authority: 'DISPLAY_ONLY',
-    currencyCode: 'CZK',
-    evaluatedAt: '2026-12-18T09:00:00.000Z',
-    outcome: 'PRICED',
-    quantity: '1',
-    taxBasis: 'PRE_TAX',
-    unitId: piece.resourceId,
-    variantId: drillLong.variantRef.resourceId,
-  } as const;
+it('bounds exactly the prices each item shows: choosing min to max keeps every priced Product', () => {
+  // An exact code hit on the Drill's dearer Variant shows only that price, so its minimum is 900, not its sibling's 100:
+  // the range, both price orders and the bounds all compare it.
   const answer = {
     ...results('RELEVANCE'),
     facets,
     items: results('RELEVANCE').items.map((item) =>
       item.productId === drill.resourceId
-        ? {
-            ...item,
-            exactTarget: { kind: 'variant', variantId: drillLong.variantRef.resourceId } as const,
-            prices: [shown],
-          }
+        ? { ...item, exactTarget: { kind: 'variant', variantId: drillLong.variantRef.resourceId } as const }
         : item,
     ),
   };
-  const bounded = orderRetailPrices(answer, faceted(cohorts), pairs, [], {});
+  const domains = retailPriceDomains(answer.items, cohorts);
+  assert(domains !== undefined);
+  const bounded = orderRetailPrices(answer, faceted(domains), pairs, lampAbsent, {});
   const [group] = bounded?.facets?.state === 'ready' ? bounded.facets.items : [];
-  expect(group).toEqual(priceRange('100', '150'));
+  expect(group).toEqual(priceRange('150', '900'));
   if (group?.kind !== 'range' || group.key.kind !== 'price') {
     throw new Error('Expected the Price facet range');
   }
-  const chosen = orderRetailPrices(answer, faceted(cohorts), pairs, [], {
+  const chosen = orderRetailPrices(answer, faceted(domains), pairs, lampAbsent, {
     filters: { price: { max: group.max, min: group.min } },
   });
-  // Every Product with a price for this customer answers; only the unpriced Lamp is outside any range.
+  // Every Product with a price for this customer answers; only the Lamp without one is outside any range.
   expect(ids(chosen)).toEqual(idsOf(drill, saw));
   expect(chosen?.total).toBe(2);
   for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
-    const ordered = orderRetailPrices({ ...answer, sort }, faceted(cohorts), pairs, [], {
+    const ordered = orderRetailPrices({ ...answer, sort }, faceted(domains), pairs, lampAbsent, {
       filters: { price: { max: group.max, min: group.min } },
       sort,
     });
@@ -180,24 +176,31 @@ it('bounds exactly the domain a price range filters: choosing min to max keeps e
   }
 });
 
-it('refuses bounds over cohorts that are not exactly the answer or prices stated twice', () => {
+it('bounds the Price facet without the choices and Products Pricing proved have no price', () => {
   const asked = { ...results('RELEVANCE'), facets };
-  expect(orderRetailPrices(asked, faceted(cohorts.slice(1)), pairs, [], {})).toBeUndefined();
-  expect(orderRetailPrices({ ...asked, nextCursor: 'more' }, faceted(cohorts), pairs, [], {})).toBeUndefined();
-  expect(orderRetailPrices({ ...asked, total: 4 }, faceted(cohorts), pairs, [], {})).toBeUndefined();
-  const foreign = [cohort(ref('product', '5'), lampOnly), ...cohorts.slice(1)];
-  expect(orderRetailPrices(asked, faceted(foreign), pairs, [], {})).toBeUndefined();
-  expect(orderRetailPrices(asked, faceted(cohorts), [...pairs, pair(sawOnly, '1')], [], {})).toBeUndefined();
-  // The Price facet without the cohorts it is computed from is refused, never answered unbounded.
-  expect(orderRetailPrices(asked, { priceFacet: true }, pairs, [], {})).toBeUndefined();
+  // The Drill's bare Variant at 100 has no price for this customer: its minimum is 900, and the Lamp shows none.
+  const drillPairs = [pair(drillLong, '900'), pair(sawOnly, '150')];
+  const bounded = orderRetailPrices(asked, faceted(cohorts), drillPairs, absent(drillBare, lampOnly), {});
+  expect(bounded?.facets).toEqual({ items: [priceRange('150', '900')], state: 'ready' });
+  expect(ids(bounded)).toEqual(idsOf(lamp, drill, saw));
+  // Every choice proven without a price: no range can be stated, and the Products still answer.
+  const everything = absent(lampOnly, drillBare, drillLong, sawOnly);
+  expect(orderRetailPrices(asked, faceted(cohorts), [], everything, {})).toEqual(asked);
 });
 
-/** Pricing proved these selections have no applicable price for the customer. */
-const absent = (...chosen: (typeof drillBare)[]) =>
-  chosen.map((choice) => ({ decision: { lines: [{ catalog: { selection: choice, unitRef: piece } }] } }));
+it('refuses bounds over domains that are not exactly the answer, unanswered, or prices stated twice', () => {
+  const asked = { ...results('RELEVANCE'), facets };
+  expect(orderRetailPrices(asked, faceted(cohorts.slice(1)), pairs, lampAbsent, {})).toBeUndefined();
+  expect(orderRetailPrices({ ...asked, nextCursor: 'more' }, faceted(cohorts), pairs, lampAbsent, {})).toBeUndefined();
+  expect(orderRetailPrices({ ...asked, total: 4 }, faceted(cohorts), pairs, lampAbsent, {})).toBeUndefined();
+  const foreign = [cohort(ref('product', '5'), lampOnly), ...cohorts.slice(1)];
+  expect(orderRetailPrices(asked, faceted(foreign), pairs, lampAbsent, {})).toBeUndefined();
+  // A relevant selection Pricing answered neither way never bounds the facet from the prices that remain.
+  expect(orderRetailPrices(asked, faceted(cohorts), pairs, [], {})).toBeUndefined();
+  expect(orderRetailPrices(asked, faceted(cohorts), [...pairs, pair(sawOnly, '1')], lampAbsent, {})).toBeUndefined();
+});
 
 it('keeps a Product Pricing proved has no price last in both orders and outside every range', () => {
-  const lampAbsent = absent(lampOnly);
   const ascending = orderRetailPrices(results('PRICE_ASC'), named(cohorts), pairs, lampAbsent, { sort: 'PRICE_ASC' });
   expect(ids(ascending)).toEqual(idsOf(drill, saw, lamp));
   const descending = orderRetailPrices(results('PRICE_DESC'), named(cohorts), pairs, lampAbsent, {
@@ -234,18 +237,6 @@ it('ranks a Product by its choices that have a price when Pricing proved another
   }
 });
 
-it('bounds the Price facet over the same minima, without the choices and Products Pricing proved have no price', () => {
-  const asked = { ...results('RELEVANCE'), facets };
-  // The Drill's bare Variant at 100 has no price for this customer: its minimum is 900, and the Lamp shows none.
-  const drillPairs = [pair(drillLong, '900'), pair(sawOnly, '150')];
-  const bounded = orderRetailPrices(asked, faceted(cohorts), drillPairs, absent(drillBare, lampOnly), {});
-  expect(bounded?.facets).toEqual({ items: [priceRange('150', '900')], state: 'ready' });
-  expect(ids(bounded)).toEqual(idsOf(lamp, drill, saw));
-  // Every choice proven without a price: no range can be stated, and the Products still answer.
-  const everything = absent(lampOnly, drillBare, drillLong, sawOnly);
-  expect(orderRetailPrices(asked, faceted(cohorts), [], everything, {})).toEqual(asked);
-});
-
 it('orders an answer without any price by identity only when Pricing answered every relevant selection', () => {
   const everything = absent(lampOnly, drillBare, drillLong, sawOnly);
   for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
@@ -257,11 +248,57 @@ it('orders an answer without any price by identity only when Pricing answered ev
     filters: { price: { max: '1000' } },
   });
   expect(ranged).toMatchObject({ facets: { state: 'unavailable' }, items: [], total: 0 });
-  // Not backed: a relevant selection Pricing did not answer, or a Product whose relevant selections were not named.
+  // Not backed: a relevant selection Pricing did not answer.
   const asked = { sort: 'PRICE_ASC' } as const;
   expect(
     orderRetailPrices(results('PRICE_ASC'), named(cohorts), [], absent(lampOnly, drillBare, sawOnly), asked),
   ).toBeUndefined();
+});
+
+it('treats a Product with no relevant selection as one without a price in every answer', () => {
+  // Search named no relevant selection of the Lamp: it has nothing to price, so it shows no price.
   const unnamed = [cohort(lamp), cohort(drill, drillBare, drillLong), cohort(saw, sawOnly)];
-  expect(orderRetailPrices(results('PRICE_ASC'), named(unnamed), [], everything, asked)).toBeUndefined();
+  const asked = { sort: 'PRICE_ASC' } as const;
+  // Beside priced Products it comes last and matches no range ...
+  expect(ids(orderRetailPrices(results('PRICE_ASC'), named(unnamed), pairs, [], asked))).toEqual(
+    idsOf(drill, saw, lamp),
+  );
+  expect(
+    ids(orderRetailPrices(results('RELEVANCE'), named(unnamed), pairs, [], { filters: { price: { min: '0' } } })),
+  ).toEqual(idsOf(drill, saw));
+  // ... and so it does where no Product has a price: the same rule, never a refusal.
+  const noneShown = absent(drillBare, drillLong, sawOnly);
+  expect(ids(orderRetailPrices(results('PRICE_ASC'), named(unnamed), [], noneShown, asked))).toEqual(
+    idsOf(drill, saw, lamp),
+  );
+  expect(
+    orderRetailPrices(results('RELEVANCE'), named(unnamed), [], noneShown, { filters: { price: { min: '0' } } }),
+  ).toMatchObject({ items: [], total: 0 });
+});
+
+it('narrows an exact choice to that choice, so it is ordered by the price it shows', () => {
+  const exactBare = results('PRICE_DESC');
+  const items = exactBare.items.map((item) =>
+    item.productId === drill.resourceId
+      ? { ...item, exactTarget: { kind: 'variant' as const, variantId: drillBare.variantRef.resourceId } }
+      : item,
+  );
+  const domains = retailPriceDomains(items, cohorts);
+  expect(domains?.map(({ selections }) => selections)).toEqual([[lampOnly], [drillBare], [sawOnly]]);
+  // Under broad compatibility the Drill's cohort also holds its 900 sibling; its exact choice has none for this
+  // customer, so it shows none and goes last, never ranked or ranged by the sibling.
+  const exactAbsent = absent(drillBare, lampOnly);
+  const siblingOnly = [pair(drillLong, '900'), pair(sawOnly, '150')];
+  assert(domains !== undefined);
+  const answer = { ...exactBare, items };
+  expect(ids(orderRetailPrices(answer, named(domains), siblingOnly, exactAbsent, { sort: 'PRICE_DESC' }))).toEqual(
+    idsOf(saw, drill, lamp),
+  );
+  expect(
+    ids(
+      orderRetailPrices(answer, named(domains), siblingOnly, exactAbsent, {
+        filters: { price: { max: '1000', min: '800' } },
+      }),
+    ),
+  ).toEqual([]);
 });

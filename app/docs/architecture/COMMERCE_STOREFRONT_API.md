@@ -1409,52 +1409,61 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   and customer purchasing contexts, requests customer Pricing alternatives (`commerce.pricing.alternatives.read`),
   then refreshes the discovery proof and repeats Search before release. This takes 8 owner attempts including
   Registry, versus a minimum of 3 for unpriced signed-in discovery.
-  Each item's `prices[]` includes only explicitly authorized alternatives returned for that item, restricted to
-  `exactTarget` when present: `variantId`, optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`,
-  `evaluatedAt` and `DISPLAY_ONLY`, `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no
-  availability. Pricing answers each purchase: with its price, or in `noApplicablePrice` when it proved there is none
-  for this customer. Such a Product, or an `exactTarget` whose choice has none, answers `prices: []` beside the priced
-  ones in a complete answer, without `pricing`: a proven absence is an answer, not a Pricing failure. When the Pricing
-  step alone releases no price (its grant or call is refused or fails, it answers
-  `incomplete` or `unavailable`, or its prices do not pair with what was asked), the edge answers the first verified
-  observation's Products without `prices[]` and with `pricing: { state: "unavailable" }`, without the renewed
-  observation, recorded as `PARTIAL` (`ontos_storefront_partial_total`). Every gate that decides which Products the
-  customer sees held before Pricing was asked; a refused or failed discovery proof, storefront or customer purchasing
-  context still refuses as before, and a price range, a price order or the Price facet range, which need the prices,
-  answer `CUSTOMER_DATA_UNAVAILABLE`: a Price facet is never bounded from a partial set of prices. A Pricing refusal
-  and outage give the same answer.
+  Each item's `prices[]` holds the released prices of its one price domain: the selections Search names relevant for
+  its Product (`priceCohorts`, named on every priced answer), and of an `exactTarget` that choice alone (an exact
+  choice Search did not name among them is refused, never priced from a sibling). Each entry states `variantId`,
+  optional `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode`, `evaluatedAt` and `DISPLAY_ONLY`,
+  `PRE_TAX`, `PRICED`. Missing prices never mean zero and establish no availability. Pricing answers each purchase:
+  with its price, or in `noApplicablePrice` when it proved there is none for this customer. An absence is held to a
+  price's instants (alternatives read schema version 2): proven within its own evaluation, proven again after the
+  answer's cut when it was proven earlier, so the whole answer holds at one instant, and valid only until its own
+  `nextApplicabilityBoundary`, the earliest of a price of its exact key starting, any other material of its proof
+  changing, the customer context's `validTo` and the Catalog lease. An absence that cannot be confirmed at the cut
+  makes the answer `unavailable`. A Product whose domain has no released price answers `prices: []` beside the priced
+  ones, without `pricing`: Pricing proved none, or Catalog hands over no relevant choice to price. When the Pricing
+  step alone releases no price, the edge answers the first verified observation's Products without `prices[]` and with
+  `pricing: { state: "unavailable" }`, without the renewed observation, recorded as `PARTIAL` with a closed
+  `partialReason` (`ontos_storefront_partial_total` by route and reason): Shell issued no Pricing grant to this edge
+  (`pricing_grant_unavailable`), Pricing refused (`pricing_denied`, its 401/403), answered `incomplete`
+  (`pricing_incomplete`), was out, answered `unavailable` or did not answer within its share of the deadline
+  (`pricing_unavailable`; the share ends `PRICING_ANSWER_RESERVE_MILLIS`, 250 ms, before the read window, so the page
+  can still be answered), or answered what does not pair with the purchases asked (`pricing_mismatch`: foreign,
+  substituted or missing occurrences or another currency, possibly another customer's answer, logged at error level).
+  A refusal and an outage give the same answer to the byte, headers included: no delay of Pricing's is kept. Every
+  gate that decides which Products the customer sees held before Pricing was asked; a refused or failed discovery
+  proof, storefront or customer purchasing context, Shell refusing the customer's own session, binding or company for
+  Pricing, and Pricing's 400, 404, 409 or 422 (a request or profile problem) still refuse as before, and a price
+  range, a price order or the Price facet range, which need the prices, answer `CUSTOMER_DATA_UNAVAILABLE`: a Price
+  facet is never bounded from a partial set of prices.
 - **Price range and price order** (E-PRICE-BASIS/A, #1687/#1696). Only that priced request accepts
   `filters.price` (`min`/`max`, inclusive) and `sort: PRICE_ASC | PRICE_DESC`; a Guest or unpriced one is
   `REQUEST_INVALID`. Search admits them only where the storefront's effective configuration offers them (a price
   sort in `allowedSorts`, the Price facet for a range) and names, per Product, its relevant selections
   (`MATCHING_SELECTIONS`: the Variants Core matched after every other condition; `STRICT_COMPATIBILITY` with an
-  exact code match: that target; `PRODUCT_LEVEL`: all). After Pricing, the edge applies
-  `orderRetailListingByPrice` of `@app/commerce-search-contracts`: a Product's metric is the lowest released price
-  of those selections, known only when every one is priced in one Unit and currency. A selection Pricing proved has
-  no price for the customer cannot be the lower one and is left out first, so a Product all of whose relevant
-  selections lack a price has no minimum, and is never priced at zero; the range and both orders use
-  that same minimum over the complete answer; unknown is last in both orders and never matches a range; ties go by
-  Product id. Minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`). A nonempty answer
-  in which no Product has a minimum is refused the same way, never labelled as a price order, unless Pricing answered
-  every relevant selection of every Product (priced or proven without a price): then every Product is last, so the
-  order is by Product id and a range matches nothing. A range answers `facets: unavailable` and
-  `total` of what remains. Search computes no price, and Core holds none. Search names the relevant Variants from
-  the member keys Core matched. The Price facet setting admits the range and never turns the storefront's other
-  facet counts off. Search says per priced answer whether the Price facet is offered (`retailPricing.priceFacet`:
-  facets asked and the Price facet enabled, never merely a price sort) and then names the cohorts too; only then
-  does the edge add to counted groups one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode,
-  unitId }` group (`retailPriceBounds`), so a range control can be drawn. `min` and `max` are the lowest and
-  highest Product minimum of the complete answer before any price range, in the one basis they share, over the
-  Products that have a price for this customer; Products without one are left out. It is the minimum the range and
-  both orders compare, over the cohorts, not the prices an item shows: under broad Variant compatibility an exact
-  code hit shows only its exact price while its cohort holds every matched Variant, so `min` can be a sibling's
-  price. Choosing `min` to `max` as the range therefore keeps every Product that has a price. No Product with a
-  price, or minima in more than one basis, state no group, and the Products still answer. Under a range the groups
-  stay `unavailable`: counts of other values would need prices of Products outside the answer. A priced question
-  with no match answers empty results without asking Pricing; one with more matches than one priced page holds
-  answers `REQUEST_TOO_LARGE` (not retryable: narrow the question), and so does one whose Products Catalog verified
-  have more selections than one priced batch holds (30): Catalog answers `too_many`, Search releases the page without
-  `retailPricing` and with `retailPricingDeclined: "TOO_MANY_SELECTIONS"`, and no Pricing is asked.
+  exact code match: that target; `PRODUCT_LEVEL`: all). What an item shows is what it is ordered and ranged by: after
+  Pricing, the edge applies `orderRetailListingByPrice` of `@app/commerce-search-contracts` over each item's price
+  domain without its selections Pricing proved have no price, so a Product's metric is the lowest price it shows,
+  known only when they share one Unit and currency. A Product that shows no price has no minimum and is never priced
+  at zero; the range and both orders use that same minimum over the complete answer; a Product without one is last in
+  both orders and never matches a range, ties go by Product id, in every answer alike: where no Product shows a price,
+  the order is by Product id and a range matches nothing. Every selection of every domain must have been answered by
+  Pricing; minima in more than one Unit or currency are refused (`CUSTOMER_DATA_UNAVAILABLE`). A range answers
+  `facets: unavailable` and `total` of what remains. Search computes no price, and Core holds none. Search names the
+  relevant Variants from the member keys Core matched. The Price facet setting admits the range and never turns the
+  storefront's other facet counts off. Search says per priced answer whether the Price facet is offered
+  (`retailPricing.priceFacet`: facets asked and the Price facet enabled, never merely a price sort); only then does
+  the edge add to counted groups one `{ key: { kind: "price" }, kind: "range", min, max, currencyCode, unitId }` group
+  (`retailPriceBounds`), so a range control can be drawn. `min` and `max` are the lowest and highest Product minimum
+  of the complete answer before any price range, in the one basis they share, over exactly the prices each item shows;
+  a Product that shows none is left out. It is the minimum the range and both orders compare, so choosing `min` to
+  `max` as the range keeps every Product that shows a price. No Product showing a price, or minima in more than one
+  basis, state no group, and the Products still answer. Under a range the groups stay `unavailable`: counts of other
+  values would need prices of Products outside the answer. A priced question with no match answers empty results
+  without asking Pricing; one with more matches than one priced page holds answers `REQUEST_TOO_LARGE` (not retryable:
+  narrow the question), and so does one whose Products Catalog verified have more selections the customer may see than
+  one priced batch holds (30): the Retail roster is read in full like any selection read, Catalog answers `too_many`
+  from it before any price is read, Search (still within its pricing deadline and Catalog basis) releases the page
+  without `retailPricing` and with `retailPricingDeclined: "TOO_MANY_SELECTIONS"`, and no Pricing is asked.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.

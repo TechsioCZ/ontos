@@ -49,46 +49,62 @@ const unpricedSelections = (withoutPrice: readonly AskedPurchase[]) => {
   return keys;
 };
 
+type Item = StorefrontProductSearchResults['items'][number];
+
+/** Whether a Catalog selection is exactly the item's required choice: that Variant, or that package of it. */
+const isExactChoice = ({ packageOption, variantRef }: PricedSelection, exactTarget: NonNullable<Item['exactTarget']>) =>
+  variantRef.resourceId === exactTarget.variantId &&
+  packageOption?.optionRef.resourceId === (exactTarget.kind === 'package' ? exactTarget.packageId : undefined);
+
 /**
- * One item's prices: every released price of its Product, or only its exact choice's. An exact choice Pricing proved
- * has no applicable price answers none; `null` when its price is missing for any other reason.
+ * The one price domain of each item, in the answer's order: the selections Search named relevant for its Product, and
+ * of an item with an exact choice that choice alone. An item shows the prices of exactly this domain, and a price order,
+ * a price range (and the bounds of a price facet) compare the lowest of exactly those prices. A Product's domain may
+ * be empty: it then has no relevant choice to price. `undefined` when Search did not name one cohort per item, or did
+ * not name an item's exact choice among its relevant selections.
  */
-const itemPrices = (
-  { exactTarget, productId }: StorefrontProductSearchResults['items'][number],
-  prices: readonly StorefrontSearchDisplayPrice[],
-  unpriced: ReadonlySet<string>,
-) => {
-  if (exactTarget === undefined) {
-    return prices;
+export const retailPriceDomains = (
+  items: readonly Item[],
+  cohorts?: readonly RetailPriceCohort[],
+): readonly RetailPriceCohort[] | undefined => {
+  const byProduct = new Map<string, RetailPriceCohort>();
+  for (const cohort of cohorts ?? []) {
+    if (byProduct.has(cohort.productRef.resourceId)) {
+      return undefined;
+    }
+    byProduct.set(cohort.productRef.resourceId, cohort);
   }
-  const packageId = exactTarget.kind === 'package' ? exactTarget.packageId : undefined;
-  const exact = prices.find((price) => price.variantId === exactTarget.variantId && price.packageId === packageId);
-  if (exact !== undefined) {
-    return [exact];
+  if (cohorts === undefined || byProduct.size !== items.length) {
+    return undefined;
   }
-  return unpriced.has(`${productId}/${exactTarget.variantId}/${packageId ?? ''}`) ? [] : null;
+  const domains = [];
+  for (const item of items) {
+    const cohort = byProduct.get(item.productId);
+    if (cohort === undefined) {
+      return undefined;
+    }
+    const { exactTarget } = item;
+    if (exactTarget === undefined) {
+      domains.push(cohort);
+      continue;
+    }
+    // A required choice Search did not name among its Product's relevant selections is reported, never priced from a
+    // sibling and never stated as having no price.
+    const exact = cohort.selections.filter((selection) => isExactChoice(selection, exactTarget));
+    if (exact.length !== 1) {
+      return undefined;
+    }
+    domains.push({ ...cohort, selections: exact });
+  }
+  return domains;
 };
 
 /**
- * Each Product with its released prices. A Product or exact choice Pricing proved has no applicable price for this
- * customer answers `prices: []`: no price, never zero. `undefined` for anything else that cannot be paired.
+ * Each released price as it is displayed, by its selection: only for a Product of the answer, never for a selection
+ * Pricing also proved has no price, and once. `null` for a price that cannot be paired with its purchase.
  */
-export const attachRetailPrices = (
-  results: StorefrontProductSearchResults,
-  pairs: Pairs,
-  withoutPrice: Released['withoutPrice'],
-): StorefrontProductSearchResults | undefined => {
-  const unpriced = unpricedSelections(withoutPrice);
-  if (unpriced === null) {
-    return undefined;
-  }
-  const groups = new Map<string, StorefrontSearchDisplayPrice[]>();
-  for (const { productId } of results.items) {
-    if (groups.has(productId)) {
-      return undefined;
-    }
-    groups.set(productId, []);
-  }
+const displayPrices = (products: ReadonlySet<string>, pairs: Pairs, unpriced: ReadonlySet<string>) => {
+  const released = new Map<string, StorefrontSearchDisplayPrice>();
   const { authority, monetaryBoundary, pricingBasisQuantity } = STOREFRONT_DISPLAY_PRICE_REQUEST;
   for (const { price, purchase } of pairs) {
     const { lines } = purchase.decision;
@@ -99,26 +115,22 @@ export const attachRetailPrices = (
       line.occurrenceId !== price.occurrenceId ||
       line.pricingBasis.quantity !== pricingBasisQuantity
     ) {
-      return undefined;
+      return null;
     }
     const { quantity, selection, unitRef } = line.catalog;
+    const key = selectionKey(selection);
     if (
       quantity.changed ||
       quantity.requested !== pricingBasisQuantity ||
-      quantity.resulting !== pricingBasisQuantity
+      quantity.resulting !== pricingBasisQuantity ||
+      !products.has(selection.productRef.resourceId) ||
+      released.has(key) ||
+      unpriced.has(key)
     ) {
-      return undefined;
+      return null;
     }
-    const prices = groups.get(selection.productRef.resourceId);
-    const variantId = selection.variantRef.resourceId;
     const packageId = selection.packageOption?.optionRef.resourceId;
-    if (
-      prices === undefined ||
-      prices.some((target) => target.variantId === variantId && target.packageId === packageId)
-    ) {
-      return undefined;
-    }
-    prices.push({
+    released.set(key, {
       amount: price.amount,
       authority,
       currencyCode: price.currencyCode,
@@ -128,13 +140,53 @@ export const attachRetailPrices = (
       quantity: pricingBasisQuantity,
       taxBasis: monetaryBoundary,
       unitId: unitRef.resourceId,
-      variantId,
+      variantId: selection.variantRef.resourceId,
     });
   }
+  return released;
+};
+
+/** The prices one domain shows, in its order; `null` when Pricing answered one of its selections neither way. */
+const shownPrices = (
+  { selections }: RetailPriceCohort,
+  released: ReadonlyMap<string, StorefrontSearchDisplayPrice>,
+  unpriced: ReadonlySet<string>,
+) => {
+  const prices = [];
+  for (const selection of selections) {
+    const key = selectionKey(selection);
+    const price = released.get(key);
+    if (price !== undefined) {
+      prices.push(price);
+    } else if (!unpriced.has(key)) {
+      return null;
+    }
+  }
+  return prices;
+};
+
+/**
+ * Each Product with the released prices of its price domain (`retailPriceDomains`), in the domain's order. A selection
+ * Pricing proved has no applicable price shows none, so a Product whose domain has no price answers `prices: []`: no
+ * price for this customer, never zero. `undefined` for a released price or proven absence that cannot be paired, or a
+ * selection of a domain Pricing did not answer.
+ */
+export const attachRetailPrices = (
+  results: StorefrontProductSearchResults,
+  domains: readonly RetailPriceCohort[],
+  pairs: Pairs,
+  withoutPrice: Released['withoutPrice'],
+): StorefrontProductSearchResults | undefined => {
+  const unpriced = unpricedSelections(withoutPrice);
+  const products = new Set(results.items.map(({ productId }) => productId));
+  const released = unpriced === null ? null : displayPrices(products, pairs, unpriced);
+  if (unpriced === null || released === null || domains.length !== results.items.length) {
+    return undefined;
+  }
   const items = [];
-  for (const item of results.items) {
-    const released = groups.get(item.productId);
-    const prices = released === undefined ? null : itemPrices(item, released, unpriced);
+  for (const [index, item] of results.items.entries()) {
+    const domain = domains[index];
+    const prices = domain?.productRef.resourceId === item.productId ? shownPrices(domain, released, unpriced) : null;
     if (prices === null) {
       return undefined;
     }
@@ -172,12 +224,12 @@ const releasedPrices = (pairs: readonly ReleasedPrice[]) => {
 
 /**
  * The Price facet of a complete priced answer whose facet groups Search counted, where Search says the storefront
- * offers it: the range of the Product minima, in the one basis they share. No group when no single range can be
- * stated; `undefined` for a malformed price input.
+ * offers it: the range of the Product minima over exactly the prices each item shows, in the one basis they share. No
+ * group when no single range can be stated; `undefined` for a malformed price input.
  */
 const withPriceBounds = (
   answer: StorefrontProductSearchResults,
-  cohorts: readonly RetailPriceCohort[],
+  shown: readonly RetailPriceCohort[],
   prices: NonNullable<ReturnType<typeof releasedPrices>>,
   priceFacet: RetailListingPricing['priceFacet'],
 ): StorefrontProductSearchResults | undefined => {
@@ -185,7 +237,7 @@ const withPriceBounds = (
   if (priceFacet === undefined || facets?.state !== 'ready') {
     return answer;
   }
-  const bounds = retailPriceBounds({ cohorts, prices });
+  const bounds = retailPriceBounds({ cohorts: shown, prices });
   if (bounds.kind === 'malformed') {
     return undefined;
   }
@@ -201,27 +253,44 @@ const withPriceBounds = (
 const withoutCounts = (answer: StorefrontProductSearchResults): StorefrontProductSearchResults =>
   answer.facets === undefined ? answer : { ...answer, facets: { state: 'unavailable' } };
 
-/** Search named one cohort per Product of the complete answer, and none of another. */
+/** One price domain per Product of the complete answer, and none of another. */
 const coversAnswer = (
-  cohorts: readonly RetailPriceCohort[],
+  domains: readonly RetailPriceCohort[],
   byProduct: ReadonlyMap<string, unknown>,
   total: number | undefined,
 ) =>
-  cohorts.length === byProduct.size &&
+  domains.length === byProduct.size &&
   total === byProduct.size &&
-  cohorts.every(({ productRef }) => byProduct.has(productRef.resourceId));
+  domains.every(({ productRef }) => byProduct.has(productRef.resourceId));
 
 /**
- * The order of an answer in which no Product has a price, when Pricing answered every relevant selection of every
- * Product: each Product is then known to lack a price, so none matches a range and a price order is their identity
- * ascending, as it is for any Product without a price. `null` when Search could not name a Product's relevant
- * selections or Pricing did not answer one: such an order or empty range would not be backed by Pricing.
+ * The Products in the order the answer may claim, or `null` when it may claim none. When no Product has a price, each
+ * is known to have none, as every selection of every domain was answered: none matches a range, and a price order is
+ * their identity ascending, as it is for every Product without a price in any answer.
  */
-const withoutAnyPrice = (
-  cohorts: readonly RetailPriceCohort[],
+const claimedOrder = (
+  order: RetailPriceOrder,
+  domains: readonly RetailPriceCohort[],
+  range: NonNullable<StorefrontProductSearchRequest['filters']>['price'],
+) => {
+  if (order.kind === 'ordered') {
+    return order.productIds;
+  }
+  if (order.kind === 'incomparable') {
+    return null;
+  }
+  return range === undefined ? domains.map(({ productRef }) => productRef.resourceId).toSorted(Order.String) : [];
+};
+
+/**
+ * Each domain without its selections Pricing proved have no price: a selection without a price for this customer
+ * cannot be the lower one, so a Product's minimum is over exactly the prices it shows. `null` when Pricing answered a
+ * selection of a domain neither way.
+ */
+const shownDomains = (
+  domains: readonly RetailPriceCohort[],
   pairs: readonly ReleasedPrice[],
   unpriced: ReadonlySet<string>,
-  range: NonNullable<StorefrontProductSearchRequest['filters']>['price'],
 ) => {
   const answered = new Set(unpriced);
   for (const { purchase } of pairs) {
@@ -229,36 +298,38 @@ const withoutAnyPrice = (
       answered.add(selectionKey(catalog.selection));
     }
   }
-  const proven = cohorts.every(
-    ({ selections }) => selections.length > 0 && selections.every((selection) => answered.has(selectionKey(selection))),
-  );
-  if (!proven) {
-    return null;
+  const shown = [];
+  for (const domain of domains) {
+    if (!domain.selections.every((selection) => answered.has(selectionKey(selection)))) {
+      return null;
+    }
+    shown.push({
+      ...domain,
+      selections: domain.selections.filter((selection) => !unpriced.has(selectionKey(selection))),
+    });
   }
-  return range === undefined ? cohorts.map(({ productRef }) => productRef.resourceId).toSorted(Order.String) : [];
+  return shown;
 };
 
-/** The Products in the order the answer may claim, or `null` when it may claim none. */
-const claimedOrder = (order: RetailPriceOrder, withoutPrices: () => readonly string[] | null) => {
-  if (order.kind === 'ordered') {
-    return order.productIds;
-  }
-  return order.kind === 'unpriced' ? withoutPrices() : null;
-};
+/** What a priced answer compares: each item's price domain, and whether Search says the Price facet is offered. */
+interface PriceQuestion {
+  readonly domains: readonly RetailPriceCohort[];
+  readonly priceFacet?: RetailListingPricing['priceFacet'];
+}
 
 /**
  * A price range, price order or Price facet of a priced Retail answer, applied once Pricing answered every selection
- * of the complete answer (E-PRICE-BASIS/A): with its price, or as having no applicable price for this customer. Search
- * named each Product's relevant selections, and names them only when the question needs a price; the order compares
- * only those released prices and states none of its own. A Product's minimum leaves out its selections proven without
- * a price; a Product without a provable minimum comes last and matches no range. A range keeps the facet groups from
- * counting Products it removed, so they answer `unavailable`. Only where Search says the storefront offers the Price
- * facet (`priceFacet`) does a counted answer state its range: that of the same Product minima before any range narrows
- * them. `undefined` when the answer cannot be ordered or bounded in one price basis: never a partial or guessed order.
+ * of the complete answer (E-PRICE-BASIS/A): with its price, or as having no applicable price for this customer. Each
+ * Product is compared by the lowest of the prices it shows, those of its price domain (`retailPriceDomains`); the order
+ * states none of its own. A Product that shows no price, because Pricing proved none or its domain is empty, comes last
+ * and matches no range, in every answer. A range keeps the facet groups from counting Products it removed, so they
+ * answer `unavailable`. Only where Search says the storefront offers the Price facet (`priceFacet`) does a counted
+ * answer state its range: that of the same Product minima before any range narrows them. `undefined` when the answer
+ * cannot be ordered or bounded in one price basis: never a partial or guessed order.
  */
 export const orderRetailPrices = (
   results: StorefrontProductSearchResults,
-  { priceCohorts: cohorts, priceFacet }: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'>,
+  { domains, priceFacet }: PriceQuestion,
   pairs: readonly ReleasedPrice[],
   withoutPrice: readonly AskedPurchase[],
   { filters, sort }: Pick<StorefrontProductSearchRequest, 'filters' | 'sort'>,
@@ -270,30 +341,21 @@ export const orderRetailPrices = (
   if ((!asked && priceFacet === undefined) || (results.items.length === 0 && results.total === 0)) {
     return results;
   }
-  if (cohorts === undefined || results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
+  if (results.nextCursor !== undefined || results.sort !== (priceSort ?? results.sort)) {
     return undefined;
   }
   const prices = releasedPrices(pairs);
   const unpriced = unpricedSelections(withoutPrice);
-  if (prices === null || unpriced === null) {
-    return undefined;
-  }
+  const shown = unpriced === null ? null : shownDomains(domains, pairs, unpriced);
   const byProduct = new Map(results.items.map((item) => [item.productId, item]));
-  if (!coversAnswer(cohorts, byProduct, results.total)) {
+  if (prices === null || shown === null || !coversAnswer(domains, byProduct, results.total)) {
     return undefined;
   }
-  // A selection Pricing proved has no price for this customer cannot be the lower one: the Product's minimum is over
-  // the selections that have a price, and a Product left with none has no minimum. The order, the range and the Price
-  // facet bounds all compare this same minimum.
-  const priced = cohorts.map((cohort) => ({
-    ...cohort,
-    selections: cohort.selections.filter((selection) => !unpriced.has(selectionKey(selection))),
-  }));
   if (!asked) {
-    return withPriceBounds(results, priced, prices, priceFacet);
+    return withPriceBounds(results, shown, prices, priceFacet);
   }
-  const order = orderRetailListingByPrice({ cohorts: priced, prices, range, sort: priceSort });
-  const productIds = claimedOrder(order, () => withoutAnyPrice(cohorts, pairs, unpriced, range));
+  const order = orderRetailListingByPrice({ cohorts: shown, prices, range, sort: priceSort });
+  const productIds = claimedOrder(order, domains, range);
   if (productIds === null) {
     return undefined;
   }
@@ -303,5 +365,5 @@ export const orderRetailPrices = (
   }
   const answer = { ...results, items, total: items.length };
   // A range keeps the facet groups from counting Products it removed; without one they may gain the Price facet.
-  return range === undefined ? withPriceBounds(answer, priced, prices, priceFacet) : withoutCounts(answer);
+  return range === undefined ? withPriceBounds(answer, shown, prices, priceFacet) : withoutCounts(answer);
 };

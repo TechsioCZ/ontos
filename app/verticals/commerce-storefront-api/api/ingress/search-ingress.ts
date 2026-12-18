@@ -73,6 +73,7 @@ import type {
 } from '@app/commerce-search-contracts/domain/storefront-search';
 import type { ExactTarget } from '@app/commerce-search-contracts/domain/target-hint';
 import { StorefrontProductSearchRequestSchema as SearchListingRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { executeStorefrontProductSearchWithAuthorization } from '@app/commerce-search-contracts/storefront-product-search/client';
 import { StorefrontSearchRequestSchema as SearchFullRequestSchema } from '@app/commerce-search-contracts/storefront-search';
 import { StorefrontSearchSuggestionsRequestSchema as SearchSuggestionsRequestSchema } from '@app/commerce-search-contracts/storefront-search-suggestions';
@@ -87,6 +88,7 @@ import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import {
   callCustomerOwner,
   callStorefrontOwner,
+  notePartialReason,
   publicRead,
   refuseOwnerFailure,
   storefrontChannelBoundaryLive,
@@ -96,7 +98,7 @@ import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-rout
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
-import { attachRetailPrices, orderRetailPrices } from './retail-display-prices.ts';
+import { attachRetailPrices, orderRetailPrices, retailPriceDomains } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
 import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
 import { ownerCall } from './visible-product.ts';
@@ -850,10 +852,15 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       languageTag,
       window.until,
       window,
-    ).pipe(Effect.catchTag('RetailPricesUnavailable', () => Effect.undefined));
+    ).pipe(
+      Effect.catchTag('RetailPricesUnavailable', ({ reason }) =>
+        notePartialReason(reason).pipe(Effect.andThen(Effect.undefined)),
+      ),
+    );
     if (priced === undefined) {
       // Pricing decides no Product of the verified page, so the page stands without prices; a price order, a range or
-      // the Price facet range depends on them and has no honest answer, never one from a partial set of prices.
+      // the Price facet range depends on them and has no honest answer, never one from a partial set of prices. Either
+      // answer is the same whatever Pricing's failure was.
       if (
         asksForPrice(intent) ||
         original.listing.retailPricing?.priceFacet !== undefined ||
@@ -872,9 +879,9 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
 );
 
 /**
- * The verified page with each Product's released prices, in their order and range, and `prices: []` where Pricing
- * proved there is none for this customer; or, when Pricing alone could not answer, the same page without any price,
- * stating that prices are unavailable.
+ * The verified page with each Product's released prices of its one price domain, in their order and range, and
+ * `prices: []` where it has none for this customer; or, when Pricing alone could not answer, the same page without any
+ * price, stating that prices are unavailable. A verified answer without Products has nothing to price.
  */
 const retailAnswer = (
   projected: StorefrontProductSearchResults,
@@ -883,14 +890,20 @@ const retailAnswer = (
     pairs,
     withoutPrice,
   }: Pick<Effect.Success<ReturnType<typeof readVerifiedRetailListing>>, 'kind' | 'pairs' | 'withoutPrice'>,
-  pricing: Parameters<typeof orderRetailPrices>[1],
+  pricing: Pick<RetailListingPricing, 'priceCohorts' | 'priceFacet'> | undefined,
   payload: StorefrontProductSearchRequest,
 ): StorefrontProductSearchResults | undefined => {
   if (kind === 'unpriced') {
     return { ...projected, pricing: { state: 'unavailable' } };
   }
-  const attached = attachRetailPrices(projected, pairs, withoutPrice);
-  return attached === undefined ? undefined : orderRetailPrices(attached, pricing, pairs, withoutPrice, payload);
+  if (kind === 'empty') {
+    return projected;
+  }
+  const domains = retailPriceDomains(projected.items, pricing?.priceCohorts);
+  const attached = domains === undefined ? undefined : attachRetailPrices(projected, domains, pairs, withoutPrice);
+  return attached === undefined || domains === undefined
+    ? undefined
+    : orderRetailPrices(attached, { domains, priceFacet: pricing?.priceFacet }, pairs, withoutPrice, payload);
 };
 
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
@@ -917,7 +930,7 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     );
     const { listing, window } = verified;
     const projected = yield* projectProductSearchAnswer(listing, channel);
-    const pricing = (listing.state === 'results' ? listing.retailPricing : undefined) ?? {};
+    const pricing = listing.state === 'results' ? listing.retailPricing : undefined;
     const released = projected.state === 'results' ? retailAnswer(projected, verified, pricing, payload) : undefined;
     if (released === undefined) {
       return yield* unavailable();

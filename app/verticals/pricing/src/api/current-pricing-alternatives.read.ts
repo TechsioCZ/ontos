@@ -14,7 +14,10 @@ import {
   CurrentPricingAlternativesRequestSchema,
   CurrentPricingAlternativesResponseSchema,
 } from '@app/pricing-contracts/current-pricing-alternatives';
-import type { CurrentPricingAlternativesRequest } from '@app/pricing-contracts/current-pricing-alternatives';
+import type {
+  CurrentPricingAlternativesRequest,
+  CurrentPricingAlternativesResponse,
+} from '@app/pricing-contracts/current-pricing-alternatives';
 import { Effect, Schema } from 'effect';
 
 import { currentPricingDecisionScopeDenied } from '../services/current-pricing-decision-subject-authority.service.ts';
@@ -60,6 +63,12 @@ const servicesFor = (
   }),
 });
 
+/** The answer with its evidence: every purchase it answers, priced or proven without a price, is one result. */
+export const currentPricingAlternativesAnswer = (result: CurrentPricingAlternativesResponse) => ({
+  evidence: { resultCount: result.kind === 'verified' ? result.prices.length + result.noApplicablePrice.length : 0 },
+  result,
+});
+
 export const currentPricingAlternativesRead = defineRead(
   {
     accessDeclaration: {
@@ -83,14 +92,10 @@ export const currentPricingAlternativesRead = defineRead(
     policies: [],
     readKey: 'commerce.pricing.api.current-pricing-alternatives',
     resultSchema: CurrentPricingAlternativesResponseSchema,
-    schemaVersion: '1',
+    // Version 2 answers each purchase priced or as a proven, time-bounded absence; version 1 answered prices only.
+    schemaVersion: '2',
   },
   (input: CurrentPricingAlternativesRequest, { services }: ReadHandlerContext<ReturnType<typeof servicesFor>>) =>
-    services.evaluate(input).pipe(
-      Effect.map((result) => ({
-        evidence: { resultCount: result.kind === 'verified' ? result.prices.length : 0 },
-        result,
-      })),
-    ),
+    services.evaluate(input).pipe(Effect.map(currentPricingAlternativesAnswer)),
   (transaction, scope, revision) => Effect.succeed(servicesFor(transaction, scope, revision)),
 );

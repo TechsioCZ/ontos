@@ -149,20 +149,22 @@ select either.
 
 For one-unit display prices, add `"pricing": "one_unit"` inside `retail` on this route only. Omit `cursor`;
 all results must fit one page of 1–24 Products with at most 30 owner selections. Display only authorized entries
-returned in each item's `prices[]`, limited to `exactTarget` when present. Each entry identifies `variantId`, optional
+returned in each item's `prices[]`: the prices of the Product's relevant Variants and packages, and of an `exactTarget`
+that choice alone. Each entry identifies `variantId`, optional
 `packageId`, `quantity: "1"`, `unitId`, `amount`, `currencyCode` and `evaluatedAt` (`DISPLAY_ONLY`, `PRE_TAX`,
 `PRICED`). Never substitute zero for a missing price or infer a minimum or availability yourself. The same priced
 request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
-`"PRICE_DESC"` where the storefront offers them: Products are compared by the lowest comparable price of their
-relevant Variants and packages, those without one come last and never match a range, and a range answers facets
-`unavailable`. A Product, or an exact choice, that has no price for this customer answers `prices: []` beside the
-priced ones: show it without a price, never as zero. No match answers empty results; more matches, or more Variants
-and packages, than one priced page holds answers `REQUEST_TOO_LARGE`, so narrow the question rather than retry. There
-is no stock filter. When Pricing alone refuses or is out, the answer is
-the same verified Products without any `prices[]` and with `pricing: { "state": "unavailable" }`: show them without a
-price and ask again later for prices. A price range, a price order or facets with the Price facet cannot be answered
-then and are refused (`CUSTOMER_DATA_UNAVAILABLE`); a refused profile, customer context or discovery proof is never
-answered this way.
+`"PRICE_DESC"` where the storefront offers them: each Product is compared by the lowest of exactly the prices it
+shows, those showing none come last (ties and those by Product id) and never match a range, so an answer where no
+Product shows a price is ordered by Product id and a range then matches nothing; a range answers facets
+`unavailable`. A Product that has no price for this customer answers `prices: []` beside the priced ones (Pricing
+proved none, or none of its relevant choices can be priced): show it without a price, never as zero. No match
+answers empty results; more matches, or more Variants and packages you may see, than one priced page holds answers
+`REQUEST_TOO_LARGE`, so narrow the question rather than retry. There is no stock filter. When Pricing alone refuses,
+is out or does not answer in time, the answer is the same verified Products without any `prices[]` and with
+`pricing: { "state": "unavailable" }`, whatever the cause: show them without a price and ask again later for prices.
+A price range, a price order or facets with the Price facet cannot be answered then and are refused
+(`CUSTOMER_DATA_UNAVAILABLE`); a refused profile, customer context or discovery proof is never answered this way.
 
 ### Search as a business buyer
 

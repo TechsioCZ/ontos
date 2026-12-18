@@ -97,15 +97,14 @@ export const RetailListingPricingSchema = Schema.Struct({
   catalog: CatalogRetailSearchPricingResponseSchema.members[0],
   context: SignedInStorefrontDiscoveryContextSchema,
   /**
-   * Present exactly when the answer's correctness needs prices: the listing asked for a price range or price order, or
-   * `priceFacet` is set. Per roster Product, in roster order, the selections whose prices make its metric under the
-   * effective policies. The edge orders, narrows and bounds only after Pricing answers.
+   * Per roster Product, in roster order, the selections relevant under the effective policies. They are the one price
+   * domain of the Product: the prices the edge shows for it, and the prices its price order, range and Price facet
+   * bounds compare. The edge shows, orders and bounds only after Pricing answers.
    */
-  priceCohorts: Schema.optionalKey(Schema.Array(RetailPriceCohortSchema)),
+  priceCohorts: Schema.Array(RetailPriceCohortSchema),
   /**
    * `true` exactly when the listing asked for facets and this storefront offers the Price facet. Only then does the
-   * edge state the Price facet range of the answer; absent, it states none, whatever the price question. Implies
-   * `priceCohorts`, which the range is computed from.
+   * edge state the Price facet range of the answer; absent, it states none, whatever the price question.
    */
   priceFacet: Schema.optionalKey(Schema.Literal(true)),
   publication: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
@@ -114,13 +113,8 @@ export const RetailListingPricingSchema = Schema.Struct({
   .check(
     Schema.makeFilter(
       ({ catalog, priceCohorts }) =>
-        priceCohorts === undefined ||
         cohortsMatchRoster(priceCohorts, catalog.selections.products) ||
         'Expected one price cohort per roster Product, naming only its own Catalog selections',
-    ),
-    Schema.makeFilter(
-      ({ priceCohorts, priceFacet }) =>
-        priceFacet === undefined || priceCohorts !== undefined || 'The Price facet is bounded by the price cohorts',
     ),
   )
   .check(
@@ -148,6 +142,11 @@ export const RetailListingPricingSchema = Schema.Struct({
     }),
   );
 export type RetailListingPricing = typeof RetailListingPricingSchema.Type;
+/**
+ * What Search's Retail publication releases for a page, before the listing names each Product's price domain and
+ * whether it offers the Price facet.
+ */
+export type RetailPublishedPricing = Omit<RetailListingPricing, 'priceCohorts' | 'priceFacet'>;
 
 /**
  * A priced question whose complete answer Catalog verified has more selections than one priced batch holds

@@ -430,6 +430,29 @@ describe('Commerce Storefront edge metrics', () => {
     }),
   );
 
+  it.effect('counts a partial answer by the closed reason the edge chose for it, and records it', () =>
+    Effect.gen(function* partialReasons() {
+      const logs = captureLogs();
+      const route = { routeKey: 'search.list' } as const;
+      const metrics = yield* Effect.gen(function* recorded() {
+        for (const partialReason of ['pricing_denied', 'pricing_unavailable', 'pricing_unavailable'] as const) {
+          yield* recordChannelRequest({ ...record, ...route, outcomeCode: 'PARTIAL', partialReason }).pipe(
+            Effect.provide(logs.layer),
+          );
+        }
+        return yield* metricSurface;
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
+      const partial = 'ontos_storefront_partial_total';
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_denied' })).toBe(1);
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_unavailable' })).toBe(2);
+      expect(logs.entries.map(({ annotations }) => annotations['partialReason'])).toEqual([
+        'pricing_denied',
+        'pricing_unavailable',
+        'pricing_unavailable',
+      ]);
+    }),
+  );
+
   it.effect('tags a metric by route key and outcome class only, never by an identifier of the request', () =>
     Effect.gen(function* tagged() {
       const metrics = yield* observe(['SUCCESS', 'INTERNAL_ERROR', 'REQUEST_LIMIT_EXCEEDED']);

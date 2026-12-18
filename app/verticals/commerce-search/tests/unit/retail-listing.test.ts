@@ -25,7 +25,7 @@ import type { CoreSearchStructuredPage } from '@app/core-runtime/search/structur
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -236,8 +236,11 @@ interface Scenario {
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
   readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
-  /** Catalog states the priced Products have more selections than one priced batch holds. */
-  readonly tooMany?: true;
+  /**
+   * Catalog states the priced Products have more selections than one priced batch holds; `late` answers so only once
+   * the pricing deadline has passed, `rolled-back` with the clock stepped back behind the Catalog call.
+   */
+  readonly tooMany?: true | 'late' | 'rolled-back';
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -553,14 +556,21 @@ const fixture = Effect.fnUntraced(function* fixture() {
     });
     const catalog = pricedCatalog(pricing, handoff, catalogAssessedAt);
     const price: NonNullable<RetailAdmission['pricing']> = (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* answerCatalog() {
         events.push('catalog');
         expect(standIn.steps.at(-1)?.kind).toBe('end');
         expect(input).toStrictEqual({ amount: '1', expectedBasis: catalogBasis, productRefs: pricing });
         if (!catalog) {
           throw new Error('Unexpected Catalog call for an ineligible page');
         }
-        return tooMany === true ? ({ kind: 'too_many' } as const) : catalog;
+        if (tooMany === 'late') {
+          // The Retail context ends here, and with it the page's pricing deadline.
+          yield* TestClock.setTime(DateTime.toEpochMillis(context.nextApplicabilityBoundary));
+        }
+        if (tooMany === 'rolled-back') {
+          yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1);
+        }
+        return tooMany === undefined ? catalog : ({ kind: 'too_many' } as const);
       });
     const query = { ...listing, filters, pageSize, sort };
     const request = cursor === undefined ? query : { ...query, cursor };
@@ -810,6 +820,11 @@ it.effect('prices only approved matches in inventory order before renewing the e
       retailPricing: {
         catalog: priced.catalog,
         context: priced.context,
+        // Named for every priced page, not only for a price order or range: they are what each Product shows.
+        priceCohorts: (priced.catalog?.selections.products ?? []).map(({ productRef }) => ({
+          productRef,
+          selections: [],
+        })),
         publication: expect.stringMatching(/^[a-f0-9]{64}$/u),
         validUntil: priced.context.nextApplicabilityBoundary,
       },
@@ -836,6 +851,15 @@ it.effect('releases a page Catalog states is too many to price without prices, s
     const declined = attempt({ ...query, pricing: products.slice(0, 2), tooMany: true });
     expect(yield* declined.result).toStrictEqual({ ...ordinary, retailPricingDeclined: 'TOO_MANY_SELECTIONS' });
     expect(declined.events).toContain('catalog');
+    // A statement that arrives after the page's pricing deadline, or on a clock that stepped back, is held to the same
+    // freshness as prices: the page is not released.
+    const before = yield* Clock.currentTimeMillis;
+    for (const tooMany of ['late', 'rolled-back'] as const) {
+      const stale = attempt({ ...query, pricing: products.slice(0, 2), tooMany });
+      yield* expectUnavailable(stale);
+      expect(stale.events).toContain('catalog');
+      yield* TestClock.setTime(before);
+    }
   }),
 );
 

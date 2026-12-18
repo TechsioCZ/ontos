@@ -3,7 +3,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { discoveryMemberKey } from '../../src/projection/document/evidence.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
-import { retailPriceCohorts, retailPriceQuestion } from '../../src/query/listing.ts';
+import { offersPriceFacet, retailPriceCohorts } from '../../src/query/listing.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
 const ref = (type: string, digit: string) => ({
@@ -76,36 +76,35 @@ describe('What a priced listing tells the edge about prices (#1687)', () => {
   const offered = offering(true);
   const withheld = offering(false);
   const range = { price: { max: '500', min: '150' } };
+  // The whole question as the listing decoded it: only its facets and the storefront decide.
+  interface Question {
+    readonly facets?: 'include' | 'omit' | undefined;
+    readonly filters?: typeof range;
+    readonly sort?: 'RELEVANCE' | 'PRICE_ASC' | 'PRICE_DESC' | undefined;
+  }
+  const offers = (question: Question, options: Parameters<typeof offersPriceFacet>[1]) =>
+    offersPriceFacet(question, options);
 
-  it('offers the Price facet only where facets are asked and the storefront enables it, with the cohorts it bounds', () => {
+  it('offers the Price facet only where facets are asked and the storefront enables it', () => {
     for (const sort of [undefined, 'RELEVANCE', 'PRICE_ASC'] as const) {
-      expect(retailPriceQuestion({ facets: 'include', sort }, offered)).toEqual({ cohorts: true, priceFacet: true });
+      expect(offers({ facets: 'include', sort }, offered)).toBe(true);
     }
   });
 
-  it('never offers it where the storefront does not, even beside a price order that needs the cohorts', () => {
-    expect(retailPriceQuestion({ facets: 'include' }, withheld)).toEqual({ cohorts: false, priceFacet: false });
+  it('never offers it where the storefront does not, even beside a price order', () => {
+    expect(offers({ facets: 'include' }, withheld)).toBe(false);
     for (const sort of ['PRICE_ASC', 'PRICE_DESC'] as const) {
-      expect(retailPriceQuestion({ facets: 'include', sort }, withheld)).toEqual({
-        cohorts: true,
-        priceFacet: false,
-      });
+      expect(offers({ facets: 'include', sort }, withheld)).toBe(false);
     }
     // The shipped defaults keep the Price facet off.
-    expect(retailPriceQuestion({ facets: 'include', sort: 'PRICE_ASC' }, discoveryDefaultsV1.options)).toEqual({
-      cohorts: true,
-      priceFacet: false,
-    });
+    expect(offers({ facets: 'include', sort: 'PRICE_ASC' }, discoveryDefaultsV1.options)).toBe(false);
   });
 
-  it('sends nothing new where facets are not asked', () => {
+  it('never offers it where facets are not asked, whatever the price question', () => {
     for (const facets of [undefined, 'omit'] as const) {
-      expect(retailPriceQuestion({ facets }, offered)).toEqual({ cohorts: false, priceFacet: false });
-      expect(retailPriceQuestion({ facets, sort: 'PRICE_DESC' }, offered)).toEqual({
-        cohorts: true,
-        priceFacet: false,
-      });
-      expect(retailPriceQuestion({ facets, filters: range }, offered)).toEqual({ cohorts: true, priceFacet: false });
+      expect(offers({ facets }, offered)).toBe(false);
+      expect(offers({ facets, sort: 'PRICE_DESC' }, offered)).toBe(false);
+      expect(offers({ facets, filters: range }, offered)).toBe(false);
     }
   });
 });

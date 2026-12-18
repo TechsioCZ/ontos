@@ -2,7 +2,6 @@ import type {
   RETAIL_PRICING_TOO_MANY,
   RetailListingPricing,
 } from '@app/commerce-search-contracts/storefront-product-search';
-import { asksForPrice } from '@app/commerce-search-contracts/domain/storefront-search';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { releaseCurrent } from './release.ts';
 import type { CoreSearchCompleteSetReadService } from '@app/core-runtime/search/retrieval/complete-set-read';
@@ -634,19 +633,13 @@ export const retailPriceCohorts = <Product extends Ref, Selection extends Priced
 };
 
 /**
- * What a priced listing tells the edge about prices. `priceFacet` exactly when facets were asked and this storefront
- * offers the Price facet: the only case in which the edge states the Price facet range, as a price order alone never
- * needs the facet. `cohorts` exactly when the answer's correctness needs prices: a price range, a price order or that
- * range, all of which compare the same Product metric.
+ * Whether a priced listing tells the edge to state the Price facet range: exactly when facets were asked and this
+ * storefront offers the Price facet, as a price order or range alone never needs the facet.
  */
-export const retailPriceQuestion = (
-  intent: Parameters<typeof asksForPrice>[0] & { readonly facets?: 'include' | 'omit' | undefined },
+export const offersPriceFacet = (
+  intent: { readonly facets?: 'include' | 'omit' | undefined },
   { facetSelections }: Pick<SearchOptions, 'facetSelections'>,
-) => {
-  const priceFacet =
-    intent.facets === 'include' && facetSelection(facetSelections, { kind: 'PRICE' })?.enabled === true;
-  return { cohorts: priceFacet || asksForPrice(intent), priceFacet };
-};
+) => intent.facets === 'include' && facetSelection(facetSelections, { kind: 'PRICE' })?.enabled === true;
 
 export const runProductListing: <E, R>(
   request: typeof StorefrontListingRequestSchema.Encoded,
@@ -690,22 +683,21 @@ export const runProductListing: <E, R>(
       if (retailPricing === undefined || response.state !== 'results') {
         return response;
       }
-      const { cohorts, priceFacet } = retailPriceQuestion(intent, binding.configuration.options);
-      return cohorts
-        ? {
-            ...response,
-            retailPricing: {
-              ...retailPricing,
-              priceCohorts: retailPriceCohorts(
-                binding.configuration.options,
-                observation.page.hits,
-                hits,
-                retailPricing.catalog.selections.products,
-              ),
-              ...(priceFacet ? ({ priceFacet } as const) : undefined),
-            },
-          }
-        : { ...response, retailPricing };
+      // The relevant selections are the price domain of each Product: what it shows, and what orders, ranges and
+      // bounds it.
+      return {
+        ...response,
+        retailPricing: {
+          ...retailPricing,
+          priceCohorts: retailPriceCohorts(
+            binding.configuration.options,
+            observation.page.hits,
+            hits,
+            retailPricing.catalog.selections.products,
+          ),
+          ...(offersPriceFacet(intent, binding.configuration.options) ? ({ priceFacet: true } as const) : undefined),
+        },
+      };
     });
     if (context.retail !== undefined) {
       // Neither anonymous memoization nor speculative Guest admission may run for an identified question.

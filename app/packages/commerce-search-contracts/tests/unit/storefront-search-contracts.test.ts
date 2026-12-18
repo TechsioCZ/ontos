@@ -379,7 +379,18 @@ const pricedPage = () => {
     tenantId,
     visibility: 'PUBLIC',
   };
-  const retailPricing = { catalog: pairedCatalog(response), context, publication: 'b'.repeat(64), validUntil };
+  // Every Product's relevant selections: here the whole roster, as under PRODUCT_LEVEL.
+  const priceCohorts = response.products.map(({ productRef: ref, selections }) => ({
+    productRef: ref,
+    selections: selections.map(({ selection }) => selection),
+  }));
+  const retailPricing = {
+    catalog: pairedCatalog(response),
+    context,
+    priceCohorts,
+    publication: 'b'.repeat(64),
+    validUntil,
+  };
   const hits = [{ ...hit, identity: { ...hit.identity, productRef } }];
   const products = { hits, total: { kind: 'exact', value: 1 } };
   const result = { appliedSort: 'RELEVANCE', products, retailPricing, state: 'results' };
@@ -505,6 +516,9 @@ it('names only roster selections of each roster Product as its price cohort, in 
   ]) {
     expect(Option.isNone(withCohorts(cohorts)), JSON.stringify(cohorts)).toBe(true);
   }
+  // Every priced page names them, whatever it asked: they are what each Product shows, not only what orders it.
+  const { priceCohorts: _named, ...unnamed } = retailPricing;
+  expect(Option.isNone(decode({ ...result, retailPricing: unnamed }))).toBe(true);
 });
 
 it('offers the Price facet only with the price cohorts it is bounded by and the facets it is stated in', () => {
@@ -520,8 +534,10 @@ it('offers the Price facet only with the price cohorts it is bounded by and the 
     readonly priceCohorts?: typeof priceCohorts;
     readonly priceFacet?: boolean;
   }
+  // The fixture page names its own cohorts; each case below states them or leaves them out.
+  const { priceCohorts: _named, ...unnamed } = retailPricing;
   const offered = (pricing: Offer, counted = true) =>
-    decode({ ...result, ...(counted ? { facets } : undefined), retailPricing: { ...retailPricing, ...pricing } });
+    decode({ ...result, ...(counted ? { facets } : undefined), retailPricing: { ...unnamed, ...pricing } });
   expect(Option.isSome(offered({ priceCohorts, priceFacet: true }))).toBe(true);
   expect(Option.isSome(offered({ priceCohorts }))).toBe(true);
   for (const refused of [

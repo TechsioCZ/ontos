@@ -17,6 +17,8 @@ const FailedReadSchema = Schema.TaggedStruct('FailedRead', {
       status: Schema.Number,
     }),
     Schema.Literal('network failure'),
+    // The owner never answers: the read waits until the edge abandons it.
+    Schema.Literal('no answer'),
   ]),
 });
 type FailedRead = typeof FailedReadSchema.Type;

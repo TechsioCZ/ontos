@@ -197,10 +197,11 @@ export type RetailPriceBounds =
 
 /**
  * The price range a range control may offer over one complete priced answer, before any price range narrows it: the
- * lowest and highest of the same Product minimum a range and both price orders compare, over the cohorts Search named,
- * not over the prices an item shows. It is exactly the domain a range filters, so `min` to `max` as a range keeps every
- * Product that has a price for this customer. A Product without one is left out, as no range can match it; it never
- * counts as zero.
+ * lowest and highest of the same Product minimum a range and both price orders compare, over the cohorts given. The
+ * storefront edge gives each item's price domain without the selections Pricing proved have no price, so the bounds are
+ * over exactly the prices each item shows. It is exactly the domain a range filters, so `min` to `max` as a range keeps
+ * every Product that has a price for this customer. A Product without one is left out, as no range can match it; it
+ * never counts as zero.
  */
 export const retailPriceBounds = ({
   cohorts,

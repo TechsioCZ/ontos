@@ -1,5 +1,5 @@
 import { RETAIL_PRICING_TOO_MANY } from '@app/commerce-search-contracts/storefront-product-search';
-import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailPublishedPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { GuestCoverageSealSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
@@ -409,7 +409,7 @@ interface VerifiedPageObservation {
   readonly page: CoreSearchStructuredPage;
   readonly proof: VerifiedDiscoveryRelease;
   readonly rereadIdentity: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>>;
-  readonly retailPricing?: RetailListingPricing;
+  readonly retailPricing?: RetailPublishedPricing;
   /** Catalog verified more selections than one priced batch holds, so this complete answer has no Retail pricing. */
   readonly retailPricingDeclined?: typeof RETAIL_PRICING_TOO_MANY;
   readonly slots: readonly Extract<
@@ -475,7 +475,7 @@ const groupsForRelease = (
 // A lookup can outlast the first proof. Recheck the same attempt, not a newer page or a more generous deadline.
 const afterRegistry = Effect.fnUntraced(function* afterRegistry(
   proof: VerifiedDiscoveryRelease,
-  pricing: RetailListingPricing | undefined,
+  pricing: RetailPublishedPricing | undefined,
   groups: ReturnType<typeof groupsForRelease>,
   check: (
     reads?: DiscoveryReleaseContext['groupReads'],
@@ -930,7 +930,7 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         renewRetail,
       );
     const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
-    const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
+    const guard = Effect.fnUntraced(function* guard(pricing?: RetailPublishedPricing) {
       const capture = yield* StorefrontReleaseGuard;
       const local = DateTime.now.pipe(
         Effect.flatMap((now) => (releaseCurrent(proof, now, pricing) ? Effect.void : queryUnavailable(scope, stages))),

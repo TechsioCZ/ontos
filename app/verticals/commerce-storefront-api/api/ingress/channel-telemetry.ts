@@ -106,6 +106,21 @@ const searchMillis = omittedWhenUnusable(Schema.Int.check(Schema.isBetween({ max
 export const StorefrontConfigurationReasonSchema = Schema.Literals(['route_limits']);
 export type StorefrontConfigurationReason = typeof StorefrontConfigurationReasonSchema.Type;
 
+/**
+ * Why a priced listing answered its verified Products without prices, for the operator, never the shopper, who gets one
+ * answer for each: Pricing refused (`pricing_denied`), Shell issued no Pricing grant (`pricing_grant_unavailable`),
+ * Pricing could not decide the set (`pricing_incomplete`), answered nothing usable in time (`pricing_unavailable`), or
+ * answered what does not pair with the purchases asked (`pricing_mismatch`), which can be another customer's answer.
+ */
+export const StorefrontPartialReasonSchema = Schema.Literals([
+  'pricing_denied',
+  'pricing_grant_unavailable',
+  'pricing_incomplete',
+  'pricing_mismatch',
+  'pricing_unavailable',
+]);
+export type StorefrontPartialReason = typeof StorefrontPartialReasonSchema.Type;
+
 const ChannelRequestRecordSchema = Schema.Struct({
   actorKind: Schema.Literals(['application', 'b2b', 'guest', 'retail']),
   channel: Schema.optionalKey(StorefrontChannelSchema),
@@ -126,6 +141,8 @@ const ChannelRequestRecordSchema = Schema.Struct({
   ownerCapability: omittedWhenUnusable(identifier),
   /** Every owner the request called, in the order it first asked each of them. */
   ownersCalled: Schema.optionalKey(Schema.Array(identifier).check(Schema.isMaxLength(20))),
+  /** Why a `PARTIAL` answer is partial, where the edge chose it: a closed cause, never a value of the request. */
+  partialReason: Schema.optionalKey(StorefrontPartialReasonSchema),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
   searchDelegationMillis: searchMillis,
   searchOwnerMillis: searchMillis,
@@ -254,7 +271,7 @@ const limitsReachedTotal = Metric.counter('ontos_storefront_limit_reached_total'
 });
 const partialsTotal = Metric.counter('ontos_storefront_partial_total', {
   description:
-    'Requests the edge answered with a partial answer, such as Products without the prices asked for, by route.',
+    'Requests the edge answered with a partial answer, such as Products without the prices asked for, by route and, where the edge chose it, the closed reason.',
   incremental: true,
 });
 
@@ -266,7 +283,10 @@ const errorClasses: ReadonlySet<OutcomeClass> = new Set([
   'rejected',
 ]);
 
-const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: OutcomeClass) =>
+const countRequest = (
+  { partialReason, routeKey }: Pick<ChannelRequestRecord, 'partialReason' | 'routeKey'>,
+  outcomeClass: OutcomeClass,
+) =>
   Metric.update(Metric.withAttributes(requestsTotal, { routeKey }), 1).pipe(
     Effect.andThen(
       errorClasses.has(outcomeClass)
@@ -279,7 +299,15 @@ const countRequest = (routeKey: ChannelRequestRecord['routeKey'], outcomeClass: 
         : Effect.void,
     ),
     Effect.andThen(
-      outcomeClass === 'partial' ? Metric.update(Metric.withAttributes(partialsTotal, { routeKey }), 1) : Effect.void,
+      outcomeClass === 'partial'
+        ? Metric.update(
+            Metric.withAttributes(
+              partialsTotal,
+              partialReason === undefined ? { routeKey } : { partialReason, routeKey },
+            ),
+            1,
+          )
+        : Effect.void,
     ),
   );
 
@@ -298,13 +326,20 @@ const questionRoutes = new Set<ChannelRequestRecord['routeKey']>(
 export const channelDiagnosticContext = (routeKey: ChannelRequestRecord['routeKey']) =>
   questionRoutes.has(routeKey) ? questionDiagnostics : Context.empty();
 
-/** Writes through the existing Effect logger. An unusable record never changes the request result. */
+/**
+ * Writes through the existing Effect logger. An unusable record never changes the request result. A Pricing answer
+ * that does not pair with the purchases asked can be another customer's, so it is an error to alert on, though the
+ * shopper got the verified Products without any price.
+ */
 export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effect<void> =>
   Schema.decodeEffect(ChannelRequestRecordSchema)(record).pipe(
     Effect.flatMap((safe) =>
-      Effect.logInfo('Commerce storefront request').pipe(
+      (safe.partialReason === 'pricing_mismatch'
+        ? Effect.logError('Commerce storefront request')
+        : Effect.logInfo('Commerce storefront request')
+      ).pipe(
         Effect.annotateLogs({ ...safe, outcomeClass: outcomeClasses[safe.outcomeCode] }),
-        Effect.andThen(countRequest(safe.routeKey, outcomeClasses[safe.outcomeCode])),
+        Effect.andThen(countRequest(safe, outcomeClasses[safe.outcomeCode])),
       ),
     ),
     Effect.catchTag('SchemaError', () => Effect.logWarning('Commerce storefront request record rejected')),

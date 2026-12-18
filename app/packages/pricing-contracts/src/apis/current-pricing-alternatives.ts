@@ -24,21 +24,31 @@ const price = Schema.Struct({
 });
 
 /**
+ * A purchase the ordinary evaluation proved has no applicable price for this customer, held to the same instants as a
+ * price: proven at `observedAt`, confirmed at the answer's cut, and valid only until `nextApplicabilityBoundary`, the
+ * earliest of a price of its key starting, the customer context ending and the Catalog handoff lease ending.
+ */
+const absence = Schema.Struct({
+  nextApplicabilityBoundary: Schema.optionalKey(PricingInstantSchema),
+  observedAt: PricingInstantSchema,
+  occurrenceId: CurrentPricingDecisionPublishedLineSchema.fields.occurrenceId,
+});
+
+/**
  * `verified` answers every purchase once: with its price, or as a proven `NO_APPLICABLE_PRICE` for this customer (never
- * zero). `incomplete` and `unavailable` answer no purchase: Pricing could not decide the set.
+ * zero), all of them holding at one instant. `incomplete` and `unavailable` answer no purchase: Pricing could not decide
+ * the set.
  */
 export const CurrentPricingAlternativesResponseSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('incomplete') }),
   Schema.Struct({ kind: Schema.Literal('unavailable') }),
   Schema.Struct({
     kind: Schema.Literal('verified'),
-    noApplicablePrice: Schema.Array(CurrentPricingDecisionPublishedLineSchema.fields.occurrenceId).check(
-      Schema.isMaxLength(500),
-    ),
+    noApplicablePrice: Schema.Array(absence).check(Schema.isMaxLength(500)),
     prices: Schema.Array(price).check(Schema.isMaxLength(500)),
   }).check(
     Schema.makeFilter(({ noApplicablePrice, prices }) => {
-      const occurrences = [...prices.map(({ occurrenceId }) => occurrenceId), ...noApplicablePrice];
+      const occurrences = [...prices, ...noApplicablePrice].map(({ occurrenceId }) => occurrenceId);
       return occurrences.length > 0 &&
         occurrences.length <= 500 &&
         new Set(occurrences).size === occurrences.length &&
@@ -56,7 +66,8 @@ export const currentPricingAlternativesOperation = moduleOperation({
   provider: {
     entrypointKey: 'commerce.pricing.api.current-pricing-alternatives',
     moduleId: 'commerce.pricing',
-    schemaVersion: '1',
+    // Version 2 answers each purchase priced or as a proven, time-bounded absence; version 1 answered prices only.
+    schemaVersion: '2',
   },
   request: CurrentPricingAlternativesRequestSchema,
   response: CurrentPricingAlternativesResponseSchema,

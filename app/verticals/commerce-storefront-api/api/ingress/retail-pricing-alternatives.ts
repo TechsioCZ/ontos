@@ -2,6 +2,7 @@ import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contra
 import { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import type { StorefrontProductSearchRetail } from '@app/commerce-storefront-api-contracts/search';
+import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_DISPLAY_PRICE_REQUEST } from '@app/commerce-storefront-api-contracts/price';
 import type {
@@ -13,8 +14,16 @@ import { executeCurrentPricingAlternativesWithAuthorization } from '@app/pricing
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
 import { Clock, Duration, DateTime, Effect, HashMap, Option, Redacted, Schema } from 'effect';
 
-import { callCustomerOwner, callStorefrontOwner } from './channel-gateway.ts';
+import {
+  callCustomerOwner,
+  callStorefrontOwner,
+  channelOutboundTransport,
+  refuseOwnerFailure,
+} from './channel-gateway.ts';
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
+import { StorefrontPartialReasonSchema } from './channel-telemetry.ts';
+import type { StorefrontPartialReason } from './channel-telemetry.ts';
+import { mapOwnerReadFailure } from './owner-outcome-mapping.ts';
 import { retailContextCall, storefrontContextCall } from './purchasing-context.ts';
 
 export const retailHop = Effect.fnUntraced(function* retailHop<A, E, R>(
@@ -166,9 +175,10 @@ const retailAlternativesRequest = Effect.fnUntraced(function* request(
 });
 
 /**
- * Each purchase with its released price, or among those Pricing proved have no applicable price for this customer.
- * Every purchase is answered exactly once; the wire schema guarantees distinct occurrence IDs, and their order is not
- * authoritative.
+ * Each purchase with its released price, or among those Pricing proved have no applicable price for this customer, or
+ * why they do not pair. Every purchase is answered exactly once; the wire schema guarantees distinct occurrence IDs, and
+ * their order is not authoritative. A price and an absence alike hold from their proof, which this request observed,
+ * until their own boundary, which lies within the customer's context and the Catalog handoff lease.
  */
 const pairReleasedPrices = (
   request: CurrentPricingAlternativesRequest,
@@ -176,49 +186,49 @@ const pairReleasedPrices = (
   { customerExpiry, view }: RetailContext,
   window: RetailReadWindow,
 ) => {
+  const mismatch = { kind: 'unpaired', reason: 'pricing_mismatch' } as const;
+  const stale = { kind: 'unpaired', reason: 'pricing_unavailable' } as const;
   if (answer.prices.length + answer.noApplicablePrice.length !== request.purchases.length) {
-    return null;
+    return mismatch;
   }
   const prices = HashMap.fromIterable(answer.prices.map((price) => [price.occurrenceId, price] as const));
-  const absent = new Set(answer.noApplicablePrice);
+  const absent = HashMap.fromIterable(
+    answer.noApplicablePrice.map((absence) => [absence.occurrenceId, absence] as const),
+  );
   const pairs = [];
   const withoutPrice = [];
   let expires = DateTime.makeUnsafe(window.until);
   for (const purchase of request.purchases) {
     const [line] = purchase.decision.lines;
     if (line === undefined || purchase.decision.lines.length !== 1 || line.catalog.evidence.validUntil === undefined) {
-      return null;
+      return mismatch;
+    }
+    const price = HashMap.get(prices, line.occurrenceId);
+    const absence = HashMap.get(absent, line.occurrenceId);
+    const answered = Option.isSome(price) ? price : absence;
+    if (Option.isNone(answered) || (Option.isSome(price) && price.value.currencyCode !== view.currencyCode)) {
+      return mismatch;
     }
     const lease = DateTime.make(line.catalog.evidence.validUntil);
-    if (absent.has(line.occurrenceId)) {
-      // The absence holds for the selection Catalog handed over, so it is answered no longer than that handoff; the
-      // customer's own expiry already bounds the window.
-      if (Option.isNone(lease) || DateTime.toEpochMillis(lease.value) <= window.checkedAt) {
-        return null;
-      }
-      expires = DateTime.min(expires, lease.value);
-      withoutPrice.push(purchase);
-      continue;
-    }
-    const match = HashMap.get(prices, line.occurrenceId);
-    if (Option.isNone(match) || match.value.nextApplicabilityBoundary === undefined) {
-      return null;
-    }
-    const boundary = DateTime.make(match.value.nextApplicabilityBoundary);
+    const { nextApplicabilityBoundary, observedAt } = answered.value;
+    const boundary = nextApplicabilityBoundary === undefined ? Option.none() : DateTime.make(nextApplicabilityBoundary);
     if (
-      match.value.currencyCode !== view.currencyCode ||
-      !Option.exists(DateTime.make(match.value.observedAt), (time) => window.observed(time)) ||
+      !Option.exists(DateTime.make(observedAt), (time) => window.observed(time)) ||
       Option.isNone(lease) ||
       Option.isNone(boundary) ||
       DateTime.toEpochMillis(boundary.value) <= window.checkedAt ||
       DateTime.isGreaterThan(boundary.value, DateTime.min(customerExpiry, lease.value))
     ) {
-      return null;
+      return stale;
     }
     expires = DateTime.min(expires, boundary.value);
-    pairs.push({ price: match.value, purchase });
+    if (Option.isSome(price)) {
+      pairs.push({ price: price.value, purchase });
+    } else {
+      withoutPrice.push(purchase);
+    }
   }
-  return { expires, pairs, withoutPrice };
+  return { expires, kind: 'paired', pairs, withoutPrice } as const;
 };
 
 const matchesDiscovery = (
@@ -236,42 +246,115 @@ const matchesDiscovery = (
   discovery.languageTag === languageTag;
 
 /**
- * Pricing alone released no price of this listing: its grant or call was refused or failed, it answered `incomplete` or
- * `unavailable`, or its answer does not pair with what was asked within their windows. A refusal and an outage are the
- * same here. Every gate that decides which Products the customer sees already held before Pricing was asked. A purchase
- * Pricing proved has no applicable price is an answer, not this failure.
+ * Pricing alone released no price of this listing: its grant was not issued, it refused or failed, it answered
+ * `incomplete` or `unavailable`, it did not answer within its share of the deadline, or its answer does not pair with
+ * what was asked within their windows. A refusal and an outage are the same here, to the byte: no delay or other trace of
+ * Pricing's answer is kept for the response. Every gate that decides which Products the customer sees already held
+ * before Pricing was asked. A purchase Pricing proved has no applicable price is an answer, not this failure. `reason`
+ * is for the operator's record only.
  */
 export class RetailPricesUnavailable extends Schema.TaggedError<RetailPricesUnavailable>()('RetailPricesUnavailable', {
-  cause: Schema.optionalKey(Schema.Defect()),
+  reason: StorefrontPartialReasonSchema,
 }) {}
 
-/** The refusal or failure of the Pricing step, kept as the cause of its typed outcome. */
-const pricesUnavailable = (cause: unknown) => Effect.fail(new RetailPricesUnavailable({ cause }));
+const pricesUnavailable = (reason: StorefrontPartialReason) => Effect.fail(new RetailPricesUnavailable({ reason }));
 
+/**
+ * The part of the listing deadline Pricing never gets: once Pricing has not answered by then, the verified page is still
+ * answered without prices, as for an outage, instead of the whole request running out.
+ */
+export const PRICING_ANSWER_RESERVE_MILLIS = 250;
+
+/**
+ * One hop of the Pricing step, bounded by `until`, the Pricing share of the read window. Running out of that share is
+ * Pricing's own outage; the window itself running out still refuses, as for every other hop.
+ */
+const pricingHop = Effect.fnUntraced(function* pricingHop<A, E, R>(
+  channel: StorefrontCustomerChannelContext,
+  window: RetailReadWindow,
+  until: number,
+  call: Effect.Effect<A, E, R>,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  if (!window.accepts(now)) {
+    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  if (now >= until) {
+    return yield* pricesUnavailable('pricing_unavailable');
+  }
+  window.dispatchedAt = Number.POSITIVE_INFINITY;
+  window.receivedAt = Number.NEGATIVE_INFINITY;
+  const result = yield* call.pipe(
+    Effect.updateService(RequestDeadline, () => Option.some(until)),
+    Effect.timeoutOrElse({
+      duration: Duration.millis(until - now),
+      orElse: () => pricesUnavailable('pricing_unavailable'),
+    }),
+    Effect.result,
+  );
+  if (!window.accepts(yield* Clock.currentTimeMillis)) {
+    return yield* channel.refuse({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+  }
+  return yield* Effect.fromResult(result);
+});
+
+const isStatusProblem = Schema.is(Schema.Struct({ status: Schema.Number }));
+/**
+ * Pricing's answers about the customer or the question rather than about itself: a profile it cannot read as it is, a
+ * customer record it does not find, or a request it rejects as invalid, which is an edge defect. They refuse exactly as
+ * any customer read does and are never hidden in a partial answer.
+ */
+const customerOrRequestStatuses: ReadonlySet<number> = new Set([400, 404, 409, 422]);
+
+/** A failed Pricing call: its own refusal or outage degrades the answer; a customer or request problem refuses it. */
+const pricingCallFailure =
+  (channel: StorefrontCustomerChannelContext) =>
+  (
+    failure: Effect.Error<ReturnType<typeof executeCurrentPricingAlternativesWithAuthorization>>,
+  ): Effect.Effect<never, RetailPricesUnavailable | StorefrontProblem> => {
+    const status = isStatusProblem(failure) ? failure.status : undefined;
+    if (status !== undefined && customerOrRequestStatuses.has(status)) {
+      return refuseOwnerFailure(channel, mapOwnerReadFailure(failure));
+    }
+    return pricesUnavailable(status === 401 || status === 403 ? 'pricing_denied' : 'pricing_unavailable');
+  };
+
+/**
+ * The Pricing grant and call. Shell failing to issue the Pricing grant to this edge is Pricing's step failing; Shell
+ * refusing the customer's own session, binding or company, or the attempt budget running out, refuses as for any grant.
+ */
 const dispatchPricing = Effect.fnUntraced(function* dispatchPricing(
   channel: StorefrontCustomerChannelContext,
   window: RetailReadWindow,
   request: CurrentPricingAlternativesRequest,
 ) {
-  const delegation = yield* retailHop(
+  const until = window.until - PRICING_ANSWER_RESERVE_MILLIS;
+  const delegation = yield* pricingHop(
     channel,
     window,
-    Effect.suspend(() => channel.customer.delegate('pricing')),
-  ).pipe(Effect.catch(pricesUnavailable));
-  const answer = yield* retailHop(
-    channel,
-    window,
-    callCustomerOwner(
-      channel,
-      executeCurrentPricingAlternativesWithAuthorization(
-        request,
-        Redacted.value(delegation.authorization),
-        channel.correlationId,
-        { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
+    until,
+    Effect.suspend(() => channel.customer.delegate('pricing')).pipe(
+      Effect.catchIf(
+        ({ code }) => code === 'AUTHORIZATION_UNAVAILABLE',
+        () => pricesUnavailable('pricing_grant_unavailable'),
       ),
     ),
-  ).pipe(Effect.catch(pricesUnavailable));
-  return answer.kind === 'verified' ? answer : yield* new RetailPricesUnavailable();
+  );
+  const answer = yield* pricingHop(
+    channel,
+    window,
+    until,
+    executeCurrentPricingAlternativesWithAuthorization(
+      request,
+      Redacted.value(delegation.authorization),
+      channel.correlationId,
+      { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
+    ).pipe(Effect.provideContext(channelOutboundTransport), Effect.catch(pricingCallFailure(channel))),
+  );
+  if (answer.kind === 'incomplete') {
+    return yield* pricesUnavailable('pricing_incomplete');
+  }
+  return answer.kind === 'verified' ? answer : yield* pricesUnavailable('pricing_unavailable');
 });
 
 const askPricing = Effect.fnUntraced(function* askPricing(
@@ -289,8 +372,8 @@ const askPricing = Effect.fnUntraced(function* askPricing(
   const request = yield* retailAlternativesRequest(channel, retailPricing, context, nowAtRequest);
   const answer = yield* dispatchPricing(channel, window, request);
   const released = pairReleasedPrices(request, answer, context, window);
-  if (released === null) {
-    return yield* new RetailPricesUnavailable();
+  if (released.kind === 'unpaired') {
+    return yield* pricesUnavailable(released.reason);
   }
   const { expires, pairs, withoutPrice } = released;
   const checkedAt = yield* DateTime.now;

@@ -235,6 +235,10 @@ describe('Product listing display prices', () => {
       { ...listing({ ...product, prices: [price] }), ...unavailable },
       { ...listing(product), pricing: { state: 'ready' } },
       { ...listing(product), pricing: {} },
+      // Only the complete, nonempty page a priced question answers can state it: never a page of another question.
+      { ...listing(product), ...unavailable, nextCursor: 'more' },
+      { ...listing(product), ...unavailable, total: 2 },
+      { items: [], sort: 'RELEVANCE', state: 'results', total: 0, ...unavailable },
     ]) {
       expect(Option.isNone(decode(invalid))).toBe(true);
     }

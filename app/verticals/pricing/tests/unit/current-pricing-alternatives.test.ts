@@ -11,7 +11,10 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
-import { CurrentPricingAlternativesResponseSchema } from '@app/pricing-contracts/current-pricing-alternatives';
+import {
+  CurrentPricingAlternativesResponseSchema,
+  currentPricingAlternativesOperation,
+} from '@app/pricing-contracts/current-pricing-alternatives';
 import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { PRICING_CZK_PUBLICATION_PROFILE_VERSION } from '@app/pricing-contracts/domain/exact-decimal';
 import { PricingCustomerContextPurchaseFenceSourceSchema } from '@app/pricing-contracts/domain/material-evidence';
@@ -28,7 +31,10 @@ import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
-import { currentPricingAlternativesRead } from '../../src/api/current-pricing-alternatives.read.ts';
+import {
+  currentPricingAlternativesAnswer,
+  currentPricingAlternativesRead,
+} from '../../src/api/current-pricing-alternatives.read.ts';
 import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
@@ -520,6 +526,34 @@ const compareTiers = withTransaction((transaction) =>
   }),
 );
 
+it('counts every purchase it answers, priced or proven without a price, as a result', () => {
+  const price = {
+    amount: '100',
+    currencyCode: 'CZK',
+    monetaryBoundary: 'PRE_TAX',
+    observedAt: '2026-01-01T00:00:00.000Z',
+    occurrenceId: 'A',
+  } as const;
+  const absent = { observedAt: '2026-01-01T00:00:00.000Z', occurrenceId: 'B' };
+  expect(
+    currentPricingAlternativesAnswer({ kind: 'verified', noApplicablePrice: [absent], prices: [price] }).evidence,
+  ).toStrictEqual({ resultCount: 2 });
+  expect(
+    currentPricingAlternativesAnswer({ kind: 'verified', noApplicablePrice: [absent], prices: [] }).evidence,
+  ).toStrictEqual({ resultCount: 1 });
+  expect(currentPricingAlternativesAnswer({ kind: 'unavailable' }).evidence).toStrictEqual({ resultCount: 0 });
+  // The answer changed incompatibly from version 1, which knew no absence: a mixed deployment fails closed.
+  expect(currentPricingAlternativesRead.descriptor.schemaVersion).toBe('2');
+  expect(currentPricingAlternativesOperation.provider.schemaVersion).toBe('2');
+});
+
+/** A purchase answered as proven without a price, held like a price from its proof to its boundary. */
+const absentAnswer = (occurrenceId: string) => ({
+  nextApplicabilityBoundary: '2026-01-01T00:01:00.000Z',
+  observedAt: '2026-01-01T00:00:00.000Z',
+  occurrenceId,
+});
+
 it('publishes only distinct pre-tax alternatives through a sensitive legal-entity read', () => {
   expect(currentPricingAlternativesRead.descriptor.accessActor).toBeUndefined();
   expect(currentPricingAlternativesRead.descriptor).toMatchObject({
@@ -536,19 +570,21 @@ it('publishes only distinct pre-tax alternatives through a sensitive legal-entit
     occurrenceId: 'A',
   };
   const decode = Schema.decodeUnknownSync(CurrentPricingAlternativesResponseSchema, { onExcessProperty: 'error' });
-  const verified = { kind: 'verified', noApplicablePrice: ['B'], prices: [price] };
+  const verified = { kind: 'verified', noApplicablePrice: [absentAnswer('B')], prices: [price] };
   expect(decode(verified)).toEqual(verified);
-  expect(decode({ kind: 'verified', noApplicablePrice: ['A'], prices: [] })).toEqual({
+  expect(decode({ kind: 'verified', noApplicablePrice: [absentAnswer('A')], prices: [] })).toEqual({
     kind: 'verified',
-    noApplicablePrice: ['A'],
+    noApplicablePrice: [absentAnswer('A')],
     prices: [],
   });
   for (const invalid of [
     { kind: 'verified', noApplicablePrice: [], prices: [price, price] },
-    { kind: 'verified', noApplicablePrice: ['A'], prices: [price] },
-    { kind: 'verified', noApplicablePrice: ['B', 'B'], prices: [price] },
+    { kind: 'verified', noApplicablePrice: [absentAnswer('A')], prices: [price] },
+    { kind: 'verified', noApplicablePrice: [absentAnswer('B'), absentAnswer('B')], prices: [price] },
     { kind: 'verified', noApplicablePrice: [], prices: [] },
     { kind: 'verified', prices: [price] },
+    // Version 1 named an absence by its occurrence alone, without the instants it holds for.
+    { kind: 'verified', noApplicablePrice: ['B'], prices: [price] },
     { kind: 'verified', noApplicablePrice: [], prices: [price, { ...price, currencyCode: 'EUR', occurrenceId: 'B' }] },
     { kind: 'unavailable', prices: [price] },
   ]) {
@@ -624,23 +660,61 @@ const boundableByAbsence = (publication: PublicationPurchase): PublicationPurcha
     purchase,
   };
 };
+const ProvenInsteadSchema = Schema.Literals(['absent', 'absent-elsewhere', 'configuration']);
+type ProvenInstead = typeof ProvenInsteadSchema.Type;
+/** What an evaluation proves instead of a price; a repeated one may find the price that started meanwhile. */
+const provenOutcome = (
+  outcome: ProvenInstead | undefined,
+  repeated: boolean,
+  reconfirmed: 'absent' | 'priced' | 'changed',
+) => (repeated && reconfirmed === 'priced' ? undefined : outcome);
+/** The instants and material of one scripted proof of absence. */
+const absenceProof = ({
+  absentAt,
+  changed,
+  now,
+  priceStartsAt,
+  repeated,
+}: {
+  readonly absentAt: number | undefined;
+  readonly changed: boolean;
+  readonly now: DateTime.Utc;
+  readonly priceStartsAt: number | undefined;
+  readonly repeated: boolean;
+}) => {
+  const verifiedAt = absentAt === undefined || repeated ? now : DateTime.makeUnsafe(start + absentAt);
+  const proof = changed ? { priceSetRevision: 'pricing-price-set:changed', verifiedAt } : { verifiedAt };
+  return priceStartsAt === undefined ? proof : { ...proof, priceStartsAt: DateTime.makeUnsafe(start + priceStartsAt) };
+};
 const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* runPublicationBatch(
   purchases: readonly [PublicationPurchase, PublicationPurchase],
   tx: ScopedTransactionExecutor,
   {
+    absentAt,
+    again = 90,
     firstDispatch = 50,
     firstReturn = 60,
     outcomes = {},
+    priceStartsAt,
+    reconfirmed = 'absent',
     release = 99,
     secondExpiry = null,
     secondProof,
     secondReturn = 60,
     secondValidation = 60,
   }: {
+    /** When an absence states it was proven; the instant its evaluation returns by default. */
+    absentAt?: number;
+    /** When a purchase evaluated a second time returns. */
+    again?: number;
     firstDispatch?: number;
     firstReturn?: number;
     /** What the ordinary evaluation proves instead of a price, per occurrence. */
-    outcomes?: Partial<Record<'A' | 'B', 'absent' | 'absent-elsewhere' | 'configuration'>>;
+    outcomes?: Partial<Record<'A' | 'B', ProvenInstead>>;
+    /** When a price of an absent purchase's exact key starts. */
+    priceStartsAt?: number;
+    /** What a second evaluation of an absent purchase proves: the same absence, a price, or another absence. */
+    reconfirmed?: 'absent' | 'priced' | 'changed';
     release?: number;
     secondExpiry?: string | null;
     secondProof?: number;
@@ -657,6 +731,7 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
   yield* TestClock.setTime(start + 50);
   let confirmations = 0;
   let evaluations = 0;
+  const evaluated = new Map<string, number>();
   const result = yield* evaluate(requests, tx, scope, testCompositionRevision).pipe(
     Effect.provideService(CurrentPricingDecisionEvaluationFactory, {
       make: () => ({ evaluate: unexpected }),
@@ -680,10 +755,13 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
               const request = owner.verifications[first ? 0 : 1];
               assert(request !== undefined);
               const validatedAt = instant(first ? 50 : secondValidation);
-              yield* TestClock.setTime(start + (first ? firstReturn : secondReturn));
+              const repeated = (evaluated.get(occurrenceId) ?? 0) > 0;
+              evaluated.set(occurrenceId, (evaluated.get(occurrenceId) ?? 0) + 1);
+              const firstTime = first ? firstReturn : secondReturn;
+              yield* TestClock.setTime(start + (repeated ? again : firstTime));
               const { commercialTotal, projection, verificationMaterial } = purchases[first ? 0 : 1];
               expect(decision).toEqual(commercialTotal.decision);
-              const proven = outcomes[first ? 'A' : 'B'];
+              const proven = provenOutcome(outcomes[first ? 'A' : 'B'], repeated, reconfirmed);
               if (proven === 'configuration') {
                 return {
                   kind: 'NON_RESOLVED' as const,
@@ -698,9 +776,16 @@ const runPublicationBatch = Effect.fn('Pricing.testPublicationBatch')(function* 
               if (proven !== undefined) {
                 // An absence proven for the other purchase's decision is not an answer for this one.
                 const absentFor = proven === 'absent' ? decision : purchases[first ? 1 : 0].commercialTotal.decision;
-                return { kind: 'NON_RESOLVED' as const, outcome: makeProvenAbsentOutcome(absentFor) };
+                const proof = absenceProof({
+                  absentAt,
+                  changed: repeated && reconfirmed === 'changed',
+                  now: yield* DateTime.now,
+                  priceStartsAt,
+                  repeated,
+                });
+                return { kind: 'NON_RESOLVED' as const, outcome: makeProvenAbsentOutcome(absentFor, proof) };
               }
-              const material = makeIssue788MaterialEvidence(commercialTotal, validatedAt);
+              const material = makeIssue788MaterialEvidence(commercialTotal, repeated ? instant(again) : validatedAt);
               const [selection] = material.externalOwnerEvidence.catalogSelections;
               assert(
                 selection !== undefined &&
@@ -872,22 +957,48 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
             boundableByAbsence(yield* publicationPurchase('B')),
           ] as const;
           const priced = yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' } });
+          const [, second] = purchases;
+          const secondLease = second.verificationMaterial.line.catalog.evidence.validUntil;
+          assert(secondLease !== undefined);
+          // B was proven absent last, at the cut, so it is not asked again; its absence ends with its Catalog lease.
           expect(priced).toMatchObject({
             confirmations: 1,
             evaluations: 2,
-            result: { kind: 'verified', noApplicablePrice: ['B'], prices: [{ occurrenceId: 'A' }] },
+            result: {
+              kind: 'verified',
+              noApplicablePrice: [
+                {
+                  nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(secondLease)),
+                  observedAt: instant(60),
+                  occurrenceId: 'B',
+                },
+              ],
+              prices: [{ occurrenceId: 'A' }],
+            },
           });
           assert(priced.result.kind === 'verified');
           expect(priced.result.prices).toHaveLength(1);
           expect(yield* runPublicationBatch(purchases, tx, { outcomes: { A: 'absent' } })).toMatchObject({
             confirmations: 1,
-            result: { kind: 'verified', noApplicablePrice: ['A'], prices: [{ occurrenceId: 'B' }] },
+            evaluations: 2,
+            result: {
+              kind: 'verified',
+              // The customer context verified for A ends at 100, and so does A's absence.
+              noApplicablePrice: [
+                { nextApplicabilityBoundary: instant(100), observedAt: instant(60), occurrenceId: 'A' },
+              ],
+              prices: [{ occurrenceId: 'B' }],
+            },
           });
           // Nothing to confirm when no purchase has a price: the answer is still a verified fact for each.
-          expect(yield* runPublicationBatch(purchases, tx, { outcomes: { A: 'absent', B: 'absent' } })).toStrictEqual({
+          expect(yield* runPublicationBatch(purchases, tx, { outcomes: { A: 'absent', B: 'absent' } })).toMatchObject({
             confirmations: 0,
             evaluations: 2,
-            result: { kind: 'verified', noApplicablePrice: ['A', 'B'], prices: [] },
+            result: {
+              kind: 'verified',
+              noApplicablePrice: [{ occurrenceId: 'A' }, { occurrenceId: 'B' }],
+              prices: [],
+            },
           });
           // A failed evaluation is never mistaken for an absence, beside a priced or an absent purchase.
           for (const outcomes of [
@@ -905,6 +1016,73 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
           expect(
             yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' }, secondReturn: 100 }),
           ).toStrictEqual({ confirmations: 1, evaluations: 2, result: { kind: 'unavailable' } });
+        }),
+      ),
+    ),
+  );
+
+  suite.effect('proves an absence again after the cut, at one instant with the prices, or answers none', () =>
+    withModuleOperationExecution(
+      execution,
+      withTransaction((tx) =>
+        Effect.gen(function* absenceAtTheCut() {
+          const purchases = [
+            boundableByAbsence(yield* publicationPurchase('A')),
+            boundableByAbsence(yield* publicationPurchase('B')),
+          ] as const;
+          // A is proven absent at 55, before B's price at 60: the answer's instant is 60, so A is proven again after it.
+          const early = { firstReturn: 55, outcomes: { A: 'absent' } } as const;
+          expect(yield* runPublicationBatch(purchases, tx, early)).toMatchObject({
+            confirmations: 1,
+            evaluations: 3,
+            result: {
+              kind: 'verified',
+              noApplicablePrice: [
+                { nextApplicabilityBoundary: instant(100), observedAt: instant(90), occurrenceId: 'A' },
+              ],
+              prices: [{ occurrenceId: 'B' }],
+            },
+          });
+          // A price that started meanwhile, or any other material under the absence, is never answered as no price.
+          for (const reconfirmed of ['priced', 'changed'] as const) {
+            expect(yield* runPublicationBatch(purchases, tx, { ...early, reconfirmed })).toMatchObject({
+              evaluations: 3,
+              result: { kind: 'unavailable' },
+            });
+          }
+          // An absence its own evaluation did not prove, here one stated before that evaluation began, answers nothing.
+          expect(yield* runPublicationBatch(purchases, tx, { absentAt: 10, outcomes: { B: 'absent' } })).toStrictEqual({
+            confirmations: 0,
+            evaluations: 2,
+            result: { kind: 'unavailable' },
+          });
+        }),
+      ),
+    ),
+  );
+
+  suite.effect('ends an absence where a price of its exact key starts', () =>
+    withModuleOperationExecution(
+      execution,
+      withTransaction((tx) =>
+        Effect.gen(function* absenceBoundary() {
+          const purchases = [
+            boundableByAbsence(yield* publicationPurchase('A')),
+            boundableByAbsence(yield* publicationPurchase('B')),
+          ] as const;
+          // A price of B's key starts at 95: B has no price only until then, earlier than its lease.
+          expect(
+            yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' }, priceStartsAt: 95 }),
+          ).toMatchObject({
+            result: {
+              kind: 'verified',
+              noApplicablePrice: [{ nextApplicabilityBoundary: instant(95), occurrenceId: 'B' }],
+            },
+          });
+          // Starting at 70, the price has started before the answer is released at 80: no stale absence is answered.
+          expect(
+            yield* runPublicationBatch(purchases, tx, { outcomes: { B: 'absent' }, priceStartsAt: 70 }),
+          ).toMatchObject({ confirmations: 1, result: { kind: 'unavailable' } });
         }),
       ),
     ),
