@@ -28,6 +28,11 @@ export const CatalogRetailSearchPricingResponseSchema = Schema.Union([
         'Expected the same Catalog basis and ordered selection roster for Pricing',
     ),
   ),
+  /**
+   * The verified roster of these Products has more selections than one priced batch holds
+   * (`CATALOG_SEARCH_PRICING_TARGET_LIMIT`): a fact about the question, not an outage, so retrying cannot help.
+   */
+  Schema.Struct({ kind: Schema.Literal('too_many') }),
   Schema.Struct({ kind: Schema.Literal('unavailable') }),
 ]).annotate({ parseOptions: CATALOG_SEARCH_PARSE_OPTIONS });
 export type CatalogRetailSearchPricingResponse = typeof CatalogRetailSearchPricingResponseSchema.Type;

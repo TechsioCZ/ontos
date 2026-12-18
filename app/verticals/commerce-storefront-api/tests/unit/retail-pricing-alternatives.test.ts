@@ -1054,15 +1054,21 @@ it.effect('answers a verified empty priced listing as no results and too many ma
       mismatch: { page: searchedPage({ hits: [], total: { kind: 'exact', value: 0 } }), request: { limit: 1 } },
     });
     expect(Result.getOrThrow(empty.result)).toStrictEqual({ items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
-    for (const products of [
-      { hits, next: 'more', total: { kind: 'exact', value: 2 } },
-      { hits, total: { kind: 'exact', value: 30 } },
-    ] as const) {
+    const complete = searchedPage({ hits, total: { kind: 'exact', value: hits.length } });
+    for (const tooLarge of [
+      searchedPage({ hits, next: 'more', total: { kind: 'exact', value: 2 } }),
+      searchedPage({ hits, total: { kind: 'exact', value: 30 } }),
+      // Catalog verified more selections than one priced batch holds: as final as too many matches, never an outage.
+      { ...complete, retailPricingDeclined: 'TOO_MANY_SELECTIONS' },
+    ]) {
       const broad = yield* verifyCustomerListing(renewedPage, {
-        mismatch: { page: searchedPage(products), request: { limit: 1 } },
+        mismatch: { page: tooLarge, request: { limit: 1 } },
       });
       expect(Option.getOrThrow(Result.getFailure(broad.result))).toMatchObject({ code: 'REQUEST_TOO_LARGE' });
     }
+    // The same complete page without prices and without Catalog's statement is no answer Search may give.
+    const unstated = yield* verifyCustomerListing(renewedPage, { mismatch: { page: complete, request: { limit: 1 } } });
+    expect(Option.getOrThrow(Result.getFailure(unstated.result))).toMatchObject({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
   }),
 );
 

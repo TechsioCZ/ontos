@@ -58,12 +58,16 @@ it.effect('withholds pricing for missing, stale or oversized authorization', () 
       { kind: 'incomplete' },
       { kind: 'unavailable' },
       { ...roster, basis: { ...expectedBasis, sourceEpoch: '3' } },
-      { ...roster, products: [{ ...group, selections: choices }] },
     ]) {
       expect(
         yield* read(request, { pricing: unexpected, selections: () => Effect.succeed(selections(value)) }),
       ).toEqual(unavailable);
     }
+    // A verified roster past one batch is answered as too many, without reading a price: no retry can price it.
+    const oversized = selections({ ...roster, products: [{ ...group, selections: choices }] });
+    expect(yield* read(request, { pricing: unexpected, selections: () => Effect.succeed(oversized) })).toEqual({
+      kind: 'too_many',
+    });
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 

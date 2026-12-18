@@ -756,8 +756,9 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
     const grant = (issue: () => ReturnType<typeof searchCredential>) =>
       hop(Effect.suspend(issue).pipe(Effect.provideContext(grantTransport)));
     /**
-     * Search prices only a complete answer of 1 to 24 Products. A verified answer without Products is no results and
-     * needs no price; more matches than one priced answer holds can never be priced, so it is no outage to retry.
+     * Search prices only a complete answer of 1 to 24 Products whose selections fit one Catalog batch. A verified answer
+     * without Products is no results and needs no price; more matches, or more selections, than one priced answer holds
+     * can never be priced, so it is no outage to retry.
      */
     const unpricedAnswer = Effect.fnUntraced(function* unpricedAnswer(
       listing: Extract<SearchListing, { readonly state: 'results' }>,
@@ -776,7 +777,11 @@ export const readVerifiedRetailListing = Effect.fn('StorefrontSearch.verifiedRet
       ) {
         return { empty: true, listing, proof: discoveryProof } as const;
       }
-      if (next !== undefined || (total !== undefined && total.value > hits.length)) {
+      if (
+        listing.retailPricingDeclined !== undefined ||
+        next !== undefined ||
+        (total !== undefined && total.value > hits.length)
+      ) {
         return yield* channel.refuse({ code: 'REQUEST_TOO_LARGE' });
       }
       return yield* unavailable();

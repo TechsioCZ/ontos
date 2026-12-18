@@ -155,8 +155,10 @@ returned in each item's `prices[]`, limited to `exactTarget` when present. Each 
 request may add `filters.price` (`{ "min": "150", "max": "500" }`, either bound optional) and `sort: "PRICE_ASC"` or
 `"PRICE_DESC"` where the storefront offers them: Products are compared by the lowest comparable price of their
 relevant Variants and packages, those without one come last and never match a range, and a range answers facets
-`unavailable`. No match answers empty results; more matches than one priced page holds answers `REQUEST_TOO_LARGE`, so
-narrow the question rather than retry. There is no stock filter. When Pricing alone refuses or is out, the answer is
+`unavailable`. A Product, or an exact choice, that has no price for this customer answers `prices: []` beside the
+priced ones: show it without a price, never as zero. No match answers empty results; more matches, or more Variants
+and packages, than one priced page holds answers `REQUEST_TOO_LARGE`, so narrow the question rather than retry. There
+is no stock filter. When Pricing alone refuses or is out, the answer is
 the same verified Products without any `prices[]` and with `pricing: { "state": "unavailable" }`: show them without a
 price and ask again later for prices. A price range, a price order or facets with the Price facet cannot be answered
 then and are refused (`CUSTOMER_DATA_UNAVAILABLE`); a refused profile, customer context or discovery proof is never

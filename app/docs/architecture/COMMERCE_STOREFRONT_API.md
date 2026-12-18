@@ -1452,7 +1452,9 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   price, or minima in more than one basis, state no group, and the Products still answer. Under a range the groups
   stay `unavailable`: counts of other values would need prices of Products outside the answer. A priced question
   with no match answers empty results without asking Pricing; one with more matches than one priced page holds
-  answers `REQUEST_TOO_LARGE` (not retryable: narrow the question).
+  answers `REQUEST_TOO_LARGE` (not retryable: narrow the question), and so does one whose Products Catalog verified
+  have more selections than one priced batch holds (30): Catalog answers `too_many`, Search releases the page without
+  `retailPricing` and with `retailPricingDeclined: "TOO_MANY_SELECTIONS"`, and no Pricing is asked.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.

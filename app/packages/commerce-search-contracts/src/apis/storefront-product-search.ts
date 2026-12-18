@@ -149,11 +149,30 @@ export const RetailListingPricingSchema = Schema.Struct({
   );
 export type RetailListingPricing = typeof RetailListingPricingSchema.Type;
 
+/**
+ * A priced question whose complete answer Catalog verified has more selections than one priced batch holds
+ * (`CATALOG_SEARCH_PRICING_TARGET_LIMIT`). The Products are released without `retailPricing`; no retry can price them,
+ * so the question must be narrowed, just as for more matches than one priced page holds.
+ */
+export const RETAIL_PRICING_TOO_MANY = 'TOO_MANY_SELECTIONS' as const;
+export const RetailPricingDeclinedSchema = Schema.Literal(RETAIL_PRICING_TOO_MANY);
+
 const results = StorefrontListingResultsSchema.mapFields((fields) => ({
   ...fields,
   retailPricing: Schema.optionalKey(RetailListingPricingSchema),
+  retailPricingDeclined: Schema.optionalKey(RetailPricingDeclinedSchema),
 })).check(
-  Schema.makeFilter(({ facets, products: { hits, next, total }, retailPricing }) => {
+  Schema.makeFilter(({ facets, products: { hits, next, total }, retailPricing, retailPricingDeclined }) => {
+    if (retailPricingDeclined !== undefined) {
+      return (
+        (retailPricing === undefined &&
+          next === undefined &&
+          total?.value === hits.length &&
+          hits.length > 0 &&
+          hits.length <= 24) ||
+        'Expected a complete page without Retail pricing when Catalog declines to price it'
+      );
+    }
     if (retailPricing === undefined) {
       return true;
     }

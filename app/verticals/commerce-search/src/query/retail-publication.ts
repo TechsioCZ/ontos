@@ -3,6 +3,8 @@ import {
   catalogRetailSearchPricingCurrent,
   catalogRetailSearchPricingMatchesRequest,
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import type { CatalogRetailSearchPricingResponse } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
+import { RETAIL_PRICING_TOO_MANY } from '@app/commerce-search-contracts/storefront-product-search';
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import {
   decodeGuestSearchFenceRow,
@@ -145,6 +147,25 @@ const pricingDeadline = (
     : DateTime.min(sealed, DateTime.makeUnsafe(catalogBasis.nextBoundary));
 };
 
+/**
+ * The earliest one-unit handoff lease within `end`, or `null` when a handoff has no lease or was assessed before
+ * pricing began.
+ */
+const handoffDeadline = (
+  { pricing }: Extract<CatalogRetailSearchPricingResponse, { kind: 'verified' }>,
+  start: DateTime.Utc,
+  end: DateTime.Utc,
+) => {
+  let deadline = end;
+  for (const { evidence } of pricing.handoffs) {
+    if (evidence.validUntil === undefined || DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), start)) {
+      return null;
+    }
+    deadline = DateTime.min(deadline, DateTime.makeUnsafe(evidence.validUntil));
+  }
+  return deadline;
+};
+
 const matchesPricingScope = (
   context: RetailAdmission['context'],
   guest: DiscoveryContext['guest'],
@@ -224,7 +245,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     readAt: DateTime.Utc,
   ) {
     if (admission.pricing === undefined) {
-      return yield* Effect.void;
+      return yield* Effect.undefined;
     }
     const ids = new Set(refs.map(({ resourceId }) => resourceId));
     if (ids.size !== refs.length) {
@@ -233,7 +254,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     const ordered = productRefs.filter(({ resourceId }) => ids.has(resourceId));
     const { catalogBasis, releaseDeadline } = identity;
     const start = yield* DateTime.now;
-    let end = pricingDeadline(validUntil, lane.validUntil, identity);
+    const end = pricingDeadline(validUntil, lane.validUntil, identity);
     if (
       !matchesPricingScope(context, guest, identity, pin) ||
       DateTime.isLessThan(start, readAt) ||
@@ -249,6 +270,10 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     }
     const request = { amount: '1', expectedBasis: catalogBasis, productRefs: ordered } as const;
     const catalog = yield* admission.pricing(request).pipe(Effect.catch(unavailableCoreQuery));
+    if (catalog.kind === 'too_many') {
+      // Catalog verified more selections than one priced batch holds: the page is released without prices, saying so.
+      return RETAIL_PRICING_TOO_MANY;
+    }
     const now = yield* DateTime.now;
     if (
       DateTime.isLessThan(now, start) ||
@@ -258,11 +283,9 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
     ) {
       return yield* unavailableCoreQuery();
     }
-    for (const { evidence } of catalog.pricing.handoffs) {
-      if (evidence.validUntil === undefined || DateTime.isLessThan(DateTime.makeUnsafe(evidence.assessedAt), start)) {
-        return yield* unavailableCoreQuery();
-      }
-      end = DateTime.min(end, DateTime.makeUnsafe(evidence.validUntil));
+    const deadline = handoffDeadline(catalog, start, end);
+    if (deadline === null) {
+      return yield* unavailableCoreQuery();
     }
     const publication = coreSearchStableDigest({
       authority: stamp,
@@ -276,7 +299,7 @@ export const authorizeRetailPublication = Effect.fnUntraced(function* authorizeR
       catalog,
       context,
       publication,
-      validUntil: DateTime.min(end, renewedUntil),
+      validUntil: DateTime.min(deadline, renewedUntil),
     });
   });
   return {

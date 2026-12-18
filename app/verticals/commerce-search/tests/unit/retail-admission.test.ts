@@ -438,6 +438,14 @@ it.effect('relays only the exact one-unit Catalog request without the discovery 
   }),
 );
 
+it.effect('relays a roster Catalog states is too many to price as such, never as an outage', () =>
+  Effect.gen(function* relayTooMany() {
+    yield* TestClock.setTime(epoch);
+    const { pricing } = yield* pricedAdmission(() => ok({ kind: 'too_many' }));
+    expect(yield* pricing(pricingRequest)).toEqual({ kind: 'too_many' });
+  }),
+);
+
 it.effect('rejects foreign, non-unit and expired requests before Catalog', () =>
   Effect.gen(function* refuseInvalidRequest() {
     yield* TestClock.setTime(epoch);

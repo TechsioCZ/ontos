@@ -1,3 +1,4 @@
+import { RETAIL_PRICING_TOO_MANY } from '@app/commerce-search-contracts/storefront-product-search';
 import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { GuestCoverageSealSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
@@ -409,6 +410,8 @@ interface VerifiedPageObservation {
   readonly proof: VerifiedDiscoveryRelease;
   readonly rereadIdentity: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>>;
   readonly retailPricing?: RetailListingPricing;
+  /** Catalog verified more selections than one priced batch holds, so this complete answer has no Retail pricing. */
+  readonly retailPricingDeclined?: typeof RETAIL_PRICING_TOO_MANY;
   readonly slots: readonly Extract<
     Effect.Success<ReturnType<typeof planLexical>>,
     { kind: 'lexical' }
@@ -1194,7 +1197,20 @@ const pricingForPage = (
   productRefs.length > 0 &&
   productRefs.length <= 24
     ? retail.price(productRefs, discovery, identity, readAt)
-    : Effect.void;
+    : Effect.undefined;
+
+/** Released prices, Catalog's statement that the page has too many selections to price, or neither. */
+const retailFields = (
+  pricing: Effect.Success<ReturnType<typeof pricingForPage>>,
+  validUntil: DateTime.Utc,
+): Pick<VerifiedPageObservation, 'retailPricing' | 'retailPricingDeclined'> => {
+  if (pricing === undefined) {
+    return {};
+  }
+  return pricing === RETAIL_PRICING_TOO_MANY
+    ? { retailPricingDeclined: RETAIL_PRICING_TOO_MANY }
+    : { retailPricing: pricing(validUntil) };
+};
 
 /** Only an admitted Retail question that asked for one-unit prices releases the customer's own prices. */
 const releasesRetailPrices = (context: QueryContext) => context.retail?.pricing !== undefined;
@@ -1347,9 +1363,9 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     rereadIdentity,
     slots,
   };
-  const retailPricing = pricing?.(proof.validUntil);
-  const observation = retailPricing === undefined ? baseObservation : { ...baseObservation, retailPricing };
-  yield* guard(retailPricing);
+  const priceFields = retailFields(pricing, proof.validUntil);
+  const observation = { ...baseObservation, ...priceFields };
+  yield* guard(priceFields.retailPricing);
   const verifiedPage = new VerifiedPage(
     verifiedPageMint,
     Option.match(completeInput, {

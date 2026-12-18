@@ -1,4 +1,7 @@
-import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import type {
+  RETAIL_PRICING_TOO_MANY,
+  RetailListingPricing,
+} from '@app/commerce-search-contracts/storefront-product-search';
 import { asksForPrice } from '@app/commerce-search-contracts/domain/storefront-search';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { releaseCurrent } from './release.ts';
@@ -559,7 +562,10 @@ export const runCompleteListingPage: <E, R>(
   },
 );
 
-type ProductListingResponse = GroupResponse & { readonly retailPricing?: RetailListingPricing };
+type ProductListingResponse = GroupResponse & {
+  readonly retailPricing?: RetailListingPricing;
+  readonly retailPricingDeclined?: typeof RETAIL_PRICING_TOO_MANY;
+};
 type Ref = Parameters<typeof catalogSearchRefKey>[0];
 interface PricedSelection {
   readonly packageOption?: { readonly optionRef: Ref };
@@ -677,7 +683,10 @@ export const runProductListing: <E, R>(
         intent.facets === 'include' ? { ...outcome, facets: result.page.facets } : outcome,
       );
       yield* ensureGroupRelease(observation);
-      const { retailPricing } = observation;
+      const { retailPricing, retailPricingDeclined } = observation;
+      if (retailPricingDeclined !== undefined && response.state === 'results') {
+        return { ...response, retailPricingDeclined };
+      }
       if (retailPricing === undefined || response.state !== 'results') {
         return response;
       }

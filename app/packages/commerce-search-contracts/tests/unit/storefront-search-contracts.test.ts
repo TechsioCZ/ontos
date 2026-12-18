@@ -414,6 +414,23 @@ it.effect('rejects a discovery proof injected into a generated listing client an
   }),
 );
 
+it('states a declined Retail pricing only on a complete, nonempty page without prices', () => {
+  const decode = strict(storefrontProductSearchOperation.response);
+  const { products, result } = pricedPage();
+  const { retailPricing: _priced, ...unpriced } = result;
+  const declined = { ...unpriced, retailPricingDeclined: 'TOO_MANY_SELECTIONS' };
+  expect(Option.getOrThrow(decode(declined))).toMatchObject({ retailPricingDeclined: 'TOO_MANY_SELECTIONS' });
+  for (const invalid of [
+    { ...result, retailPricingDeclined: 'TOO_MANY_SELECTIONS' },
+    { ...declined, retailPricingDeclined: 'UNAVAILABLE' },
+    { ...declined, products: { ...products, next: 'more' } },
+    { ...declined, products: { ...products, total: { kind: 'exact', value: 2 } } },
+    { ...declined, products: { hits: [], total: { kind: 'exact', value: 0 } } },
+  ]) {
+    expect(Option.isNone(decode(invalid))).toBe(true);
+  }
+});
+
 it('binds internal Retail pricing to the entire returned page, context and one-unit amount', () => {
   const { assessedAt, catalog, context, fixture, id, products, response, result, retailPricing, validUntil } =
     pricedPage();

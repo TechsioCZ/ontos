@@ -158,6 +158,17 @@ it.effect('rolls back unavailable owner reads before returning an empty answer',
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
+it.effect('answers a roster too large for one priced batch as too many, not as an outage', () =>
+  Effect.gen(function* tooMany() {
+    const result = yield* run(request, {
+      scope: relay(),
+      transaction: (body) =>
+        body({ storefrontClientAdmitted: true, verify: () => Effect.succeed({ kind: 'too_many' }) }, facts),
+    });
+    expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'too_many' } });
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
 it.effect('withholds verified handoffs expiring while the owner transaction commits', () =>
   Effect.gen(function* afterCommit() {
     const result = yield* run(request, {

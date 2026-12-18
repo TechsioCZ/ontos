@@ -66,9 +66,10 @@ export interface RetailDisclosure {
 export interface RetailAdmission {
   readonly context: SignedInStorefrontDiscoveryContext;
   readonly disclose: (productRefs: readonly ProductRef[]) => Effect.Effect<RetailDisclosure, RetailFailure>;
+  /** Catalog's priced roster, or `too_many` when the Products have more selections than one priced batch holds. */
   readonly pricing?: (
     request: CatalogRetailSearchPricingRequest,
-  ) => Effect.Effect<Extract<CatalogRetailSearchPricingResponse, { kind: 'verified' }>, RetailFailure>;
+  ) => Effect.Effect<Exclude<CatalogRetailSearchPricingResponse, { kind: 'unavailable' }>, RetailFailure>;
 }
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
@@ -194,6 +195,9 @@ const pricingFor = (
     const verified = yield* readPricingResponse(answer).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
     );
+    if (verified.kind === 'too_many') {
+      return verified;
+    }
     if (verified.kind !== 'verified' || !catalogRetailSearchPricingMatchesRequest(request, verified)) {
       return yield* unavailable();
     }

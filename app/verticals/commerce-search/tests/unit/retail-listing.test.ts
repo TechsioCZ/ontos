@@ -236,6 +236,8 @@ interface Scenario {
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
   readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
+  /** Catalog states the priced Products have more selections than one priced batch holds. */
+  readonly tooMany?: true;
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -388,6 +390,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     pricing,
     renewed = approved,
     sort = listing.sort,
+    tooMany,
   }: Scenario = {}) => {
     const constraint = {
       activeGenerationKey,
@@ -557,7 +560,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         if (!catalog) {
           throw new Error('Unexpected Catalog call for an ineligible page');
         }
-        return catalog;
+        return tooMany === true ? ({ kind: 'too_many' } as const) : catalog;
       });
     const query = { ...listing, filters, pageSize, sort };
     const request = cursor === undefined ? query : { ...query, cursor };
@@ -822,6 +825,17 @@ it.effect('prices only approved matches in inventory order before renewing the e
     ]);
     const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
     expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
+  }),
+);
+
+it.effect('releases a page Catalog states is too many to price without prices, saying so', () =>
+  Effect.gen(function* checkTooMany() {
+    const attempt = yield* fixture();
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'TITLE_DESC' } as const;
+    const ordinary = yield* attempt(query).result;
+    const declined = attempt({ ...query, pricing: products.slice(0, 2), tooMany: true });
+    expect(yield* declined.result).toStrictEqual({ ...ordinary, retailPricingDeclined: 'TOO_MANY_SELECTIONS' });
+    expect(declined.events).toContain('catalog');
   }),
 );
 
