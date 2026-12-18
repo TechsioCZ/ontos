@@ -486,11 +486,33 @@ only through its fact sources, as every reason does.
   (first or successor) waits until every unit the active configuration asks of its storefront and language serves and
   sets the pointers in the same statement; a configuration activation points every assessed slice at exactly the
   serving units its readiness named, in its own transaction, also when only a group profile changed; the runner's own
-  pass only fills an empty pointer or clears one no longer asked for. A configuration that answers a group is not READY
-  for a storefront until that group's unit of its profile serves there (`GROUP_GENERATION_REQUIRED`); validation
-  requests the missing units and holds every unit it needs for a day (`held_until`), so the runner builds them and
-  does not retire them before activation. Storefront answers still come from the owner reads above; the query path
-  switches to the units in step 8 (design `category-content-index`).
+  pass (`attach_group_units`) fills, moves or clears a pointer only while the configuration generation it computed the
+  wanted units from is still active, so it never undoes an activation, and it moves a pointer when a release changed a
+  group profile or analyzer without a new lane (the old unit then retires). A configuration that answers a group is
+  not READY for a storefront until that group's unit of its profile serves there (`GROUP_GENERATION_REQUIRED`);
+  validation requests the missing units and holds every unit it needs for a day (`held_until`), so the runner builds
+  them and does not retire them before activation. Storefront answers still come from the owner reads above; the query
+  path switches to the units in step 8 (design `category-content-index`).
+- **A group unit that does not serve yet.** A lane sealed while a unit it needs still builds (or keeps failing) waits
+  VERIFIED: the runner's turn is not pending, a REBUILD of it is acknowledged, other slices and sellers are served as
+  usual, and each ordinary wake (at most 30 s, the group build's own retry) tries the build and the promotion again;
+  a seal that passes meanwhile is retired and rebuilt by the next claim. Staff see it in the projection status: the
+  slice's VERIFIED lane beside a unit of its storefront and language that is REQUESTED or `rebuilding`. Shoppers see an
+  honest "not available yet" only where nothing served before: a new storefront, language or company slice, and every
+  slice after RECOVER, answer search unavailable (no serving lane) until the unit serves, then recover by themselves.
+  A slice that already serves keeps its lane and its answers while its successor waits. A unit with nothing to index
+  (no public Category, no published Content) serves empty. The group's owner capability is a host fact, the one the
+  query path reads; a Tenant on which the Content module is not active needs no exception, because Content's runner
+  reads answer the Tenant under its tenant RLS without a module check, so its Content unit serves what Content holds
+  for it (nothing, if it never used the module) and product search is never held back by it.
+- **Deploying the group unit gates** (migrations `20261217231458_group_unit_gates`, then
+  `20261218005242_group_pointer_generation`). Between the migration and the new worker code, the old runner calls
+  `promote_lane` and `attach_group_units` with their dropped signatures, so each such call fails (42883) and is retried
+  at the idle wake: lanes sealed in that window do not promote yet, the group pointers are not attached, and nothing
+  else changes. Serving lanes keep serving and keep resealing in place, and every storefront read is unchanged, because
+  the readers do not use the pointers before step 8. The window is the length of one deployment; once the new code
+  runs, the waiting lanes promote at its first turns. Restoring the old signatures for that window would be a
+  compatibility routine that outlives the deploy, so none is kept.
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal
