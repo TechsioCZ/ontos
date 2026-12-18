@@ -609,6 +609,13 @@ const VariantRow = ({
             {cs.product.code}: {item.sku}
           </p>
         </div>
+        <StockLocations
+          dictionary={cs}
+          locale={money.locale}
+          locations={item.stockLocations}
+          mode="row"
+          unit={item.unit}
+        />
       </td>
       <td aria-label={item.sku}>
         <span className="sf-variant-table__sku">
@@ -627,13 +634,6 @@ const VariantRow = ({
         >
           {variantAvailabilityLabel(cs, item)}
         </strong>
-        <StockLocations
-          dictionary={cs}
-          locale={money.locale}
-          locations={item.stockLocations}
-          mode="row"
-          unit={item.unit}
-        />
       </td>
       <td>
         <div className="sf-variant-table__price">
@@ -641,13 +641,6 @@ const VariantRow = ({
             <span className="sf-variant-table__availability" data-available={isAvailable}>
               {variantAvailabilityLabel(cs, item)}
             </span>
-            <StockLocations
-              dictionary={cs}
-              locale={money.locale}
-              locations={item.stockLocations}
-              mode="row"
-              unit={item.unit}
-            />
           </div>
           {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
             <span className="grid gap-1">
@@ -862,7 +855,7 @@ const VariantPurchaseTable = ({
                   className="group/header relative"
                   style={{
                     ...tableHeaderStyle,
-                    width: "16%",
+                    width: "12%",
                   }}
                 >
                   <div className="inline-flex items-center gap-100 whitespace-nowrap">

@@ -20,7 +20,7 @@ describe("StockLocations", () => {
         unit="ks"
       />,
     );
-    expect(container.textContent).toBe("Sklad Praha: 3 ks");
+    expect(container.textContent).toBe("Sklad Praha 3");
     expect(container.textContent).not.toContain("Sklad Ostrava");
     expect(container.textContent).not.toContain("Sklad Brno");
   });

@@ -40,7 +40,6 @@ export const StockLocations = ({
             {cs.product.stockLocationQuantity(
               location.name,
               quantityText(location.quantity, locale),
-              unit,
             )}
           </span>
         ))}

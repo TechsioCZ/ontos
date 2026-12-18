@@ -1033,8 +1033,7 @@ export const en: Dictionary = {
     selectQuantity: "Choose quantity",
     sendToFriend: "Send to a friend",
     sku: "Product code",
-    stockLocationQuantity: (name: string, quantity: string, unit: string) =>
-      `${name}: ${quantity} ${unit}`,
+    stockLocationQuantity: (name: string, quantity: string) => `${name} ${quantity}`,
     stockLocations: "Warehouses",
     stockLocationUnknown: "Unknown",
     stockStatus: {

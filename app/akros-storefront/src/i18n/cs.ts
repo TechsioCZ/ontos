@@ -1030,8 +1030,7 @@ export const cs = {
     selectQuantity: "Zvolte množství",
     sendToFriend: "Poslat kamarádovi",
     sku: "Kód produktu",
-    stockLocationQuantity: (name: string, quantity: string, unit: string) =>
-      `${name}: ${quantity} ${unit}`,
+    stockLocationQuantity: (name: string, quantity: string) => `${name} ${quantity}`,
     stockLocations: "Sklady",
     stockLocationUnknown: "Neznámé",
     stockStatus: {

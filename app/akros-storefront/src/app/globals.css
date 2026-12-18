@@ -794,14 +794,25 @@ body {
 }
 
 .sf-variant-table__locations {
-  display: grid;
-  gap: var(--dimension-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dimension-2) var(--dimension-4);
   margin-top: var(--dimension-4);
   color: var(--color-fg-secondary);
   font-size: var(--text-xs);
   font-weight: var(--font-weight-regular);
   text-transform: none;
   white-space: normal;
+}
+
+.sf-variant-table__locations > span {
+  white-space: nowrap;
+}
+
+.sf-variant-table__locations > span + span::before {
+  content: "·";
+  margin-inline-end: var(--dimension-4);
+  color: var(--color-fg-secondary);
 }
 
 .sf-variant-table__price strong {
