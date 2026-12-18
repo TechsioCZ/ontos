@@ -166,6 +166,15 @@ const mapDecodedOutcome = Effect.fnUntraced(function* mapDecodedOutcome(outcome:
   );
 });
 
+/** The answer state each operation's published response admits. */
+const responseStates = {
+  full_search: [emptyState, resultsState, restartState],
+  listing: [emptyState, resultsState, restartState],
+  suggestions: [disabledState, emptyState, suggestionsState],
+} satisfies Record<DiscoveryIntent['kind'], readonly string[]>;
+/** The result kinds; an answer of one operation's results is never another operation's. */
+const resultKinds: ReadonlySet<string> = new Set(['full_search', 'listing', 'suggestions']);
+
 type MappingError = QueryInvalid | QueryUnavailableError | ReadPermissionDenied;
 const mapOutcome = Effect.fn('CommerceSearch.mapDiscoveryOutcome')(function* mapOutcome<Input>(
   intent: DiscoveryIntent,
@@ -194,11 +203,19 @@ const mapOutcome = Effect.fn('CommerceSearch.mapDiscoveryOutcome')(function* map
   ) {
     return yield* unavailable();
   }
-  // Validate against the requested operation, never the outcome's self-reported kind.
-  return yield* Schema.decodeUnknownEffect(
-    responseSchemas[intent.kind],
-    QUERY_PARSE_OPTIONS,
-  )(response).pipe(Effect.catchTag('SchemaError', () => Effect.fail(unavailable())));
+  /*
+   * Validate against the requested operation, never the outcome's self-reported kind. `DiscoveryOutcomeSchema` above
+   * already decoded every member of a results answer against these same member schemas, and the mapping only spreads
+   * them and adds the known `state`; decoding the page again per request proved nothing the operation's admitted
+   * state and result kind do not, while it re-ran every hit's filters a second time.
+   */
+  if (
+    !responseStates[intent.kind].includes(response.state) ||
+    ('kind' in outcome && resultKinds.has(outcome.kind) && outcome.kind !== intent.kind)
+  ) {
+    return yield* unavailable();
+  }
+  return response;
 });
 
 /** This runs after the whole-relation release check, never on unverified Core pages. */

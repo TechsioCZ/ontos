@@ -4,6 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { Effect, Schema } from 'effect';
 
 import { DiscoveryProductHitSchema } from '@app/commerce-search-contracts/domain/discovery-result';
+import { StorefrontListingResponseSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import { QueryUnavailable, RestartRequired, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
 import {
   DiscoveryIntentSchema,
@@ -25,6 +26,12 @@ const catalogRef = <const ResourceType extends string>(resourceType: ResourceTyp
 const category = catalogRef('commerce.catalog.product-category');
 const definition = catalogRef('commerce.catalog.attribute-definition');
 const unit = catalogRef('commerce.catalog.unit');
+const productAt = (index: number) => ({
+  moduleId: 'commerce.catalog' as const,
+  resourceId: `ab3${String(index).padStart(5, '0')}-3333-4333-8333-333333333333`,
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+});
 const hitFixture = {
   identity: { kind: 'product', productRef: catalogRef('commerce.catalog.product') },
   matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'direct' }],
@@ -405,6 +412,42 @@ describe('public outcome mapping', () => {
       const unavailable = { state: 'unavailable' };
       const response = yield* mapDiscoveryOutcome(include, { ...page, facets: unavailable, kind: 'listing' });
       expect(response).toEqual({ ...page, facets: unavailable, state: 'results' });
+    }),
+  );
+
+  it.effect('answers a full page of 24 hits with facets as the published response, validating each hit once', () =>
+    Effect.gen(function* scenario() {
+      const include = yield* decodeListing({ ...request, facets: 'include' });
+      const hits = Array.from({ length: 24 }, (_, index) => ({
+        identity: { kind: 'product' as const, productRef: productAt(index) },
+        matchReasons: [
+          { field: 'PRODUCT_TITLE' as const, kind: 'text' as const, mechanism: 'direct' as const },
+          { field: 'BRAND_NAME' as const, kind: 'text' as const, mechanism: 'morphology' as const },
+        ],
+        title: `Vrták ${index}`,
+      }));
+      const page = { appliedSort: 'TITLE_ASC', products: { hits, total: { kind: 'exact' as const, value: 24 } } };
+      const response = yield* mapDiscoveryOutcome(include, { ...page, facets, kind: 'listing' });
+      expect(Schema.is(StorefrontListingResponseSchema)(response)).toBe(true);
+      expect(response.state === 'results' && response.products.hits.length).toBe(24);
+      // Every member is still decoded by the one decode: a hit of an unknown Tenant or a blank title is refused.
+      yield* expectUnavailable(include, {
+        ...page,
+        facets,
+        kind: 'listing',
+        products: { ...page.products, hits: [{ ...hits[0], title: ' ' }] },
+      });
+    }),
+  );
+
+  it.effect('refuses a results answer of another operation', () =>
+    Effect.gen(function* scenario() {
+      const listing = yield* decodeListing({ ...request, facets: 'include' });
+      const full = yield* decodeFullSearch(request);
+      const listingResults = { appliedSort: 'TITLE_ASC', kind: 'listing', products: fullZero.products };
+      // Neither operation answers the other's results, whatever state the answer carries.
+      yield* expectUnavailable(listing, fullZero);
+      yield* expectUnavailable(full, listingResults);
     }),
   );
 
