@@ -148,6 +148,7 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   minimumIsStep: false,
   minimumQuantityText: '',
   originalPriceText: '',
+  packageFromErp: false,
   packageQuantityText: '',
   parameters: [],
   sourceUnit: '',
@@ -207,6 +208,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
     variant.originalPriceMinor === undefined || variant.originalPriceMinor === 0
       ? ''
       : czkText(variant.originalPriceMinor),
+  packageFromErp: variant.sourcePackaging === true,
   packageQuantityText: optionalText(variant.packageQuantity),
   parameters: (variant.parameters ?? []).map((parameter, index) => ({ ...parameter, key: index })),
   sourceUnit: variant.sourceUnit ?? '',

@@ -18,6 +18,7 @@ import { useImageSource } from './product-image-source.ts';
 import { PriceTierRows } from './product-sales-terms.tsx';
 import {
   erpOrderMultipleHelp,
+  erpPackageHelp,
   nextTierKey,
   parseQuantityText,
   tiersAtMinimumNote,
@@ -499,7 +500,8 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           size="sm"
         />
         <variantsFields.rows.packageQuantityText
-          disabled={disabled}
+          disabled={disabled || draft.packageFromErp === true}
+          {...(draft.packageFromErp === true ? { helpText: erpPackageHelp } : {})}
           id={`${idPrefix}-package`}
           inputMode="decimal"
           label={t('merchandise.ui.unitsPerPack')}

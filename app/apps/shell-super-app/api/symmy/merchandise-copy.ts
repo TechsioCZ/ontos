@@ -87,6 +87,8 @@ export const symmySourceCode = (sourceRecordId: string): string =>
 export interface SymmyVariantFigures {
   /** The ERP's order multiple (decimal text), or null when it states none; absent when it stated nothing. */
   readonly orderMultiple?: string | null;
+  /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
+  readonly packageQuantity?: string | null;
   readonly priceNetMinor?: number | null;
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
@@ -225,6 +227,26 @@ const variantFieldsOf = (
   return localized === undefined ? named : { ...named, localized };
 };
 
+/** A sales term the ERP stated: a decimal text of at most six places, which a number holds exactly enough. */
+const termNumber = (text: string | null) => (text === null ? null : Number(text));
+
+/** The sales terms an UpsertSourceProduct Variant carries. */
+type SalesTermsFields = {
+  -readonly [Term in 'orderMultiple' | 'packageQuantity']?: UpsertCommand['variants'][number][Term];
+};
+
+/** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
+const salesTermsFieldsOf = ({ orderMultiple, packageQuantity }: SymmyVariantFigures) => {
+  const fields: SalesTermsFields = {};
+  if (orderMultiple !== undefined) {
+    fields.orderMultiple = termNumber(orderMultiple);
+  }
+  if (packageQuantity !== undefined) {
+    fields.packageQuantity = termNumber(packageQuantity);
+  }
+  return fields;
+};
+
 /**
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
@@ -248,13 +270,9 @@ export const symmyUpsertSourceProductCommand = (
       return undefined;
     }
     const catalogVariantId = variant.variantId;
-    const { orderMultiple, priceNetMinor, stockObservations, stockOnHand } = figures.get(catalogVariantId) ?? {};
-    const named = variantFieldsOf(item, variant, name, sku);
-    // The ERP's order multiple; a decimal text of at most six places, which a number holds exactly enough to compare.
-    const fields =
-      orderMultiple === undefined
-        ? named
-        : { ...named, orderMultiple: orderMultiple === null ? null : Number(orderMultiple) };
+    const variantFigures = figures.get(catalogVariantId) ?? {};
+    const { priceNetMinor, stockObservations, stockOnHand } = variantFigures;
+    const fields = { ...variantFieldsOf(item, variant, name, sku), ...salesTermsFieldsOf(variantFigures) };
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
     if (stockOnHand === undefined) {
       variants.push(priced);
@@ -520,9 +538,7 @@ const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(func
   );
   const terms = new Map<string, SymmyVariantFigures>();
   for (const { salesTerms, variantId } of answer.items) {
-    if (salesTerms.orderMultiple !== undefined) {
-      terms.set(variantId, { orderMultiple: salesTerms.orderMultiple });
-    }
+    terms.set(variantId, salesTerms);
   }
   return terms;
 });

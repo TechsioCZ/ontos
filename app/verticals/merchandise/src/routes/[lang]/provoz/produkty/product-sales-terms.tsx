@@ -34,6 +34,7 @@ import {
   tiersAtMinimum,
   tiersAtMinimumNote,
   erpOrderMultipleHelp,
+  erpPackageHelp,
 } from './product-sales-terms-draft.ts';
 import type { TierDraft } from './product-sales-terms-draft.ts';
 import { fieldVerdict } from './product-form-validation.ts';
@@ -405,7 +406,8 @@ const SalesTermsFields = ({
               {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
             />
             <salesTermsForm.packageText
-              disabled={disabled}
+              disabled={disabled || product.sourcePackaging === true}
+              {...(product.sourcePackaging === true ? { helpText: erpPackageHelp } : {})}
               id="sales-package"
               inputMode="decimal"
               label={t('merchandise.ui.unitsPerPack')}

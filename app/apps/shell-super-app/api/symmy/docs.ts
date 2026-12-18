@@ -798,6 +798,11 @@ After the job completes, read the list's \`priceGroupRef\` from \`GET /price-lis
   entered is replaced and staff see it read-only. Left out, the shop keeps what it has. The shop checks the product
   page, the cart and the order itself, so ABRA no longer receives a line it refuses as \`není násobkem nedělitelného
   množství\`.
+- \`variants[].packaging.packageQuantity\`: the pieces in one pack, as a decimal text in the card's main unit, for
+  example \`"100"\`. The shop then offers whole packs beside loose pieces (2 packs + 3 pieces = 203). It never forces
+  a multiple of the pack; only \`orderMultiple\` does. Send \`null\` for no pack. Once sent, the ERP owns the pack and
+  staff see it read-only; left out, the shop keeps what it has. ABRA has no pack field on a store card today: AKROS
+  names the field (for example a second store unit with its \`unitrate\`), and Symmy maps it here.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -855,7 +860,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
         },
       },
       orderMultiple: {
-        summary: 'An ERP item sold only in multiples of 10 (ABRA x_indivisiblequantity 10)',
+        summary: 'An ERP item sold only in multiples of 10 (ABRA x_indivisiblequantity 10), in packs of 100',
         value: {
           products: [
             {
@@ -865,7 +870,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'SYMMY-TEST-0010' },
-                  packaging: { orderMultiple: '10' },
+                  packaging: { orderMultiple: '10', packageQuantity: '100' },
                   prices: [{ amount: '1.85', currencyCode: 'CZK' }],
                   sku: 'SYMMY-TEST-BY10',
                 },
@@ -893,7 +898,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
       },
     },
     responseExample: queuedJob,
-    summary: 'Send products, texts, item numbers, prices and order multiples',
+    summary: 'Send products, texts, item numbers, prices, order multiples and packs',
     tag: 'Products',
   },
 } satisfies Partial<Readonly<Record<SymmyRouteKey | keyof typeof demoRoutes, DocumentedRoute>>>;

@@ -63,6 +63,8 @@ export interface VariantDetailDraft {
   readonly minimumIsStep?: boolean;
   readonly minimumQuantityText: string;
   readonly originalPriceText: string;
+  /** The ERP owns the pack (`sourcePackaging`): it is shown, never edited. */
+  readonly packageFromErp?: boolean;
   readonly packageQuantityText: string;
   readonly parameters: readonly VariantParameterDraft[];
   readonly sourceUnit: string;
@@ -115,6 +117,7 @@ const VariantRowSchema = Schema.Struct({
   minimumQuantityText: Schema.String,
   name: Schema.String,
   originalPriceText: Schema.String,
+  packageFromErp: Schema.Boolean,
   packageQuantityText: Schema.String,
   parameters: VariantParametersSchema,
   price: NumberTextSchema,
@@ -148,6 +151,7 @@ const variantsForm = FormReact.make(
         minimumQuantityText: TextField,
         name: TextField,
         originalPriceText: TextField,
+        packageFromErp: unrenderedField<boolean>(),
         packageQuantityText: TextField,
         parameters: TextLensField<VariantParameters>,
         price: NumericField,
@@ -181,6 +185,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
   originalPriceText: draft.originalPriceText,
+  packageFromErp: draft.packageFromErp === true,
   packageQuantityText: draft.packageQuantityText,
   parameters: draft.parameters,
   price: { number: (parseCzkText(draft.priceText) ?? Number.NaN) / 100, text: draft.priceText },
@@ -205,6 +210,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,
     originalPriceText: row.originalPriceText,
+    packageFromErp: row.packageFromErp,
     packageQuantityText: row.packageQuantityText,
     parameters: row.parameters,
     priceText: row.price.text,

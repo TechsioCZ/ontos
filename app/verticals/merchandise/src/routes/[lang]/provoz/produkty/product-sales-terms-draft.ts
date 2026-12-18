@@ -154,3 +154,6 @@ export const nextTierKey = (tiers: readonly TierDraft[]): number => {
 /** Why a minimum whose order rule the ERP owns (`sourceOrderMultiple`) is shown but cannot be edited here. */
 export const erpOrderMultipleHelp =
   'Určuje ERP (Abra, nedělitelné množství): objednat lze jen násobky tohoto množství. Změňte ho v ERP.';
+
+/** Why a pack the ERP owns (`sourcePackaging`) is shown but cannot be edited here. */
+export const erpPackageHelp = 'Velikost balení určuje ERP (Abra). Změňte ji v ERP.';
