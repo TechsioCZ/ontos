@@ -6,8 +6,11 @@ import { Schema } from 'effect';
 export const MEDIA_DOCUMENT_MIME_TYPES = ['application/pdf'] as const;
 export type MediaDocumentMimeType = (typeof MEDIA_DOCUMENT_MIME_TYPES)[number];
 
-/** Stored byte limit of one document: the limit of a full image rendition. */
-export const MEDIA_DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+/**
+ * Stored byte limit of one document. A document is delivered as base64 inside a JSON answer, and the Storefront API
+ * edge reads at most 4 MiB of an owner answer: 2 MiB is about 2.7 MiB of base64. An ERP invoice is far smaller.
+ */
+export const MEDIA_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
 
 /** One uploaded document: its file name and its bytes as base64. */
 export const MediaDocumentUploadSchema = Schema.Struct({

@@ -23,6 +23,7 @@ const customerOrderErpState = Schema.Struct({
       Schema.Array(
         Schema.Struct({
           dueAt: Schema.optional(instant),
+          file: Schema.optional(Schema.Struct({ byteSize: Schema.Int, filename: orderText })),
           issuedAt: Schema.optional(instant),
           kind: OrderErpDocumentKindSchema,
           number: orderText,
@@ -49,6 +50,7 @@ const customerOrderErpState = Schema.Struct({
   ),
 });
 const customerOrder = Schema.Struct({
+  clientRequestId: Schema.optional(Schema.String),
   contact: Schema.optional(
     Schema.Struct({
       email: Schema.String,

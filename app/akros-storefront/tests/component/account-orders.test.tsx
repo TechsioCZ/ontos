@@ -130,6 +130,7 @@ describe("account orders from OntOS", () => {
       erpState: {
         documents: [
           {
+            file: { byteSize: 48_211, filename: "FV-12-2026.pdf" },
             issuedAt: "2026-10-13T08:00:00Z",
             kind: "INVOICE",
             number: "FV-12/2026",
@@ -137,6 +138,7 @@ describe("account orders from OntOS", () => {
             totalMinor: 24_200,
             variableSymbol: "2026002",
           },
+          { kind: "DELIVERY_NOTE", number: "DL-7/2026" },
         ],
         observedAt: "2026-10-13T08:05:00Z",
         shipments: [
@@ -158,6 +160,11 @@ describe("account orders from OntOS", () => {
     expect(within(documents).getByText("Faktura FV-12/2026")).toBeTruthy();
     expect(documents.textContent).toContain("uhrazeno 242,00\u00A0Kč");
     expect(documents.textContent).toContain("VS 2026002");
+    // Only a document whose PDF the ERP delivered downloads, from the customer's own order.
+    const downloads = within(documents).getAllByRole("link", { name: "Stáhnout PDF" });
+    expect(downloads.map((link) => link.getAttribute("href"))).toEqual([
+      `/api/ontos/orders/${reportedOrder.id}/documents/${encodeURIComponent("INVOICE~FV-12/2026")}`,
+    ]);
     const shipments = document.querySelector<HTMLElement>("[data-order-shipments]");
     assert.ok(shipments);
     expect(within(shipments).getByText("Číslo zásilky 40512345678")).toBeTruthy();

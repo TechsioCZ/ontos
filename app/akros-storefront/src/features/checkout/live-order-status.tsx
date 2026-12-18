@@ -2,7 +2,9 @@
 import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
-import { isOnlinePaymentDue } from "@/ontos/order-model";
+import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { isOnlinePaymentDue, orderDocumentHref } from "@/ontos/order-model";
+import type { CustomerOrderDocument } from "@/ontos/order-model";
 import { methodName } from "./method-name";
 import { OnlinePaymentDue } from "./online-payment";
 
@@ -15,9 +17,13 @@ interface StatusPayment {
   status: "UNPAID" | "PENDING" | "PAID" | "FAILED" | "CANCELLED";
 }
 
+/** A document of the order with a PDF to download. */
+type StatusDocument = Required<Pick<CustomerOrderDocument, "file" | "kind" | "number">>;
+
 type State =
   | { kind: "loading" }
   | {
+      documents: readonly StatusDocument[];
       kind: "ready";
       payment?: StatusPayment;
       status: string | undefined;
@@ -36,6 +42,15 @@ const statusPaymentSchema = Schema.Struct({
 });
 const isStatusEnvelope = Schema.is(
   Schema.Struct({
+    documents: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          file: Schema.Struct({ byteSize: Schema.Int, filename: Schema.String }),
+          kind: OrderErpDocumentKindSchema,
+          number: Schema.String,
+        }),
+      ),
+    ),
     final: Schema.optionalKey(Schema.Unknown),
     payment: Schema.optionalKey(statusPaymentSchema),
     status: Schema.optionalKey(Schema.Unknown),
@@ -87,6 +102,11 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
         }
         if (isStatusEnvelope(body)) {
           const ready: Extract<State, { kind: "ready" }> = {
+            documents: (body.documents ?? []).map(({ file, kind, number }) => ({
+              file: { byteSize: file.byteSize, filename: file.filename },
+              kind,
+              number,
+            })),
             kind: "ready",
             status: isStatusText(body.status) ? body.status : undefined,
             statusLabel: body.statusLabel,
@@ -219,6 +239,27 @@ export const LiveOrderStatus = ({
           </>
         )}
       </output>
+      {state.kind === "ready" && state.documents.length > 0 && (
+        <section aria-labelledby="guest-order-documents-title" className="grid gap-2">
+          <h2 className="font-bold" id="guest-order-documents-title">
+            {account.orderDetail.erpDocuments}
+          </h2>
+          <ul className="grid gap-1" data-order-documents>
+            {state.documents.map((document) => (
+              <li key={`${document.kind}|${document.number}`}>
+                <a
+                  className="underline"
+                  download={document.file.filename}
+                  href={orderDocumentHref(orderId, document, clientRequestId)}
+                >
+                  {account.orderDetail.erpDocumentKinds[document.kind]} {document.number} (
+                  {account.orderDetail.erpDocumentDownload})
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {paymentDue && <OnlinePaymentDue clientRequestId={clientRequestId} orderId={orderId} />}
     </>
   );

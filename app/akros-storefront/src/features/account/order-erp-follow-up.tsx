@@ -1,6 +1,7 @@
 import type { Dictionary } from "@/i18n";
 import { formatPrice } from "@/lib/format";
 import type { MoneyFormat } from "@/lib/format";
+import { orderDocumentHref } from "@/ontos/order-model";
 import type {
   CustomerOrder,
   CustomerOrderDocument,
@@ -88,7 +89,10 @@ export const OrderShipments = ({
   );
 };
 
-/** The order's ERP documents (invoices, advance invoices, credit notes, delivery notes) by kind and number. */
+/**
+ * The order's ERP documents (invoices, advance invoices, credit notes, delivery notes) by kind and number; a document
+ * whose PDF the ERP delivered downloads from the order (the signed-in customer's own order only).
+ */
 export const OrderDocuments = ({
   copy,
   locale,
@@ -98,7 +102,7 @@ export const OrderDocuments = ({
   copy: Copy;
   locale: string;
   money: MoneyFormat;
-  order: Pick<CustomerOrder, "erpState">;
+  order: Pick<CustomerOrder, "erpState" | "id">;
 }) => {
   const documents = order.erpState?.documents ?? [];
   if (documents.length === 0) {
@@ -114,6 +118,15 @@ export const OrderDocuments = ({
             </p>
             {documentFacts(document, copy, locale, money).length > 0 && (
               <p>{documentFacts(document, copy, locale, money).join(" · ")}</p>
+            )}
+            {document.file !== undefined && (
+              <a
+                className="underline"
+                download={document.file.filename}
+                href={orderDocumentHref(order.id, document)}
+              >
+                {copy.erpDocumentDownload}
+              </a>
             )}
           </li>
         ))}
@@ -132,7 +145,7 @@ export const OrderErpFollowUp = ({
   copy: Copy;
   locale: string;
   money: MoneyFormat;
-  order: Pick<CustomerOrder, "erpState">;
+  order: Pick<CustomerOrder, "erpState" | "id">;
 }) =>
   (order.erpState?.shipments?.length ?? 0) + (order.erpState?.documents?.length ?? 0) ===
   0 ? null : (

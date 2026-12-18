@@ -41,7 +41,7 @@ const unavailable = (cause?: unknown) =>
 
 const rejectionReasons = {
   media_content_invalid: 'Soubor dokladu není platný base64.',
-  media_too_large: 'Soubor dokladu je větší než 5 MiB.',
+  media_too_large: 'Soubor dokladu je větší než 2 MiB.',
   media_type_unsupported: 'Doklad musí být PDF.',
 } satisfies Readonly<Record<MediaUploadRejected['code'], string>>;
 

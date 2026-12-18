@@ -9732,17 +9732,7 @@
           "required": true,
           "type": "integer"
         },
-        "200.orders[].erpState.documents[].file.contentSha256": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
         "200.orders[].erpState.documents[].file.filename": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.orders[].erpState.documents[].file.mediaAssetId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -10282,6 +10272,46 @@
           "enum": [],
           "required": false,
           "type": "null|object"
+        },
+        "200.orderStatus.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orderStatus.documents[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file.byteSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.documents[].file.filename": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.orderStatus.id": {
           "enum": [],
@@ -12919,17 +12949,7 @@
           "required": true,
           "type": "integer"
         },
-        "200.orders[].erpState.documents[].file.contentSha256": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
         "200.orders[].erpState.documents[].file.filename": {
-          "enum": [],
-          "required": true,
-          "type": "string"
-        },
-        "200.orders[].erpState.documents[].file.mediaAssetId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -13469,6 +13489,46 @@
           "enum": [],
           "required": false,
           "type": "null|object"
+        },
+        "200.orderStatus.documents": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.orderStatus.documents[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orderStatus.documents[].file.byteSize": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "200.orderStatus.documents[].file.filename": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].kind": {
+          "enum": [
+            "CREDIT_NOTE",
+            "DELIVERY_NOTE",
+            "DEPOSIT_INVOICE",
+            "INVOICE"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.orderStatus.documents[].number": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "200.orderStatus.id": {
           "enum": [],

@@ -49,6 +49,7 @@ export const cs = {
       cutReorderAction: "Nastavit stejný řez",
       cutReorderHint: "Cenu a dostupnost uvidíte před přidáním do košíku.",
       cutReorderTitle: "Nařezané profily",
+      erpDocumentDownload: "Stáhnout PDF",
       erpDocumentDue: (date: string) => `splatnost ${date}`,
       erpDocumentIssued: (date: string) => `vystaveno ${date}`,
       erpDocumentKinds: {

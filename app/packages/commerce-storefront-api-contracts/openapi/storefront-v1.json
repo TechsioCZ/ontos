@@ -28879,6 +28879,34 @@
                           "erpState": {
                             "type": "object",
                             "properties": {
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              },
                               "documents": {
                                 "type": "array",
                                 "items": {
@@ -28923,26 +28951,15 @@
                                           "maximum": 9007199254740991,
                                           "exclusiveMinimum": 0
                                         },
-                                        "contentSha256": {
-                                          "type": "string",
-                                          "pattern": "^[\\da-f]{64}$"
-                                        },
                                         "filename": {
                                           "type": "string",
                                           "minLength": 1,
                                           "maxLength": 255
-                                        },
-                                        "mediaAssetId": {
-                                          "type": "string",
-                                          "minLength": 1,
-                                          "maxLength": 80
                                         }
                                       },
                                       "required": [
                                         "byteSize",
-                                        "contentSha256",
-                                        "filename",
-                                        "mediaAssetId"
+                                        "filename"
                                       ],
                                       "additionalProperties": false
                                     }
@@ -28952,36 +28969,7 @@
                                     "number"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "maxItems": 50
-                              },
-                              "observedAt": {
-                                "type": "string"
-                              },
-                              "shipments": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "carrier": {
-                                      "type": "string"
-                                    },
-                                    "packageState": {
-                                      "type": "string"
-                                    },
-                                    "shippedAt": {
-                                      "type": "string"
-                                    },
-                                    "trackingNumber": {
-                                      "type": "string"
-                                    },
-                                    "trackingUrl": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                },
-                                "maxItems": 20
+                                }
                               }
                             },
                             "required": [
@@ -29009,6 +28997,52 @@
                         {
                           "type": "object",
                           "properties": {
+                            "documents": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "file": {
+                                    "type": "object",
+                                    "properties": {
+                                      "byteSize": {
+                                        "type": "integer",
+                                        "maximum": 9007199254740991,
+                                        "exclusiveMinimum": 0
+                                      },
+                                      "filename": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "byteSize",
+                                      "filename"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "DEPOSIT_INVOICE",
+                                      "INVOICE",
+                                      "CREDIT_NOTE",
+                                      "DELIVERY_NOTE"
+                                    ]
+                                  },
+                                  "number": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "file",
+                                  "kind",
+                                  "number"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "id": {
                               "type": "string"
                             },
@@ -32914,6 +32948,34 @@
                           "erpState": {
                             "type": "object",
                             "properties": {
+                              "observedAt": {
+                                "type": "string"
+                              },
+                              "shipments": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "carrier": {
+                                      "type": "string"
+                                    },
+                                    "packageState": {
+                                      "type": "string"
+                                    },
+                                    "shippedAt": {
+                                      "type": "string"
+                                    },
+                                    "trackingNumber": {
+                                      "type": "string"
+                                    },
+                                    "trackingUrl": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 20
+                              },
                               "documents": {
                                 "type": "array",
                                 "items": {
@@ -32958,26 +33020,15 @@
                                           "maximum": 9007199254740991,
                                           "exclusiveMinimum": 0
                                         },
-                                        "contentSha256": {
-                                          "type": "string",
-                                          "pattern": "^[\\da-f]{64}$"
-                                        },
                                         "filename": {
                                           "type": "string",
                                           "minLength": 1,
                                           "maxLength": 255
-                                        },
-                                        "mediaAssetId": {
-                                          "type": "string",
-                                          "minLength": 1,
-                                          "maxLength": 80
                                         }
                                       },
                                       "required": [
                                         "byteSize",
-                                        "contentSha256",
-                                        "filename",
-                                        "mediaAssetId"
+                                        "filename"
                                       ],
                                       "additionalProperties": false
                                     }
@@ -32987,36 +33038,7 @@
                                     "number"
                                   ],
                                   "additionalProperties": false
-                                },
-                                "maxItems": 50
-                              },
-                              "observedAt": {
-                                "type": "string"
-                              },
-                              "shipments": {
-                                "type": "array",
-                                "items": {
-                                  "type": "object",
-                                  "properties": {
-                                    "carrier": {
-                                      "type": "string"
-                                    },
-                                    "packageState": {
-                                      "type": "string"
-                                    },
-                                    "shippedAt": {
-                                      "type": "string"
-                                    },
-                                    "trackingNumber": {
-                                      "type": "string"
-                                    },
-                                    "trackingUrl": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "additionalProperties": false
-                                },
-                                "maxItems": 20
+                                }
                               }
                             },
                             "required": [
@@ -33044,6 +33066,52 @@
                         {
                           "type": "object",
                           "properties": {
+                            "documents": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "file": {
+                                    "type": "object",
+                                    "properties": {
+                                      "byteSize": {
+                                        "type": "integer",
+                                        "maximum": 9007199254740991,
+                                        "exclusiveMinimum": 0
+                                      },
+                                      "filename": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "byteSize",
+                                      "filename"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                      "DEPOSIT_INVOICE",
+                                      "INVOICE",
+                                      "CREDIT_NOTE",
+                                      "DELIVERY_NOTE"
+                                    ]
+                                  },
+                                  "number": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "file",
+                                  "kind",
+                                  "number"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "id": {
                               "type": "string"
                             },
