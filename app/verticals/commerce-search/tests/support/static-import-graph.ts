@@ -6,10 +6,10 @@ import { Schema } from 'effect';
 
 export const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 
-// oxlint-disable-next-line sonarjs/super-linear-regex -- Import statements are line-anchored; the lazy span only reaches the next quote; expires: 2027-03-31.
-const importFrom = /^\s*(?:import|export)\s+(?!type\s)[^'";]*\bfrom\s*['"](?<spec>[^'"]+)['"]/gmu;
-// oxlint-disable-next-line sonarjs/super-linear-regex -- Side-effect imports have a fixed short shape and stop at the first quote; expires: 2027-03-31.
-const importSideEffect = /^\s*import\s*['"](?<spec>[^'"]+)['"]/gmu;
+// Both patterns start at a line start with spaces or tabs only, and no two neighbouring quantifiers can match the
+// same character, so matching stays linear in the file size.
+const importFrom = /^[ \t]*(?:import|export)\b(?!\s+type\s)[^'";]*\bfrom\s*['"](?<spec>[^'"]+)['"]/gmu;
+const importSideEffect = /^[ \t]*import[ \t]*['"](?<spec>[^'"]+)['"]/gmu;
 const importDynamic = /\bimport\(\s*['"](?<spec>[^'"]+)['"]\s*\)/gu;
 const parsedExtension = /\.(?:ts|tsx|mts)$/u;
 const appSpecifier = /^@app\/(?<name>[^/]+)(?:\/(?<sub>.+))?$/u;
