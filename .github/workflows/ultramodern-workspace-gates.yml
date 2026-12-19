@@ -312,7 +312,7 @@ jobs:
             }
           - {
               shard: 5,
-              units: verticals/party-registry verticals/property-leasing verticals/finance-billing verticals/property-portfolio verticals/commerce-cart verticals/promotion verticals/content,
+              units: verticals/party-registry verticals/property-leasing verticals/finance-billing verticals/property-portfolio verticals/commerce-cart verticals/promotion verticals/content verticals/channel-publication,
             }
           - {
               shard: 6,
