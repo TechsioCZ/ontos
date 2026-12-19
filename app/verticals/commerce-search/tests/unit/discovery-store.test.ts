@@ -1,3 +1,9 @@
+import { observeMarketCatalogStorefrontAssociatedWorker } from '../../src/workers/observe-market-catalog-storefront-associated.worker.ts';
+import { outboxTopic as StorefrontAssociatedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-associated-v1';
+import { observeMarketCatalogStorefrontAssociationRemovedWorker } from '../../src/workers/observe-market-catalog-storefront-association-removed.worker.ts';
+import { outboxTopic as StorefrontAssociationRemovedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-association-removed-v1';
+import { observeMarketCatalogStorefrontAssociationRevisedWorker } from '../../src/workers/observe-market-catalog-storefront-association-revised.worker.ts';
+import { outboxTopic as StorefrontAssociationRevisedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-association-revised-v1';
 import { observeMarketCatalogMarketActivatedWorker } from '../../src/workers/observe-market-catalog-market-activated.worker.ts';
 import {
   outboxProducerModuleKey as marketProducerModuleKey,
@@ -660,6 +666,33 @@ it.effect('every Market fact notice wakes the runner of every verified seller wh
       ]);
       expect(delivered.advanced).toEqual([sellerWake]);
     }
+  }),
+);
+
+it.effect('every storefront association notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* associationWakesTheRunner() {
+    expect(marketProducerModuleKey).toBe('commerce.market-catalog');
+    for (const [worker, topic] of [
+      [observeMarketCatalogStorefrontAssociatedWorker, StorefrontAssociatedTopic],
+      [observeMarketCatalogStorefrontAssociationRemovedWorker, StorefrontAssociationRemovedTopic],
+      [observeMarketCatalogStorefrontAssociationRevisedWorker, StorefrontAssociationRevisedTopic],
+    ] as const) {
+      expect(outboxWorkers).toContain(worker);
+      const { descriptor } = worker;
+      expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+        marketProducerModuleKey,
+        topic,
+        'required',
+      ]);
+      const delivered = yield* deliverNotice(worker, tenantId);
+      expect(delivered.noted).toEqual([
+        `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+        `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+      ]);
+      expect(delivered.advanced).toEqual([sellerWake]);
+    }
+    const other = yield* deliverNotice(observeMarketCatalogStorefrontAssociatedWorker, otherTenantId);
+    expect(other.noted).toEqual([`${otherTenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`]);
   }),
 );
 
