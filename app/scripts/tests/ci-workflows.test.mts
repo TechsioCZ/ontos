@@ -2358,6 +2358,7 @@ const WHOLE_FILES = {
     'packages/core-runtime/tests/integration/core-media-recovery-s3.test.ts',
     'packages/core-runtime/tests/integration/core-media-upload-edge.test.ts',
     'packages/core-runtime/tests/integration/core-media-restore-verification-s3.test.ts',
+    'packages/core-runtime/tests/integration/core-media-s3-erase.test.ts',
   ],
   './verticals/party-registry': ['verticals/party-registry/tests/integration/party-identity-runtime.test.ts'],
   './verticals/pricing': ['verticals/pricing/tests/integration/market-revision-whole-current-pricing-postgres.test.ts'],
