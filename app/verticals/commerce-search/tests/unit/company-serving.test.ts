@@ -12,7 +12,10 @@ import {
   CounterpartyStorefrontDiscoveryContextSchema,
   signedInStorefrontDiscoveryContextOperation,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { CommerceSearchCategoryHitSchema } from '@app/commerce-search-contracts/domain/identity';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
 import { StorefrontProductSearchRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import type { StorefrontProductSearchResponseSchema } from '@app/commerce-search-contracts/storefront-product-search';
 import { StorefrontSearchRequestSchema } from '@app/commerce-search-contracts/storefront-search';
@@ -60,6 +63,7 @@ import { discoveryStructuredProfile } from '../../src/configuration/policy/profi
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { discoveryLexicalScope, facetOptionsOf, laneStructured } from '../../src/projection/lane-build/descriptor.ts';
+import { discoveryCodeTarget } from '../../src/projection/document/evidence.ts';
 import {
   discoveryProjectionUnit,
   discoveryProjectionWorker,
@@ -135,10 +139,36 @@ const product = (resourceId: string): ProductRef => ({
 });
 const publicProduct = product(id(60));
 const privateProduct = product(id(61));
+const privateVariant = {
+  moduleId: 'commerce.catalog',
+  resourceId: id(62),
+  resourceType: 'commerce.catalog.variant',
+  tenantId,
+} as const;
+/** A SKU only company A's lane indexes, distinct from both Product titles. */
+const privateSku = 'ZQ-7731-K9';
 /** The public Category every audience is shown the same way, without a Product count. */
 const publicCategoryHit = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
   identity: category,
   title: 'Tables',
+});
+/** A published Content hit every audience is shown the same way. */
+const publicContentHit = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+  identity: {
+    contentRef: {
+      moduleId: 'commerce.content',
+      resourceId: id(12),
+      resourceType: 'commerce.content.content',
+      tenantId,
+    },
+    kind: 'content',
+    language: languageTag,
+    pageUse: 'guide',
+    publicationRevision: '1',
+    publicationScope: 'TENANT',
+    representationId: 'page',
+  },
+  title: 'Table guide',
 });
 
 /** Each audience's own lane: only company A's sealed set holds A's private Product. */
@@ -150,7 +180,7 @@ const audiences = {
 type Audience = keyof typeof audiences;
 const titleOf = (ref: ProductRef) => (ref.resourceId === privateProduct.resourceId ? 'Table private' : 'Table public');
 
-const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
+const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOnly: boolean) {
   const { options } = discoveryDefaultsV1;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
@@ -172,7 +202,13 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
   // Core keeps one registration per lane: each audience's lane is its own in-memory projection.
   for (const [audience, { laneId, products: sealed }] of Object.entries(audiences)) {
     // Without A's private Product, A's lane holds exactly what B's and the Guest's hold.
-    const products = audience === 'A' && !aPrivate ? [publicProduct] : sealed;
+    // A Guest-only Product is in the Guest lane while neither company's seal includes it.
+    let products: readonly ProductRef[] = sealed;
+    if (audience === 'A' && !aPrivate) {
+      products = [publicProduct];
+    } else if (audience === 'guest' && guestOnly) {
+      products = [publicProduct, privateProduct];
+    }
     const registrations = [
       {
         ...discoveryReadRegistration({
@@ -209,7 +245,17 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
       searchableText: [],
       sourceRevision: '1',
       structured: {
-        codes: [],
+        codes:
+          ref.resourceId === privateProduct.resourceId
+            ? [
+                {
+                  kind: 'sku',
+                  state: 'current' as const,
+                  target: discoveryCodeTarget(true, { kind: 'VARIANT', variantRef: privateVariant }),
+                  value: privateSku,
+                },
+              ]
+            : [],
         facetDictionary: { binding, entries: [{ facet, payload: coreSearchStableJson(category), term }] },
         facets: [{ facet, values: [{ kind: 'term' as const, value: term }] }],
         fields: [{ role: 't', text: titleOf(ref) }],
@@ -430,10 +476,13 @@ const readsOf = (names: readonly string[]) => {
   return counted;
 };
 
-const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { readonly aPrivate?: boolean } = {}) {
+const fixture = Effect.fnUntraced(function* fixture({
+  aPrivate = true,
+  guestOnly = false,
+}: { readonly aPrivate?: boolean; readonly guestOnly?: boolean } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate);
+  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate, guestOnly);
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
   const entryOf = (audience: Audience, movedSeal: boolean, configurationGeneration: number) => {
@@ -570,7 +619,7 @@ const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { reado
       },
       groups: {
         categories: () => Effect.succeed([publicCategoryHit]),
-        content: () => Effect.succeed([]),
+        content: () => Effect.succeed([publicContentHit]),
       },
       storefrontFence: {
         catalogStamp: () => Effect.succeed(Option.some('categories-1')),
@@ -744,7 +793,11 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
     const searched = yield* attempt.search({ ...searchRequest, ...buyer('A') });
     expect(productIds(searched)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
     // Categories and articles are the public results a Guest gets, without any Product count.
-    expect(searched).toMatchObject({ categories: { hits: [publicCategoryHit], state: 'ready' }, state: 'results' });
+    expect(searched).toMatchObject({
+      categories: { hits: [publicCategoryHit], state: 'ready' },
+      content: { hits: [publicContentHit], state: 'ready' },
+      state: 'results',
+    });
     const suggested = yield* attempt.suggest({ ...searchRequest, ...buyer('A') });
     expect(productIds(suggested)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
     // Every page read only A's lane and was verified against A's seal with A's buyer proof.
@@ -756,6 +809,31 @@ it.effect("serves company A's buyer A's private Product on listing, full search 
       expect(verification).toMatchObject({ counterpartyId: companyA, digest: audiences.A.digest, proof: proofs.A });
     }
     expect(attempt.ownerCalls().filter((name) => name !== 'signedIn' && name !== 'companyCoverage')).toEqual([]);
+  }),
+);
+
+it.effect('gives every business buyer and a Guest the same public Category and Content groups', () =>
+  Effect.gen(function* publicGroups() {
+    const attempt = (yield* fixture())();
+    for (const audience of [buyer('A'), buyer('B'), {}]) {
+      const searched = yield* attempt.search({ ...searchRequest, ...audience });
+      expect(searched).toMatchObject({
+        categories: { hits: [publicCategoryHit], state: 'ready' },
+        content: { hits: [publicContentHit], state: 'ready' },
+        state: 'results',
+      });
+      const suggested = yield* attempt.suggest({ ...searchRequest, ...audience });
+      if (suggested.state !== 'suggestions') {
+        return yield* Effect.die('Expected suggestions');
+      }
+      expect(suggested.groups.find(({ group }) => group === 'CATEGORIES')).toMatchObject({
+        hits: [{ identity: publicCategoryHit.identity, title: publicCategoryHit.title }],
+      });
+      expect(suggested.groups.find(({ group }) => group === 'CONTENT')).toMatchObject({
+        hits: [{ identity: publicContentHit.identity, title: publicContentHit.title }],
+      });
+    }
+    return yield* Effect.void;
   }),
 );
 
@@ -778,6 +856,75 @@ it.effect("gives company B's buyer and a Guest no hit, suggestion, facet value o
       attempt.verified.every(({ counterpartyId, proof }) => counterpartyId === companyB && proof === proofs.B),
     ).toBe(true);
   }),
+);
+
+it.effect('never lets a Guest positive entry authorize a company without explicit Assortment equivalence', () =>
+  Effect.gen(function* guestToB2b() {
+    const attempt = (yield* fixture({ aPrivate: false, guestOnly: true }))();
+    const guest = yield* attempt.listing({ ...listingRequest, pageSize: 2 });
+    expect(guest).toMatchObject({
+      facets: { groups: [{ values: [{ count: 2, value: category }] }], state: 'ready' },
+      products: { total: { kind: 'exact', value: 2 } },
+    });
+    expect(productIds(guest)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
+    // The same Tenant's Guest lane holds the private Product, but neither company reuses it:
+    // each company is served only by its own seal, without the hit, suggestion, facet value or count.
+    for (const company of ['A', 'B'] as const) {
+      const listed = yield* attempt.listing({ ...listingRequest, ...buyer(company), pageSize: 2 });
+      expect(listed).toMatchObject({
+        facets: { groups: [{ values: [{ count: 1, value: category }] }], state: 'ready' },
+        products: { hits: [{ identity: { productRef: publicProduct } }], total: { kind: 'exact', value: 1 } },
+      });
+      expect(productIds(listed)).toEqual([publicProduct.resourceId]);
+      expect(productIds(yield* attempt.search({ ...searchRequest, ...buyer(company) }))).toEqual([
+        publicProduct.resourceId,
+      ]);
+      expect(productIds(yield* attempt.suggest({ ...searchRequest, ...buyer(company) }))).toEqual([
+        publicProduct.resourceId,
+      ]);
+    }
+  }),
+);
+
+it.effect(
+  "never reveals company A's private SKU, title or Product to company B or a Guest on suggestions, even after revocation",
+  () =>
+    Effect.gen(function* privateSkuOnlyForA() {
+      const attempt = (yield* fixture())();
+      const exactSku = { languageTag, query: privateSku } as const;
+      const aSuggested = yield* attempt.suggest({ ...exactSku, ...buyer('A') });
+      expect(productIds(aSuggested)).toEqual([privateProduct.resourceId]);
+      expect(
+        aSuggested.state === 'suggestions' && aSuggested.groups.find(({ group }) => group === 'PRODUCTS'),
+      ).toMatchObject({
+        group: 'PRODUCTS',
+        hits: [{ identity: { kind: 'product', productRef: privateProduct }, title: 'Table private' }],
+      });
+      // B and a Guest answer exactly the same whether or not A's private Product exists, and name none of it.
+      const observe = Effect.fnUntraced(function* observe(aPrivate: boolean) {
+        const other = (yield* fixture({ aPrivate }))();
+        const answers: ReadResult[] = [];
+        for (const audience of [buyer('B'), {}]) {
+          answers.push(yield* other.suggest({ ...exactSku, ...audience }));
+        }
+        return answers;
+      });
+      const withPrivate = yield* observe(true);
+      expect(yield* observe(false)).toStrictEqual(withPrivate);
+      for (const answer of withPrivate) {
+        const text = JSON.stringify(answer);
+        expect(productIds(answer)).not.toContain(privateProduct.resourceId);
+        expect(text).not.toContain(privateSku);
+        expect(text).not.toContain('Table private');
+        expect(text).not.toContain(privateProduct.resourceId);
+        expect(text).not.toContain(privateVariant.resourceId);
+      }
+      const refused = yield* Effect.flip(attempt.suggest({ ...exactSku, ...buyer('revoked') }));
+      expect(Schema.is(ReadPermissionDenied)(refused)).toBe(true);
+      expect(JSON.stringify(refused)).not.toContain(privateSku);
+      expect(JSON.stringify(refused)).not.toContain('Table private');
+      expect(JSON.stringify(refused)).not.toContain(privateProduct.resourceId);
+    }),
 );
 
 it.effect('refuses a revoked buyer before any lane is read, even with a still valid session and a stored cursor', () =>

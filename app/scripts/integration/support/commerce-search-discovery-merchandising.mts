@@ -10,6 +10,7 @@ import {
   discoveryListing,
 } from './commerce-search-discovery-answers.mts';
 import type { DiscoveryGuest } from './commerce-search-discovery-answers.mts';
+import { discoveryRetiredSynonym } from './commerce-search-discovery-configuration.mts';
 import { discoveryAxisSku, discoveryLimitCorpus, discoveryVariantGtin } from './commerce-search-discovery-expected.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
 
@@ -20,12 +21,14 @@ import type { DiscoveryActivation } from './commerce-search-discovery-governance
  * Product, the boosted one follows, the buried one is last; an explicit title sort ignores them; and for an exact
  * SKU and an exact GTIN the exact code match stays first although the Pin names the Product below it.
  * I8: rolling back to the previous activation is a new, validated activation of that historical revision. The
- * previous answers come back exactly, and the history lists both the merchandising activation and the rollback.
+ * previous answers come back exactly, the retired Czech synonym stays retired across both the activation and the
+ * rollback, and the history lists both the merchandising activation and the rollback.
  */
 const locale = 'cs-CZ';
 const listing = { limit: 24, locale, query: discoveryLimitCorpus.query } as const;
 const byTitle = { ...listing, sort: 'TITLE_ASC' } as const;
 const codes = [discoveryAxisSku, discoveryVariantGtin].map((query) => ({ limit: 24, locale, query }));
+const retiredSynonym = { limit: 24, locale, query: discoveryRetiredSynonym.alias } as const;
 const failure = (reason: string) => new Error(`D26 merchandising: ${reason}`);
 
 interface Input extends DiscoveryGuest {
@@ -58,11 +61,16 @@ const observe = Effect.fnUntraced(function* observe(guest: DiscoveryGuest) {
   const relevance = yield* askDiscovery(guest, products, listing);
   const full = yield* askDiscovery(guest, 'searches', listing);
   const title = yield* askDiscovery(guest, products, byTitle);
+  const retired = yield* askDiscovery(guest, products, retiredSynonym);
+  const retiredListing = discoveryListing(retired);
+  if (retiredListing === null || retiredListing.items.length !== 0) {
+    return yield* Effect.fail(failure('the retired synonym still matches Products'));
+  }
   const exact: string[] = [];
   for (const question of codes) {
     exact.push(yield* askDiscovery(guest, products, question));
   }
-  return { exact, full, relevance, title };
+  return { exact, full, relevance, retired, title };
 });
 type Answers = Effect.Success<ReturnType<typeof observe>>;
 
@@ -93,6 +101,9 @@ const merchandisingProblem = (before: Answers, during: Answers, expected: readon
   }
   if (during.title !== before.title) {
     return 'merchandising changed an explicit title sort';
+  }
+  if (during.retired !== before.retired) {
+    return 'merchandising changed the answer of a retired synonym';
   }
   return isDeepStrictEqual(during.exact, before.exact) ? null : 'the Pin moved a Product above an exact code match';
 };

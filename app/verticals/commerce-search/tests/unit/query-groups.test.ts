@@ -55,6 +55,7 @@ import {
 } from '@app/commerce-search-contracts/domain/identity';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { SUGGESTION_LIMIT_MAXIMA } from '../../src/configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetKeyOf } from '../../src/facets/model.ts';
 import {
@@ -2596,6 +2597,44 @@ describe('commerce discovery groups', () => {
     }),
   );
 
+  it.effect('refuses an already-active revision above a suggestion limit bound for every group', () =>
+    Effect.gen(function* checkTightenedBounds() {
+      const zeros = { categories: 0, content: 0, products: 0 };
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      };
+      const readers: OptionalGroupReaders<never, never> = {
+        categories: () => Effect.succeed([]),
+        content: () => Effect.succeed([]),
+      };
+      yield* Effect.forEach(
+        ['categories', 'content', 'products'] as const,
+        (group) =>
+          Effect.gen(function* checkBound() {
+            const over = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] + 1 } },
+              states,
+            });
+            expectUnavailable(
+              yield* Effect.flip(over.provide(runSuggestions(query, over.options, over.context, readers))),
+            );
+            expect(over.requests).toEqual([]);
+            const atBound = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] } },
+              states,
+            });
+            expect(
+              (yield* atBound.provide(runSuggestions(query, atBound.options, atBound.context, readers))).state,
+            ).toBe('suggestions');
+          }),
+        { discard: true },
+      );
+    }),
+  );
+
   it.effect('certifies the bound terminal MATCH-only listing only with its original scope and independent grants', () =>
     Effect.gen(function* checkCompleteRoot() {
       const { context, listingOptions, localLaneReads, provide, requests, steps } = yield* fixture({ matchOnly: true });
@@ -3088,6 +3127,63 @@ describe('storefront fast path', () => {
         continuation: { state: 'restart_required' },
         hasNext: false,
       });
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('re-reads Content on a continuation and never releases Content withdrawn after the first page', () =>
+    Effect.gen(function* checkWithdrawnContent() {
+      const selected = yield* fixture({ states: groupStates });
+      const { catalogState, context, options } = selected;
+      const readers = storefrontGroupReaders(context);
+      const contentId = id('3');
+      const content = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+        identity: {
+          contentRef: {
+            moduleId: 'commerce.content',
+            resourceId: contentId,
+            resourceType: 'commerce.content.content',
+            tenantId,
+          },
+          kind: 'content',
+          language: languageTag,
+          pageUse: 'about',
+          publicationRevision: '1',
+          publicationScope: 'TENANT',
+          representationId: 'page',
+        },
+        title: 'Table guide',
+      });
+      catalogState.content = [content];
+      const first = yield* selected.provide(
+        runFullSearch({ ...query, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(first).toMatchObject({
+        content: { hits: [content], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 0' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      if (first.state !== 'results') {
+        yield* Effect.die('Expected a continuable Full Search page');
+        return;
+      }
+      const cursor = first.products.next;
+      if (cursor === undefined) {
+        yield* Effect.die('Expected a Full Search continuation');
+        return;
+      }
+
+      // Content withdraws the page between the two requests; the continuation re-reads its owner, never the cursor.
+      catalogState.content = [];
+      const second = yield* selected.provide(
+        runFullSearch({ ...query, cursor, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(second).toMatchObject({
+        content: { hits: [], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 1' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      expect(second).not.toHaveProperty('products.next');
+      expect(catalogState.contentReads).toBe(2);
     }).pipe(Effect.provide(keyring)),
   );
 

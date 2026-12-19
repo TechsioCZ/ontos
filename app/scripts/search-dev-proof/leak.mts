@@ -7,6 +7,7 @@ import {
   StorefrontSearchSuggestionsResponseSchema,
 } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontSearchFacets } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { leakedIn } from './disclosure.mts';
 import { httpStatusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { newTally, readAnswered, recordAvailability } from './outcomes.mts';
@@ -19,9 +20,11 @@ import { typedPrefix } from './staff.mts';
 /*
  * The leak suite (#1628, #1625): a Product the Guest may not see (Catalog made it ACTIVE, Assortment has not yet
  * published it) must leave no trace in any Guest answer: not as a hit, not in a total, not in a facet or filter
- * count, not as a suggestion, and its word must bring up no Category or Content. Absence counts only from a
- * complete, ready answer; a disabled group or unavailable facets prove nothing and are BLOCKED. The same run then
- * publishes the Product and the same questions must find it, so these checks are not satisfied by a dead lane.
+ * count, not as a suggestion, and its word must bring up no Category or Content. Every answer also passes the shared
+ * leak check: no internal metadata, hidden Product ID or hidden word in its body, decoded body or headers. Absence
+ * counts only from a complete, ready answer; a disabled group or unavailable facets prove nothing and are BLOCKED.
+ * The same run then publishes the Product and the same questions must find it, so these checks are not satisfied by a
+ * dead lane.
  */
 
 const PHASE = 'storefront';
@@ -52,6 +55,18 @@ const suggestionsAnswer = Schema.decodeUnknownOption(
 const answeredBody = (answer: Exchange) => (answer.status === 200 ? Option.some(answer.body) : Option.none());
 
 type Listing = typeof StorefrontProductSearchResultsSchema.Type;
+
+/** The values only the hidden Product carries: its identity and its word, never in any Guest answer. */
+const hiddenValues = (hidden: HiddenProduct) => [hidden.productId, hidden.marker];
+
+/** One leak check over every surface: the surface's own judgement, failed by internal metadata or a hidden value. */
+const noLeak = (answer: Exchange, hidden: HiddenProduct, judgement: LeakJudgement): LeakJudgement => {
+  const leaked = leakedIn(answer, hiddenValues(hidden));
+  return {
+    fields: { ...judgement.fields, leaked: leaked.join(',') || 'none' },
+    verdict: leaked.length > 0 ? 'FAIL' : judgement.verdict,
+  };
+};
 
 /** A complete page: no next cursor and a total of exactly its items, so nothing beyond them is counted. */
 const isComplete = (page: Listing) => page.nextCursor === undefined && page.total === page.items.length;
@@ -92,12 +107,12 @@ const facetsHide = (facets: StorefrontSearchFacets | undefined, page: Listing, c
 export const judgeListingLeak = (answer: Exchange, hidden: HiddenProduct) =>
   Option.match(Option.flatMap(answeredBody(answer), listingAnswer), {
     onNone: () => {
-      const failed = judged('FAIL', { problem: 'no complete HTTP 200 listing' });
+      const failed = noLeak(answer, hidden, judged('FAIL', { problem: 'no complete HTTP 200 listing' }));
       return { facets: failed, hits: failed };
     },
     onSome: (page) => ({
-      facets: facetsHide(page.facets, page, hidden.categoryId),
-      hits: passOrFail(listingHides(page, hidden.productId), listingFields(page)),
+      facets: noLeak(answer, hidden, facetsHide(page.facets, page, hidden.categoryId)),
+      hits: noLeak(answer, hidden, passOrFail(listingHides(page, hidden.productId), listingFields(page))),
     }),
   });
 
@@ -107,13 +122,14 @@ export const judgeListingLeak = (answer: Exchange, hidden: HiddenProduct) =>
  */
 export const judgeCategoryFilterLeak = (answer: Exchange, hidden: HiddenProduct) =>
   Option.match(Option.flatMap(answeredBody(answer), listingAnswer), {
-    onNone: () => judged('FAIL', { problem: 'no complete HTTP 200 listing' }),
+    onNone: () => noLeak(answer, hidden, judged('FAIL', { problem: 'no complete HTTP 200 listing' })),
     onSome: (page) => {
       const facets = facetsHide(page.facets, page, hidden.categoryId);
-      if (!isComplete(page) || page.items.length > 0) {
-        return judged('FAIL', { ...listingFields(page), ...facets.fields });
-      }
-      return judged(facets.verdict, { ...listingFields(page), ...facets.fields });
+      const judgement =
+        !isComplete(page) || page.items.length > 0
+          ? judged('FAIL', { ...listingFields(page), ...facets.fields })
+          : judged(facets.verdict, { ...listingFields(page), ...facets.fields });
+      return noLeak(answer, hidden, judgement);
     },
   });
 
@@ -141,7 +157,9 @@ const sameAnswer = ({ hidden, unknown }: CategoryPair) =>
 export const judgeCategoryIndistinguishable = (first: CategoryPair, again?: CategoryPair) => {
   const firstAgreed = sameAnswer(first);
   const last = again ?? first;
-  return passOrFail(sameAnswer(last), {
+  const disclosed = [...new Set([...leakedIn(last.hidden, []), ...leakedIn(last.unknown, [])])].toSorted();
+  return passOrFail(sameAnswer(last) && disclosed.length === 0, {
+    disclosed: disclosed.join(',') || 'none',
     firstAgreed,
     hiddenStatus: last.hidden.status ?? 'none',
     sameBody: last.hidden.body === last.unknown.body,
@@ -153,24 +171,32 @@ export const judgeCategoryIndistinguishable = (first: CategoryPair, again?: Cate
 export const judgeFullLeak = (answer: Exchange, hidden: HiddenProduct) =>
   Option.match(Option.flatMap(answeredBody(answer), fullAnswer), {
     onNone: () => {
-      const failed = judged('FAIL', { problem: 'no strict HTTP 200 full search results' });
+      const failed = noLeak(answer, hidden, judged('FAIL', { problem: 'no strict HTTP 200 full search results' }));
       return { categories: failed, content: failed, products: failed };
     },
     onSome: ({ categories, content, products }) => {
       const group = (
         state: { readonly items: readonly unknown[]; readonly state: 'ready' } | { readonly state: 'disabled' },
       ) =>
-        state.state === 'ready'
-          ? passOrFail(state.items.length === 0, { items: state.items.length, state: state.state })
-          : judged('BLOCKED', { state: state.state });
+        noLeak(
+          answer,
+          hidden,
+          state.state === 'ready'
+            ? passOrFail(state.items.length === 0, { items: state.items.length, state: state.state })
+            : judged('BLOCKED', { state: state.state }),
+        );
       return {
         categories: group(categories),
         content: group(content),
-        products: passOrFail(
-          products.nextCursor === undefined &&
-            (products.total === undefined || products.total === products.items.length) &&
-            products.items.every((item) => item.productId !== hidden.productId),
-          { items: products.items.length, total: products.total ?? null },
+        products: noLeak(
+          answer,
+          hidden,
+          passOrFail(
+            products.nextCursor === undefined &&
+              (products.total === undefined || products.total === products.items.length) &&
+              products.items.every((item) => item.productId !== hidden.productId),
+            { items: products.items.length, total: products.total ?? null },
+          ),
         ),
       };
     },
@@ -179,10 +205,10 @@ export const judgeFullLeak = (answer: Exchange, hidden: HiddenProduct) =>
 /** Suggestions of the typed prefix: no group names the hidden Product, and no Category or Content comes up. */
 export const judgeSuggestionsLeak = (answer: Exchange, hidden: HiddenProduct) =>
   Option.match(Option.flatMap(answeredBody(answer), suggestionsAnswer), {
-    onNone: () => judged('FAIL', { problem: 'no strict HTTP 200 suggestions' }),
+    onNone: () => noLeak(answer, hidden, judged('FAIL', { problem: 'no strict HTTP 200 suggestions' })),
     onSome: (reply) => {
       if (reply.state !== 'suggestions') {
-        return judged('BLOCKED', { state: reply.state });
+        return noLeak(answer, hidden, judged('BLOCKED', { state: reply.state }));
       }
       const named = reply.groups.flatMap((group) =>
         group.group === 'PRODUCTS' ? group.items.filter((item) => item.productId === hidden.productId) : [],
@@ -191,11 +217,15 @@ export const judgeSuggestionsLeak = (answer: Exchange, hidden: HiddenProduct) =>
         (sum, group) => sum + (group.group === 'PRODUCTS' ? 0 : group.items.length),
         0,
       );
-      return passOrFail(named.length === 0 && others === 0, {
-        categoryOrContent: others,
-        groups: reply.groups.map(({ group }) => group).join(',') || 'none',
-        named: named.length,
-      });
+      return noLeak(
+        answer,
+        hidden,
+        passOrFail(named.length === 0 && others === 0, {
+          categoryOrContent: others,
+          groups: reply.groups.map(({ group }) => group).join(',') || 'none',
+          named: named.length,
+        }),
+      );
     },
   });
 

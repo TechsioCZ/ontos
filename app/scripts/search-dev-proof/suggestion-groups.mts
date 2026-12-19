@@ -38,8 +38,9 @@ import { governedAction } from '../search-local/owner-call.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import type { DevProofConfig } from './config.mts';
 import { liveConfigurationOwner } from './configuration.mts';
+import { leakedIn } from './disclosure.mts';
 import { httpStatusField, problemOf } from './http.mts';
-import type { Exchange } from './http.mts';
+import type { Exchange, JsonBody } from './http.mts';
 import { newTally, readAnswered } from './outcomes.mts';
 import type { AvailabilityTally, GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
@@ -417,14 +418,39 @@ const showsRunHits = (
   return run('CATEGORIES', want.categories) >= counts.categories && run('CONTENT', want.content) >= counts.content;
 };
 
+/** Every value only the seeded hits carry: their identities and their names, never in a Guest answer. */
+const seededValues = (seeded: readonly SeededHit[]) => seeded.flatMap(({ id, name }) => [id, name]);
+
 /** Whether a complete suggestions answer names none of the run's hits: what retirement and withdrawal must leave. */
 const namesNoRunHit = (answer: Exchange, seeded: readonly SeededHit[]) => {
   const { page } = suggestionsOf(answer);
   const own = new Set(ids(seeded));
   return (
     page !== undefined &&
+    leakedIn(answer, seededValues(seeded)).length === 0 &&
     page.groups.every((entry) => ids(suggestedHits(page, entry.group)).every((id) => !own.has(id)))
   );
+};
+
+/**
+ * The verdict on one complete Full Search answer after cleanup: a turned-off Category or Content group proves
+ * nothing and is BLOCKED, while any leaked value still fails.
+ */
+const fullCleanupVerdict = (answer: Exchange, seeded: readonly SeededHit[]): ProofVerdict => {
+  const page = fullOf(answer);
+  if (Option.isNone(page)) {
+    return 'FAIL';
+  }
+  if (leakedIn(answer, seededValues(seeded)).length > 0) {
+    return 'FAIL';
+  }
+  const categories = fullHits(page.value, 'CATEGORIES');
+  const content = fullHits(page.value, 'CONTENT');
+  if (Option.isNone(categories) || Option.isNone(content)) {
+    return 'BLOCKED';
+  }
+  const own = new Set(ids(seeded));
+  return [...categories.value, ...content.value].every(({ id }) => !own.has(id)) ? 'PASS' : 'FAIL';
 };
 
 const recordJudgement = (judgement: Judgement) => record(check(PHASE, judgement.step, judgement.verdict, judgement));
@@ -433,9 +459,11 @@ const suggestionQuestion = (query: string) => ({ locale: STOREFRONT_LOCALE, quer
 const fullQuestion = (query: string) => ({ limit: 24, locale: STOREFRONT_LOCALE, query });
 const unavailableCount = (tally: AvailabilityTally) => tally.unavailable + tally.undeclared + tally.lost;
 
-/** Asks the suggestions once a second, a 503 waited out, until `done` holds or the bound passes. */
-const pollSuggestions = (
+/** Asks one Guest route once a second, a 503 waited out, until `done` holds or the bound passes. */
+const pollAnswer = (
   read: GuestRead,
+  route: 'full' | 'suggestions',
+  question: (query: string) => JsonBody,
   query: string,
   done: (answer: Exchange) => boolean,
   timeout: Duration.Duration,
@@ -446,7 +474,7 @@ const pollSuggestions = (
     let attempts = 0;
     for (;;) {
       attempts += 1;
-      const { answer } = yield* readAnswered(read, 'suggestions', suggestionQuestion(query), timeout, tally);
+      const { answer } = yield* readAnswered(read, route, question(query), timeout, tally);
       const elapsedMs = (yield* Clock.currentTimeMillis) - started;
       const passes = done(answer);
       if (passes || elapsedMs + Duration.toMillis(POLL_INTERVAL) >= Duration.toMillis(timeout)) {
@@ -455,6 +483,14 @@ const pollSuggestions = (
       yield* Effect.sleep(POLL_INTERVAL);
     }
   });
+
+/** Asks the suggestions once a second, a 503 waited out, until `done` holds or the bound passes. */
+const pollSuggestions = (
+  read: GuestRead,
+  query: string,
+  done: (answer: Exchange) => boolean,
+  timeout: Duration.Duration,
+) => pollAnswer(read, 'suggestions', suggestionQuestion, query, done, timeout);
 
 /** Ends the run's Categories and Content, newest first, each recorded; never fails, also on an interruption. */
 /** One way to end what the run seeded, and the step it is recorded as. */
@@ -620,6 +656,31 @@ export const runSuggestionGroups = (input: SuggestionGroupsInput) =>
               unavailable: cleared.unavailable,
             },
             ...httpStatusField(cleared.answer.status),
+          },
+        ),
+      );
+      const fullCleared = yield* pollAnswer(
+        read,
+        'full',
+        fullQuestion,
+        word,
+        (answer) => fullCleanupVerdict(answer, seeded) !== 'FAIL',
+        timeout,
+      );
+      yield* record(
+        check(
+          CLEANUP_PHASE,
+          `retired run Categories and withdrawn run Content leave Full Search for "${word}"`,
+          fullCleanupVerdict(fullCleared.answer, seeded),
+          {
+            expected:
+              'an HTTP 200 Full Search answer naming none of them in its ready Category and Content groups; a disabled group is BLOCKED',
+            fields: {
+              attempts: fullCleared.attempts,
+              elapsedMs: Math.round(fullCleared.elapsedMs),
+              unavailable: fullCleared.unavailable,
+            },
+            ...httpStatusField(fullCleared.answer.status),
           },
         ),
       );

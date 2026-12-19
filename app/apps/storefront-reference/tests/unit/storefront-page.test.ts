@@ -130,6 +130,56 @@ it('offers one choice per Variant Axis in the page model order, starting on the 
   expect(optionTag(html, '10 cm')).not.toContain('href');
 });
 
+it('offers a material Catalog axis as an exact choice, and in the Variant choice nothing but the Catalog axes: no price or material filter', () => {
+  const view = optionsView('red-large');
+  const { product } = view;
+  if (product === undefined) {
+    throw new Error('the fixture has no Product');
+  }
+  const facts = productView().product?.purchase;
+  const material = {
+    ...view,
+    product: {
+      ...product,
+      purchase: facts === undefined ? undefined : { ...facts, variantId: 'red-large' },
+      variantAxes: (product.variantAxes ?? []).map((axis) =>
+        axis.id === 'axis-colour'
+          ? {
+              ...axis,
+              label: 'Materiál',
+              values: [
+                { items: [{ kind: 'controlled' as const, label: 'Dub', valueId: 'oak' }], key: axisKey('a1') },
+                { items: [{ kind: 'controlled' as const, label: 'Buk', valueId: 'beech' }], key: axisKey('a2') },
+              ],
+            }
+          : axis,
+      ),
+    },
+  };
+  const html = render(material);
+  const choice = /<nav[^>]*aria-label="Varianta"[^>]*>[\s\S]*?<\/nav>/u.exec(html)?.[0] ?? '';
+  const productSection = /<section>[\s\S]*?<\/section>/u.exec(html)?.[0] ?? '';
+  expect(choice).not.toBe('');
+  expect(productSection).toContain(choice);
+  // One fieldset per Catalog axis, and no other control: no price or material filter widget in the choice or beside it.
+  expect(choice.match(/<fieldset/gu)?.length).toBe(2);
+  expect(choice.match(/<ul/gu)?.length).toBe(2);
+  expect(choice).toContain('<legend>Materiál</legend>');
+  expect(choice).not.toMatch(/Cena|price/iu);
+  for (const control of ['<input', '<select', '<button', 'type="range"']) {
+    expect(choice).not.toContain(control);
+  }
+  // The Product detail holds only the four Catalog axis values as links, and no form control of its own.
+  expect(productSection.match(/<a[ >]/gu)?.length).toBe(4);
+  expect(productSection.match(/<fieldset/gu)?.length).toBe(2);
+  expect(productSection).not.toMatch(/<form|<input|<select|<button|type="range"/iu);
+  // The material is chosen exactly, like any axis.
+  expect(optionTag(html, 'Dub')).toContain('aria-current="true"');
+  expect(optionTag(html, 'Buk')).toContain('href="?variant=blue-large"');
+  // The chosen Variant's safe Price stays beside the choice; only the filter controls are gone.
+  expect(productSection.slice(productSection.indexOf('</nav>'))).toContain('120');
+});
+
 it('offers every value a listed Variant has when no Variant was named, and asks nothing', () => {
   const html = render(optionsView());
   expect(html).not.toContain('aria-current="true"');

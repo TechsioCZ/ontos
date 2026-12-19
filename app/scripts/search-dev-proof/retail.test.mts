@@ -92,6 +92,7 @@ const firstPage = { items: [item(productIds[0])], nextCursor: 'opaque-next', sor
 const secondPage = page([item(productIds[1])]);
 
 interface Reply {
+  readonly headers?: Readonly<Record<string, string>>;
   readonly json: JsonValue;
   readonly setCookie?: string;
   readonly status: number;
@@ -131,6 +132,9 @@ const scriptedHttp = (replies: Reply[]) => {
     if (reply.setCookie !== undefined) {
       headers.append('set-cookie', reply.setCookie);
     }
+    for (const [name, value] of Object.entries(reply.headers ?? {})) {
+      headers.append(name, value);
+    }
     return Effect.succeed(
       HttpClientResponse.fromWeb(request, Response.json(reply.json, { headers, status: reply.status })),
     );
@@ -150,6 +154,9 @@ const prove = (replies: Reply[]) =>
 
 const parsed = (sent: Sent | undefined) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(sent?.body ?? '{}');
+const LEAK_STEP = 'retail: no answer names the shopper or carries its session';
+const leakVerdict = (checks: readonly { readonly step: string; readonly verdict: string }[]) =>
+  checks.find(({ step }) => step === LEAK_STEP)?.verdict;
 
 it.effect('proves signed-in prices, no Guest price, paging and the refusal after sign-out, printing no secret', () =>
   Effect.gen(function* fullJourney() {
@@ -171,7 +178,7 @@ it.effect('proves signed-in prices, no Guest price, paging and the refusal after
       ['PASS', 'retail: the signed-in priced listing shows one-unit prices'],
       ['PASS', 'retail: the Guest listing of the same question shows no price'],
       ['PASS', 'retail: the signed-in listing continues to its next page'],
-      ['PASS', 'retail: no answer names the shopper or carries its session'],
+      ['PASS', LEAK_STEP],
       ['PASS', 'retail: the shopper signs out (session revoked)'],
       ['PASS', 'retail: after sign-out the next page is refused, never answered as a Guest'],
       ['PASS', 'retail: after sign-out a priced listing is refused, never answered as a Guest'],
@@ -238,13 +245,44 @@ it.effect('signs the shopper out in cleanup when the in-journey sign-out was not
       signedOut,
     ]);
     expect(checks.slice(-3).map(({ phase, step, verdict }) => [verdict, phase, step])).toEqual([
-      ['PASS', 'storefront', 'retail: no answer names the shopper or carries its session'],
+      ['PASS', 'storefront', LEAK_STEP],
       ['FAIL', 'storefront', 'retail: the shopper signs out (session revoked)'],
       ['PASS', 'cleanup', 'retail: shopper session signed out'],
     ]);
     const paging = checks.find(({ step }) => step === 'retail: the signed-in listing continues to its next page');
     expect(paging?.verdict).toBe('BLOCKED');
     expect(sent.filter(({ path }) => path.endsWith('/sign-out'))).toHaveLength(2);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect('fails the retail leak check when an answer carries the shopper in a header or internal metadata', () =>
+  Effect.gen(function* leaks() {
+    const headerLeak = yield* prove([
+      token,
+      problem(401, 'CUSTOMER_SESSION_REQUIRED'),
+      signedIn,
+      { ...ok(pricedPage(true)), headers: { 'x-ontos-debug': 'shopper@example.invalid' } },
+      ok(guestPage),
+      ok(firstPage),
+      ok(secondPage),
+      signedOut,
+      problem(401, 'CUSTOMER_SESSION_INVALID'),
+      problem(401, 'CUSTOMER_SESSION_INVALID'),
+    ]);
+    expect(leakVerdict(headerLeak.checks)).toBe('FAIL');
+    const metaLeak = yield* prove([
+      token,
+      problem(401, 'CUSTOMER_SESSION_REQUIRED'),
+      signedIn,
+      ok({ ...pricedPage(true), meta: { partial: true } }),
+      ok(guestPage),
+      ok(firstPage),
+      ok(secondPage),
+      signedOut,
+      problem(401, 'CUSTOMER_SESSION_INVALID'),
+      problem(401, 'CUSTOMER_SESSION_INVALID'),
+    ]);
+    expect(leakVerdict(metaLeak.checks)).toBe('FAIL');
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 

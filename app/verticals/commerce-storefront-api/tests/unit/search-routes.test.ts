@@ -2863,10 +2863,13 @@ const proofsHeld = new Map([
   [companyB, proofB],
 ]);
 const privateProductId = '10000000-0000-4000-8000-0000000000aa';
-/** A Product only company A's index holds. */
+/** A Product only company A's index holds, with its Variant as the exact choice. */
+const privateVariant = { kind: 'variant', variantRef } as const;
 const privateHit = {
   ...productHit,
+  exactTarget: privateVariant,
   identity: { kind: 'product', productRef: catalogRef('product', privateProductId) },
+  matchReasons: [{ codeKind: 'sku', kind: 'current_code', target: privateVariant }],
   title: 'Private drill',
 };
 const buyerHeaders = { 'ontos-channel': 'B2B', 'ontos-customer-session': sessionCookie };
@@ -2903,7 +2906,7 @@ const searchBodies = (calls: readonly Outbound[]) =>
 
 describe('Business buyer search on the B2B Channel', () => {
   it.effect.each(searchRouteKeys)(
-    "serves company A's buyer A's private Product, and company B's buyer and a Guest never (%s)",
+    "serves company A's buyer A's private Product and Variant, and company B's buyer and a Guest never (%s)",
     (routeKey) =>
       Effect.gen(function* companies() {
         const edge = yield* makeEdge();
@@ -2912,6 +2915,7 @@ describe('Business buyer search on the B2B Channel', () => {
         const forA = yield* edge.send(routeKey, { body: buyerBody(routeKey, companyA), headers: buyerHeaders });
         expect(forA.status).toBe(200);
         expect(forA.text).toContain(privateProductId);
+        expect(forA.text).toContain(variantId);
         expect(forA.text).not.toContain('prices');
         const proof = Option.getOrThrow(Option.fromNullishOr(calls.find(({ kind }) => kind === 'proof')));
         expect(headerOf(proof.headers, 'authorization')).toBe('Bearer customer');
@@ -2939,6 +2943,7 @@ describe('Business buyer search on the B2B Channel', () => {
           expect(other.status).toBe(200);
           expect(other.text).toContain(productId);
           expect(other.text).not.toContain(privateProductId);
+          expect(other.text).not.toContain(variantId);
         }
         const [, askedForB, askedForGuest] = searchBodies(calls);
         expect(askedForB).toMatchObject({ b2b: { counterpartyId: companyB, discoveryProof: proofB } });

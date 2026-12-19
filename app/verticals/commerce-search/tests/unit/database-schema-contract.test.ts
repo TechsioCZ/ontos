@@ -37,12 +37,12 @@ import {
 import {
   CLAIM_SLICE_RUN_REPLACEMENT_SQL,
   COMMERCE_SEARCH_ROUTINE_SQL,
-  COUNTERPARTY_SLICE_ROUTINE_SQL,
   DISCOVERY_TUPLE_ROUTINE_SQL,
   GROUP_POINTER_GENERATION_SQL,
   GROUP_UNIT_ROUTINE_SQL,
   LANE_RECLAMATION_FENCE_SQL,
   LANE_SUCCESSOR_ROUTINE_SQL,
+  LANE_WORK_MERCHANDISING_SQL,
   RECOVER_SELLER_SQL,
   runRoutines,
   SEAL_LANE_TRANSITION_SQL,
@@ -702,8 +702,11 @@ describe('Commerce Search database contract', () => {
     expect(sellerFreshness).toMatch(/_seller_lane_freshness$/u);
     expect(folder).toMatch(/_counterparty_slices$/u);
     const installed = readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8');
-    expect(installed.endsWith(`--> statement-breakpoint\n${COUNTERPARTY_SLICE_ROUTINE_SQL}\n`)).toBe(true);
-    const ddl = installed.slice(0, installed.indexOf(COUNTERPARTY_SLICE_ROUTINE_SQL));
+    // A later migration replaces read_lane_work, so this applied migration is pinned byte for byte.
+    expect(createHash('sha256').update(installed).digest('hex')).toBe(
+      '87b834bd3053736218e2f38f09178a025cff02db80eabefd0ae09a0b8291efe6',
+    );
+    const ddl = installed.slice(0, installed.indexOf('--> statement-breakpoint\nDROP FUNCTION'));
     expect(ddl).toContain('"discovery_slices" ADD COLUMN "counterparty_id" uuid;');
     expect(ddl).toContain(`CHECK ("channel" in ('B2C', 'B2B'))`);
     expect(ddl).toContain(`CHECK ("subject_class" in ('GUEST', 'COUNTERPARTY'))`);
@@ -981,7 +984,7 @@ describe('Commerce Search database contract', () => {
 
   it('creates the unlocked configuration lane snapshot once, after the group pointer generation, without schema changes', () => {
     const folders = migrationFolders();
-    expect(folders).toHaveLength(21);
+    expect(folders).toHaveLength(22);
     const index = folders.indexOf('20261218010000_configuration_lane_snapshot');
     expect(index).toBeGreaterThan(0);
     const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
@@ -990,6 +993,23 @@ describe('Commerce Search database contract', () => {
       `${CONFIGURATION_LANE_SNAPSHOT_SQL}\n`,
     );
     expect(CONFIGURATION_LANE_SNAPSHOT_SQL).not.toMatch(/\bFOR (?:SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)\b/u);
+    const predecessor = decodeSnapshot(snapshot(predecessorFolder));
+    const current = decodeSnapshot(snapshot(folder));
+    expect(current.prevIds).toEqual([predecessor.id]);
+    expect(current.ddl).toEqual(predecessor.ddl);
+  });
+
+  it('replaces the lane work read with the active merchandising section after the configuration snapshot', () => {
+    const folders = migrationFolders();
+    const index = folders.indexOf('20261218020000_lane_work_merchandising');
+    expect(index).toBeGreaterThan(0);
+    const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
+    expect(predecessorFolder).toBe('20261218010000_configuration_lane_snapshot');
+    expect(folder).toBe('20261218020000_lane_work_merchandising');
+    expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(
+      `${LANE_WORK_MERCHANDISING_SQL}\n`,
+    );
+    expect(LANE_WORK_MERCHANDISING_SQL).toContain("'merchandising', (");
     const predecessor = decodeSnapshot(snapshot(predecessorFolder));
     const current = decodeSnapshot(snapshot(folder));
     expect(current.prevIds).toEqual([predecessor.id]);

@@ -59,6 +59,7 @@ import { DiscoveryFacetValueSchema, facetKeyOf, facetTermOf, facetUnitOf } from 
 import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../../src/facets/model.ts';
 import { facetOptionsOf } from '../../src/projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
+import type { SearchOptions } from '../../src/configuration/policy/schema.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import type { DiscoveryContext } from '../../src/query/context.ts';
@@ -765,8 +766,13 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     settings.range !== undefined || settings.dualRoles !== undefined || settings.dualRanges !== undefined;
   const rules = fixtureRules(now, documents[0]?.ref, settings);
   const configurationGeneration = fixtureGeneration(hasCustomFacets(), rules.length, settings.groupLimits);
+  let policy: Pick<SearchOptions, 'priceAvailabilityPolicy' | 'variantPolicy'> = {
+    priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
+    variantPolicy: 'STRICT_COMPATIBILITY',
+  };
+  let policyGeneration = 0;
   const activeGeneration = () =>
-    configurationGeneration + (catalogAnswered && settings.afterCatalog === 'activation' ? 1 : 0);
+    configurationGeneration + (catalogAnswered && settings.afterCatalog === 'activation' ? 1 : 0) + policyGeneration;
   const revisionId = () => `configuration-${activeGeneration()}`;
   const { requestedMarketId } = settings;
   const transactions: string[] = [];
@@ -879,6 +885,18 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               configurationChanged ||
               (catalogAnswered && settings.proposed === 'revision'),
           };
+          const tenantOptions = {
+            ...limits,
+            facetSelections: [
+              { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
+              ...(settings.dualRoles === undefined && settings.dualRanges === undefined
+                ? []
+                : ([{ enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' }, order: 6 }] as const)),
+            ],
+            fields: proposedFields(settings.proposed, attributeField),
+            ...Object.fromEntries(moved ? [] : Object.entries(flag)),
+          } as const;
+          const activatedTenantOptions = policyGeneration === 0 ? tenantOptions : { ...tenantOptions, ...policy };
           return Effect.succeed({
             lexicon: emptySection,
             merchandising: { layers: [{ kind: 'TENANT', rules }], schemaVersion: 1 },
@@ -886,17 +904,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               layers: [
                 {
                   kind: 'TENANT',
-                  options: {
-                    ...limits,
-                    facetSelections: [
-                      { enabled: true, key: { definitionRef, kind: 'DESCRIPTIVE_ATTRIBUTE' }, order: 5 },
-                      ...(settings.dualRoles === undefined && settings.dualRanges === undefined
-                        ? []
-                        : ([{ enabled: true, key: { definitionRef, kind: 'VARIANT_AXIS' }, order: 6 }] as const)),
-                    ],
-                    fields: proposedFields(settings.proposed, attributeField),
-                    ...Object.fromEntries(moved ? [] : Object.entries(flag)),
-                  },
+                  options: activatedTenantOptions,
                 },
                 ...(moved ? ([{ kind: 'STOREFRONT', options: flag, storefrontAppId }] as const) : []),
               ],
@@ -1185,6 +1193,11 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     changeConfiguration: Effect.sync(() => {
       configurationChanged = true;
     }),
+    changePolicy: (patch: Partial<typeof policy>) =>
+      Effect.sync(() => {
+        policy = { ...policy, ...patch };
+        policyGeneration += 1;
+      }),
     compiledInputs,
     cursors,
     expiresAt,
@@ -2197,6 +2210,33 @@ describe('shared discovery pipeline', () => {
       expect(yield* mapDiscoveryOutcome(changed, rejected)).toEqual({ state: 'restart_required' });
       expect(requests).toHaveLength(2);
     }),
+  );
+
+  it.effect('restarts a continuation across a material variant or price policy activation', () =>
+    Effect.forEach(
+      [
+        { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'BROAD_PRODUCT' },
+        { priceAvailabilityPolicy: 'PRODUCT_LEVEL', variantPolicy: 'STRICT_COMPATIBILITY' },
+      ] as const,
+      (patch) =>
+        Effect.gen(function* checkPolicyActivation() {
+          const { changePolicy, intent, requests, run } = yield* fixture();
+          const first = yield* run(intent);
+          if (!('next' in first)) {
+            yield* Effect.die('Expected a nonterminal page before the policy activation');
+            return;
+          }
+          yield* changePolicy(patch);
+          const continuation = yield* decodeListing({ ...requestInput, cursor: first.next });
+          const rejected = yield* Effect.flip(run(continuation));
+          expect(yield* mapDiscoveryOutcome(continuation, rejected)).toEqual({ state: 'restart_required' });
+          expect(requests).toHaveLength(1);
+          const restarted = yield* run(intent);
+          expect(restarted).toMatchObject({ hits: [expect.anything()], total: 2 });
+          expect(requests).toHaveLength(2);
+        }),
+      { concurrency: 1, discard: true },
+    ),
   );
 
   it.effect('does not turn a page into a successful terminal page when sealing fails', () =>

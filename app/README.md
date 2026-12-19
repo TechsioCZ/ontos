@@ -21,6 +21,7 @@ Read this guide, then only the rows that govern the task.
 | Commerce surfaces                                     | [Commerce Application Boundaries](docs/architecture/COMMERCE_APPLICATIONS.md)                                       |
 | Storefront API edge, inbound OAuth2, customer handoff | [Commerce Storefront API](docs/architecture/COMMERCE_STOREFRONT_API.md)                                             |
 | Calling the Storefront API from a storefront backend  | [Commerce Storefront API for storefront backends](docs/architecture/COMMERCE_STOREFRONT_API_CONSUMER.md)            |
+| Commerce autocomplete handoff to D25 and D26/H        | [Commerce autocomplete handoff](docs/architecture/search/AUTOCOMPLETE_HANDOFF.md)                                   |
 | Shared Party identity and operational boundaries      | [Party Registry](docs/architecture/PARTY_REGISTRY.md)                                                               |
 | Entities versus value objects                         | [Value Objects](docs/architecture/VALUE_OBJECTS.md)                                                                 |
 | Deployment and release work                           | [Deployment Playbook](docs/architecture/DEPLOYMENT.md)                                                              |

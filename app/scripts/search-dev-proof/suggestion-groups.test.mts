@@ -45,8 +45,15 @@ const CATEGORY_STEP = groupStep('CATEGORIES');
 const CONTENT_STEP = groupStep('CONTENT');
 const SEEDED_STEP = `suggestions name the run Categories and Content for "${word}"`;
 const CLEARED_STEP = `retired run Categories and withdrawn run Content leave the suggestions for "${word}"`;
+const CLEARED_FULL_STEP = `retired run Categories and withdrawn run Content leave Full Search for "${word}"`;
 
 interface StorefrontOptions {
+  /** Full Search groups the storefront reports as turned off. */
+  readonly disabledFullGroups?: readonly ('CATEGORIES' | 'CONTENT')[];
+  /** A faulty storefront that names a retired Category or withdrawn Content in another hit. */
+  readonly echoRetiredName?: boolean;
+  /** A faulty storefront that keeps retired Categories and withdrawn Content public. */
+  readonly keepRetiredHits?: boolean;
   readonly refusePublication?: boolean;
   readonly settings?: AutocompleteSettings;
   /** Suggestion rows a faulty storefront adds to a group from the room Products did not use. */
@@ -147,22 +154,44 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
   };
   const publicCategories = (query: string) =>
     [...categories.entries()]
-      .filter(([, { disclosed, name, retired }]) => disclosed && !retired && name.includes(query))
+      .filter(
+        ([, { disclosed, name, retired }]) =>
+          disclosed && (options.keepRetiredHits === true || !retired) && name.includes(query),
+      )
       .map(([categoryId, { name }]) => ({ categoryId, link, name }));
   const publicContent = (query: string) =>
     [...pages.entries()].flatMap(([contentId, { name, published, useKey }]) =>
-      published && useKey !== undefined && name.includes(query)
-        ? [{ contentId, language: 'cs', link, name, useKey }]
+      (options.keepRetiredHits === true || (published && useKey !== undefined)) && name.includes(query)
+        ? [{ contentId, language: 'cs', link, name, useKey: useKey ?? 'retired' }]
         : [],
     );
-  const productsFor = (query: string) => (query === wideQuery ? products : []);
+  const retiredName = () =>
+    options.echoRetiredName === true
+      ? ([...categories.values()].find(({ disclosed, retired }) => disclosed && retired)?.name ??
+        [...pages.values()].find(({ published }) => !published)?.name)
+      : undefined;
+  const productsFor = (query: string) => {
+    if (query === wideQuery) {
+      return products;
+    }
+    const leaked = retiredName();
+    return leaked === undefined ? [] : [{ link, matches: [], name: `Hrnek ${leaked}`, productId: nextId() }];
+  };
   const read: GuestRead = (route, body) =>
     Effect.sync(() => {
       const { query } = decodeQuestion(body);
       if (route === 'full') {
+        const categoryRows = publicCategories(query);
+        const contentRows = publicContent(query);
         return answer({
-          categories: { items: publicCategories(query), state: 'ready' },
-          content: { items: publicContent(query), state: 'ready' },
+          categories:
+            options.disabledFullGroups?.includes('CATEGORIES') === true
+              ? { state: 'disabled' }
+              : { items: categoryRows, state: 'ready' },
+          content:
+            options.disabledFullGroups?.includes('CONTENT') === true
+              ? { state: 'disabled' }
+              : { items: contentRows, state: 'ready' },
           groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
           products: { items: productsFor(query), total: productsFor(query).length },
           state: 'results',
@@ -225,8 +254,35 @@ it.live('proves the default 5/2/2 groups on three seeded Categories and pages, t
       true,
     );
     expect(result.verdict(CLEARED_STEP)).toBe('PASS');
+    expect(result.verdict(CLEARED_FULL_STEP)).toBe('PASS');
     expect(result.calls.filter((call) => /^(?:retire|withdraw|unset)/u.test(call))).toHaveLength(9);
     expect(leftNothingPublic(result)).toBe(true);
+  }),
+);
+
+it.live('fails when a retired Category or withdrawn Content still appears in suggestions or Full Search', () =>
+  Effect.gen(function* stillThere() {
+    const result = yield* prove({ keepRetiredHits: true });
+    expect(result.verdict(CLEARED_STEP)).toBe('FAIL');
+    expect(result.verdict(CLEARED_FULL_STEP)).toBe('FAIL');
+  }),
+);
+
+it.live('fails when another hit names a retired Category or withdrawn Content in suggestions or Full Search', () =>
+  Effect.gen(function* leakedName() {
+    const result = yield* prove({ echoRetiredName: true });
+    expect(result.verdict(CLEARED_STEP)).toBe('FAIL');
+    expect(result.verdict(CLEARED_FULL_STEP)).toBe('FAIL');
+  }),
+);
+
+it.live('blocks the Full Search cleanup when Full Search turns the Category or Content group off', () =>
+  Effect.gen(function* disabledGroup() {
+    for (const group of ['CATEGORIES', 'CONTENT'] as const) {
+      const result = yield* prove({ disabledFullGroups: [group] });
+      expect(result.verdict(CLEARED_STEP)).toBe('PASS');
+      expect(result.verdict(CLEARED_FULL_STEP)).toBe('BLOCKED');
+    }
   }),
 );
 

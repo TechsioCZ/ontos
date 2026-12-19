@@ -2,10 +2,11 @@ import { Effect, Option, Redacted, Ref } from 'effect';
 
 import type { DevProofConfig } from './config.mts';
 import { RETAIL_CUSTOMER_NEED, portalEndpoint } from './customers.mts';
+import { leakedIn } from './disclosure.mts';
 import type { PortalEndpoint, RetailCustomer, StorefrontCustomers } from './customers.mts';
 import { httpStatusField, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
-import { askSearch, decodeListing, mentions, readSearch, signInPerson, signOutPerson, signedOut } from './portal.mts';
+import { askSearch, decodeListing, readSearch, signInPerson, signOutPerson, signedOut } from './portal.mts';
 import type { EdgeCaller } from './portal.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
@@ -134,7 +135,7 @@ const question = (run: RetailRun, extra: JsonBody): JsonBody => ({
 const leaks = (run: RetailRun, session: Redacted.Redacted, answers: readonly Exchange[]) => {
   const cookie = Redacted.value(session);
   const values = [run.retail.shopper.email, run.retail.shopper.principalId, cookie.slice(cookie.indexOf('=') + 1)];
-  return answers.some((answer) => mentions(answer, values));
+  return answers.some((answer) => leakedIn(answer, values).length > 0);
 };
 
 const signedInChecks = (run: RetailRun, session: Redacted.Redacted, revoked: Ref.Ref<boolean>) =>

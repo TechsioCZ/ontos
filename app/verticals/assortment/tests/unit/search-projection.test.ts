@@ -87,6 +87,24 @@ const guestContext = () =>
     },
   });
 
+const counterpartyContext = (counterpartyId: string) =>
+  Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureContextSchema)({
+    decisionPurpose: 'VISIBILITY',
+    subject: {
+      kind: 'IDENTIFIED',
+      subject: {
+        counterpartyRef: ref('party.registry', 'party.registry.counterparty', counterpartyId),
+        kind: 'COUNTERPARTY',
+      },
+    },
+    trustedContext: {
+      channelRef: ref('commerce.channel', 'commerce.channel', 'web'),
+      operationTime,
+      sellingLegalEntityRef: ref('commerce.legal-entity', 'commerce.legal-entity', 'sle-1'),
+      tenantId,
+    },
+  });
+
 const coverage = (
   value: ReturnType<typeof context>,
   productRef: ReturnType<typeof product>,
@@ -290,6 +308,65 @@ it.effect('does not let a Guest slice refill an identified context without exact
         },
       }),
     ).toThrow();
+  }),
+);
+
+it.effect('requires explicit Assortment equivalence to reuse Guest coverage for a B2B Counterparty', () =>
+  Effect.gen(function* guestToCounterparty() {
+    const source = guestContext();
+    const companyA = counterpartyContext('company-a');
+    const companyB = counterpartyContext('company-b');
+    const productRef = product('product-1');
+    const sourceEntry = entry(source, productRef);
+
+    const withoutEquivalence = yield* evaluate(
+      checkAssortmentSearchProjectionInclusion({ context: companyA, entry: sourceEntry, productRef }),
+    );
+    expect(withoutEquivalence.decision).toBe('OMIT');
+
+    const guestToA = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureEquivalenceSchema)({
+      kind: 'ASSORTMENT_PROVEN_CONTEXT_EQUIVALENCE',
+      productRef,
+      proof: {
+        evidenceRef: ref('commerce.assortment', 'commerce.assortment.discovery-proof', 'guest-to-company-a-proof'),
+        ownerModuleId: 'commerce.assortment',
+      },
+      source: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(source),
+      target: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(companyA),
+    });
+    expect(
+      (yield* evaluate(
+        checkAssortmentSearchProjectionInclusion({
+          context: companyA,
+          entry: sourceEntry,
+          equivalence: guestToA,
+          productRef,
+        }),
+      )).decision,
+    ).toBe('INCLUDE');
+
+    // The equivalence names company A only; company B still omits the Guest entry.
+    expect(
+      (yield* evaluate(
+        checkAssortmentSearchProjectionInclusion({
+          context: companyB,
+          entry: sourceEntry,
+          equivalence: guestToA,
+          productRef,
+        }),
+      )).decision,
+    ).toBe('OMIT');
+
+    // Two Counterparty entries stay isolated even in one projection state.
+    const state = yield* evaluate(rebuildAssortmentSearchProjection([entry(companyA, productRef)]));
+    expect(
+      (yield* evaluate(evaluateAssortmentSearchProjection({ context: companyB, productRefs: [productRef], state })))[0]
+        ?.decision,
+    ).toBe('OMIT');
+    expect(
+      (yield* evaluate(evaluateAssortmentSearchProjection({ context: companyA, productRefs: [productRef], state })))[0]
+        ?.decision,
+    ).toBe('INCLUDE');
   }),
 );
 

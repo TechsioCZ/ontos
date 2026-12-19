@@ -14,14 +14,19 @@ export type JsonValue = string | number | boolean | null | readonly JsonValue[] 
 /** A JSON request body: one object of JSON values. */
 export type JsonBody = Readonly<Record<string, JsonValue>>;
 
+/** One header name and value of an answer, as the HTTP client received them. */
+type AnswerHeader = readonly [name: string, value: string | undefined];
+
 export interface Exchange {
   readonly body: string;
   readonly elapsedMs: number;
+  /** The response headers; absent only on a transport failure or a fixture that supplies none. */
+  readonly headers?: readonly AnswerHeader[];
   /** The HTTP status, or null when no answer arrived (transport failure). */
   readonly status: number | null;
 }
 
-/** Sends one request and keeps its status, body and elapsed time (sending to the last byte of the body). */
+/** Sends one request and keeps its status, body, headers and elapsed time (sending to the last byte of the body). */
 export const exchange = (
   client: HttpClient.HttpClient,
   request: HttpClientRequest.HttpClientRequest,
@@ -32,13 +37,17 @@ export const exchange = (
       client
         .execute(request.pipe(HttpClientRequest.setHeader('cache-control', 'no-store')))
         .pipe(
-          Effect.flatMap((response) => response.text.pipe(Effect.map((body) => ({ body, status: response.status })))),
+          Effect.flatMap((response) =>
+            response.text.pipe(
+              Effect.map((body) => ({ body, headers: Object.entries(response.headers), status: response.status })),
+            ),
+          ),
         ),
     );
     const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
     return Result.match(answered, {
       onFailure: (): Exchange => ({ body: '', elapsedMs, status: null }),
-      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, status }),
+      onSuccess: ({ body, headers, status }): Exchange => ({ body, elapsedMs, headers, status }),
     });
   });
 

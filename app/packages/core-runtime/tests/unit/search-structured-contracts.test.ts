@@ -352,11 +352,11 @@ it('preserves canonical digest bytes across escaped keys, controls, surrogate pa
   expect(coreSearchStableJson({ 'a"b': [binding.query] })).toBe(String.raw`{"a\"b":["Žlutý \"slon\"\\"]}`);
 });
 
-it('the profile rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
+it('the profile accepts an empty role list and rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
   const decode = Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' });
   expect(Result.isSuccess(decode(profileInput))).toBe(true);
+  expect(Result.isSuccess(decode({ ...profileInput, roles: [] }))).toBe(true);
   const rejected = [
-    { ...profileInput, roles: [] },
     { ...profileInput, roles: [titleRole, titleRole] },
     { ...profileInput, roles: [{ key: 'title', typo: true, weightClass: 'E' }] },
     { ...profileInput, roles: [{ key: 'Title', typo: true, weightClass: 'A' }] },
@@ -571,7 +571,7 @@ it('an invalid structured registration refuses every document', () => {
   // A registration literal is typed, not decoded: the schema filters are enforced on first use.
   const unchecked: readonly CoreSearchStructuredProfile[] = [
     { ...profile, metrics: ['price', 'price'] },
-    { ...profile, roles: [profile.roles[0], profile.roles[0]] },
+    { ...profile, roles: [titleRole, titleRole] },
     { ...profile, analyzer: { identity: morphologyIdentity, kind: 'morphology' }, language: 'en' },
   ];
   expect(

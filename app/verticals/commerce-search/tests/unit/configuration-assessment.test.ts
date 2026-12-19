@@ -209,6 +209,35 @@ it.effect('does not activate semantic membership on lexical lanes from adapter d
   }),
 );
 
+it.effect('applies current platform safety bounds to an old pinned business defaults version', () =>
+  Effect.gen(function* oldDefaultsPin() {
+    const input = yield* fixture();
+    const verified = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const oldVersion = 'ontos-commerce-search-defaults-v0';
+    // The current platform bound (24 suggestions) applies to the resolved options; the version label is inert here.
+    const unsafe = {
+      ...discoveryDefaultsV1,
+      options: {
+        ...discoveryDefaultsV1.options,
+        autocompleteLimits: { ...discoveryDefaultsV1.options.autocompleteLimits, products: 25 },
+      },
+      version: oldVersion,
+    };
+    const blocked = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: unsafe },
+    });
+    expect(blocked.outcome).toBe('BLOCKED');
+    expect(blocked.problems).toEqual(['UNSUPPORTED_LIMIT']);
+    // The same old pin with ordinary options is honoured, so the block is the current safety rule, not the pin.
+    const honoured = yield* assessConfigurationReadiness({
+      ...verified,
+      policy: { ...input.policy, businessDefaults: { ...discoveryDefaultsV1, version: oldVersion } },
+    });
+    expect(honoured.outcome).toBe('READY');
+  }),
+);
+
 it.effect('requires a newly verified profile for every affected slice, but not for changed class weights', () =>
   Effect.gen(function* requiresEveryLane() {
     const input = yield* fixture();
@@ -863,5 +892,23 @@ it.effect('is ready for a storefront only once the unit of each group profile it
     expect(contentOnly.outcome).toBe('READY');
     expect(contentOnly.groupRequests.map(({ unit }) => unit.group)).toEqual(['CONTENT', 'CONTENT']);
     expect(contentOnly.basis.scopes[0]?.slices.map((entry) => 'categoryUnitId' in entry)).toEqual([false, false]);
+  }),
+);
+
+it.effect('keeps an active Products group with every text field off, because exact codes still match', () =>
+  Effect.gen(function* codeOnlyProducts() {
+    const input = yield* fixture();
+    const verifiedInput = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const allTextFieldsOff = {
+      autocompleteLimits: { categories: 0, content: 0 },
+      fields: discoveryDefaultsV1.options.fields.map(({ key }) => ({ enabled: false, key })),
+      fullSearch: { categories: false, content: false },
+    } satisfies SearchOptionsPatch;
+    const candidate = { ...verifiedInput, policy: policyWith(allTextFieldsOff) };
+    const changed = yield* assessConfigurationReadiness(candidate);
+    expect(changed.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    expect(changed.laneRequests).toHaveLength(2);
+    const ready = yield* assessConfigurationReadiness(withVerified(candidate, changed.laneRequests));
+    expect(ready).toMatchObject({ laneRequests: [], outcome: 'READY', problems: [] });
   }),
 );

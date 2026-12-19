@@ -1067,3 +1067,21 @@ it.effect('projects thousands of long exact codes, each with its own occurrence 
     expect(decodeCode(projected.at(-1))).toMatchObject({ code: 'HISTORICAL_SKU', reasonEligible: false });
   }),
 );
+
+it.effect(
+  'G7 #1703: a projected Product stores no price or stock, so a restored copy cannot revive a changed price context',
+  () =>
+    Effect.gen(function* priceNeverStored() {
+      const document = yield* Effect.fromNullishOr(yield* buildDiscoveryDocument(input));
+      // The profile asks for the price metric, yet the document carries no Catalog price value to restore: it is
+      // unknown. Restoring an old generation therefore cannot bring back a private price of another context.
+      expect(document.structured?.members.map(({ metrics }) => metrics)).toEqual([
+        [{ key: 'price', value: { kind: 'unknown' } }],
+      ]);
+      expect(document.structured?.metrics).toEqual([]);
+      expect(document.metadata.some(({ key }) => key.toLowerCase().includes('price'))).toBe(false);
+      expect(
+        document.structured?.members.some(({ metrics }) => metrics.some(({ key }) => key === 'availability')),
+      ).toBe(false);
+    }),
+);
