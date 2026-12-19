@@ -950,10 +950,10 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     const first = yield* observeDiscoveryGuestVisibility({
       ...tenants.first,
       admin,
+      assortment: host.assortment,
       commercialScope,
       deniedProductIds: [catalog.hidden, deniedProductId],
       eligibleProductIds: [catalog.permitted],
-      executor: host.executor,
       languageTag,
       principalId: host.staffPrincipalId,
       projectionRevision,
@@ -961,10 +961,10 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     const second = yield* observeDiscoveryGuestVisibility({
       ...tenants.second,
       admin,
+      assortment: host.assortment,
       commercialScope: other.commercialScope,
       deniedProductIds: [],
       eligibleProductIds: tenants.second.productIds,
-      executor: host.executor,
       languageTag: discoveryEnglish.languageTag,
       principalId: other.principalId,
       projectionRevision: tenants.second.englishProjectionRevision,
@@ -1097,8 +1097,8 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     ...policy,
     ...slice,
     admin,
+    assortment: host.assortment,
     commercialScope,
-    executor: host.executor,
     principalId: host.staffPrincipalId,
     projectionRevision,
   });
@@ -1155,9 +1155,9 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
           const common = {
             ...tenants.first,
             admin,
+            assortment: host.assortment,
             commercialScope,
             deniedProductIds: [catalog.permitted, catalog.hidden],
-            executor: host.executor,
             principalId: host.staffPrincipalId,
           };
           const cs = yield* observeDiscoveryGuestVisibility({

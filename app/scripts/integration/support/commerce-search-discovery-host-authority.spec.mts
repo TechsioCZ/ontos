@@ -13,7 +13,7 @@ import { issueGatewayContext } from '@app/shared-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { Config, DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import { Cookies, HttpClient, HttpClientRequest } from 'effect/http';
 import { HttpApiClient } from 'effect/http-api';
 
@@ -29,6 +29,9 @@ import { writeWorkloadBindings } from '../../../packages/core-runtime/src/access
 import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/src/access/workloads/store.ts';
 import { changeStorefrontClientEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
+import { coreRelations } from '../../../packages/core-runtime/src/db/schema.ts';
+import { makeTestDatabaseFromClient } from '../../../packages/core-runtime/tests/support/database.ts';
+import type { GuestVisibilityDatabases } from '../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
 import {
   prepareDiscoveryRetail,
@@ -150,6 +153,19 @@ const enrolledWorker = (enrollment: typeof SystemWorkloadEnrollmentResponseSchem
     Match.orElse(() => Option.none()),
   );
 const unavailable = (step: string) => new Error(`Discovery fixture: ${step} unavailable`);
+
+/** This lane's own login of one platform identity, pointed at the fixture's clone as the owner processes connect. */
+const cloneLogin = Effect.fnUntraced(function* cloneLogin(
+  urlKey: 'ASSORTMENT_DATABASE_URL' | 'SHELL_GATEWAY_ISSUER_DATABASE_URL',
+  cloneConnectionString: string,
+) {
+  const url = yield* Config.schema(Schema.URLFromString, urlKey);
+  const clone = new URL(cloneConnectionString);
+  url.hostname = clone.hostname;
+  url.port = clone.port;
+  url.pathname = clone.pathname;
+  return yield* PgClient.make({ url: Redacted.make(url.href) });
+});
 
 /** Each module signs as itself. The integration requests work, but only the enrolled system Principal runs it. */
 export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function* makeAuthority(
@@ -523,8 +539,21 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       return (yield* provision(guest, client, operator, false)).authority;
     }),
   );
+  // Assortment's Guest routines run only as its request login, under a gateway scope grant the Shell issuer registers.
+  const assortment: GuestVisibilityDatabases = {
+    admin: yield* makeTestDatabaseFromClient(admin, coreRelations),
+    gateway: {
+      admin,
+      issuer: yield* cloneLogin('SHELL_GATEWAY_ISSUER_DATABASE_URL', database.connections.runtime.connectionString),
+    },
+    runtime: yield* makeTestDatabaseFromClient(
+      yield* cloneLogin('ASSORTMENT_DATABASE_URL', database.connections.runtime.connectionString),
+      coreRelations,
+    ),
+  };
   return {
     admin,
+    assortment,
     companyPeople,
     compositionRevision,
     credentials,

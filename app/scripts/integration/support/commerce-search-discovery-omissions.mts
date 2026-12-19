@@ -1,9 +1,6 @@
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { DateTime, Effect, Schema } from 'effect';
 
-import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import type { CoreDatabaseExecutor } from '../../../packages/core-runtime/src/db/types.ts';
 import { ASSORTMENT_CANONICAL_REFERENCES } from '../../../verticals/assortment/shared/domain/canonical-references.ts';
 import {
   AssortmentGuestPurchaseContextSchema,
@@ -18,11 +15,10 @@ import {
 } from '../../../verticals/assortment/shared/domain/ordinary-resolution.ts';
 import type { DecisionSetReadTransaction } from '../../../verticals/assortment/src/services/decision-set-reader.ts';
 import { readGuestDecisionSetSnapshot } from '../../../verticals/assortment/src/services/discovery-build-decisions.ts';
+import { assortmentRequestTransactions } from '../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases } from '../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import { readDiscoveryOmissionSeal, readDiscoveryVisibilitySeal } from './commerce-search-discovery-seal.mts';
 import type { VisibilityRoster } from './commerce-search-discovery-seal.mts';
-
-/** The discovery fixture's transactions install their scope with no owner database identity enrolled. */
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
 interface Context {
   readonly commercialScope: Required<typeof AssortmentCommercialScopeSchema.Encoded>;
@@ -133,12 +129,17 @@ export const checkDiscoveryGuestVisibility = (
 ) => checkDecisions(transaction, input, input, 0);
 
 type Observer = Context & {
-  readonly executor: CoreDatabaseExecutor;
+  /** The Assortment request login and the logins its gateway scope grant needs: the discovery host's `assortment`. */
+  readonly assortment: GuestVisibilityDatabases;
   readonly legalEntityId: string;
   readonly principalId: string;
 };
 
-/** Only the disposable fixture's observer can read Assortment's routine. */
+/**
+ * Reads Assortment's Guest decisions as the Assortment BFF does: as its request login, under a gateway scope grant for
+ * the observed Tenant and Seller. On demo only an enrolled login installs a scope, and only this one may run
+ * `assortment.read_guest_visibility_candidates` (migration 20261208052038).
+ */
 const observe = Effect.fnUntraced(function* observe(
   input: Observer,
   readSeal: Effect.Effect<{ basisKey: string; policyEpoch: string }, Error>,
@@ -147,11 +148,8 @@ const observe = Effect.fnUntraced(function* observe(
   const { legalEntityId, principalId, tenantId } = input;
   const scope = yield* stageScopeOf({ legalEntityId, principalId, tenantId });
   const seal = yield* readSeal;
-  return yield* input.executor.transaction((transaction) =>
-    installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) => verify(scoped, { ...input, ...seal })),
-    ),
-  );
+  const inAssortment = assortmentRequestTransactions(input.assortment, scope);
+  return yield* inAssortment((scoped) => verify(scoped, { ...input, ...seal }));
 }, Effect.mapError(failure));
 
 export const observeDiscoveryOmissions =
