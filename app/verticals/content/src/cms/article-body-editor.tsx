@@ -1,3 +1,5 @@
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
+import { editorKey } from './article-copy.ts';
 import { MediaDialog } from './media/media-dialog.tsx';
 import { placementNode } from './media/placement.ts';
 import { tableButtons } from './table/toolbar.tsx';
@@ -38,6 +40,7 @@ interface Props {
   readonly onChange: (blocks: readonly ContentBlock[]) => void;
 }
 export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: Props) => {
+  const { t } = useModernI18n();
   const id = useId();
   const images = blocks.filter((block) => block.type === 'mediaPlacement');
   const [mediaOpen, setMediaOpen] = useState(false);
@@ -164,7 +167,7 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
             <FormInput
               helpText={href === null && address !== '' ? 'Zadejte platnou adresu začínající https://.' : ''}
               id={id}
-              label="Adresa odkazu (HTTPS)"
+              label={t(editorKey('fields.linkAddress'))}
               onChange={(event) => setAddress(event.target.value)}
               value={address}
             />

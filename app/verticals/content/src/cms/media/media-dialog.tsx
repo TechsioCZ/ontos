@@ -1,3 +1,5 @@
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
+import { editorKey } from '../article-copy.ts';
 import { MEDIA_IMAGE_LIMITS, MEDIA_IMAGE_MIME_TYPES } from '@app/core-runtime/media/image-contract';
 import { constVoid } from 'effect/Function';
 import { FileUpload, FormInput, Switch } from '@app/admin-ui/form-controls';
@@ -121,6 +123,7 @@ const useUpload = (original: Placement | undefined, owner: MediaOwner | null) =>
   return { asset, busy, selectFile, setAsset, setFile, setStage, stage };
 };
 const UploadStatus = ({ busy, stage }: Pick<ReturnType<typeof useUpload>, 'busy' | 'stage'>) => {
+  const { t } = useModernI18n();
   if (stage === 'denied') {
     return <p role="alert">Nemáte oprávnění k nahrání obrázku.</p>;
   }
@@ -129,7 +132,7 @@ const UploadStatus = ({ busy, stage }: Pick<ReturnType<typeof useUpload>, 'busy'
   }
   return stage === null ? null : (
     <output>
-      {busy && <progress aria-label="Nahrávání" />} {stages[stage]}
+      {busy && <progress aria-label={t(editorKey('fields.uploading'))} />} {stages[stage]}
     </output>
   );
 };
@@ -140,6 +143,7 @@ const actionLabel = (metadataTitle: string | undefined, original: Placement | un
   return original === undefined ? 'Vložit obrázek' : 'Uložit změny';
 };
 export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, original }: Props) => {
+  const { t } = useModernI18n();
   const id = useId();
   const owner = use(ArticleMediaOwner);
   const { asset, busy, selectFile, setAsset, setFile, setStage, stage } = useUpload(original, owner);
@@ -249,7 +253,7 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
         {!decorative && (
           <FormInput
             id={`${id}-alt`}
-            label="Alternativní text (povinný)"
+            label={t(editorKey('fields.imageAlt'))}
             maxLength={1000}
             onChange={(event) => setAlt(event.target.value)}
             value={alt}
@@ -258,7 +262,7 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
         {metadataTitle === undefined && (
           <FormInput
             id={`${id}-caption`}
-            label="Popisek (nepovinný)"
+            label={t(editorKey('fields.imageCaption'))}
             maxLength={10_000}
             onChange={(event) => setCaption(event.target.value)}
             value={caption}

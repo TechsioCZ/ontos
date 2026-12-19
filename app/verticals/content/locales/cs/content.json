@@ -64,6 +64,10 @@
         "language": "Jazyk článku",
         "seoHeading": "Vyhledávání a sdílení",
         "fields": {
+          "linkAddress": "Adresa odkazu (HTTPS)",
+          "imageAlt": "Alternativní text (povinný)",
+          "imageCaption": "Popisek (nepovinný)",
+          "uploading": "Nahrávání",
           "title": "Název",
           "slug": "Adresa článku (slug)",
           "perex": "Perex",
