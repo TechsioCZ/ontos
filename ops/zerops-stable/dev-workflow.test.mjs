@@ -44,6 +44,97 @@ test('every demo branch push installs dev, without paths or candidate promotion 
   assert.match(upload.with.name, /needs\.pin\.outputs\.sha/u);
 });
 
+test('the AKROS regression suite runs against DEV after the install, on the deployed commit, and nothing waits for it', () => {
+  assert.deepEqual(Object.keys(workflow.jobs), ['power', 'pin', 'build', 'deploy', 'accounts', 'inspect', 'verify', 'e2e']);
+  const job = workflow.jobs.e2e;
+  // It needs the install to have succeeded, and it is the only job that needs it.
+  assert.deepEqual(job.needs, ['pin', 'deploy']);
+  assert.equal(job.if, workflow.jobs.deploy.if);
+  assert.equal(job['continue-on-error'], undefined, 'a red suite shows red on DEV');
+  assert.equal(job.concurrency, undefined);
+  for (const [name, other] of Object.entries(workflow.jobs)) {
+    assert.ok(![other.needs ?? []].flat().includes('e2e'), `${name} must not wait for the suite`);
+  }
+  // DEV's own origins, the ones DEV is verified at.
+  assert.equal(job.env.AKROS_URL, origins.storefront);
+  assert.equal(job.env.AKROS_STAFF_URL, origins.shell);
+  assert.equal(job.environment.name, 'sales-stable');
+  const checkout = job.steps[0];
+  assert.match(checkout.uses, /^actions\/checkout@/u);
+  assert.equal(checkout.with.ref, '${{ needs.pin.outputs.sha }}');
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with['sparse-checkout'], 'app/e2e/akros');
+  const names = job.steps.map((step) => step.name);
+  const at = (name) => names.indexOf(name);
+  assert.ok(at('Install the suite') > at('Set up Node') && at('Install Chromium') > at('Install the suite'));
+  assert.ok(at('Wait for DEV to answer') > at('Install Chromium') && at('Run the suite against DEV') > at('Wait for DEV to answer'));
+  assert.equal(job.steps[at('Install the suite')].run, 'npm ci --ignore-scripts --no-audit --no-fund');
+  assert.equal(job.steps[at('Install Chromium')].run, 'npm run install:browser:ci');
+  // The wait is bounded and ends in an error naming the origin; DEV has no N1 runtime.
+  assert.match(job.steps[at('Wait for DEV to answer')].run, /deadline=\$\(\(SECONDS \+ 600\)\)[\s\S]*::error title=DEV does not answer::/u);
+  assert.match(job.steps[at('Run the suite against DEV')].run, /npm run run -- --exclude-tag n1$/mu);
+  // Credentials: the suite step gets the customer from the environment's secrets and the staff password from a file
+  // (never from the environment of the install steps); a missing one is named and fails the job after the suite ran.
+  const run = job.steps[at('Run the suite against DEV')];
+  assert.deepEqual(Object.keys(run.env).sort(), ['AKROS_CUSTOMER_EMAIL', 'AKROS_CUSTOMER_PASSWORD']);
+  assert.equal(run.env.AKROS_CUSTOMER_EMAIL, '${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}');
+  assert.equal(run.env.AKROS_CUSTOMER_PASSWORD, '${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}');
+  const collect = job.steps[at('Collect the suite\'s credentials')];
+  assert.equal(collect.id, 'credentials');
+  assert.deepEqual(Object.keys(collect.env).sort(), ['AKROS_E2E_CUSTOMER_EMAIL', 'AKROS_E2E_CUSTOMER_PASSWORD', 'STABLE_BOOTSTRAP_JSON']);
+  const fail = job.steps[at('Fail when a credential is missing')];
+  assert.match(fail.if, /steps\.credentials\.outputs\.missing != ''/u);
+  assert.match(fail.run, /exit 1/u);
+  assert.ok(at('Fail when a credential is missing') > at('Run the suite against DEV'));
+  // The report is kept, screenshots of failed attempts only: the suite's config has no video and no trace.
+  const upload = job.steps[at('Upload the HTML report')];
+  assert.equal(upload.if, '${{ !cancelled() }}');
+  assert.equal(upload.with.name, 'akros-e2e-report-dev');
+  assert.match(upload.with.path, /app\/e2e\/akros\/\.e2e\/report\.html/u);
+  assert.match(readFileSync(new URL('../../app/e2e/akros/e2e.config.ts', import.meta.url), 'utf8'), /video: 'off',\s*trace: 'off'/u);
+});
+
+test('the staff password the DEV suite reads is the accounts file entry of eshop@akros.demo, once, and never reaches a log', () => {
+  const collect = workflow.jobs.e2e.steps.find((step) => step.id === 'credentials');
+  const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-e2e-credentials-'));
+  let calls = 0;
+  try {
+    const bundle = (accounts) => JSON.stringify({ accounts: { tenants: [{ slug: 'akros', accounts }, { slug: 'n1', accounts: [{ email: 'eshop@akros.demo', password: 'wrong-tenant' }] }] } });
+    const collectWith = (bootstrap, customer = { email: 'c@example.com', password: 'customer-password' }) => {
+      const output = join(directory, `output-${++calls}`);
+      const result = spawnSync('bash', ['-c', collect.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          RUNNER_TEMP: directory,
+          GITHUB_OUTPUT: output,
+          STABLE_BOOTSTRAP_JSON: bootstrap,
+          AKROS_E2E_CUSTOMER_EMAIL: customer.email,
+          AKROS_E2E_CUSTOMER_PASSWORD: customer.password,
+        },
+      });
+      return { ...result, password: readFileSync(join(directory, 'akros-staff-password'), 'utf8'), output: readFileSync(output, 'utf8') };
+    };
+    const found = collectWith(bundle([{ email: 'ESHOP@akros.demo', password: 'staff-password' }, { email: 'expedice@akros.demo', password: 'other' }]));
+    assert.equal(found.status, 0);
+    assert.equal(found.password, 'staff-password\n');
+    assert.equal(found.output, 'missing=\n');
+    assert.doesNotMatch(found.stdout + found.stderr, /staff-password|customer-password/u);
+    const absent = collectWith(bundle([{ email: 'expedice@akros.demo', password: 'other' }]), { email: '', password: '' });
+    assert.equal(absent.status, 0);
+    assert.equal(absent.password, '');
+    assert.equal(absent.output, 'missing=eshop@akros.demo AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD\n');
+    assert.match(absent.stdout, /::error title=AKROS regression suite lacks a verified customer::the sales-stable environment has no AKROS_E2E_CUSTOMER_EMAIL secret/u);
+    assert.match(absent.stdout, /::error title=AKROS regression suite lacks the back-office login::/u);
+    const twice = collectWith(bundle([{ email: 'eshop@akros.demo', password: 'secret-one-xyz' }, { email: 'eshop@akros.demo', password: 'secret-two-xyz' }]));
+    assert.equal(twice.password, '');
+    assert.match(twice.output, /^missing=eshop@akros\.demo\b/u);
+    assert.doesNotMatch(twice.stdout + twice.stderr, /secret-(one|two)-xyz/u);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
 // Run the actual pin shell with local command doubles: no repository writes, commits, network or credentials.
 function runPin(overrides = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-workflow-test-'));

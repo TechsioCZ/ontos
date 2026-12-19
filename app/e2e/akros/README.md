@@ -42,13 +42,13 @@ from the environment.
 
 ## What it covers
 
-| File                    | Flows                                                                                                                                                                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tests/catalog.e2e.ts`  | home page lists products; category page lists products; typing in the category filter narrows the listing (and a query nothing matches empties it); product detail shows net and gross price, availability and orderable stock                               |
-| `tests/cart.e2e.ts`     | add to cart, then `+`, typed quantity and `−`: the summary equals the net-first rule applied to the product page's net unit price × quantity; a guest cart survives a reload                                                                                 |
-| `tests/account.e2e.ts`  | registration of a new customer is accepted and its sign-in is refused until the e-mail is verified; an unknown customer is refused; a verified customer signs in and the cart is kept across a reload                                                        |
-| `tests/checkout.e2e.ts` | a guest order through shipping, payment, delivery details and recap to the confirmation; the order then appears in the back office, stored and in its detail page, with customer, company (name, IČO, DIČ), billing and delivery addresses, note and amounts |
-| `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                   |
+| File                    | Flows                                                                                                                                                                                                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests/catalog.e2e.ts`  | home page lists products; category page lists products; typing in the category filter narrows the listing (and a query nothing matches empties it); product detail shows net and gross price, availability and orderable stock                                               |
+| `tests/cart.e2e.ts`     | add to cart, then `+`, typed quantity and `−`: the summary equals the net-first rule applied to the product page's net unit price × quantity; a guest cart survives a reload                                                                                                 |
+| `tests/account.e2e.ts`  | registration of a new customer is accepted and its sign-in is refused until the e-mail is verified; an unknown customer is refused; a verified customer signs in and the cart is kept across a reload; a guest's cart is kept when the guest signs in, and survives a reload |
+| `tests/checkout.e2e.ts` | a guest order through shipping, payment, delivery details and recap to the confirmation; the order then appears in the back office, stored and in its detail page, with customer, company (name, IČO, DIČ), billing and delivery addresses, note and amounts                 |
+| `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                                   |
 
 Both targets run every test. The mobile target is a 390×844 viewport with an iPhone user agent (the web engine has no
 touch emulation): it checks the narrow layout, not touch.
@@ -68,6 +68,13 @@ touch emulation): it checks the narrow layout, not touch.
   totals under test. Catalogue inputs and tariffs are in `lib/data.ts`.
 - The pre-existing verified customer is only signed in; nothing of it is changed. The registration test never signs in a
   new account, because that needs the confirmation e-mail, which nobody can read at `example.com`.
+- That customer is shared by both targets and by the two tests that sign in (`tests/account.e2e.ts`, four sessions at
+  once). They cannot interfere: the storefront keeps no cart per account. Carts live in the browser (`localStorage`) and
+  `/api/ontos/cart` is a stateless quote, so each session holds its own lines whoever is signed in. The tests share only
+  the credentials and the account's prices. If an account ever gets a server-side cart, those tests must stop sharing the
+  customer: run them serially, or give each target its own customer through separate variables.
+- The guest-cart test needs the header's read of who is signed in (`GET /api/ontos/account`) to have answered before it
+  signs in, because the storefront keeps the cart only for a browser it knows to be a guest's. It waits for that read.
 
 ## Safety
 
@@ -92,3 +99,19 @@ The job reads three secrets of the `stage-edge` environment and fails at once, n
 
 The job is `continue-on-error`: the delivery planner reads each release run's conclusion to find the verified base, so a
 red suite must not mark a delivered run as unverified. A red suite still shows as a red job with its report.
+
+`.github/workflows/zerops-dev.yml` has a job `e2e` that runs after every DEV install (push, or `mode=deploy`) and runs the
+suite against DEV (`https://ontos-akros.web-revolution.cz`, back office `https://ontos.web-revolution.cz`) on the
+deployed commit, so a break shows on DEV before the release reaches STABLE. It waits (at most 10 minutes) until DEV
+answers, runs `npm run run -- --exclude-tag n1` (DEV has no N1 storefront runtime) and uploads `akros-e2e-report-dev`.
+It is not `continue-on-error`: nothing reads DEV run conclusions, so a red suite is a red run. Credentials, from the
+`sales-stable` environment:
+
+| Credential                                         | Source                                                                                                              |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `AKROS_STAFF_PASSWORD` (`eshop@akros.demo` on DEV) | the accounts file of the `STABLE_BOOTSTRAP_JSON` secret, the file DEV's accounts are reconciled from                |
+| `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD`  | secrets `AKROS_E2E_CUSTOMER_EMAIL`, `AKROS_E2E_CUSTOMER_PASSWORD`: a DEV storefront customer with a verified e-mail |
+
+DEV seeds no storefront shopper, so those two secrets exist only once someone registers one on DEV and verifies the
+e-mail. Until then the job still runs the suite, names each missing credential in an error annotation and fails at its
+end; the tests that sign in fail naming the variable.

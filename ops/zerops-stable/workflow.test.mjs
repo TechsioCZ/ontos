@@ -148,5 +148,5 @@ test('a fresh project bootstraps around the first app deploy, and a bootstrap th
   assert.deepEqual(live(ranFor('bootstrap-fronts')), [wake, bootstrap[0], logins, ...bootstrap.slice(1)]);
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-fronts'), 'TMP/plan.json');
   assert.equal(resolvedEnv('Route the installed hostnames', 'bootstrap-app'), 'TMP/install.json');
-  assert.deepEqual(live(ranFor('update')), [wake, bootstrap[0], logins, 'Install', 'Route the installed hostnames', ...acceptance, "Clear this runner's VPN key and configuration"]);
+  assert.deepEqual(live(ranFor('update')), [wake, bootstrap[0], logins, 'Install', 'Route the installed hostnames', 'Reconcile the Commerce portal', ...acceptance, "Clear this runner's VPN key and configuration"]);
 });

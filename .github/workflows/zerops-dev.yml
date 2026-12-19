@@ -639,3 +639,110 @@ jobs:
           node ops/zerops-dev/lifecycle.mjs inspect --config "$config"
           node ops/zerops-stable/deploy.mjs verify --config "$config" --tag "$TAG" >"$RUNNER_TEMP/verify.json"
           jq -r '"### Live: \(.tag) \(.commit)\n", (.origins | to_entries[] | "- \(.key): HTTP \(.value)")' "$RUNNER_TEMP/verify.json" >>"$GITHUB_STEP_SUMMARY"
+  # The AKROS regression suite (app/e2e/akros) against DEV after every install, so a break shows on DEV before the
+  # release reaches STABLE, where the same suite runs after delivery (zerops-stage.yml). It changes nothing on DEV
+  # except its own test data: carts, one guest order per target, and registrations at example.com. DEV has no N1
+  # storefront runtime, so the `n1` tag is left out.
+  # Credentials: the back-office password of eshop@akros.demo is DEV's own, read from the accounts file of
+  # STABLE_BOOTSTRAP_JSON (the file DEV's accounts are reconciled from). The e-mail-verified storefront customer is not
+  # seeded (accounts are administrative); its e-mail and password are the secrets AKROS_E2E_CUSTOMER_EMAIL and
+  # AKROS_E2E_CUSTOMER_PASSWORD of this environment. When one is missing the suite still runs, the job names it and fails.
+  e2e:
+    name: AKROS regression suite against DEV
+    needs:
+      - pin
+      - deploy
+    if: github.event_name == 'push' || inputs.mode == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: sales-stable
+      deployment: false
+    env:
+      AKROS_URL: https://ontos-akros.web-revolution.cz
+      AKROS_STAFF_URL: https://ontos.web-revolution.cz
+    steps:
+      - name: Checkout the deployed commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ needs.pin.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: app/e2e/akros
+      - name: Collect the suite's credentials
+        id: credentials
+        env:
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+          AKROS_E2E_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
+          AKROS_E2E_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          missing=()
+          if ! jq -er --arg email eshop@akros.demo '
+              [.accounts.tenants[]? | select(.slug == "akros") | .accounts[]?
+                | select((.email // "" | ascii_downcase) == $email) | .password]
+              | if length == 1 then .[0] else empty end' <<<"$STABLE_BOOTSTRAP_JSON" >"$RUNNER_TEMP/akros-staff-password" 2>/dev/null; then
+            : >"$RUNNER_TEMP/akros-staff-password"
+            echo "::error title=AKROS regression suite lacks the back-office login::the accounts file of the STABLE_BOOTSTRAP_JSON secret of the sales-stable environment does not hold eshop@akros.demo once, with its password"
+            missing+=(eshop@akros.demo)
+          fi
+          for name in AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error title=AKROS regression suite lacks a verified customer::the sales-stable environment has no $name secret (the e-mail and password of a DEV storefront customer whose e-mail is verified; DEV seeds none)"
+              missing+=("$name")
+            fi
+          done
+          echo "missing=${missing[*]}" >>"$GITHUB_OUTPUT"
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.13.1
+          cache: npm
+          cache-dependency-path: app/e2e/akros/package-lock.json
+      - name: Install the suite
+        working-directory: app/e2e/akros
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install Chromium
+        working-directory: app/e2e/akros
+        run: npm run install:browser:ci
+      # DEV can be asleep or still switching traffic: wait until the storefront and the back office answer.
+      - name: Wait for DEV to answer
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 600))
+          for url in "$AKROS_URL/cs" "$AKROS_STAFF_URL/cs/login"; do
+            until [[ "$(curl -s -o /dev/null -L --max-time 20 -w '%{http_code}' "$url" || true)" == 200 ]]; do
+              if ((SECONDS >= deadline)); then
+                echo "::error title=DEV does not answer::$url did not answer 200 within 10 minutes"
+                exit 1
+              fi
+              sleep 10
+            done
+          done
+      - name: Run the suite against DEV
+        working-directory: app/e2e/akros
+        env:
+          AKROS_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
+          AKROS_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
+        run: |
+          AKROS_STAFF_PASSWORD="$(<"$RUNNER_TEMP/akros-staff-password")"
+          export AKROS_STAFF_PASSWORD
+          npm run run -- --exclude-tag n1
+      - name: Upload the HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: akros-e2e-report-dev
+          path: |
+            app/e2e/akros/.e2e/report.html
+            app/e2e/akros/.e2e/results
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Fail when a credential is missing
+        if: ${{ !cancelled() && steps.credentials.outputs.missing != '' }}
+        env:
+          MISSING: ${{ steps.credentials.outputs.missing }}
+        run: |
+          echo "::error title=AKROS regression suite is incomplete on DEV::missing: $MISSING"
+          exit 1
