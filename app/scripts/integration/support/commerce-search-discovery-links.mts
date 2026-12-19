@@ -502,7 +502,7 @@ const assertOldAddressesNotServed = (proof: LinkProof): Effect.Effect<void, Erro
  * keeps the single Product canonical with its owner-configured selection parameter; a Product canonical move and a
  * Category address move reach the next page and the old address is not served.
  */
-export const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(host: Host) {
+const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(host: Host) {
   const seeded = yield* seedLinkTargets(host);
   const application = yield* openRegistryRoute(host, seeded);
   const targets = { application, ...resourceRefs(seeded) };
