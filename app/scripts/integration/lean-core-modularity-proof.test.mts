@@ -388,6 +388,7 @@ const acquireLeanCoreComposition = Effect.fn('LeanCoreProof.acquireComposition')
   expect(approved.composition.modules[0]?.federation.execution).toBe('server');
   return {
     adminDatabase,
+    adminUrl: connections.admin.connectionString,
     runtimeUrl: connections.runtime.connectionString,
     // The lean composition enrolls no module deployment credential, so every verified key is a subject's key.
     configuration: ConfigProvider.fromUnknown({
@@ -440,6 +441,7 @@ const authorizationCatalogJson = Schema.fromJsonString(Schema.Struct({ modules: 
  */
 const bootstrapFixtureTenantAccess = Effect.fn('LeanCoreProof.bootstrapTenantAccess')(
   function* bootstrapTenantAccess(input: {
+    readonly adminUrl: string;
     readonly legalEntityId: string;
     readonly runtimeUrl: string;
     readonly scope: OperationalScope;
@@ -468,7 +470,20 @@ const bootstrapFixtureTenantAccess = Effect.fn('LeanCoreProof.bootstrapTenantAcc
       AccessMembershipStoreLive,
       AccessChangesStoreLive,
     ).pipe(Layer.provide(platform));
-    const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
+    // Only the administrative login publishes the first catalog release; the runtime role only reads releases
+    // (runtime-role-grants). Built on its own, so its store is not the memoized runtime-login store above.
+    const adminConfiguration = yield* parseDatabaseConfig({ DATABASE_URL: input.adminUrl });
+    const releases = yield* Layer.build(
+      AccessChangesStoreLive.pipe(
+        Layer.provide(
+          CoreDatabaseLive.pipe(
+            Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+            Layer.provide(Layer.succeed(DatabaseConfig, adminConfiguration)),
+          ),
+        ),
+      ),
+    );
+    const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(Layer.succeedContext(releases)));
     const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
     const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
     const context = yield* Layer.build(bootstrap);
@@ -649,6 +664,7 @@ it.live(
     });
     yield* coreDatabase.insert(tenantModuleStates).values({ moduleKey: 'core.identity', state: 'active', tenantId });
     yield* bootstrapFixtureTenantAccess({
+      adminUrl: composition.adminUrl,
       legalEntityId,
       runtimeUrl: composition.runtimeUrl,
       scope: {
