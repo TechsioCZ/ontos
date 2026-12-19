@@ -33,6 +33,36 @@ WHERE target."storefront_app_id" IS NOT NULL
   AND target."storefront_application_id" IS NULL
   AND registered."tenant_id" = target."tenant_id"
   AND registered."storefront_app_id" = target."storefront_app_id";--> statement-breakpoint
+-- Existing Storefront-scoped rows whose Storefront has no Registry application cannot be bound to a registration:
+-- storefront_app_id is Registry's application id, and the checks below require every Storefront-scoped row to carry
+-- the registration it was made for. Clearing storefront_app_id would also require abandoning the STOREFRONT target
+-- (the target checks require storefront_app_id for it), which would expose an unregistered Storefront's rows to
+-- another scope, and a later registration of that app id must inherit nothing. Remove those orphan rows instead;
+-- selection_event goes before content_change because it references it.
+DELETE FROM "content"."selection_event" AS target
+WHERE target."storefront_app_id" IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM "storefront_registry"."storefront_applications" AS registered
+    WHERE registered."tenant_id" = target."tenant_id"
+      AND registered."storefront_app_id" = target."storefront_app_id"
+  );--> statement-breakpoint
+DELETE FROM "content"."content_change" AS target
+WHERE target."storefront_app_id" IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM "storefront_registry"."storefront_applications" AS registered
+    WHERE registered."tenant_id" = target."tenant_id"
+      AND registered."storefront_app_id" = target."storefront_app_id"
+  );--> statement-breakpoint
+DELETE FROM "content"."use_selection" AS target
+WHERE target."storefront_app_id" IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM "storefront_registry"."storefront_applications" AS registered
+    WHERE registered."tenant_id" = target."tenant_id"
+      AND registered."storefront_app_id" = target."storefront_app_id"
+  );--> statement-breakpoint
 ALTER TABLE "content"."content_change" ENABLE TRIGGER "content_change_append_only";--> statement-breakpoint
 ALTER TABLE "content"."selection_event" ENABLE TRIGGER "selection_event_append_only";--> statement-breakpoint
 ALTER TABLE "storefront_registry"."storefront_applications" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
