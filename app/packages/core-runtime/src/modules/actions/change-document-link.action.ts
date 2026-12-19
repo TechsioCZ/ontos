@@ -74,9 +74,9 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
     return yield* new MediaForbidden({ code: 'media_forbidden', reason: 'No matching restore authorization' });
   }
   // A new link holds the row until commit, so none lands after a disposal; an END stays possible afterwards.
-  const asset = yield* payload.change !== 'END'
-    ? repository.findPresentForUpdate(mediaAssetId)
-    : repository.find(mediaAssetId);
+  const asset = yield* payload.change === 'END'
+    ? repository.find(mediaAssetId)
+    : repository.findPresentForUpdate(mediaAssetId);
   // The owner workload selects no company, so it can never read a company's own asset: a link of one would only
   // look recorded and every disclosure would then answer "unavailable".
   if (payload.change !== 'END' && asset.legalEntityId !== null) {

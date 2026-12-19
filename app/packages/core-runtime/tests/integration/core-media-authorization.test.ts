@@ -2858,7 +2858,6 @@ it.layer(suiteLayer, { excludeTestServices: true })(
               parseRestoreHold(
                 jsonText([
                   {
-                    tenantId: scenario.tenantId,
                     restrictions: [
                       {
                         mediaAssetId: other.resourceId,
@@ -2867,6 +2866,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
                         resourceType: 'commerce.catalog.document-assignment',
                       },
                     ],
+                    tenantId: scenario.tenantId,
                   },
                 ]),
               ),
