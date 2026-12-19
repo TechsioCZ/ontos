@@ -259,6 +259,7 @@ export const makeEnrollmentAcceptanceIdentityFixture = Effect.fnUntraced(
       kind: 'system',
       principalId: actorPrincipalId,
       status: 'active',
+      systemWorkloadKey: 'commerce.customer-context.fixture-enrollment-actor',
       tenantId,
     });
 

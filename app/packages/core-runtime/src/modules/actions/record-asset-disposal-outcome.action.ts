@@ -17,7 +17,7 @@ import { ProvenMediaDisposalFinding, isMediaDisposalFinding } from '../../media/
 import type { MediaDisposalFinding } from '../../media/disposal-proof.ts';
 import { mediaDisposalRepositoryFromTransaction } from '../../media/disposal-repository.ts';
 import { MediaAssetNotFound, MediaContentConflict, MediaUnavailable } from '../../media/errors.ts';
-import { CORE_MEDIA_ASSET_RESOURCE_TYPE, CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { CORE_MEDIA_ASSET_RESOURCE_TYPE, resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import { mediaAssetRepositoryFromTransaction } from '../../media/repository.ts';
 import { OperationContextUnavailable } from '../../operations/errors.ts';
 import { defineSystemModuleEntrypoint } from '../module-entrypoint.ts';
@@ -114,7 +114,7 @@ export const recordAssetDisposalOutcomeAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.record-asset-disposal-outcome.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.record-asset-disposal-outcome',
     auditEvidenceSchema: RecordDisposalAuditEvidenceSchema,
     auditProfile: 'standard',

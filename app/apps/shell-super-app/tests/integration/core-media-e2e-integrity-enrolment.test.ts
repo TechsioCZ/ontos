@@ -279,8 +279,17 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
               yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { kind: 'service' });
               yield* expectUnrecorded(2);
               // 3. A system principal that is not active.
-              yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
+              const disabled = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
               yield* expectUnrecorded(3);
+              // A tenant holds one live enrolment of a workload, so each look-alike is archived before the next.
+              const archive = (principalId: string) =>
+                world.admin
+                  .unsafe(`update core.principals set status = 'archived' where tenant_id = $1 and principal_id = $2`, [
+                    world.tenantId,
+                    principalId,
+                  ])
+                  .pipe(Effect.orDie);
+              yield* archive(disabled.principalId);
               // 4. A system principal whose binding was revoked.
               const revoked = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
               yield* world.admin
@@ -291,6 +300,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '600 secon
                 )
                 .pipe(Effect.orDie);
               yield* expectUnrecorded(4);
+              yield* archive(revoked.principalId);
 
               // The exact enrolment: the next download of the same asset records the same corruption.
               yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);

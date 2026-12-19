@@ -12,7 +12,7 @@ import {
   MediaUnavailable,
   mediaUnavailable,
 } from '../../media/errors.ts';
-import { CORE_MEDIA_MODULE_ID, resolveMediaAssetRef } from '../../media/identity.ts';
+import { resolveMediaAssetRef, mediaAssetTarget } from '../../media/identity.ts';
 import {
   GrantPublicUsePayloadSchema,
   GrantPublicUseResultSchema,
@@ -95,7 +95,7 @@ export const grantPublicUseAction = defineAction(
       captureMode: 'metadata_only',
       policyKey: 'core.media.grant-public-use.access.v1',
     },
-    accessTarget: (input) => ({ moduleKey: CORE_MEDIA_MODULE_ID, recordKey: input.mediaAssetRef.resourceId }),
+    accessTarget: (input) => mediaAssetTarget(input.mediaAssetRef),
     actionKey: 'core.media.grant-public-use',
     auditProfile: 'standard',
     domainErrorSchema: GrantPublicUseFailureSchema,

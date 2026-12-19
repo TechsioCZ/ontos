@@ -15,6 +15,7 @@ import {
   getActionServiceFactory,
 } from './definition.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
+import type { GateInput } from '../access/enforcement/contract.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -109,7 +110,12 @@ import type {
 import type { ActionPermissionService } from '../permissions/service.ts';
 import { ActionPermission } from '../permissions/service.ts';
 import { createActionCollector } from './collector.ts';
-import type { ActionTransportMetadata, CommittedActionDomainRejection, TrustedPrincipalContext } from './context.ts';
+import type {
+  ActionOwnAccessQuestion,
+  ActionTransportMetadata,
+  CommittedActionDomainRejection,
+  TrustedPrincipalContext,
+} from './context.ts';
 import {
   ActionTransportMetadataSchema,
   CommittedActionDomainRejectionSchema,
@@ -193,6 +199,25 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
   value: Value,
   trailing: Trailing,
 ) => (condition ? { ...base, [key]: value, ...trailing } : { ...base, ...trailing });
+
+/** The gate an owner may ask from inside its own transaction, about this request's own scope and instant only. */
+const ownAccessQuestion =
+  (
+    gate: BoundAccessGate,
+    request: Pick<GateInput, 'now' | 'scope'>,
+    transaction: CoreTransaction,
+  ): ActionOwnAccessQuestion =>
+  ({ carrier, legalEntityScope, target }) =>
+    gate.decide(
+      withOptionalProperty(
+        { carrier, legalEntityScope, now: request.now, scope: request.scope },
+        target !== undefined,
+        'target',
+        target,
+        {},
+      ),
+      transaction,
+    );
 
 const attachFailureCause = <Failure extends object, FailureCause>(failure: Failure, cause: FailureCause): Failure => {
   Object.defineProperty(failure, 'cause', {
@@ -3050,7 +3075,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               input.registration.descriptor.auditEvidenceSchema,
               admittedCompositionRevision,
             );
-            const handlerContext = Object.freeze({
+            const baseContext = {
               actionInvocationId: lockedInvocation.actionInvocationId,
               addDomainEvent: collector.addDomainEvent,
               addOutboxMessage: collector.addOutboxMessage,
@@ -3059,7 +3084,19 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
-            });
+            };
+            const handlerContext = Object.freeze(
+              accessDecision === undefined
+                ? baseContext
+                : {
+                    ...baseContext,
+                    decideOwnAccess: ownAccessQuestion(
+                      accessDecision,
+                      { now: operationDate, scope },
+                      drizzleTransaction,
+                    ),
+                  },
+            );
 
             const handlerExit = yield* Effect.exit(Effect.suspend(() => handler(payload, handlerContext)));
 

@@ -6,10 +6,21 @@ import { accessWorkloadBindings, principals, tenants } from '../../db/schema.ts'
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 
-/** Factual enrollment only. No authentication context or permission is constructed here. */
+const ScopedSystemWorkloadEnrollmentQuerySchema = Schema.Struct({
+  /** The system workload the principal was enrolled for. */
+  jobKey: WorkloadKeySchema,
+  /** The workload key read: the job's own, or an owner workload of its identity. */
+  workloadKey: WorkloadKeySchema,
+});
+export type ScopedSystemWorkloadEnrollmentQuery = typeof ScopedSystemWorkloadEnrollmentQuerySchema.Encoded;
+
+/**
+ * Factual enrollment only. No authentication context or permission is constructed here. Several jobs may hold one
+ * owner workload, so the principal is the one enrolled for the named job, never any holder of the key.
+ */
 export const readScopedSystemWorkloadEnrollment = Effect.fn('SystemWorkload.readScopedEnrollment')(
-  function* readScopedEnrollment(transaction: ScopedTransactionExecutor, workloadKey: string) {
-    const key = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(workloadKey).pipe(
+  function* readScopedEnrollment(transaction: ScopedTransactionExecutor, query: ScopedSystemWorkloadEnrollmentQuery) {
+    const exact = yield* Schema.decodeUnknownEffect(ScopedSystemWorkloadEnrollmentQuerySchema)(query).pipe(
       Effect.mapError((cause) => accessDecisionUnavailable('The exact system workload key is invalid', cause)),
     );
     const rows = yield* transaction
@@ -26,9 +37,10 @@ export const readScopedSystemWorkloadEnrollment = Effect.fn('SystemWorkload.read
       .where(
         and(
           eq(accessWorkloadBindings.tenantId, transaction.scope.tenantId),
-          eq(accessWorkloadBindings.workloadKey, key),
+          eq(accessWorkloadBindings.workloadKey, exact.workloadKey),
           eq(accessWorkloadBindings.status, 'active'),
           eq(principals.kind, 'system'),
+          eq(principals.systemWorkloadKey, exact.jobKey),
           eq(principals.status, 'active'),
           eq(tenants.status, 'active'),
         ),

@@ -128,14 +128,16 @@ const systemPrincipalContextRepositoryFromDatabase = (database: {
                 eq(accessWorkloadBindings.tenantId, input.tenantId),
                 eq(accessWorkloadBindings.workloadKey, input.jobKey),
                 eq(accessWorkloadBindings.status, 'active'),
-                // Never a Principal enrolled for another workload, which may still hold a binding of this key. One with
-                // no recorded workload (a service Principal, or a system Principal no enrollment made) resolves as before.
-                or(isNull(principals.systemWorkloadKey), eq(principals.systemWorkloadKey, input.jobKey)),
                 eq(principals.status, 'active'),
                 eq(tenants.status, 'active'),
+                // A system Principal counts only for the workload it records, never for one it merely holds a binding
+                // of. A service Principal records none.
                 input.allowServicePrincipal
-                  ? or(eq(principals.kind, 'system'), eq(principals.kind, 'service'))
-                  : eq(principals.kind, 'system'),
+                  ? or(
+                      and(eq(principals.kind, 'system'), eq(principals.systemWorkloadKey, input.jobKey)),
+                      and(eq(principals.kind, 'service'), isNull(principals.systemWorkloadKey)),
+                    )
+                  : and(eq(principals.kind, 'system'), eq(principals.systemWorkloadKey, input.jobKey)),
               ),
             )
             .limit(2);
@@ -155,6 +157,10 @@ const isEligibleSystemPrincipal = (
   return record.principalStatus === 'active' && record.tenantStatus === 'active' && kindAllowed;
 };
 
+/**
+ * Resolves a workload's identity only through the Tenant's enrollment: the exported capability takes no Principal id, so
+ * no caller chooses which system Principal it acts as.
+ */
 export const systemPrincipalContextResolverFromRepository = <Result extends SystemPrincipalContextRepositoryLoadResult>(
   repository: SystemPrincipalContextRecordReader<Result>,
 ) => {
@@ -212,7 +218,6 @@ export const systemPrincipalContextResolverFromRepository = <Result extends Syst
     },
   );
   return {
-    resolve,
     resolveEnrolled: Effect.fn('SystemPrincipalContextResolver.resolveEnrolled')(function* resolveEnrolled(input: {
       readonly registration: SystemWorkloadRegistration;
       readonly runReference: string;

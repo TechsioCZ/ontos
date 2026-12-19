@@ -278,7 +278,7 @@ export const principals = enableCoreGovernedRls(
       tenantId: tenantId(),
       kind: text('kind').$type<PrincipalKind>().notNull(),
       displayName: text('display_name').notNull(),
-      /** For a `system` principal: the system workload it was enrolled for, written once by its enrollment. */
+      /** The system workload a `system` principal was enrolled for, written once. Only that kind has one, and always. */
       systemWorkloadKey: text('system_workload_key'),
       status: text('status').$type<PrincipalStatus>().notNull(),
       createdAt: createdAt(),
@@ -294,6 +294,10 @@ export const principals = enableCoreGovernedRls(
       check('core_principals_kind_ck', sql`${table.kind} in ('human', 'service', 'integration', 'agent', 'system')`),
       check('core_principals_status_ck', sql`${table.status} in ('active', 'disabled', 'archived')`),
       check('core_principals_system_workload_ck', sql`${table.systemWorkloadKey} is null or ${table.kind} = 'system'`),
+      check(
+        'core_principals_system_workload_required_ck',
+        sql`${table.kind} <> 'system' or ${table.systemWorkloadKey} is not null`,
+      ),
       sharedRuntimeAllPolicy('principals'),
       pgPolicy('core_principals_party_registry_request_select', {
         for: 'select',

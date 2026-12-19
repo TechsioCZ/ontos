@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne } from 'drizzle-orm';
 import { DateTime, Effect, Option, Result } from 'effect';
 
 import {
@@ -240,7 +240,7 @@ const readActiveTenantModuleKeys = (
 /**
  * The Tenant's system Principals enrolled for the workload that are not archived and hold an active binding of it; two
  * are enough to refuse. A disabled one still holds the enrollment, so an enrollment never creates a second beside it. A
- * Principal with no recorded workload is no enrollment: it is never adopted or ended.
+ * Principal enrolled for another workload is no enrollment of this one: it is never adopted or ended.
  */
 const readSystemWorkloadEnrollmentHolders = (
   transaction: ScopedTransactionExecutor,
@@ -386,8 +386,8 @@ const revokeSystemWorkloadPrincipalBindings = Effect.fn(
 
 /**
  * Revokes the bindings of a system workload's key that system Principals not enrolled for it hold, and names those
- * Principals: one enrolled for another workload before the key's module declared it in the composition, or one with no
- * recorded workload. The key's own enrollment takes it back.
+ * Principals: each was enrolled for another workload before the key's module declared it in the composition. The key's
+ * own enrollment takes it back.
  */
 const reclaimSystemWorkloadKey = Effect.fn('SystemWorkloadEnrollment.reclaimSystemWorkloadKey')(
   function* reclaimSystemWorkloadKey(transaction: ScopedTransactionExecutor, workloadKey: string) {
@@ -398,7 +398,7 @@ const reclaimSystemWorkloadKey = Effect.fn('SystemWorkloadEnrollment.reclaimSyst
         and(
           eq(principals.tenantId, transaction.scope.tenantId),
           eq(principals.kind, 'system'),
-          or(isNull(principals.systemWorkloadKey), ne(principals.systemWorkloadKey, workloadKey)),
+          ne(principals.systemWorkloadKey, workloadKey),
         ),
       );
     const reclaimed = yield* transaction

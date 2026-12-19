@@ -18,8 +18,8 @@
  *
  * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses, and
  * the workload of every live call (the gateway checks that the original integration principal holds it). Every call,
- * recovery included, runs as the one active system principal holding its workload, and a job route also needs exactly
- * one system principal holding the Symmy job workload.
+ * recovery included, runs as the one active system principal enrolled for the Symmy job that holds its workload, and a
+ * job route also needs that principal to hold the Symmy job workload.
  */
 import { registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
 import type { OntosRegisteredWorkloadCallInput, RegisteredWorkloadCallReceiver } from '@app/core-runtime';
@@ -405,7 +405,8 @@ export const symmyBindingWorkloads = (bindings: readonly SymmyRequiredBinding[])
 /**
  * Checks each required binding by name against Core's holders: the integration principal (of kind integration, holding
  * an active, unrevoked API-key binding) holds one workload of each of its bindings, and exactly one active system
- * principal holds each executor workload, the same one for every workload, as the Symmy worker runs as one identity.
+ * principal enrolled for the Symmy job holds each executor workload, the same one for every workload, as the Symmy
+ * worker runs as one identity. Another job's principal may hold the same owner workload and is no executor here.
  * Returns the refusals, each naming the missing or ambiguous binding, and the executor of each workload.
  */
 export const checkSymmyRouteBindings = (input: {
@@ -447,12 +448,14 @@ export const checkSymmyRouteBindings = (input: {
       }
       continue;
     }
-    const systems = holdersOf(workloadKey).filter(({ kind }) => kind === 'system');
+    const systems = holdersOf(workloadKey).filter(
+      ({ kind, systemWorkloadKey }) => kind === 'system' && systemWorkloadKey === SYMMY_JOB_KEY,
+    );
     const [system] = systems;
     if (system === undefined) {
       refusals.push({
         code: 'executor_binding_missing',
-        detail: `No active system principal holds ${workloadKey}, needed for ${binding.purpose}`,
+        detail: `No active system principal enrolled for ${SYMMY_JOB_KEY} holds ${workloadKey}, needed for ${binding.purpose}`,
       });
     } else if (systems.length > 1) {
       refusals.push({

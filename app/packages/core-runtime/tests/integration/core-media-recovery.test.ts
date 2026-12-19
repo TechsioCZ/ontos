@@ -95,8 +95,8 @@ const insertActor = Effect.fn('CoreMediaRecoveryHarness.insertActor')(function* 
   actor: Actor,
 ) {
   yield* admin.unsafe(
-    `insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, 'Media actor', 'active')`,
-    [actor.principalId, tenantId, actor.kind],
+    `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key) values ($1, $2, $3, 'Media actor', 'active', $4)`,
+    [actor.principalId, tenantId, actor.kind, actor.kind === 'system' ? 'core.media.integrity' : null],
   );
   yield* admin.unsafe(
     `insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)

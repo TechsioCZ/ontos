@@ -111,8 +111,9 @@ const bindModuleKey = (world: MediaE2eWorld, keyId: string, options: ModuleKeyId
       [tenant.id, tenant.status],
     );
     const [created] = yield* world.admin.unsafe<{ readonly principal_id: string }>(
-      `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-       values (gen_random_uuid(), $1::uuid, $2, $3, $4) returning principal_id::text as principal_id`,
+      `insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+       values (gen_random_uuid(), $1::uuid, $2, $3, $4, case when $2 = 'system' then 'fixture.module-key-job' end)
+       returning principal_id::text as principal_id`,
       [tenant.id, options.kind ?? 'service', `Module ${keyId}`, options.principalStatus ?? 'active'],
     );
     const principalId = created?.principal_id ?? '';

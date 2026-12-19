@@ -127,12 +127,16 @@ export const seedReaderPrincipals = Effect.fn('OwnerReadsSupport.seedPrincipals'
   principals: readonly (ReaderPrincipal & {
     readonly kind: 'human' | 'integration' | 'system';
     readonly subjectType: '' | 'api_key' | 'user';
+    /** The job a `system` principal records it is enrolled for; a fixture job of its own unless named. */
+    readonly systemWorkloadKey?: string;
   })[],
 ) {
   const sql = yield* PgClient.PgClient;
   for (const seeded of principals) {
-    yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-      values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active')`;
+    const systemWorkloadKey =
+      seeded.kind === 'system' ? (seeded.systemWorkloadKey ?? `fixture.job.${seeded.principalId}`) : null;
+    yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status, system_workload_key)
+      values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active', ${systemWorkloadKey})`;
     if (seeded.subjectType !== '') {
       yield* sql`insert into core.principal_auth_bindings
         (principal_auth_binding_id, tenant_id, principal_id, provider, subject_type, provider_subject_id, status, authentication_namespace_id)

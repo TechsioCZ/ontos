@@ -106,6 +106,16 @@ export const bindingAttestsSource = (
 export type GatewayRegisteredWorkloadRule = NonNullable<GatewayModuleBinding['registeredWorkloads']>[number];
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 
+/**
+ * The job a call's executor must be enrolled for: the call's own, where an installed module declares it as a system
+ * workload. Several jobs may hold one owner workload, and only the principal of this one runs the call. No enrollment
+ * records any other job, so there the answer is null and the holders of the owner workload are not told apart.
+ */
+export const gatewayExecutorJobKey = (installed: Pick<ShellInstalledCatalog, 'contracts'>, jobKey: string) =>
+  installed.contracts.some(({ manifest }) => manifest.systemWorkloads?.some((declared) => declared === jobKey) === true)
+    ? jobKey
+    : null;
+
 /** Lifecycle authority comes from the exact advertised operation, never from a caller's mode. */
 export const gatewayPublishedOperationAccess = (
   contract: InstalledContract,

@@ -1,0 +1,1 @@
+ALTER TABLE "core"."principals" ADD CONSTRAINT "core_principals_system_workload_required_ck" CHECK ("kind" <> 'system' or "system_workload_key" is not null);

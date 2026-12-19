@@ -209,6 +209,14 @@ const derive = (contracts: readonly SymmyRouteContract[]) =>
 const workloadsOf = (bindings: readonly SymmyRequiredBinding[], identity: SymmyRequiredBinding['identity']) =>
   bindings.filter((binding) => binding.identity === identity).map(({ workloads }) => workloads.join(' | '));
 
+/** A system holder of a binding, enrolled for the job it records. */
+const holderFor = (principalId: string, systemWorkloadKey: string) => ({
+  apiKey: false,
+  kind: 'system' as const,
+  principalId,
+  systemWorkloadKey,
+});
+
 describe('Symmy route bindings', () => {
   it('derives the integration and executor bindings of a route from the active composition', () => {
     const plan = derive([symmy, catalog, priceGroups]);
@@ -252,14 +260,14 @@ describe('Symmy route bindings', () => {
         symmyBindingWorkloads(bindings).map((workload) => [
           workload,
           workload === productRead
-            ? [...readers, { apiKey: false, kind: 'system' as const, principalId: systemId }]
+            ? [...readers, holderFor(systemId, SYMMY_JOB_KEY)]
             : [
-                { apiKey: true, kind: 'integration' as const, principalId: integrationId },
-                { apiKey: false, kind: 'system' as const, principalId: systemId },
+                { apiKey: true, kind: 'integration' as const, principalId: integrationId, systemWorkloadKey: null },
+                holderFor(systemId, SYMMY_JOB_KEY),
               ],
         ]),
       );
-    const bound = [{ apiKey: true, kind: 'integration' as const, principalId: integrationId }];
+    const bound = [{ apiKey: true, kind: 'integration' as const, principalId: integrationId, systemWorkloadKey: null }];
     expect(checkSymmyRouteBindings({ bindings, holders: holders(bound), principalId: integrationId }).refusals).toEqual(
       [],
     );
@@ -618,8 +626,8 @@ describe('Symmy route bindings', () => {
   it('checks every binding by name and names the executor of each workload', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
     const both = [
-      { apiKey: true, kind: 'integration' as const, principalId: integrationId },
-      { apiKey: false, kind: 'system' as const, principalId: systemId },
+      { apiKey: true, kind: 'integration' as const, principalId: integrationId, systemWorkloadKey: null },
+      { apiKey: false, kind: 'system' as const, principalId: systemId, systemWorkloadKey: SYMMY_JOB_KEY },
     ];
     const holders = new Map(symmyBindingWorkloads(bindings).map((workload) => [workload, both] as const));
     const satisfied = checkSymmyRouteBindings({ bindings, holders, principalId: integrationId });
@@ -635,13 +643,16 @@ describe('Symmy route bindings', () => {
       },
       {
         code: 'executor_binding_missing',
-        detail: `No active system principal holds ${productImport}, needed for commerce.catalog.create-product@2`,
+        detail: `No active system principal enrolled for ${SYMMY_JOB_KEY} holds ${productImport}, needed for commerce.catalog.create-product@2`,
       },
     ]);
 
     const shared = new Map<string, readonly WorkloadBindingHolder[]>([
       ...holders,
-      [productRead, [...both, { apiKey: false, kind: 'system', principalId: otherSystemId }]],
+      [
+        productRead,
+        [...both, { apiKey: false, kind: 'system', principalId: otherSystemId, systemWorkloadKey: SYMMY_JOB_KEY }],
+      ],
     ]);
     expect(
       checkSymmyRouteBindings({ bindings, holders: shared, principalId: integrationId }).refusals.map(
@@ -652,7 +663,7 @@ describe('Symmy route bindings', () => {
     // The route context admits either Symmy workload; the admission needs its own.
     const pollOnly = new Map<string, readonly WorkloadBindingHolder[]>([
       ...holders,
-      [admit, [{ apiKey: false, kind: 'system', principalId: systemId }]],
+      [admit, [{ apiKey: false, kind: 'system', principalId: systemId, systemWorkloadKey: SYMMY_JOB_KEY }]],
     ]);
     expect(
       checkSymmyRouteBindings({ bindings, holders: pollOnly, principalId: integrationId }).refusals.map(
@@ -664,8 +675,8 @@ describe('Symmy route bindings', () => {
   it('refuses a route principal without an active API-key binding, whatever workload bindings it holds', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
     const unbound = [
-      { apiKey: false, kind: 'integration' as const, principalId: integrationId },
-      { apiKey: false, kind: 'system' as const, principalId: systemId },
+      { apiKey: false, kind: 'integration' as const, principalId: integrationId, systemWorkloadKey: null },
+      { apiKey: false, kind: 'system' as const, principalId: systemId, systemWorkloadKey: SYMMY_JOB_KEY },
     ];
     const holders = new Map(symmyBindingWorkloads(bindings).map((workload) => [workload, unbound] as const));
     expect(checkSymmyRouteBindings({ bindings, holders, principalId: integrationId }).refusals).toEqual([
@@ -679,14 +690,27 @@ describe('Symmy route bindings', () => {
 
   it('refuses executor workloads held by different system principals, as the worker is one identity', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
-    const integration = { apiKey: true, kind: 'integration' as const, principalId: integrationId };
+    const integration = {
+      apiKey: true,
+      kind: 'integration' as const,
+      principalId: integrationId,
+      systemWorkloadKey: null,
+    };
     const systemOf = (workload: string) => (workload === productRead ? otherSystemId : systemId);
     const holders = new Map(
       symmyBindingWorkloads(bindings).map(
         (workload) =>
           [
             workload,
-            [integration, { apiKey: false, kind: 'system' as const, principalId: systemOf(workload) }],
+            [
+              integration,
+              {
+                apiKey: false,
+                kind: 'system' as const,
+                principalId: systemOf(workload),
+                systemWorkloadKey: SYMMY_JOB_KEY,
+              },
+            ],
           ] as const,
       ),
     );
@@ -696,11 +720,42 @@ describe('Symmy route bindings', () => {
     expect(checked.refusals[0]?.detail).toContain(`${SYMMY_JOB_KEY} by ${systemId}`);
   });
 
+  it('counts as executor only a principal enrolled for the Symmy job, whoever else holds the workload', () => {
+    const { bindings } = derive([symmy, catalog, priceGroups]);
+    const integration = {
+      apiKey: true,
+      kind: 'integration' as const,
+      principalId: integrationId,
+      systemWorkloadKey: null,
+    };
+    const symmyWorker = holderFor(systemId, SYMMY_JOB_KEY);
+    const otherWorker = holderFor(otherSystemId, 'integration.other.execute-job');
+    const held = (...systems: readonly WorkloadBindingHolder[]) =>
+      new Map(symmyBindingWorkloads(bindings).map((workload) => [workload, [integration, ...systems]] as const));
+
+    const shared = checkSymmyRouteBindings({
+      bindings,
+      holders: held(otherWorker, symmyWorker),
+      principalId: integrationId,
+    });
+    expect(shared.refusals).toEqual([]);
+    expect(new Set(shared.executors.values())).toEqual(new Set([systemId]));
+
+    // Another job's principal alone is no executor of this route.
+    const foreign = checkSymmyRouteBindings({ bindings, holders: held(otherWorker), principalId: integrationId });
+    expect([...foreign.executors]).toEqual([]);
+    expect(new Set(foreign.refusals.map(({ code }) => code))).toEqual(new Set(['executor_binding_missing']));
+  });
+
   it('refuses a route principal of another kind than integration', () => {
     const { bindings } = derive([symmy, catalog, priceGroups]);
     const holders = new Map(
       symmyBindingWorkloads(bindings).map(
-        (workload) => [workload, [{ apiKey: true, kind: 'service' as const, principalId: integrationId }]] as const,
+        (workload) =>
+          [
+            workload,
+            [{ apiKey: true, kind: 'service' as const, principalId: integrationId, systemWorkloadKey: null }],
+          ] as const,
       ),
     );
     expect(checkSymmyRouteBindings({ bindings, holders, principalId: integrationId }).refusals[0]).toEqual({
