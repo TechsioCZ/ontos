@@ -705,6 +705,7 @@ export const loadRootConfiguration = () =>
  */
 const localInstallationRuntime = (
   databaseLayers: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
+  adminDatabase: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
   spiceDb: SpiceDbConfigValue,
 ): Layer.Layer<InstallationRuntime, DatabaseConnectionError, SecureRandom.SecureRandom> => {
   // The engine transport belongs to this run: it is opened with the layer and closed when the run ends.
@@ -728,7 +729,17 @@ const localInstallationRuntime = (
     AccessChangesStoreLive,
     memberships,
   ).pipe(Layer.provide(platform));
-  const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(stores));
+  // A fresh database has no release; only the administrative login may write one (runtime-role-grants).
+  // Build the publisher separately so the runtime store and pool cannot be reused across logins.
+  const releases = Layer.effectContext(
+    AccessChangesStoreLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(adminDatabase, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
+      ),
+      Layer.build,
+    ),
+  );
+  const catalog = AccessCatalogSnapshotWriterLive.pipe(Layer.provide(releases));
   const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
   const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
@@ -738,7 +749,7 @@ const localInstallationRuntime = (
   >;
 };
 
-/** Auth, Core and every scoped access writer use the enrolled runtime login, never the migration admin. */
+/** Auth, Core and every scoped access writer use the enrolled runtime login; only the first release is published over the migration admin. */
 export const makeLocalDevelopmentRuntime = (
   configuration: Pick<LocalDevelopmentConfiguration, 'databases' | 'spiceDb'>,
 ) => {
@@ -747,9 +758,13 @@ export const makeLocalDevelopmentRuntime = (
     Layer.provide(runtimeConfiguration),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
   );
+  const adminDatabase = CoreDatabaseLive.pipe(
+    Layer.provide(Layer.succeed(DatabaseConfig, configuration.databases.admin)),
+    Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+  );
   return Layer.mergeAll(
     AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(runtimeConfiguration)),
-    localInstallationRuntime(database, configuration.spiceDb),
+    localInstallationRuntime(database, adminDatabase, configuration.spiceDb),
   );
 };
 
