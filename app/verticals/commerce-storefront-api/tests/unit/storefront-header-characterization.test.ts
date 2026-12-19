@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
@@ -296,16 +296,29 @@ const cases: readonly Case[] = [
   },
 ];
 
-describe('Storefront request headers (frozen: T2-4, T2-5)', () => {
-  it.live.each(forms)('answers every missing or malformed header of a %s route as it does today', (form) =>
-    Effect.gen(function* answers() {
-      const wire = yield* wireOf(owners);
-      for (const { name, seen: expected, send } of cases) {
-        expect(seen(yield* wire.send(send(requests[form]))), `${form}: ${name}`).toBe(expected[form]);
-      }
-    }).pipe(Effect.scoped),
-  );
+const EdgeWire = Context.Service<Effect.Success<ReturnType<typeof wireOf>>>(
+  'StorefrontHeaderCharacterization.EdgeWire',
+);
+/** One edge runtime for every case of a form: the cases only send, and the owners answer the same whatever was sent. */
+const edgeWireLayer = Layer.effect(EdgeWire, wireOf(owners));
 
+for (const form of forms) {
+  it.layer(edgeWireLayer, { excludeTestServices: true })(
+    `Storefront request headers on a ${form} route (frozen: T2-4, T2-5)`,
+    (suite) => {
+      for (const { name, seen: expected, send } of cases) {
+        suite.effect(`answers ${name} as it does today`, () =>
+          Effect.gen(function* answers() {
+            const wire = yield* EdgeWire;
+            expect(seen(yield* wire.send(send(requests[form])))).toBe(expected[form]);
+          }),
+        );
+      }
+    },
+  );
+}
+
+describe('Storefront request headers (frozen: T2-4, T2-5)', () => {
   it.live.each(forms)('states a valid X-Correlation-Id back and replaces a malformed one on a %s route', (form) =>
     Effect.gen(function* correlation() {
       const wire = yield* wireOf(owners);
