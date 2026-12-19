@@ -60,6 +60,10 @@ const storefrontProductSearchCalls = {
     signedInStorefrontDiscoveryContextOperation,
     'commerce.search.api.storefront-product-search.requirement.signed-in-discovery-context',
   ),
+  stockRoster: declaredCall(
+    catalogRetailSearchPricingOperation,
+    'commerce.search.api.storefront-product-search.requirement.catalog-stock-roster',
+  ),
 };
 
 const storefrontProductSearchEntrypoint = defineTenantModuleEntrypoint({
