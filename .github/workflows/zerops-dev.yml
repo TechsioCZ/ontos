@@ -495,13 +495,18 @@ jobs:
         run: node ops/zerops-stable/gha-bootstrap.mjs access-release --config "$STABLE_CONFIG" --apply
       # Commerce Search confirms storefront links with an address reader key (#2244). Created once by the OntOS Demo
       # owner after the publication grants the Registry Action, and added to the app's owner secrets only while missing;
-      # the app uses it from its next start. Never printed.
+      # the app is restarted with it and DEV verified again. Never printed.
       - name: Add the missing Search address reader key
         if: steps.plan.outputs.bootstrap != 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
         run: node ops/zerops-dev/demo-storefront.mjs address-reader --config "$STABLE_CONFIG" --apply
+      - name: Verify DEV after the address reader
+        if: steps.plan.outputs.bootstrap != 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+        run: *verify-dev
       - name: Clear this runner's VPN key and configuration
         if: always() && steps.vpn.outputs.state-directory != ''
         env: &vpn-clear-env

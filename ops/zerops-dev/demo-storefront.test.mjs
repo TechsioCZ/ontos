@@ -41,8 +41,10 @@ const fakes = ({ owners = {}, managed = [] } = {}) => {
       listManaged: async () => managed,
       signIn: async () => 'cookie',
     },
+    restartApp: async () => calls.push(['restart']),
     signOut: async () => calls.push(['sign-out']),
     storeOwnerSecrets: async (additions) => calls.push(['store', additions]),
+    waitForShell: async () => calls.push(['wait-shell']),
   };
   return { calls, deps, lines, log: (line) => lines.push(line) };
 };
@@ -64,7 +66,7 @@ test('a missing key gets the reader Principal, its workload, the SEARCH grant an
     applied: true,
     principalId: READER,
   });
-  assert.deepEqual(run.calls.map(([kind]) => kind), ['create', 'remote', 'grant', 'post', 'sign-out', 'store']);
+  assert.deepEqual(run.calls.map(([kind]) => kind), ['create', 'remote', 'grant', 'post', 'sign-out', 'store', 'restart', 'wait-shell']);
   assert.equal(run.calls[0][1], DEMO_ADDRESS_READER_NAME);
   assert.ok(run.calls[1][1].includes('register-stage-workloads.mts'));
   const grant = run.calls[2][1];
@@ -111,4 +113,13 @@ test('a reader left with an unstored key by an unfinished run is rotated; a fore
   const foreign = fakes({ managed: [{ ...leftover, kind: 'integration' }] });
   await assert.rejects(addressReader({ apply: true, demo, deps: foreign.deps, log: foreign.log }), /not an active service principal/u);
   assert.deepEqual(foreign.calls, []);
+});
+
+test('the app restarts only after the key is stored, and not when storing fails', async () => {
+  const run = fakes();
+  run.deps.storeOwnerSecrets = async () => {
+    throw new Error('store failed');
+  };
+  await assert.rejects(addressReader({ apply: true, demo, deps: run.deps, log: run.log }), /store failed/u);
+  assert.ok(!run.calls.some(([kind]) => kind === 'restart' || kind === 'wait-shell'), 'no restart before a stored key');
 });

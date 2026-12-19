@@ -13,8 +13,9 @@
 //     only while the app's owner secrets lack Commerce Search's ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS (#2244):
 //     the address reader service Principal, its commerce.storefront-registry.address-reader workload for the selling
 //     company (register-stage-workloads.mts), the Registry SEARCH reader grant on the Demo storefront
-//     (manage-storefront-reader), its managed key, and the key merged into the app's owner secrets. The app uses it from
-//     its next start. A stored value is never replaced; without --apply it only reads.
+//     (manage-storefront-reader), its managed key, and the key merged into the app's owner secrets. Once the key is
+//     stored the app is restarted and the run waits until the Shell answers again. A stored value is never replaced;
+//     without --apply it only reads.
 //
 // Workflow logs are public: no password, key or secret is printed, and the credentials leave the runner only sealed.
 import { constants, createCipheriv, createHash, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
@@ -32,6 +33,7 @@ import {
   modulesScript,
   readOwnerSecrets,
   runRemote,
+  waitForShell,
   workloadsScript,
 } from '../zerops-stable/gha-bootstrap.mjs';
 import { assertProjectServices, createZeropsClient } from '../zerops-stable/maintenance.mjs';
@@ -580,7 +582,8 @@ const runAddressReaderLauncher = (input) => {
  * Commerce Search's storefront address reader for the Demo tenant, only while the app's owner secrets lack
  * ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: the service Principal, its address reader workload for the selling company,
  * the SEARCH reader grant on the Demo storefront and its managed key (a key left by an unfinished run is rotated, its
- * value was never stored). The key goes straight into the owner secrets; no value is printed.
+ * value was never stored). The key goes straight into the owner secrets; no value is printed. Once the key is stored the
+ * app is restarted and the run waits until the Shell answers again, so the app serves with the new key.
  */
 export const addressReader = async ({ apply, demo, deps, log }) => {
   const stored = (await deps.readOwnerSecrets())[SEARCH_OWNER]?.[ADDRESS_CONSUMER_CREDENTIALS];
@@ -644,7 +647,9 @@ export const addressReader = async ({ apply, demo, deps, log }) => {
   await deps.storeOwnerSecrets({
     [SEARCH_OWNER]: { [ADDRESS_CONSUMER_CREDENTIALS]: JSON.stringify([{ apiKey, principalId, tenantId: demo.tenantId }]) },
   });
-  log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: stored (value withheld); the app reads it from its next start`);
+  await deps.restartApp();
+  await deps.waitForShell();
+  log(`${SEARCH_OWNER}.${ADDRESS_CONSUMER_CREDENTIALS}: stored (value withheld); the app restarted and serves with it`);
   return { added: true, applied: true, principalId };
 };
 
@@ -729,6 +734,10 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
           return readOwnerSecrets(store, config);
         },
         remote: (script) => runRemote(script),
+        restartApp: async () => {
+          await client.stopService(config.services.app);
+          await client.startService(config.services.app);
+        },
         shell: makeShellIdentityClient({ origin }),
         signOut: (cookie) =>
           fetch(`${origin}${SHELL_AUTH}/sign-out`, { body: '{}', headers: { 'content-type': 'application/json', cookie, origin }, method: 'POST' }).catch(() => undefined),
@@ -742,6 +751,7 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
             confirmRotation: true,
             store,
           }),
+        waitForShell: () => waitForShell(origin),
       },
       log,
     });

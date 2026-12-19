@@ -380,3 +380,12 @@ test('the access job collects each distinct release catalog once, oldest first, 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the deploy verifies DEV again after the address reader key restarts the app', () => {
+  const deploySteps = workflow.jobs.deploy.steps;
+  const i = deploySteps.findIndex((step) => shell(step).includes('demo-storefront.mjs address-reader'));
+  assert.ok(i >= 0, 'the deploy has an address reader step');
+  const verification = deploySteps.find((step) => step.name === 'Verify DEV runs the release');
+  assert.equal(deploySteps[i + 1].run, verification.run);
+  assert.equal(deploySteps[i + 1].if, deploySteps[i].if);
+});
