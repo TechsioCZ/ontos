@@ -6,7 +6,7 @@ import {
   MarketChannelSchema,
   SellingLegalEntityRefSchema,
   StorefrontRefSchema,
-} from './market-contracts.ts';
+} from './market-resolution.ts';
 import { MarketRefSchema } from './resources/market.ts';
 import { MarketDefinitionRevisionRefSchema } from './resources/market-definition-revision.ts';
 import { StorefrontAssociationRefSchema } from './resources/storefront-association.ts';
