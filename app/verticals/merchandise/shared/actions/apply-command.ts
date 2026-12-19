@@ -618,6 +618,7 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * The ERP then owns the variant's order rule (`sourceOrderMultiple`). `null`: the ERP holds none, so no step is
        * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
+      discountsExcluded: Schema.optionalKey(Schema.Boolean),
       orderMultiple: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(SourceOrderQuantitySchema))),
       /**
        * The ERP's pieces per pack, sold as whole packs beside loose pieces (in whole steps, of the multiple or of 1); the

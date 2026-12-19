@@ -36,9 +36,11 @@ const catalogCustomerPrice = Schema.Struct({
   basePriceExcludingVatMinor: Schema.optional(Schema.Number),
   basePriceMinor: Schema.Number,
   catalogVariantId: Schema.String,
-  /** The group price without VAT (PRE_TAX, as Pricing stores it). */
+  /** The session rate applied to each eligible price break. */
+  dealerDiscountBps: Schema.optional(Schema.Number),
+  groupNetMinor: Schema.optional(Schema.Number),
   netMinor: Schema.Number,
-  priceGroupId: Schema.String,
+  priceGroupId: Schema.optional(Schema.String),
 }).mapFields(Struct.map(Schema.mutableKey));
 export type CatalogCustomerPrice = typeof catalogCustomerPrice.Type;
 
@@ -52,6 +54,7 @@ const catalogParameter = Schema.Struct({
   value: Schema.String,
 }).mapFields(Struct.map(Schema.mutableKey));
 const catalogPriceTier = Schema.Struct({
+  beforeDiscountMinor: Schema.optional(Schema.Number),
   minimumQuantity: Schema.Number,
   priceExcludingVatMinor: Schema.Number,
   priceMinor: Schema.Number,
@@ -91,6 +94,7 @@ export const CatalogProductVariantSchema = Schema.Struct({
   /** The main Catalog variant this variant is linked to through Symmy (its prices come from Pricing). */
   catalogVariantId: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
+  discountsExcluded: Schema.optional(Schema.Boolean),
   id: Schema.String,
   imageSrc: Schema.optional(Schema.String),
   label: Schema.String,
@@ -202,6 +206,7 @@ export interface CatalogProduct {
   detail: CatalogProductDetail;
   /** Staff-entered length × width × height in mm (only the filled ones), e.g. "120 × 80 mm". */
   dimensionsText?: string;
+  discountsExcluded?: boolean;
   /** Downloadable documents (only https:// or same-origin "/" URLs). */
   documents?: CatalogDocument[];
   featuredPosition: number | null;
@@ -304,6 +309,7 @@ export const CatalogProductSummarySchema = Schema.Struct({
   currency: Schema.declare(isStoreCurrency),
   description: Schema.String,
   dimensionsText: Schema.optional(Schema.String),
+  discountsExcluded: Schema.optional(Schema.Boolean),
   documents: Schema.optional(Schema.mutable(Schema.Array(catalogDocument))),
   featuredPosition: Schema.NullOr(Schema.Number),
   hasVariants: Schema.Boolean,

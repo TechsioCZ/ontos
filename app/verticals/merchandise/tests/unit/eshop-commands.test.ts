@@ -17,6 +17,7 @@ import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/doma
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
 import {
+  CatalogVariantIdReferenceSchema,
   MediaAssetIdSchema,
   OrderErpImportedSchema,
   OrderErpRejectedSchema,
@@ -118,6 +119,45 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   shippingMethod: 'PPL',
   ...overrides,
 });
+
+it.effect('the owner applies the dealer rate after the group net only for eligible ERP variants', () =>
+  Effect.gen(function* dealerPrice() {
+    const state = yield* seeded;
+    const command = guestOrder({
+      customerAccountId: 'customer-1',
+      lines: [
+        {
+          customerGroupPrice: { catalogVariantId: 'catalog-1', netMinor: 285, priceGroupId: 'group-1' },
+          dealerDiscountBps: 1000,
+          expectedUnitPriceMinor: 257,
+          productId: 'p1',
+          quantity: 5,
+          variantId: 'u1-v1',
+        },
+      ],
+    });
+    for (const discountsExcluded of [false, true]) {
+      const products = state.products.map((product) => ({
+        ...product,
+        variants: (product.variants ?? []).map((variant) => ({
+          ...variant,
+          catalogVariantId: Schema.decodeSync(CatalogVariantIdReferenceSchema)('catalog-1'),
+          discountsExcluded,
+        })),
+      }));
+      const result = yield* apply({ ...state, products }, command, 'inv-dealer');
+      if (discountsExcluded) {
+        expect(result.storefrontOrder?.issues[0]?.currentUnitPriceMinor).toBe(285);
+      } else {
+        expect(result.state.orders[0]?.lines[0]).toMatchObject({
+          dealerDiscount: { baseNetMinor: 285, bps: 1000 },
+          unitPriceMinor: 257,
+        });
+        expect(result.storefrontOrder?.lines[0]?.lineTotalMinor).toBe(1437);
+      }
+    }
+  }),
+);
 
 it.effect('variants get identities, gross prices and their own availability', () =>
   Effect.gen(function* variantRecords() {

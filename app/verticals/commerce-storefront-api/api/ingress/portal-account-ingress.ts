@@ -199,10 +199,10 @@ const projectPrice = (price: CatalogPagePrice) =>
 const projectPrices = (priced: CatalogPagePricesResponse): StorefrontPortalPrices =>
   Match.value(priced).pipe(
     Match.tagsExhaustive({
-      CATALOG_PAGE_PRICED: ({ prices }): StorefrontPortalPrices => ({
-        outcome: 'PRICED',
-        prices: prices.map(projectPrice),
-      }),
+      CATALOG_PAGE_PRICED: ({ dealerDiscountBps, prices }): StorefrontPortalPrices => {
+        const page = { outcome: 'PRICED', prices: prices.map(projectPrice) } as const;
+        return dealerDiscountBps === undefined ? page : { ...page, dealerDiscountBps };
+      },
       CURRENCY_SUPPORT_NOT_CURRENT: (): StorefrontPortalPrices => ({ outcome: 'CURRENCY_NOT_CURRENT' }),
     }),
   );

@@ -146,6 +146,8 @@ export type CatalogPagePrice = typeof CatalogPagePriceSchema.Type;
 
 /** Every requested variant, in request order, at one trusted instant. */
 export const CatalogPagePricedResponseSchema = Schema.TaggedStruct('CATALOG_PAGE_PRICED', {
+  /** Added by the customer portal after an exact account admission, never included in the list prices. */
+  dealerDiscountBps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }))),
   effectiveAt: PricingInstantSchema,
   prices: Schema.Array(CatalogPagePriceSchema),
 });

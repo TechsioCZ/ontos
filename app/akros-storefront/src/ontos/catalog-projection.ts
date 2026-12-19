@@ -131,6 +131,7 @@ const sourceSchema = Schema.Struct({
   description: Schema.optionalKey(parsedText),
   descriptionParagraphs: Schema.optionalKey(Schema.Unknown),
   detail: Schema.optionalKey(Schema.Unknown),
+  discountsExcluded: Schema.optionalKey(Schema.Boolean),
   documents: Schema.optionalKey(Schema.Unknown),
   featuredPosition: Schema.optionalKey(parsedNumber),
   firstOrderableQuantity: Schema.optionalKey(parsedNumber),
@@ -728,6 +729,7 @@ const variantOf = (
   const description = filled(v.description);
   if (catalogVariantId !== undefined) {
     variant.catalogVariantId = catalogVariantId;
+    variant.discountsExcluded = v.discountsExcluded;
   }
   if (description !== undefined) {
     variant.description = description;
@@ -828,6 +830,9 @@ const addProductText = (product: CatalogProduct, p: CatalogSource): void => {
   }
   if (catalogVariantId !== undefined) {
     product.catalogVariantId = catalogVariantId;
+    if (p.discountsExcluded !== undefined) {
+      product.discountsExcluded = p.discountsExcluded;
+    }
   }
   if (brand !== undefined) {
     product.brand = brand;

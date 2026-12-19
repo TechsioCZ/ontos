@@ -29061,6 +29061,26 @@
                                     "priceGroupId"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "dealerDiscount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "baseNetMinor": {
+                                      "type": "integer",
+                                      "maximum": 9007199254740991,
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "bps": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9999
+                                    }
+                                  },
+                                  "required": [
+                                    "baseNetMinor",
+                                    "bps"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -29734,6 +29754,9 @@
                           "sourceOrderMultiple": {
                             "type": "number"
                           },
+                          "discountsExcluded": {
+                            "type": "boolean"
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -30297,6 +30320,9 @@
                                 },
                                 "sourceOrderMultiple": {
                                   "type": "number"
+                                },
+                                "discountsExcluded": {
+                                  "type": "boolean"
                                 },
                                 "sourcePackaging": {
                                   "type": "boolean",
@@ -31053,6 +31079,9 @@
                                 },
                                 "sourceOrderMultiple": {
                                   "type": "number"
+                                },
+                                "discountsExcluded": {
+                                  "type": "boolean"
                                 },
                                 "sourcePackaging": {
                                   "type": "boolean",
@@ -32711,6 +32740,26 @@
                                             ],
                                             "additionalProperties": false
                                           },
+                                          "dealerDiscount": {
+                                            "type": "object",
+                                            "properties": {
+                                              "baseNetMinor": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "bps": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 9999
+                                              }
+                                            },
+                                            "required": [
+                                              "baseNetMinor",
+                                              "bps"
+                                            ],
+                                            "additionalProperties": false
+                                          },
                                           "imageAlt": {
                                             "type": "string"
                                           },
@@ -32985,6 +33034,26 @@
                                             "cuttingVatMinor",
                                             "kerfMm",
                                             "productionLengthMm"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "dealerDiscount": {
+                                          "type": "object",
+                                          "properties": {
+                                            "baseNetMinor": {
+                                              "type": "integer",
+                                              "maximum": 9007199254740991,
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "bps": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 9999
+                                            }
+                                          },
+                                          "required": [
+                                            "baseNetMinor",
+                                            "bps"
                                           ],
                                           "additionalProperties": false
                                         },
@@ -33799,6 +33868,26 @@
                                               ],
                                               "additionalProperties": false
                                             },
+                                            "dealerDiscount": {
+                                              "type": "object",
+                                              "properties": {
+                                                "baseNetMinor": {
+                                                  "type": "integer",
+                                                  "maximum": 9007199254740991,
+                                                  "exclusiveMinimum": 0
+                                                },
+                                                "bps": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 9999
+                                                }
+                                              },
+                                              "required": [
+                                                "baseNetMinor",
+                                                "bps"
+                                              ],
+                                              "additionalProperties": false
+                                            },
                                             "imageAlt": {
                                               "type": "string"
                                             },
@@ -34073,6 +34162,26 @@
                                               "cuttingVatMinor",
                                               "kerfMm",
                                               "productionLengthMm"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "dealerDiscount": {
+                                            "type": "object",
+                                            "properties": {
+                                              "baseNetMinor": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "bps": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 9999
+                                              }
+                                            },
+                                            "required": [
+                                              "baseNetMinor",
+                                              "bps"
                                             ],
                                             "additionalProperties": false
                                           },
@@ -35104,6 +35213,26 @@
                                     "priceGroupId"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "dealerDiscount": {
+                                  "type": "object",
+                                  "properties": {
+                                    "baseNetMinor": {
+                                      "type": "integer",
+                                      "maximum": 9007199254740991,
+                                      "exclusiveMinimum": 0
+                                    },
+                                    "bps": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9999
+                                    }
+                                  },
+                                  "required": [
+                                    "baseNetMinor",
+                                    "bps"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -35777,6 +35906,9 @@
                           "sourceOrderMultiple": {
                             "type": "number"
                           },
+                          "discountsExcluded": {
+                            "type": "boolean"
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -36340,6 +36472,9 @@
                                 },
                                 "sourceOrderMultiple": {
                                   "type": "number"
+                                },
+                                "discountsExcluded": {
+                                  "type": "boolean"
                                 },
                                 "sourcePackaging": {
                                   "type": "boolean",
@@ -37096,6 +37231,9 @@
                                 },
                                 "sourceOrderMultiple": {
                                   "type": "number"
+                                },
+                                "discountsExcluded": {
+                                  "type": "boolean"
                                 },
                                 "sourcePackaging": {
                                   "type": "boolean",
@@ -38468,6 +38606,11 @@
                                     "pieceCount"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "dealerDiscountBps": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9999
                                 },
                                 "expectedCutGrossMinor": {
                                   "type": "integer",
@@ -40485,7 +40628,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     },
                     "outcome": {
@@ -40556,7 +40700,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     },
                     "outcome": {
@@ -40980,7 +41125,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     }
                   },
@@ -41659,7 +41805,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     }
                   },
@@ -43869,6 +44016,11 @@
                     {
                       "type": "object",
                       "properties": {
+                        "dealerDiscountBps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9999
+                        },
                         "outcome": {
                           "type": "string",
                           "enum": [
@@ -45078,7 +45230,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     }
                   },
@@ -45441,7 +45594,8 @@
                         "VERIFICATION_REQUIRED",
                         "COMPLETE",
                         "RECONCILIATION_REQUIRED",
-                        "TERMINATED"
+                        "TERMINATED",
+                        "FAILED"
                       ]
                     }
                   },

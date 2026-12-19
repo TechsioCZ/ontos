@@ -4,6 +4,7 @@
  * result (placed, replayed, rejected with issues, or valid on a dry run). Merchandise runs it as
  * `PlaceStorefrontOrder`; the Storefront API edge's demo order route and the demo storefronts state it from here.
  */
+import { DealerDiscountSchema } from '@app/shared-contracts/order-line-amounts';
 import { Schema } from 'effect';
 
 import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
@@ -49,6 +50,8 @@ export const StorefrontOrderLineRequestSchema = Schema.Struct({
    */
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
   cut: Schema.optionalKey(OrderCutRequestSchema),
+  /** Like the group claim: server-only, obtained through the admitted portal session. */
+  dealerDiscountBps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 1 }))),
   expectedCutGrossMinor: Schema.optionalKey(MinorAmountSchema),
   expectedCutMaterialNetMinor: Schema.optionalKey(MinorAmountSchema),
   expectedCutProfile: Schema.optionalKey(ProfileCuttingSchema),
@@ -236,6 +239,7 @@ export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
 export const CartDraftLineSchema = Schema.Struct({
   cut: Schema.optionalKey(OrderCutRequestSchema),
   cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
+  dealerDiscount: Schema.optionalKey(DealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: Schema.Finite.check(Schema.isGreaterThan(0)),

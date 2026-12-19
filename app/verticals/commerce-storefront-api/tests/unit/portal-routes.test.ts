@@ -107,6 +107,7 @@ const realmAnswers = {
   'POST /catalog-page-prices': () =>
     json(200, {
       _tag: 'CATALOG_PAGE_PRICED',
+      dealerDiscountBps: 1250,
       effectiveAt: '2026-12-13T08:00:00.000Z',
       prices: [{ ...selection, _tag: 'NO_APPLICABLE_PRICE', retryable: false }],
     }),
@@ -228,6 +229,7 @@ describe('demo portal routes: one fixed realm operation each', () => {
       });
       expect(answer.status).toBe(200);
       expect(decodeJson(answer.text)).toStrictEqual({
+        dealerDiscountBps: 1250,
         outcome: 'PRICED',
         prices: [{ outcome: 'NO_APPLICABLE_PRICE', variantId }],
       });

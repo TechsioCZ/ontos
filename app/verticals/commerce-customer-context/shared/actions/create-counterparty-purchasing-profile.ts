@@ -8,6 +8,7 @@ import {
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 import {
   CustomerProfileSourceAssertionSchema,
+  DealerDiscountBpsSchema,
   CustomerProfilePartySourceReferenceSchema,
   CustomerProfileSourceEffectSchema,
 } from '../domain/customer-profile-source.ts';
@@ -22,6 +23,7 @@ const OutcomeSchema = Schema.Literals([
 const RevisionSchema = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 export const CreateCounterpartyPurchasingProfilePayloadSchema = Schema.Struct({
+  dealerDiscountBps: Schema.optionalKey(DealerDiscountBpsSchema),
   effectiveAt: ProfileInstantSchema,
   partySourceReference: Schema.optionalKey(CustomerProfilePartySourceReferenceSchema),
   source: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
@@ -29,6 +31,11 @@ export const CreateCounterpartyPurchasingProfilePayloadSchema = Schema.Struct({
   subject: CounterpartyPurchasingProfileSubjectSchema,
   trigger: ProfileCreateTriggerSchema,
 }).check(
+  Schema.makeFilter((input) =>
+    input.dealerDiscountBps !== undefined && input.source === undefined
+      ? 'Dealer discounts require a source profile'
+      : undefined,
+  ),
   Schema.makeFilter((input) =>
     input.sourceOrganizationWitness !== undefined &&
     (input.source === undefined || input.source.effectId !== input.sourceOrganizationWitness.effectId)

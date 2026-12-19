@@ -3305,6 +3305,7 @@
         "200.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -3412,6 +3413,7 @@
         "200.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -3440,6 +3442,7 @@
         "201.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -4190,6 +4193,7 @@
         "201.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -4252,6 +4256,7 @@
         "201.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -4904,6 +4909,7 @@
         "200.state": {
           "enum": [
             "COMPLETE",
+            "FAILED",
             "IN_PROGRESS",
             "RECONCILIATION_REQUIRED",
             "TERMINATED",
@@ -4997,6 +5003,11 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.dealerDiscountBps": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
         },
         "200.outcome": {
           "enum": [
@@ -9457,6 +9468,21 @@
           "required": true,
           "type": "integer"
         },
+        "200.collection.carts[].cart.lines[].dealerDiscount": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.collection.carts[].cart.lines[].dealerDiscount.baseNetMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.collection.carts[].cart.lines[].dealerDiscount.bps": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
         "200.collection.carts[].cart.lines[].imageAlt": {
           "enum": [],
           "required": true,
@@ -9881,6 +9907,13 @@
           "required": true,
           "type": "string"
         },
+        "200.feedAccess": {
+          "enum": [
+            "public"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.hasCategoryTree": {
           "enum": [],
           "required": false,
@@ -10411,6 +10444,21 @@
           "type": "integer"
         },
         "200.orders[].lines[].cut.profile.stepMm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].lines[].dealerDiscount": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].dealerDiscount.baseNetMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].lines[].dealerDiscount.bps": {
           "enum": [],
           "required": true,
           "type": "integer"
@@ -11020,6 +11068,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.products[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].documents": {
           "enum": [],
@@ -11989,6 +12042,11 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variantRecords[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variantRecords[].grossPriceMinor": {
           "enum": [],
           "required": false,
@@ -12287,6 +12345,11 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].grossPriceMinor": {
           "enum": [],
           "required": false,
@@ -12576,6 +12639,11 @@
           "required": false,
           "type": "integer|null"
         },
+        "200.productsNextOffset": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.revision": {
           "enum": [],
           "required": true,
@@ -12823,6 +12891,15 @@
           "enum": [],
           "required": false,
           "type": "boolean"
+        },
+        "body.view.storefrontCatalog.feed": {
+          "enum": [
+            "google.xml",
+            "heureka.xml",
+            "zbozi.xml"
+          ],
+          "required": false,
+          "type": "string"
         },
         "body.view.storefrontCatalog.fields": {
           "enum": [
@@ -13240,6 +13317,13 @@
           "required": true,
           "type": "string"
         },
+        "200.feedAccess": {
+          "enum": [
+            "public"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.hasCategoryTree": {
           "enum": [],
           "required": false,
@@ -13770,6 +13854,21 @@
           "type": "integer"
         },
         "200.orders[].lines[].cut.profile.stepMm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].lines[].dealerDiscount": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].dealerDiscount.baseNetMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "200.orders[].lines[].dealerDiscount.bps": {
           "enum": [],
           "required": true,
           "type": "integer"
@@ -14379,6 +14478,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.products[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.products[].documents": {
           "enum": [],
@@ -15348,6 +15452,11 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variantRecords[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variantRecords[].grossPriceMinor": {
           "enum": [],
           "required": false,
@@ -15646,6 +15755,11 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].discountsExcluded": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].grossPriceMinor": {
           "enum": [],
           "required": false,
@@ -15935,6 +16049,11 @@
           "required": false,
           "type": "integer|null"
         },
+        "200.productsNextOffset": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.revision": {
           "enum": [],
           "required": true,
@@ -16162,6 +16281,11 @@
           "type": "integer"
         },
         "body.command.lines[].cut.pieceCount": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
+        "body.command.lines[].dealerDiscountBps": {
           "enum": [],
           "required": false,
           "type": "integer"
@@ -16939,6 +17063,21 @@
           "type": "integer"
         },
         "body.command.collection.carts[].cart.lines[].cutQuote.profile.stepMm": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "body.command.collection.carts[].cart.lines[].dealerDiscount": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.command.collection.carts[].cart.lines[].dealerDiscount.baseNetMinor": {
+          "enum": [],
+          "required": true,
+          "type": "integer"
+        },
+        "body.command.collection.carts[].cart.lines[].dealerDiscount.bps": {
           "enum": [],
           "required": true,
           "type": "integer"

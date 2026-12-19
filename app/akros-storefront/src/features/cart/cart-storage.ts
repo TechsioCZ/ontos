@@ -2,7 +2,12 @@ import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/me
 import { Effect, Option, Result, Schema } from "effect";
 
 import type { CartLine, CartState } from "./cart-state";
-import { CartCutRequestSchema, createEmptyCart, normalizeOrderQuantity } from "./cart-state";
+import {
+  CartDealerDiscountSchema,
+  CartCutRequestSchema,
+  createEmptyCart,
+  normalizeOrderQuantity,
+} from "./cart-state";
 
 const positiveQuantity = Schema.Finite.check(Schema.isGreaterThan(0));
 const nonNegativePrice = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -16,6 +21,7 @@ const storedOptional = <S extends Schema.Constraint>(schema: S) =>
 const storedLineSchema = Schema.Struct({
   cut: Schema.optionalKey(CartCutRequestSchema),
   cutQuote: storedOptional(OrderCutSnapshotSchema),
+  dealerDiscount: storedOptional(CartDealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: positiveQuantity,

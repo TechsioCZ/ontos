@@ -154,6 +154,12 @@ export const SymmyDemoOrderSchema = Schema.Struct({
   lines: Schema.Array(
     Schema.Struct({
       ...line.fields,
+      dealerDiscount: Schema.optionalKey(
+        line.fields.dealerDiscount.schema.annotate({
+          description:
+            'Already applied to the selected unit net (baseNetMinor). bps = hundredths of one percent. Never reapply in ABRA.',
+        }),
+      ),
       quantity: line.fields.quantity.annotate({
         description:
           'Quantity in `unit`, the sales unit at order time (ks, m; a decimal for m). Packs are converted before the ' +
@@ -167,13 +173,18 @@ export const SymmyDemoOrderSchema = Schema.Struct({
           description: 'The sales unit `quantity` is in, at order time. Absent on lines older than unit snapshots.',
         }),
       ),
+      unitPriceMinor: line.fields.unitPriceMinor.annotate({
+        description:
+          'NET_FIRST: net after all discounts, rounded for display. For a discounted row use totalNetMinor, not this rounded unit times quantity.',
+      }),
       variantId: Schema.optionalKey(
         line.fields.variantId.schema.annotate({ description: 'The OntOS variant id, kept only for the link back.' }),
       ),
       /** The line's gross: its net plus its `totalVatMinor`. */
       totalMinor: amount,
-      /** The line's net: quantity × net unit price, rounded once. */
-      totalNetMinor: amount,
+      totalNetMinor: amount.annotate({
+        description: 'Final row net after all discounts, rounded once over the quantity; includes cutting if present.',
+      }),
       /**
        * `NET_FIRST`: the line's share of its rate's `vatSummary` VAT. The lines, the shipping row (`shipping.vatMinor`)
        * and the fee row add up to `totalMinor` exactly. It can differ by 0,01 from the half-up VAT of the line's own net.

@@ -24,6 +24,9 @@ export const CustomerProfileCurrentAdmissionSchema = Schema.Union([
   CustomerProfileCurrentCounterpartyAdmissionSchema,
 ]);
 
+/** Source-owned effective dealer discount: hundredths of one percent, not a price-list selector. */
+export const DealerDiscountBpsSchema = Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }));
+
 const KeySchema = Schema.toEncoded(
   Schema.String.check(
     Schema.isMinLength(1),

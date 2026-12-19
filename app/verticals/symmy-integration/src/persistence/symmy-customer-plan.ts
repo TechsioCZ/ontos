@@ -193,6 +193,7 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
           fromPartyEffect: { effectKey: partyKey, itemKey },
           payload: {
             effectiveAt: observedAt(facts),
+            ...present('dealerDiscountBps', row.dealerDiscountBps),
             partySourceReference: sourceReference(facts),
             source: profileSource(facts),
             subject: profileSubject(facts, 'RETAIL'),
@@ -239,6 +240,7 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
         fromCounterpartyEffect: { effectKey: onboardKey, itemKey },
         payload: {
           effectiveAt: observedAt(facts),
+          ...present('dealerDiscountBps', row.dealerDiscountBps),
           partySourceReference: sourceReference(facts),
           source: profileSource(facts),
           subject: profileSubject(facts, 'COUNTERPARTY'),

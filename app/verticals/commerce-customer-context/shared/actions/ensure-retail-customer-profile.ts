@@ -7,6 +7,7 @@ import {
 import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
 import {
   CustomerProfileSourceAssertionSchema,
+  DealerDiscountBpsSchema,
   CustomerProfilePartySourceReferenceSchema,
   CustomerProfileSourceEffectSchema,
 } from '../domain/customer-profile-source.ts';
@@ -21,12 +22,18 @@ const CreateOutcomeSchema = Schema.Literals([
 const RevisionSchema = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 export const EnsureRetailCustomerProfilePayloadSchema = Schema.Struct({
+  dealerDiscountBps: Schema.optionalKey(DealerDiscountBpsSchema),
   effectiveAt: ProfileInstantSchema,
   partySourceReference: Schema.optionalKey(CustomerProfilePartySourceReferenceSchema),
   source: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
   subject: RetailCustomerProfileSubjectSchema,
   trigger: ProfileCreateTriggerSchema,
 }).check(
+  Schema.makeFilter((input) =>
+    input.dealerDiscountBps !== undefined && input.source === undefined
+      ? 'Dealer discounts require a source profile'
+      : undefined,
+  ),
   Schema.makeFilter((input) =>
     (input.source === undefined) === (input.partySourceReference === undefined)
       ? undefined

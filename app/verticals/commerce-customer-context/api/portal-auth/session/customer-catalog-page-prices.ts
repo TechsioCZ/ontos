@@ -1,4 +1,4 @@
-import { ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
+import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
 import type { CatalogPageCustomer, CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
@@ -9,6 +9,9 @@ import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/p
 import type { PortalCounterpartySubjectsResponse } from '../../../shared/apis/portal-counterparty-subjects.ts';
 import { portalCounterpartySubjectsRead } from '../../../src/api/portal-counterparty-subjects.read.ts';
 import { COUNTERPARTY_PRICE_PERMISSION } from '../../../src/services/storefront-purchasing-context.service.ts';
+import { DealerDiscountBpsSchema } from '../../../shared/domain/customer-profile-source.ts';
+import { attemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
+import { CommerceEnrollmentOwnerTransactionRunner } from '../../../src/enrollment/orchestration/owner-transition-production.ts';
 import { admittedCustomerPrincipal } from './own-customer-principal.ts';
 import type { CustomerOwnPortalScope } from './own-customer-principal.ts';
 
@@ -21,6 +24,46 @@ const unavailable = (cause?: unknown) =>
     'cause',
     { configurable: true, value: cause },
   );
+
+const discountRoutine = defineScopedRoutine({
+  name: 'read_profile_dealer_discount',
+  ownerModuleKey: 'commerce.customer-context',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+  ],
+  resultSchema: Schema.Struct({ dealer_discount_bps: DealerDiscountBpsSchema }),
+  routineKey: 'profile.dealer-discount.read',
+  schema: 'commerce_customer_context',
+});
+
+const readDealerDiscount = Effect.fn('CustomerOwnCatalogPagePrices.discount')(function* readDealerDiscount(
+  scope: CustomerOwnPortalScope,
+  customer: CatalogPageCustomer,
+) {
+  const runner = yield* CommerceEnrollmentOwnerTransactionRunner;
+  const rows = yield* runner
+    .run(scope, (transaction) =>
+      transaction
+        .invoke(discountRoutine, [
+          scope.authority.principalId,
+          scope.authority.authBindingId,
+          customer.profile.resourceId,
+          customer.profile.kind,
+        ])
+        .pipe(Effect.mapError((cause) => attemptUnavailable('Customer discount unavailable', undefined, cause))),
+    )
+    .pipe(Effect.mapError(unavailable));
+  const [row] = rows;
+  if (row === undefined || rows.length !== 1) {
+    return yield* unavailable();
+  }
+  return row.dealer_discount_bps;
+});
 
 /** A storefront without a company picker cannot choose among two employers, or use a Retail price instead. */
 export const companyPriceCustomer = (
@@ -111,7 +154,7 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
   if (issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)) {
     return yield* unavailable();
   }
-  return yield* executeCatalogPagePricesWithAuthorization(
+  const result = yield* executeCatalogPagePricesWithAuthorization(
     {
       ...page,
       customer,
@@ -120,4 +163,9 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
     requestCorrelation,
     { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
   ).pipe(Effect.mapError(unavailable));
+  if (!('prices' in result)) {
+    return result;
+  }
+  const dealerDiscountBps = yield* readDealerDiscount(scope, customer);
+  return dealerDiscountBps === 0 ? result : { ...result, dealerDiscountBps };
 });

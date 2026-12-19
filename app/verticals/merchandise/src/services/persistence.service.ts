@@ -85,6 +85,7 @@ import {
   ProductUnitSchema,
   StockMovementIdSchema,
   VariantIdSchema,
+  discountedNetMinor,
   grossUnitPriceMinor,
   mainSourceProductsOnlyFor,
   orderCurrency,
@@ -827,6 +828,7 @@ const carriedVariantTiers = (
 
 /** The sales terms the ERP states for one product or variant: a value sets, `null` states none, `undefined` keeps. */
 interface SourceSalesTerms {
+  readonly discountsExcluded?: boolean | undefined;
   readonly orderMultiple?: number | null | undefined;
   readonly packageQuantity?: number | null | undefined;
   /** The ERP's quantity breaks of the shop's base price table: undefined keeps the stored ones, [] states none. */
@@ -835,6 +837,7 @@ interface SourceSalesTerms {
 
 /** The order rule and pack of one product or variant. */
 interface OrderTerms {
+  readonly discountsExcluded?: boolean;
   readonly minimumQuantity?: number;
   readonly orderQuantityMode?: OrderQuantityMode;
   readonly packageQuantity?: number;
@@ -854,6 +857,9 @@ const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms =
   const erpRuled = row.sourceOrderMultiple !== undefined || erpPack !== undefined;
   // What the ERP never set is the row's own (staff's or the native catalogue's) and stays.
   const own: { -readonly [Key in keyof OrderTerms]: OrderTerms[Key] } = {};
+  if (terms.discountsExcluded !== undefined) {
+    own.discountsExcluded = terms.discountsExcluded;
+  }
   if (row.sourceOrderMultiple === undefined && row.minimumQuantity !== undefined) {
     own.minimumQuantity = row.minimumQuantity;
   }
@@ -880,10 +886,11 @@ const ruledOrderTerms = (row: OrderTerms, terms: SourceSalesTerms): OrderTerms =
 };
 
 const statesNothing = (terms: SourceSalesTerms) =>
-  terms.orderMultiple === undefined && terms.packageQuantity === undefined;
+  terms.discountsExcluded === undefined && terms.orderMultiple === undefined && terms.packageQuantity === undefined;
 
 /** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
 const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
+  discountsExcluded: stored?.discountsExcluded,
   orderMultiple: stored?.sourceOrderMultiple,
   packageQuantity: stored?.sourcePackaging === true ? stored.packageQuantity : undefined,
 });
@@ -1022,6 +1029,7 @@ const withStoredVariantSource = (variant: ProductVariant, previous: ProductVaria
   // pack and unit the ERP owns (a staff edit keeps them); a client value of any of them is ignored.
   const {
     catalogVariantId: _clientCatalogVariant,
+    discountsExcluded: _clientExcluded,
     sourceOrderMultiple: _clientOrderMultiple,
     sourcePackaging: _clientPackaging,
     sourceUnitOwned: _clientUnitOwned,
@@ -1252,6 +1260,7 @@ const sourceOwnedKey = (product: Product) =>
     product.sourceUnitOwned,
     product.minimumQuantity,
     product.orderQuantityMode,
+    product.discountsExcluded,
     product.sourceOrderMultiple,
     product.packageQuantity,
     product.sourcePackaging,
@@ -1281,6 +1290,7 @@ const sourceOwnedKey = (product: Product) =>
       variant.catalogVariantId,
       variant.minimumQuantity,
       variant.orderQuantityMode,
+      variant.discountsExcluded,
       variant.sourceOrderMultiple,
       variant.packageQuantity,
       variant.sourcePackaging,
@@ -2920,6 +2930,7 @@ interface PricedUnit {
   /** Set when the unit is priced at the customer's own Price Group price the storefront sent (`groupPriceOf`). */
   readonly customerGroupPrice?: CustomerGroupPrice;
   readonly cutting?: ProfileCutting | undefined;
+  readonly dealerDiscount?: NonNullable<OrderLine['dealerDiscount']>;
   readonly minimumQuantity?: number;
   readonly name: string;
   /** The net unit price this line's quantity is charged at (net first, `order-line-amounts.ts`). */
@@ -2964,6 +2975,13 @@ const chargedNet = (priced: BasePriced, baseNetMinor: number, vatRate: number, q
     ? 0
     : netForQuantity(priced.priceTiers, baseNetMinor, quantity);
 
+/** The group's fixed net supersedes the public quantity schedule. Only a positively eligible ERP card
+ * receives the session's dealer discount; an old import without the card flag is not evidence of eligibility. */
+const customerNet = (baseNetMinor: number, card: Product | ProductVariant | undefined, bps: number | undefined) =>
+  card?.catalogVariantId !== undefined && card.discountsExcluded === false && bps !== undefined && baseNetMinor > 0
+    ? { dealerDiscount: { baseNetMinor, bps }, netPriceMinor: discountedNetMinor(baseNetMinor, bps) }
+    : { netPriceMinor: baseNetMinor };
+
 type SellableUnit =
   | { readonly issue: StorefrontIssue }
   | { readonly product: Product; readonly tax: LineTax; readonly unit: PricedUnit };
@@ -2999,7 +3017,11 @@ const sellableVariantOf = (
       ...customerGroupPriceFields(group),
       minimumQuantity: variant.minimumQuantity ?? 1,
       name: product.name,
-      netPriceMinor: group?.netMinor ?? chargedNet(stored ?? variant, variant.priceMinor, tax.vatRate, line.quantity),
+      ...customerNet(
+        group?.netMinor ?? chargedNet(stored ?? variant, variant.priceMinor, tax.vatRate, line.quantity),
+        stored,
+        line.dealerDiscountBps,
+      ),
       orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
@@ -3044,7 +3066,11 @@ const sellableUnitOf = (
       ...customerGroupPriceFields(group),
       minimumQuantity: product.minimumQuantity ?? 1,
       name: product.name,
-      netPriceMinor: group?.netMinor ?? chargedNet(product, product.currentPriceMinor, tax.vatRate, line.quantity),
+      ...customerNet(
+        group?.netMinor ?? chargedNet(product, product.currentPriceMinor, tax.vatRate, line.quantity),
+        product,
+        line.dealerDiscountBps,
+      ),
       orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
@@ -3117,7 +3143,14 @@ const cutOf = (
   if (!Number.isSafeInteger(materialScaled)) {
     return undefined;
   }
-  const materialNetMinor = Math.floor(materialScaled / 1000);
+  const materialNetMinor =
+    unit.dealerDiscount === undefined
+      ? Math.floor(materialScaled / 1000)
+      : discountedNetMinor(
+          unit.dealerDiscount.baseNetMinor,
+          unit.dealerDiscount.bps,
+          (cut.cutLengthMm * cut.pieceCount) / 1000,
+        );
   return {
     ...priced,
     materialGrossMinor: grossUnitPriceMinor(materialNetMinor, tax.vatRate),
@@ -3473,7 +3506,7 @@ const foldAppendedStock = (state: MerchandiseState, added: Parameters<typeof fol
 const checkoutFingerprint = ({ dryRun: _dryRun, lines, ...checkout }: CommandOf<'PlaceStorefrontOrder'>) =>
   computeCanonicalValueHash({
     ...checkout,
-    lines: lines.map(({ customerGroupPrice: _group, ...line }) => ({
+    lines: lines.map(({ customerGroupPrice: _group, dealerDiscountBps: _discount, ...line }) => ({
       ...line,
       quantity: normalizeQuantity(line.quantity),
     })),
@@ -4078,7 +4111,9 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         ...tax,
         ...customerGroupPriceFields(unit.customerGroupPrice),
       } satisfies OrderLine;
-      const priced = cut === undefined ? pricing : { ...pricing, cut };
+      const discounted =
+        unit.dealerDiscount === undefined ? pricing : { ...pricing, dealerDiscount: unit.dealerDiscount };
+      const priced = cut === undefined ? discounted : { ...discounted, cut };
       const withVariant: OrderLine =
         unit.variantId === undefined
           ? priced
@@ -4370,7 +4405,7 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
       if (kept !== undefined) {
         const unitPriceMinor = request.unitPriceMinor ?? kept.unitPriceMinor;
         // A staff price replaces the customer's group price the line was charged at.
-        const { customerGroupPrice: _group, ...withoutGroupPrice } = kept;
+        const { customerGroupPrice: _group, dealerDiscount: _discount, ...withoutGroupPrice } = kept;
         return {
           ...(unitPriceMinor === kept.unitPriceMinor ? kept : withoutGroupPrice),
           quantity: normalizeQuantity(request.quantity),

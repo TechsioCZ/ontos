@@ -150,7 +150,11 @@ export const StorefrontPortalPriceSchema = Schema.Union([
   }),
 ]);
 export const StorefrontPortalPricesSchema = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literal('PRICED'), prices: Schema.Array(StorefrontPortalPriceSchema) }),
+  Schema.Struct({
+    dealerDiscountBps: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 9999, minimum: 0 }))),
+    outcome: Schema.Literal('PRICED'),
+    prices: Schema.Array(StorefrontPortalPriceSchema),
+  }),
   /** The Tenant's currency support is not Current: nothing on the page can be priced now. */
   Schema.Struct({ outcome: Schema.Literal('CURRENCY_NOT_CURRENT') }),
 ]);

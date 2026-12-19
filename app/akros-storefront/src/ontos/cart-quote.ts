@@ -1,6 +1,6 @@
 import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Schema } from "effect";
-import { CartCutRequestSchema } from "@/features/cart/cart-state";
+import { CartDealerDiscountSchema, CartCutRequestSchema } from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
 
 export interface QuoteLineIssue {
@@ -29,6 +29,7 @@ export interface Quote {
 const quoteLine = Schema.Struct({
   cut: Schema.optionalKey(CartCutRequestSchema),
   cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
+  dealerDiscount: Schema.optionalKey(CartDealerDiscountSchema),
   imageAlt: Schema.String,
   imageSrc: Schema.String,
   minimumQuantity: Schema.Number,

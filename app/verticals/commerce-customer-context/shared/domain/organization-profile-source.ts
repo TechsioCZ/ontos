@@ -23,6 +23,7 @@ export const ORGANIZATION_PROFILE_SOURCE_CREATE_FIELDS = [
   'subject.kind',
   'subject.counterpartyRef',
   'subject.sellingLegalEntityRef',
+  'dealerDiscountBps',
   'effectiveAt',
   'trigger',
   'source.issuer',
@@ -74,6 +75,7 @@ export const ORGANIZATION_PROFILE_SOURCE_RECEIPT_FIELDS = [
   'receipt.recordedAt',
   'receipt.intent.subject.kind',
   'receipt.intent.subject.counterpartyRef',
+  'receipt.intent.dealerDiscountBps',
   'receipt.intent.effectiveAt',
   'receipt.intent.trigger',
   'receipt.intent.source.issuer',
@@ -102,6 +104,7 @@ export const ORGANIZATION_PROFILE_SOURCE_RECEIPT_FIELDS = [
 ] as const;
 
 export const OrganizationProfileSourceCreateSchema = Schema.Struct({
+  dealerDiscountBps: CreateCounterpartyPurchasingProfilePayloadSchema.fields.dealerDiscountBps,
   effectiveAt: CreateCounterpartyPurchasingProfilePayloadSchema.fields.effectiveAt,
   partySourceReference: CustomerProfilePartySourceReferenceSchema,
   source: CustomerProfileSourceAssertionSchema,
@@ -154,6 +157,7 @@ export const OrganizationProfileSourceCreateTemplateSchema = Schema.TaggedStruct
   {
     fromCounterpartyEffect: Schema.Struct({ effectKey: NamedDependencyKeySchema, itemKey: NamedDependencyKeySchema }),
     payload: Schema.Struct({
+      dealerDiscountBps: CreateCounterpartyPurchasingProfilePayloadSchema.fields.dealerDiscountBps,
       effectiveAt: CreateCounterpartyPurchasingProfilePayloadSchema.fields.effectiveAt,
       partySourceReference: CustomerProfilePartySourceReferenceSchema,
       source: CustomerProfileSourceAssertionSchema,
@@ -173,6 +177,7 @@ export const ORGANIZATION_PROFILE_SOURCE_CREATE_TEMPLATE_FIELDS = [
   'fromCounterpartyEffect.itemKey',
   'payload.subject.kind',
   'payload.subject.sellingLegalEntityRef',
+  'payload.dealerDiscountBps',
   'payload.effectiveAt',
   'payload.trigger',
   'payload.source.issuer',
