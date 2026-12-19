@@ -1,15 +1,52 @@
+import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import {
   StorefrontProductSearchRequestSchema,
+  StorefrontProductSearchResultsSchema,
   StorefrontSearchRequestSchema,
 } from '@app/commerce-storefront-api-contracts/search';
-import { Schema } from 'effect';
+import type {
+  StorefrontProductSearchResponse,
+  StorefrontProductSearchResults,
+  StorefrontSearchResponse,
+} from '@app/commerce-storefront-api-contracts/search';
+import { StorefrontPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
+import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
-import { productSearchQuestion, searchQuestion } from '../../api/ingress/search-ingress.ts';
+import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
+import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from '../../api/ingress/channel-routes.ts';
+import {
+  answerSearchFull,
+  answerSearchList,
+  productSearchQuestion,
+  searchQuestion,
+} from '../../api/ingress/search-ingress.ts';
 
 const tenantId = '50000000-0000-4000-8000-000000000001';
+const sellerId = '70000000-0000-4000-8000-000000000001';
 const brandId = '10000000-0000-4000-8000-000000000003';
 const marketId = '6a9b9f1e-8e3d-4f3c-8d2e-0c1d2e3f4a5b';
+const productA = '10000000-0000-4000-8000-000000000001';
+const productB = '10000000-0000-4000-8000-000000000004';
+const a1 = '10000000-0000-4000-8000-000000000002';
+const b1 = '10000000-0000-4000-8000-000000000006';
+const unitId = '10000000-0000-4000-8000-000000000009';
+const instant = '2026-12-01T08:00:00.000Z';
+const now = Date.parse(instant);
+const issuedAt = '2026-12-01T07:59:59.000Z';
+const expiresAt = '2026-12-01T08:00:02.000Z';
+const issuer = 'https://shell.example.test';
+const catalogRef = <Kind extends string>(resourceType: Kind, resourceId: string) =>
+  ({
+    moduleId: 'commerce.catalog',
+    resourceId,
+    resourceType: `commerce.catalog.${resourceType}`,
+    tenantId,
+  }) as const;
 
 describe('The stock question as Search reads it (#1687, #1767)', () => {
   it('asks Search to answer the current stock roster of a listing question that names a Market', () => {
@@ -68,4 +105,345 @@ describe('The stock question as Search reads it (#1687, #1767)', () => {
       stock: 'current',
     });
   });
+});
+
+const json = (status: number, body: Schema.JsonObject) =>
+  Response.json(body, {
+    headers: { 'content-type': status < 400 ? 'application/json' : 'application/problem+json' },
+    status,
+  });
+
+/** The storefront workload's channel of one admitted request, without the boundary: every credential is recorded. */
+const directChannel = (
+  audiences: string[],
+  { customer = false }: { readonly customer?: boolean } = {},
+): StorefrontChannelRequestContext => {
+  const base: StorefrontChannelRequestContext = {
+    channel: 'B2C',
+    correlationId: 'support-42',
+    delegate: (audience: string) =>
+      Effect.sync(() => {
+        audiences.push(audience);
+        return {
+          apiBaseUrl: new URL(`${issuer}/${audience}-api`),
+          authorization: Redacted.make('Bearer delegated'),
+          compositionRevision: 'revision-1',
+        };
+      }),
+    refuse: (cause) =>
+      makeStorefrontProblem(cause, 'support-42').pipe(Effect.flatMap((problem) => Effect.fail(problem))),
+    sellingLegalEntityId: sellerId,
+    startedAtMillis: now - 1100,
+    storefrontAppId: 'shop-a',
+    tenantId,
+  };
+  return customer
+    ? {
+        ...base,
+        customer: {
+          delegate: (audience: string) =>
+            Effect.sync(() => {
+              audiences.push(`customer:${audience}`);
+              return {
+                apiBaseUrl: new URL(`${issuer}/${audience}-api`),
+                authorization: Redacted.make('Bearer customer-delegated'),
+                compositionRevision: 'revision-1',
+              };
+            }),
+        },
+      }
+    : base;
+};
+
+const unitRef = catalogRef('product-unit', unitId);
+const a = { productRef: catalogRef('product', productA), unitRef, variantRef: catalogRef('variant', a1) };
+const b = { productRef: catalogRef('product', productB), unitRef, variantRef: catalogRef('variant', b1) };
+const hits = [a, b].map(({ productRef }, index) => ({
+  identity: { kind: 'product', productRef },
+  matchReasons: [{ field: 'PRODUCT_TITLE', kind: 'text', mechanism: 'prefix' }],
+  title: index === 0 ? 'Drill A' : 'Drill B',
+}));
+const defaultRoster: Schema.Json = {
+  products: [a, b].map(({ productRef, unitRef: unit, variantRef }) => ({
+    productRef,
+    variants: [{ unitRef: unit, variantRef }],
+  })),
+  state: 'named',
+};
+const issuedView = Schema.decodeUnknownSync(StorefrontPurchasingContextViewSchema)({
+  channelId: 'B2C',
+  currencyCode: 'CZK',
+  marketContextRef: 'context',
+  marketId,
+  operationTime: issuedAt,
+  outcome: 'ISSUED',
+  purchasingContext: {
+    accessDecision: {
+      decisionRef: 'ccc:display-only:access:anonymous-not-owner-verified',
+      decisionRevision: 'nonce',
+    },
+    actor: {
+      guestEvidenceRef: 'ccc:display-only:no-owner-evidence:nonce',
+      guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
+      kind: 'GUEST',
+    },
+    commercialSettingsDecision: {
+      decisionRef: 'ccc:display-only:commercial-settings:not-an-owner-decision',
+      decisionRevision: 'nonce',
+    },
+    contextRef: 'context',
+    contextRevision: '1',
+    currencyResolution: {
+      currencyCode: 'CZK',
+      resolutionRef: 'ccc:display-only:currency:decided-when-issued',
+      resolutionRevision: '1',
+    },
+    subject: {
+      guestEvidenceRef: 'ccc:display-only:no-owner-evidence:nonce',
+      guestSessionRef: 'ccc:display-only:no-guest-session:nonce',
+      kind: 'GUEST',
+    },
+  },
+  sellingLegalEntityId: sellerId,
+  validUntil: expiresAt,
+});
+const availability = {
+  evaluatedAt: instant,
+  items: [
+    {
+      available: { amount: '5', unitRef },
+      selection: { productRef: a.productRef, variantRef: a.variantRef },
+      state: 'IN_STOCK',
+      unitRef,
+    },
+    {
+      available: { amount: '0', unitRef },
+      selection: { productRef: b.productRef, variantRef: b.variantRef },
+      state: 'OUT_OF_STOCK',
+      unitRef,
+    },
+  ],
+  purchasingContext: {
+    contextRef: 'context',
+    contextRevision: '1',
+    dimensions: { ownerRef: 'context', ownerRevisionRef: '1', storefrontRef: 'shop-a' },
+    scope: { channelId: 'B2C', legalEntityId: sellerId, marketId, tenantId },
+    verificationRef: 'ccc:display-only:verification:nonce',
+  },
+};
+
+interface StockScenario {
+  readonly attempts?: number;
+  readonly availability?: 'outage';
+  readonly customer?: boolean;
+  readonly facets?: boolean;
+  readonly next?: string;
+  readonly roster?: Schema.Json;
+}
+
+type SearchPayload =
+  | (typeof StorefrontProductSearchRequestSchema)['Encoded']
+  | (typeof StorefrontSearchRequestSchema)['Encoded'];
+type SearchOutcome = Result.Result<StorefrontProductSearchResponse | StorefrontSearchResponse, StorefrontProblem>;
+interface SearchCall {
+  readonly body: Schema.JsonObject;
+  readonly pathname: string;
+}
+
+const searchAnswerBody = (
+  route: 'search.list' | 'search.full',
+  scenario: StockScenario,
+  roster: Schema.Json,
+): Schema.JsonObject => {
+  const products = {
+    hits,
+    ...(scenario.next === undefined ? undefined : { next: scenario.next }),
+    stock: roster,
+    total: { kind: 'exact' as const, value: 2 },
+  };
+  if (route === 'search.list') {
+    return {
+      appliedSort: 'RELEVANCE' as const,
+      ...(scenario.facets === true ? { facets: { groups: [], state: 'ready' as const } } : undefined),
+      products,
+      state: 'results' as const,
+    };
+  }
+  return {
+    categories: { state: 'disabled' as const },
+    content: { state: 'disabled' as const },
+    groupOrder: ['PRODUCTS' as const, 'CATEGORIES' as const, 'CONTENT' as const],
+    products: { ...products, state: 'ready' as const },
+    state: 'results' as const,
+  };
+};
+
+const exchange = (route: 'search.list' | 'search.full', payload: SearchPayload, scenario: StockScenario = {}) =>
+  Effect.gen(function* exchangeStock() {
+    yield* TestClock.setTime(now);
+    const audiences: string[] = [];
+    const calls: SearchCall[] = [];
+    const roster: Schema.Json = scenario.roster === undefined ? defaultRoster : scenario.roster;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      const body = Schema.decodeUnknownSync(Schema.JsonObject)(await request.json());
+      calls.push({ body, pathname });
+      if (pathname.startsWith('/commerce-search-api')) {
+        return json(200, searchAnswerBody(route, scenario, roster));
+      }
+      if (pathname.endsWith('/storefront-purchasing-context')) {
+        return json(200, issuedView);
+      }
+      if (pathname.endsWith('/issue-storefront-discovery-proof')) {
+        return json(200, {
+          discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567',
+          expiresAt: new Date(now + 30_000).toISOString(),
+          outcome: 'ISSUED',
+        });
+      }
+      if (pathname.startsWith('/availability-api')) {
+        return scenario.availability === 'outage'
+          ? json(503, { status: 503, title: 'Unavailable', type: 'about:blank' })
+          : json(200, availability);
+      }
+      return json(404, {});
+    };
+    const channel = directChannel(audiences, scenario.customer === true ? { customer: true } : {});
+    const run = Effect.gen(function* performSearch() {
+      if (route === 'search.list') {
+        return yield* answerSearchList(
+          { payload: Schema.decodeUnknownSync(StorefrontProductSearchRequestSchema)(payload) },
+          channel,
+        );
+      }
+      return yield* answerSearchFull(
+        { payload: Schema.decodeUnknownSync(StorefrontSearchRequestSchema)(payload) },
+        channel,
+      );
+    });
+    const outcome = yield* run.pipe(
+      Effect.provideContext(channelOutboundTransport),
+      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(AdmittedRouteDeadline, {
+        deadlineMillis: 10_000,
+        maxOwnerAttempts: scenario.attempts ?? channelRouteOwnerAttempts(route),
+        routeKey: route,
+      }),
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
+              [route]: {
+                deadlineMillis: 10_000,
+                maxBodyBytes: 1024,
+                maxOwnerAttempts: channelRouteOwnerAttempts(route),
+              },
+            }),
+          }),
+        ),
+      ),
+      Effect.result,
+    );
+    return { audiences, calls, outcome };
+  });
+
+const q = { locale: 'cs-CZ', query: 'drill' } as const;
+const stocked = { ...q, stock: { marketId } };
+
+const searchCallOf = (calls: readonly SearchCall[]): Schema.JsonObject =>
+  calls.find(({ pathname }) => pathname.startsWith('/commerce-search-api'))?.body ?? {};
+const availabilityCallOf = (calls: readonly SearchCall[]): Schema.JsonObject =>
+  calls.find(({ pathname }) => pathname.startsWith('/availability-api'))?.body ?? {};
+
+const listingAnswerOf = (outcome: SearchOutcome): StorefrontProductSearchResults => {
+  const answer = Result.match(outcome, {
+    onFailure: (problem) => {
+      throw new Error(`Expected an answer, refused with ${problem.code}`);
+    },
+    onSuccess: (value) => value,
+  });
+  if (answer.state !== 'results' || !('items' in answer)) {
+    throw new Error(`Expected a Product listing answer, got ${JSON.stringify(answer)}`);
+  }
+  return Schema.decodeUnknownSync(StorefrontProductSearchResultsSchema)(answer);
+};
+const refusalOfResult = (outcome: SearchOutcome): string =>
+  Result.match(outcome, {
+    onFailure: (problem) => problem.code,
+    onSuccess: () => {
+      throw new Error('Expected a refusal');
+    },
+  });
+
+const listedItems = (outcome: SearchOutcome): StorefrontProductSearchResults['items'] => listingAnswerOf(outcome).items;
+const listingStockOf = (outcome: SearchOutcome): StorefrontProductSearchResults['stock'] =>
+  listingAnswerOf(outcome).stock;
+
+describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
+  it.effect('answers each listed Product stock with amounts from one Availability read per page', () =>
+    Effect.gen(function* listingStock() {
+      const { audiences, calls, outcome } = yield* exchange('search.list', stocked);
+      const items = listedItems(outcome);
+      expect(items[0]?.stock).toStrictEqual({
+        state: 'IN_STOCK',
+        variants: [{ available: { amount: '5', unitId }, state: 'IN_STOCK', variantId: a1 }],
+      });
+      expect(items[1]?.stock?.state).toBe('OUT_OF_STOCK');
+      expect(audiences).toEqual(['commerce-search', 'commerce-customer-context', 'availability']);
+      expect(availabilityCallOf(calls)).toStrictEqual({
+        contextResolutionRef: 'context',
+        items: [
+          { selection: { productRef: a.productRef, variantRef: a.variantRef }, unitRef },
+          { selection: { productRef: b.productRef, variantRef: b.variantRef }, unitRef },
+        ],
+      });
+      const searchCall = searchCallOf(calls);
+      expect(searchCall['stock']).toBe('current');
+      expect(searchCall['filters']).toBeUndefined();
+    }),
+  );
+
+  it.effect('states stock unavailable and no item stock when Availability is out', () =>
+    Effect.gen(function* outage() {
+      const { outcome } = yield* exchange('search.list', stocked, { availability: 'outage' });
+      expect(listingStockOf(outcome)).toStrictEqual({ state: 'unavailable' });
+      expect(listedItems(outcome).every((item) => item.stock === undefined)).toBe(true);
+    }),
+  );
+
+  it.effect('refuses a too_many roster before asking Availability or Customer Context', () =>
+    Effect.gen(function* tooMany() {
+      const { audiences, outcome } = yield* exchange('search.list', stocked, { roster: { state: 'too_many' } });
+      expect(refusalOfResult(outcome)).toBe('REQUEST_TOO_LARGE');
+      expect(audiences).not.toContain('availability');
+      expect(audiences).not.toContain('commerce-customer-context');
+    }),
+  );
+
+  it.effect('answers an unavailable roster as stock unavailable without asking Availability', () =>
+    Effect.gen(function* unavailableRoster() {
+      const { audiences, outcome } = yield* exchange('search.list', stocked, { roster: { state: 'unavailable' } });
+      expect(listingStockOf(outcome)).toStrictEqual({ state: 'unavailable' });
+      expect(audiences).not.toContain('availability');
+    }),
+  );
+
+  it.effect('answers a listing without stock as before and asks Search for no stock', () =>
+    Effect.gen(function* noStock() {
+      const { audiences, calls, outcome } = yield* exchange('search.list', q);
+      expect(audiences).toEqual(['commerce-search']);
+      expect(Object.hasOwn(searchCallOf(calls), 'stock')).toBe(false);
+      expect(listedItems(outcome).every((item) => item.stock === undefined)).toBe(true);
+    }),
+  );
+
+  it.effect('refuses stock on a route allowed only three attempts before asking any owner', () =>
+    Effect.gen(function* tooFewAttempts() {
+      const { audiences, calls, outcome } = yield* exchange('search.list', stocked, { attempts: 3 });
+      expect(refusalOfResult(outcome)).toBe('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      expect(audiences).toEqual([]);
+      expect(calls).toEqual([]);
+    }),
+  );
 });

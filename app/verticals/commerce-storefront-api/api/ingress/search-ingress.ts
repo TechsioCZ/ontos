@@ -45,6 +45,7 @@ import type {
   StorefrontSearchResponse,
   StorefrontSearchRetail,
   StorefrontSearchSort,
+  StorefrontSearchStockFilter,
   StorefrontSearchSuggestionsRequest,
   StorefrontSearchSuggestionsResponse,
 } from '@app/commerce-storefront-api-contracts/search';
@@ -68,6 +69,7 @@ import type {
   StorefrontListingRequest,
   StorefrontListingResponse,
   StorefrontSortKey,
+  StorefrontStockRoster,
   StorefrontSuggestionsRequest,
   StorefrontSuggestionsResponse,
 } from '@app/commerce-search-contracts/domain/storefront-search';
@@ -98,10 +100,14 @@ import { AdmittedRouteDeadline, channelRouteOwnerAttempts } from './channel-rout
 import { discoveryTransport, listingRoute, RetailReadWindow } from './discovery-transport.ts';
 import type { SearchRouteKey } from './discovery-transport.ts';
 import { mapSearchReadFailure, searchStateRefusals, searchUnavailable } from './search-outcome-mapping.ts';
+import { readListingStock } from './listing-stock.ts';
+import { stockedListing, stockQuestionTooLarge } from './listing-stock-answer.ts';
+import type { ListingStockInput } from './listing-stock-answer.ts';
+import { purchaseContextFor } from './purchasing-context.ts';
 import { attachRetailPrices, orderRetailPrices, retailPriceDomains } from './retail-display-prices.ts';
 import { sameRetailListing } from './retail-listing-identity.ts';
 import { readRetailPricingAlternatives, retailHop } from './retail-pricing-alternatives.ts';
-import { ownerCall } from './visible-product.ts';
+import { finishByOf, ownerCall } from './visible-product.ts';
 
 export const searchChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -909,6 +915,55 @@ const retailAnswer = (
     : orderRetailPrices(attached, { domains, priceFacet: pricing?.priceFacet }, pairs, withoutPrice, payload);
 };
 
+/**
+ * Stock is asked only on the admitted route with the owner attempts it needs, and ends with the share of the deadline
+ * optional work has.
+ */
+const stockFinishBy = Effect.fnUntraced(function* stockFinishBy(
+  routeKey: SearchRouteKey,
+  channel: StorefrontChannelRequestContext,
+) {
+  const admitted = yield* Effect.serviceOption(AdmittedRouteDeadline);
+  if (Option.isNone(admitted) || admitted.value.routeKey !== routeKey) {
+    return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+  }
+  if (admitted.value.maxOwnerAttempts < channelRouteOwnerAttempts(routeKey)) {
+    return yield* channel.refuse({ code: 'STOREFRONT_CONFIGURATION_UNAVAILABLE' });
+  }
+  return yield* finishByOf(routeKey, channel.startedAtMillis).pipe(
+    Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
+  );
+});
+
+/**
+ * The stock question of a released page (#1687, #1696, #1767). It is refused before Availability is asked when it is
+ * too large; otherwise Availability is asked once for the Variants of Search's Catalog roster, in the Market's display
+ * purchasing context. A stocked answer without a roster is Search's failure.
+ */
+const readPageStock = Effect.fnUntraced(function* readPageStock(
+  channel: StorefrontChannelRequestContext,
+  marketId: string,
+  roster: StorefrontStockRoster | undefined,
+  page: Parameters<typeof stockQuestionTooLarge>[0],
+  filter: StorefrontSearchStockFilter | undefined,
+  finishBy: number,
+) {
+  if (roster === undefined) {
+    return yield* refuseOwnerFailure(channel, searchUnavailable);
+  }
+  if (stockQuestionTooLarge(page, roster, filter)) {
+    return yield* channel.refuse({ code: 'REQUEST_TOO_LARGE' });
+  }
+  if (roster.state !== 'named') {
+    const unasked: ListingStockInput = { answered: Option.none(), filter, roster };
+    return unasked;
+  }
+  const { purchasingContext } = yield* purchaseContextFor(channel, marketId, finishBy);
+  const answered = yield* readListingStock(channel, marketId, roster.products, purchasingContext, finishBy);
+  const input: ListingStockInput = { answered, filter, roster };
+  return input;
+});
+
 /** The Product listing: a query, a browse of filters, or both, with sort, facets and a page. */
 export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* answerSearchList(
   { payload }: { readonly payload: StorefrontProductSearchRequest },
@@ -944,6 +999,7 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     }
     return response;
   }
+  const finishBy = payload.stock === undefined ? undefined : yield* stockFinishBy(listingRoute, channel);
   const intent = productSearchQuestion(payload, channel.tenantId);
   const selected = yield* audienceSelection(listingRoute, intent.languageTag, payload, channel);
   const question = yield* ownerQuestion(
@@ -959,9 +1015,30 @@ export const answerSearchList = Effect.fn('StorefrontSearch.list')(function* ans
     undefined,
     audienceOf(selected),
   );
-  return yield* projectProductSearchAnswer(answer, channel).pipe(
-    Effect.flatMap(answerable(StorefrontProductSearchResponseSchema, channel)),
+  const projected = yield* projectProductSearchAnswer(answer, channel);
+  if (
+    payload.stock === undefined ||
+    finishBy === undefined ||
+    answer.state !== 'results' ||
+    projected.state !== 'results'
+  ) {
+    return yield* answerable(StorefrontProductSearchResponseSchema, channel)(projected);
+  }
+  const stocked = stockedListing(
+    projected,
+    yield* readPageStock(
+      channel,
+      payload.stock.marketId,
+      answer.products.stock,
+      projected,
+      payload.filters?.stock,
+      finishBy,
+    ),
   );
+  if (stocked.kind === 'refuse') {
+    return yield* channel.refuse({ code: stocked.code });
+  }
+  return yield* answerable(StorefrontProductSearchResponseSchema, channel)(stocked.results);
 });
 
 /** Full Search: Products, Categories and Content for one query. */
