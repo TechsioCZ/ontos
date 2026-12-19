@@ -327,3 +327,64 @@ selectors and that no meaning version is declared, as `module-foundation.test.ts
 main-to-demo merge keeps this demo expectation.
 
 **The reference storefront renders demo's table shapes.** `storefront-foundation` and `storefront-reference` come from the pull request, written against main's Content contract. Demo's published comparison table allows a column without a header, a row without a label and `firstRowIsHeader` (`59336b5d7e`), so on demo the view model (`render/view/page-view.ts`), `content-section.ts` and the storefront's `content-blocks.tsx` accept and render those shapes. The next main-to-demo merge keeps this demo adaptation.
+
+**The final pull request head and the demo trunk tip.** The pull request head `c01cac0606` (only the discovery H
+journey's quiescence check, four files under `app/scripts`, #1675) and then the demo trunk `cad26ebac8` (36 commits
+since `21a8f8c98e`) were merged into the candidate (merges `401e44fafd` and `517081220c`); the trunk commits after it up to
+`92035b3632` merged without a conflict (`223fd1c72b`). An earlier attempt at trunk `fcb657e6ae` could not be committed: the
+lint refused Merchandise files the trunk repaired in `1371223bdc`. The trunk merge had seven conflicts.
+`channel-routes.ts` and `contents-ingress.ts` keep the candidate's files: its route table is derived from
+`channelEndpoints`, so the trunk's two cart routes are listed there (`commerce-storefront-api-contracts`
+`src/deployment.ts`), and its Content handlers live in `api/application/`, so the trunk's linked images of published
+pages (`isEditorialKind`, `9bef75c989`) are ported to `answerArticleImage` in `read-content.ts`. This merge deletes
+no test case of a file the candidate changed. `contract-baseline.test.ts`, `storefront-definition.test.ts` and
+`content-owner-compatibility.test.ts` keep the candidate's cases that the trunk's `31e3e51c43` and `03d6d580aa`
+deleted, and `storefront-openapi.test.ts` keeps the candidate's exact comparisons and its OpenAPI hash pin and adds
+the trunk's client compatibility case. `channel-ingress-guards.test.ts` keeps the candidate's route Channel case and
+expects the four portal-account routes the trunk opened to B2B (`a62d872f58`) to answer both Channels. Test files
+only the trunk changed are taken as the trunk wrote them. `app/.env.example` and `app/zerops.yaml` keep the
+candidate's `ONTOS_STOREFRONT_ROUTE_LIMITS` and add the trunk's `storefront-merchandise.customer-carts` and
+`storefront-orders.save-carts` with the trunk's values (body 65536, 3 owner attempts); the DEV build decodes the
+whole record and refuses an unknown route or a body above `CHANGE_BODY_CEILING_BYTES`. `search.full` takes 5 owner
+attempts, the budget of a stocked Full Search. The lockfile is the candidate's, regenerated on pnpm 12.21.0 (V8); the
+trunk only added `parse5` to `akros-storefront`. The trunk's migrations Merchandise `20261219173621_customer-carts`,
+Customer Context `20261219195500_retail-source-discount` and Party Registry `20261219185921_vies-observation` are
+taken verbatim and delete no data; the Customer Context one branches from
+`20261215224200_retail-grant-profile-serialization` beside main's four and carries its parent's snapshot DDL
+unchanged. `scripts/authorization/demo-legacy-scopes.json` gains `party.registry.vies-lookup.read` in its optional
+list: DEV serves that trunk read unmarked, and without the entry the access stage refuses the release.
+
+**Carried over from the review of `6402e87501`.** That merge is green only together with `16f63e20e9`, which pins
+the regenerated OpenAPI hash. The pull request's Core migrations `20261212170000_staff-fast-access` and
+`20261212175529_typo-terms-gin-no-pending-list` stay replaced by demo's `20261211224948_access-intent-generations`,
+`20261212170000_access-projection-tokens` and `20261212180000_typo-terms-gin-no-pending-list`, so a later
+main-to-demo merge does not add them again. `core-runtime` `tests/integration/search-foundation-upgrade.test.ts`,
+`tests/integration/search-plan-gates.test.ts` and `tests/unit/governed-opener-cost.test.ts` stay absent on demo, as
+before this merge; the pull request changed them only by the morphology layer rename and pipe style.
+
+**After the deploy.** Before the push to `demo/sales-crm`, take a native Zerops backup of `db18` in OntOS - DEV and
+confirm it is listed (`ops/zerops-stable/README.md`, Backups and recovery); no workflow mode takes one on its own
+(`mode=accounts` takes one only inside an accounts reconcile). The push runs Zerops Dev Deploy: the build decodes the
+route limits with the release's `ChannelRouteLimitsSchema`, the app start runs the migrations, and after the last
+verify the delivery publishes the access catalog (`gha-bootstrap.mjs access-release`; the four Search configuration
+permissions split by storefront and Tenant follow their `splitFrom` lineage) and adds the Search address reader key
+while it is missing. The same push changes `ops/zerops-dev/demo-setup.request` (`479da5d2ae`: OntOS Demo activates
+`commerce.content`), so Zerops Dev Demo Setup runs beside the delivery, outside its queue, against the release DEV
+serves at that moment. Confirm that run; if it failed, dispatch it again after the delivery with
+`gh workflow run zerops-dev-demo.yml --repo TechsioCZ/ontos --ref demo/sales-crm` (an empty `request` uses the file).
+Then run `gh workflow run zerops-dev.yml --repo TechsioCZ/ontos --ref demo/sales-crm -f mode=access-check`, and the
+same with `-f mode=access-release` when it reports releases still without field paths. A module activated later needs
+no second publication: the activation records what earlier publications changed in that Tenant
+([Access catalog release](DEPLOYMENT.md#access-catalog-release), Partial handoff). If `-f mode=inspect` lists no
+discovery slice of `ontos-demo-search`, activate Commerce Search for OntOS Demo with the `zerops-dev-demo.yml`
+`demo-modules` request for `commerce.search` (`ops/zerops-stable/README.md`). Each seller's runner requests, builds
+and attaches the Category and Content group units its active configuration asks for in its rebuild slot
+(`projection/groups/build.ts`); no workflow mode or tool requests them. Run `-f mode=inspect` until every live slice
+of such a storefront points at serving units; until then its Full Search and suggestions answer `SEARCH_UNAVAILABLE`
+for an asked group. Then, from `app/`, run
+`mise exec -- node ./scripts/search-dev-proof/storefront-configuration.mts --inspect` and then `--apply` to enable
+Categories and Content on `ontos-demo-search`. When validation names `GROUP_GENERATION_REQUIRED` it has requested and
+held the Demo units: wait for them with `mode=inspect` and run `--apply --resume-revision <the printed draft id>`.
+Finally run the DEV proof (`scripts/search-dev-proof/README.md`: `cli.mts --dry-run`, then the full run) and the
+sentinel sweep (`sentinel-sweep.mts`), both from a workstation; no workflow runs them. A stocked Full Search needs
+Availability, which DEV does not deploy.

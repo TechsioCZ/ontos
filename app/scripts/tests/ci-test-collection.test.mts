@@ -155,7 +155,7 @@ const weightedShardScript = 'scripts/ci/rstest-weighted-shard.sh';
 const absoluteWeightedShardScript = `$PWD/${weightedShardScript}`;
 const integrationShellSource = `\${BASH_SOURCE[0]}`;
 const contractGenerators = new Set(
-  ['promotion', 'communications', 'privacy', 'content'].map(
+  ['promotion', 'communications', 'privacy', 'content', 'channel-publication'].map(
     (vertical) => `../../scripts/generate-ontos-module-contract.mts --vertical ${vertical} --target dist`,
   ),
 );
@@ -634,6 +634,7 @@ const understoodAndLists = new Set([
   'node ../../scripts/generate-ontos-module-contract.mts --vertical communications --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical privacy --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration',
   'node ../../scripts/generate-ontos-module-contract.mts --vertical content --target dist && rstest --project integration',
+  'node ../../scripts/generate-ontos-module-contract.mts --vertical channel-publication --target dist && rstest --project integration',
   'ultramodern-create ultramodern typecheck --project tests/tsconfig.json && ultramodern-create ultramodern typecheck --project tests/client-runtime-types.tsconfig.json',
 ]);
 const supportedDoubleQuote = (literal: string, terminalExec: boolean) =>
