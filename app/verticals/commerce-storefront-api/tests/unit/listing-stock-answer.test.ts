@@ -1,14 +1,21 @@
 import { AvailabilitySetItemSchema } from '@app/availability-contracts/current-availability-values';
 import { StorefrontStockRosterSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 import {
+  StorefrontProductSearchResponseSchema,
+  StorefrontProductSearchResultsSchema,
   StorefrontSearchProductSchema,
   StorefrontSearchStockSchema,
 } from '@app/commerce-storefront-api-contracts/search';
-import type { StorefrontSearchStock } from '@app/commerce-storefront-api-contracts/search';
-import { Schema } from 'effect';
+import type { StorefrontSearchStock, StorefrontSearchStockFilter } from '@app/commerce-storefront-api-contracts/search';
+import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { attachListingStock, matchesStockFilter } from '../../api/ingress/listing-stock-answer.ts';
+import {
+  attachListingStock,
+  matchesStockFilter,
+  stockQuestionTooLarge,
+  stockedListing,
+} from '../../api/ingress/listing-stock-answer.ts';
 
 const tenantId = '50000000-0000-4000-8000-000000000001';
 const productA = '10000000-0000-4000-8000-000000000001';
@@ -190,5 +197,189 @@ describe('Listing stock answer (#1687, #1767)', () => {
     expect(matchesStockFilter(inStockVariant('2'), both)).toBe(true);
     expect(matchesStockFilter(out, both)).toBe(false);
     expect(matchesStockFilter(unknown, both)).toBe(false);
+  });
+});
+
+const [itemA, itemB] = productItems;
+if (itemA === undefined || itemB === undefined) {
+  throw new Error('Expected both products');
+}
+const stockedBase = Schema.decodeUnknownSync(StorefrontProductSearchResultsSchema)({
+  facets: { items: [], state: 'ready' },
+  items: [itemA, itemB],
+  sort: 'RELEVANCE',
+  state: 'results',
+  total: 2,
+});
+const named = Schema.decodeUnknownSync(StorefrontStockRosterSchema)({ products: rosterProducts, state: 'named' });
+const outRoster = Schema.decodeUnknownSync(StorefrontStockRosterSchema)({ state: 'too_many' });
+const unavailableRoster = Schema.decodeUnknownSync(StorefrontStockRosterSchema)({ state: 'unavailable' });
+const stockInput = (filter?: StorefrontSearchStockFilter) => ({
+  answered: Option.some(answered),
+  filter,
+  roster: named,
+});
+const tooManyInput = (filter?: StorefrontSearchStockFilter) => ({
+  answered: Option.some(answered),
+  filter,
+  roster: outRoster,
+});
+const outageInput = (filter?: StorefrontSearchStockFilter) => ({
+  answered: Option.none(),
+  filter,
+  roster: named,
+});
+const unavailableInput = (filter?: StorefrontSearchStockFilter) => ({
+  answered: Option.some(answered),
+  filter,
+  roster: unavailableRoster,
+});
+const variantId = (i: number) => `10000000-0000-4000-8001-${String(i).padStart(12, '0')}`;
+const manyVariants = (productRef: typeof productRefA, offset: number) => ({
+  productRef,
+  variants: Array.from({ length: 16 }, (_, i) => ({
+    unitRef,
+    variantRef: catalogRef('variant', variantId(offset + i)),
+  })),
+});
+const stockOfItems = (results: typeof stockedBase) => results.items.map((item) => item.stock);
+
+describe('Stocked listing (#1687, #1767)', () => {
+  it('passes the response schema with a stock facet on a complete answer', () => {
+    const answer = stockedListing(stockedBase, stockInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(stockOfItems(answer.results)).toStrictEqual([
+      {
+        state: 'IN_STOCK',
+        variants: [
+          { available: { amount: '2', unitId }, state: 'IN_STOCK', variantId: a1 },
+          { state: 'UNKNOWN', variantId: a2 },
+        ],
+      },
+      {
+        state: 'OUT_OF_STOCK',
+        variants: [{ available: { amount: '0', unitId }, state: 'OUT_OF_STOCK', variantId: b1 }],
+      },
+    ]);
+    expect(answer.results.facets).toStrictEqual({
+      items: [{ count: 1, key: { kind: 'stock' }, kind: 'in_stock' }],
+      state: 'ready',
+    });
+    expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
+  });
+
+  it('keeps item stock and no stock facet on an incomplete answer', () => {
+    const incomplete = Schema.decodeUnknownSync(StorefrontProductSearchResultsSchema)({
+      ...stockedBase,
+      nextCursor: 'c',
+      total: 5,
+    });
+    const answer = stockedListing(incomplete, stockInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(stockOfItems(answer.results)).toStrictEqual([
+      {
+        state: 'IN_STOCK',
+        variants: [
+          { available: { amount: '2', unitId }, state: 'IN_STOCK', variantId: a1 },
+          { state: 'UNKNOWN', variantId: a2 },
+        ],
+      },
+      {
+        state: 'OUT_OF_STOCK',
+        variants: [{ available: { amount: '0', unitId }, state: 'OUT_OF_STOCK', variantId: b1 }],
+      },
+    ]);
+    expect(answer.results.facets).toStrictEqual({ items: [], state: 'ready' });
+  });
+
+  it('filters by inStock, counts matches and answers facets unavailable', () => {
+    const answer = stockedListing(stockedBase, stockInput({ inStock: true }));
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(answer.results.items.map(({ productId }) => productId)).toStrictEqual([productA]);
+    expect(answer.results.total).toBe(1);
+    expect(answer.results.facets).toStrictEqual({ state: 'unavailable' });
+    expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
+  });
+
+  it('answers no matches under a minimum above every IN_STOCK Variant', () => {
+    const answer = stockedListing(stockedBase, stockInput({ minimum: '3' }));
+    expect(answer.kind).toBe('answer');
+    if (answer.kind !== 'answer') {
+      return;
+    }
+    expect(answer.results.items).toStrictEqual([]);
+    expect(answer.results.total).toBe(0);
+  });
+
+  it('refuses a too_many roster with and without a filter', () => {
+    expect(stockedListing(stockedBase, tooManyInput())).toStrictEqual({ code: 'REQUEST_TOO_LARGE', kind: 'refuse' });
+    expect(stockedListing(stockedBase, tooManyInput({ inStock: true }))).toStrictEqual({
+      code: 'REQUEST_TOO_LARGE',
+      kind: 'refuse',
+    });
+  });
+
+  it('refuses a stock filter over an answer with a next cursor', () => {
+    const incomplete = Schema.decodeUnknownSync(StorefrontProductSearchResultsSchema)({
+      ...stockedBase,
+      nextCursor: 'c',
+      total: 5,
+    });
+    expect(stockedListing(incomplete, stockInput({ inStock: true }))).toStrictEqual({
+      code: 'REQUEST_TOO_LARGE',
+      kind: 'refuse',
+    });
+  });
+
+  it('states stock unavailable without a filter and refuses PRODUCT_DATA_UNAVAILABLE with one when Availability did not answer', () => {
+    const answer = stockedListing(stockedBase, outageInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind === 'answer') {
+      expect(answer.results.stock).toStrictEqual({ state: 'unavailable' });
+      expect(answer.results.items.every((item) => item.stock === undefined)).toBe(true);
+      expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
+    }
+    expect(stockedListing(stockedBase, outageInput({ inStock: true }))).toStrictEqual({
+      code: 'PRODUCT_DATA_UNAVAILABLE',
+      kind: 'refuse',
+    });
+  });
+
+  it('answers an unavailable roster as Availability did not answer', () => {
+    const answer = stockedListing(stockedBase, unavailableInput());
+    expect(answer.kind).toBe('answer');
+    if (answer.kind === 'answer') {
+      expect(answer.results.stock).toStrictEqual({ state: 'unavailable' });
+      expect(answer.results.items.every((item) => item.stock === undefined)).toBe(true);
+      expect(Schema.is(StorefrontProductSearchResponseSchema)(answer.results)).toBe(true);
+    }
+    expect(stockedListing(stockedBase, unavailableInput({ inStock: true }))).toStrictEqual({
+      code: 'PRODUCT_DATA_UNAVAILABLE',
+      kind: 'refuse',
+    });
+  });
+
+  it('allows a named roster on an incomplete page without a filter', () => {
+    const incomplete = Schema.decodeUnknownSync(StorefrontProductSearchResultsSchema)({
+      ...stockedBase,
+      nextCursor: 'c',
+      total: 5,
+    });
+    expect(stockQuestionTooLarge(incomplete, named, stockInput().filter)).toBe(false);
+  });
+
+  it('refuses a named roster of more Variants than one Availability set read holds', () => {
+    const large = decodeRoster([manyVariants(productRefA, 0), manyVariants(productRefB, 16)]);
+    const roster = Schema.decodeUnknownSync(StorefrontStockRosterSchema)({ products: large, state: 'named' });
+    expect(stockQuestionTooLarge(stockedBase, roster, stockInput().filter)).toBe(true);
   });
 });
