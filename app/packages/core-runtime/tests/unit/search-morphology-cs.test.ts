@@ -895,4 +895,34 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
       expect(yield* fileSystem.readFileString(out)).toBe(renderCsLexiconDataModule(yield* syntheticData(), '2'));
     }),
   );
+
+  suite.effect('writes a licence notice as a comment under the module first line', () =>
+    Effect.gen(function* buildWithNotice() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      const notice = `${directory}/notice.txt`;
+      const out = `${directory}/cs-data.ts`;
+      const noticeText = 'Line one\n\nLine three\n';
+      yield* fileSystem.writeFileString(notice, noticeText);
+      yield* runBuild(['--source-date', '2026-12-04', '--coverage', 'seed', '--notice', notice, '--out', out]);
+      const moduleText = yield* fileSystem.readFileString(out);
+      expect(moduleText).toBe(renderCsLexiconDataModule(CS_LEXICON_DATA_V1, '1', noticeText));
+      const lines = moduleText.split('\n');
+      expect(lines.slice(1, 6)).toEqual(['/*', ' * Line one', ' *', ' * Line three', ' */']);
+    }),
+  );
+
+  suite.effect('refuses a notice containing */ before writing output', () =>
+    Effect.gen(function* refuseBadNotice() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      const notice = `${directory}/notice.txt`;
+      const out = `${directory}/cs-data.ts`;
+      yield* fileSystem.writeFileString(notice, 'a */ b');
+      expect(
+        yield* buildFailure(['--source-date', '2026-12-04', '--coverage', 'seed', '--notice', notice, '--out', out]),
+      ).toBe('notice must not contain */');
+      expect(yield* fileSystem.exists(out)).toBe(false);
+    }),
+  );
 });
