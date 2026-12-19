@@ -1583,7 +1583,7 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
   const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
   expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
   const shards = tasks.filter((candidate) => candidate.startsWith('./apps/shell-super-app#'));
-  expect(shards).toHaveLength(24);
+  expect(shards).toHaveLength(30);
   for (const candidate of [task, ...shards]) {
     const command = integrationCommand(executor, candidate);
     expect(command).toContain('timeout --foreground --kill-after=20s 12m');
