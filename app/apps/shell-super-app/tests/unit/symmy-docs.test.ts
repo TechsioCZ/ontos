@@ -32,6 +32,8 @@ describe('Symmy API documentation', () => {
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.newProduct.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.priceChange.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.orderMultiple.value)).toBe(true);
+    expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.quantityTiers.value)).toBe(true);
+    expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.unitOfMeasure.value)).toBe(true);
     expect(accepted(SymmyStockBatchRequestSchema, inventoryStockBatch.requestExamples.stock.value)).toBe(true);
     expect(accepted(SymmyCustomerGroupsBatchRequestSchema, customerGroupsBatch.requestExamples.group.value)).toBe(true);
     expect(accepted(SymmyPriceListsBatchRequestSchema, priceListsBatchUpsert.requestExamples.list.value)).toBe(true);
@@ -137,6 +139,18 @@ describe('Symmy API documentation', () => {
       'accepted_no_change',
       'RETIRED',
       'WORK_IN_PROGRESS',
+    ]) {
+      expect(description).toContain(text);
+    }
+  });
+
+  it('documents quantity tiers and the ERP unit code on products/batch', () => {
+    const { description } = symmyDocumentedRoutes.productsBatch;
+    for (const text of [
+      '`variants[].prices[].minimumQuantity`',
+      'PriceHint',
+      '`variants[].unitCode`',
+      '`VariantUnitHint`',
     ]) {
       expect(description).toContain(text);
     }
