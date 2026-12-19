@@ -78,7 +78,7 @@ const documentFor = (
 
 describe('Content editorial journey over the public HTTP surface', () => {
   it.live(
-    '1459-S01/S11 creates, edits, previews, selects, publishes and withdraws through Content Actions alone',
+    '1459-S01/S11 creates, edits, previews, selects, publishes and withdraws with no CMS',
     () =>
       Effect.gen(function* journey() {
         const content = yield* mountContent(makeContentApiRuntime);
@@ -202,17 +202,9 @@ describe('Content editorial journey over the public HTTP surface', () => {
         );
         expect(selections.selections).toHaveLength(FAMILIES.length);
 
-        // The staff article editor is the only UI the owner offers a Shell, and every page, navigation entry and
-        // component it contributes is a read: each change still goes through the Actions above.
+        // The owner offers no page, navigation or component a Shell could write through.
         const { navigation, pages, publicComponents } = contentManifest.publicSurface.shellContributions;
-        expect(navigation.map(({ pageKey }) => pageKey)).toEqual(['commerce.content.page.articles']);
-        expect(pages.map(({ entrypoint }) => entrypoint.entrypointKey).toSorted()).toEqual([
-          'commerce.content.page.article-editor',
-          'commerce.content.page.article-new',
-          'commerce.content.page.articles',
-        ]);
-        expect(publicComponents).toEqual([]);
-        expect(pages.map(({ entrypoint }) => entrypoint.access)).toEqual(pages.map(() => 'read'));
+        expect([navigation, pages, publicComponents]).toEqual([[], [], []]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     300_000,
   );
