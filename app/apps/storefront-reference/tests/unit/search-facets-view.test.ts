@@ -52,3 +52,15 @@ it('shows next only for a cursor', () => {
   expect(show()).not.toContain(labels.search.paging.next);
   expect(show('opaque')).toContain(labels.search.paging.next);
 });
+it('renders the supplied in-stock count', () => {
+  const html = renderToString(
+    createElement(SearchFacetsView, {
+      facets: { items: [{ count: 137, key: { kind: 'stock' }, kind: 'in_stock' }], state: 'ready' },
+      filters: {},
+      labels,
+      onFilters: noop,
+    }),
+  );
+  expect(html).toContain(labels.search.facets.inStock);
+  expect(html).toContain('137');
+});

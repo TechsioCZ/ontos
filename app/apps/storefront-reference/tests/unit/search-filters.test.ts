@@ -1,7 +1,7 @@
 import type { StorefrontSearchFilters } from '@app/storefront-foundation/render/view';
 import { expect, it } from 'effect-rstest';
 
-import { isValueSelected, toggleValue, withRange } from '../../src/search/search-filters.ts';
+import { isValueSelected, toggleInStock, toggleValue, withRange } from '../../src/search/search-filters.ts';
 
 const categoryA = '3f7a2e4c-1b2d-4c3e-8a9f-0b1c2d3e4f5a';
 const categoryB = '5c8e1d2f-3a4b-4c5d-9e6f-1a2b3c4d5e6f';
@@ -81,4 +81,9 @@ it('withRange sets the range of an attribute and a cleared range removes it', ()
   const ranged = withRange(filters, attributeId, { min: '1', unitId });
   expect(ranged).toEqual({ attributes: [{ attributeId, range: { min: '1', unitId } }] });
   expect(withRange(ranged, attributeId)).toEqual(none);
+});
+it('keeps stock through a brand toggle and removes it independently', () => {
+  const both = toggleValue(toggleInStock(none), { kind: 'brand' }, { brandId: brandA, kind: 'brand' });
+  expect(both).toEqual({ brandIds: [brandA], stock: { inStock: true } });
+  expect(toggleInStock(both)).toEqual({ brandIds: [brandA] });
 });

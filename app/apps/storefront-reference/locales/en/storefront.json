@@ -123,6 +123,7 @@
       "SIGN_IN_REQUIRED": "Sign in to search."
     },
     "facets": {
+      "inStock": "In stock",
       "heading": "Filters",
       "category": "Category",
       "brand": "Brand",

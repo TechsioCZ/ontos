@@ -94,3 +94,8 @@ it('asks both questions for text, with the cursor on the listing', () => {
     list: { ...state, kind: 'list' },
   });
 });
+it('round trips stock alone and asks for a listing', () => {
+  const stockOnly = { ...firstPageOf(state), filters: { stock: { inStock: true } }, query: '' } as const;
+  expect(readBack(searchUrlOf(stockOnly))).toEqual({ outcome: 'READ', state: stockOnly });
+  expect(questionsOf(stockOnly)).toEqual({ list: { ...stockOnly, kind: 'list' } });
+});

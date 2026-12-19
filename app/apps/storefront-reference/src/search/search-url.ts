@@ -37,6 +37,7 @@ const hasFilterKey = (filters: StorefrontSearchFilters): boolean =>
   (filters.attributes?.length ?? 0) > 0 ||
   (filters.brandIds?.length ?? 0) > 0 ||
   (filters.categoryIds?.length ?? 0) > 0 ||
+  filters.stock !== undefined ||
   filters.price !== undefined;
 
 /** The address of a state: q, lang, sort, filters, after, always in that order. */

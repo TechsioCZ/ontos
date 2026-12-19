@@ -123,6 +123,7 @@
       "SIGN_IN_REQUIRED": "Pro vyhledávání se přihlaste."
     },
     "facets": {
+      "inStock": "Skladem",
       "heading": "Filtry",
       "category": "Kategorie",
       "brand": "Značka",

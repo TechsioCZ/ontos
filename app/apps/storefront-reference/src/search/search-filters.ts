@@ -18,6 +18,7 @@ interface FilterBuilder {
   brandIds?: NonNullable<StorefrontSearchFilters['brandIds']>;
   categoryIds?: NonNullable<StorefrontSearchFilters['categoryIds']>;
   price?: NonNullable<StorefrontSearchFilters['price']>;
+  stock?: NonNullable<StorefrontSearchFilters['stock']>;
 }
 
 /** The attribute value of a facet value, or none when the value names a category or a brand. */
@@ -69,8 +70,14 @@ const withoutEmpty = (filters: StorefrontSearchFilters): StorefrontSearchFilters
   if (filters.price !== undefined) {
     next.price = filters.price;
   }
+  if (filters.stock !== undefined) {
+    next.stock = filters.stock;
+  }
   return next;
 };
+
+export const toggleInStock = ({ stock, ...rest }: StorefrontSearchFilters): StorefrontSearchFilters =>
+  stock?.inStock === true ? rest : { ...rest, stock: { inStock: true } };
 
 /** Appends a value at the end when it is missing, removes it when it is selected. */
 const toggled = <Item>(items: readonly Item[], item: Item): readonly Item[] =>

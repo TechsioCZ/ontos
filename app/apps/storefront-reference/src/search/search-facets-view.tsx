@@ -14,7 +14,7 @@ import { Input } from '@techsio/ui-kit/atoms/input';
 import { Match, Schema } from 'effect';
 import { useRef } from 'react';
 import type { Labels } from '../storefront/labels.ts';
-import { isValueSelected, toggleValue, withRange } from './search-filters.ts';
+import { isValueSelected, toggleInStock, toggleValue, withRange } from './search-filters.ts';
 
 interface RangeBounds {
   max?: string;
@@ -100,6 +100,19 @@ export const SearchFacetsView = ({
     <section>
       <h2>{words.heading}</h2>
       {facets.items.map((facet, index) => {
+        if (facet.kind === 'in_stock') {
+          const id = `facet-${index}-stock`;
+          return (
+            <Label htmlFor={id} key={facet.key.kind}>
+              <Checkbox
+                checked={filters.stock?.inStock === true}
+                id={id}
+                onChange={() => onFilters(toggleInStock(filters))}
+              />
+              {words.inStock} {words.count.replace('{count}', () => String(facet.count))}
+            </Label>
+          );
+        }
         const { key } = facet;
         return (
           <fieldset key={key.kind === 'attribute' ? key.attributeId : key.kind}>
