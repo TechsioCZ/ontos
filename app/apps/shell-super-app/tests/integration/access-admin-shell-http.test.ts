@@ -123,11 +123,11 @@ const shellHandlerFor = Effect.fn('AccessAdminShellHttp.handler')(function* shel
     const scope = yield* accessCase.scopeFor(persona);
     principals.set(persona, yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(scope).pipe(Effect.orDie));
   }
-  const [, issuer, moduleStates] = shellProductionRuntimeArguments;
+  const [, issuer] = shellProductionRuntimeArguments;
   const runtime = makeShellAuthenticationApiRuntime(
     personaAuthentication(principals),
     issuer,
-    moduleStates,
+    undefined,
     undefined,
     false,
     undefined,
