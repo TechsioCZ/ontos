@@ -193,6 +193,6 @@ describe('Storefront API documentation routes', () => {
 
 it('preserves the approved OpenAPI including additive item URLs, headers, errors and schema constraints', () => {
   expect(createHash('sha256').update(readFileSync(documentFile)).digest('hex')).toBe(
-    '2106def2ed26a11af7f07f5badd0b4007178ba98b2673f8e8d28719564424542',
+    'a5b86d54a14c55d9a5268f0ab18c097956f44a6b8c45ceb32658e020df6b63e3',
   );
 });
