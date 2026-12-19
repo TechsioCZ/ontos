@@ -1,8 +1,16 @@
-import { Effect, Order } from 'effect';
+import { fileURLToPath } from 'node:url';
+
+import { NodeServices } from '@effect/platform-node';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { Effect, FileSystem, Order, Schema } from 'effect';
+import { Command } from 'effect/cli';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CS_SEED_SOURCE } from '../../scripts/build-cs-morphology.mts';
 import {
+  CsLexiconSourceInvalid,
+  convertCsLexiconSourcesCommand,
   convertMajka,
   mergeCsSources,
   readMajkaEntries,
@@ -297,4 +305,72 @@ describe('Czech lexicon source converter', () => {
       ),
     ).toEqual([{ forms: ['desek', 'deska', 'desky'], lemma: 'deska', negated: [], pos: 'noun' }]);
   });
+});
+
+const runConvert = Command.runWith(convertCsLexiconSourcesCommand, { renderErrors: false, version: '1.0.0' });
+
+it.layer(NodeServices.layer, { excludeTestServices: true })('Czech lexicon source converter command', (suite) => {
+  suite.effect('writes the committed source, supplement and licence notice from the fixtures', () =>
+    Effect.gen(function* convertSources() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-lexicon-' });
+      const majkaPath = `${directory}/majka-fixture.w-lt`;
+      const sourceOut = `${directory}/source.tsv`;
+      const supplementOut = `${directory}/supplement.tsv`;
+      const noticeOut = `${directory}/NOTICE`;
+      const wiktionaryPath = fileURLToPath(new URL('../fixtures/cs-lexicon/wiktionary.xml', import.meta.url));
+      const majkaBytes = encodeMajkaAutomaton(MAJKA_FIXTURE_ENTRIES, 1);
+      const xmlBytes = yield* fileSystem.readFile(wiktionaryPath);
+      yield* fileSystem.writeFile(majkaPath, majkaBytes);
+      yield* runConvert([
+        '--downloaded',
+        '2026-12-19',
+        '--majka',
+        majkaPath,
+        '--wiktionary',
+        wiktionaryPath,
+        '--source-out',
+        sourceOut,
+        '--supplement-out',
+        supplementOut,
+        '--notice-out',
+        noticeOut,
+      ]);
+      const expectedSource = yield* fileSystem.readFileString(
+        fileURLToPath(new URL('../fixtures/cs-lexicon/source.tsv', import.meta.url)),
+      );
+      const expectedSupplement = yield* fileSystem.readFileString(
+        fileURLToPath(new URL('../fixtures/cs-lexicon/supplement.tsv', import.meta.url)),
+      );
+      expect(yield* fileSystem.readFileString(sourceOut)).toBe(expectedSource);
+      expect(yield* fileSystem.readFileString(supplementOut)).toBe(expectedSupplement);
+      const notice = yield* fileSystem.readFileString(noticeOut);
+      expect(notice).toContain(bytesToHex(sha256(majkaBytes)));
+      expect(notice).toContain(bytesToHex(sha256(xmlBytes)));
+      expect(notice).toContain('CC BY-SA 4.0');
+    }),
+  );
+
+  suite.effect('rejects a download date that is not in YYYY-MM-DD form', () =>
+    Effect.gen(function* rejectDownloadDate() {
+      const failure = yield* Effect.flip(
+        runConvert([
+          '--downloaded',
+          '19.12.2026',
+          '--majka',
+          '/nonexistent/majka.w-lt',
+          '--wiktionary',
+          '/nonexistent/wiktionary.xml',
+          '--source-out',
+          '/nonexistent/source.tsv',
+          '--supplement-out',
+          '/nonexistent/supplement.tsv',
+          '--notice-out',
+          '/nonexistent/NOTICE',
+        ]),
+      );
+      expect(Schema.is(CsLexiconSourceInvalid)(failure)).toBe(true);
+      expect(failure).toMatchObject({ reason: 'downloaded-date' });
+    }),
+  );
 });

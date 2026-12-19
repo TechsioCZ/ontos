@@ -1,8 +1,15 @@
 #!/usr/bin/env node
-import { Effect, Order, Result, Schema } from 'effect';
+import { pathToFileURL } from 'node:url';
+
+import { NodeRuntime, NodeServices } from '@effect/platform-node';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { Console, Effect, FileSystem, Layer, Order, Path, Result, Schema, Stream } from 'effect';
+import { Command, Flag } from 'effect/cli';
 
 import type { CsPartOfSpeech } from '../src/search/lexical/morphology/cs-lexicon.ts';
 import { normalizeLexicalText } from '../src/search/lexical/text.ts';
+import { CS_SEED_SOURCE } from './build-cs-morphology.mts';
 
 /**
  * Converts the Majka "Czech Limited" 2.0 automaton and a Czech Wiktionary pages-articles dump into
@@ -623,3 +630,201 @@ export const wiktionaryPageRows = (title: string, wikitext: string): readonly Cs
     pos,
   }));
 };
+
+const XML_ENTITIES: readonly (readonly [string, string])[] = [
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&quot;', '"'],
+  ['&#039;', "'"],
+  ['&amp;', '&'],
+];
+
+const unescapeXml = (text: string): string => {
+  let result = text;
+  for (const [entity, character] of XML_ENTITIES) {
+    result = result.replaceAll(entity, character);
+  }
+  return result;
+};
+
+const XML_PAGE_OPEN = '<page>';
+const XML_TITLE_OPEN = '<title>';
+const XML_TITLE_CLOSE = '</title>';
+const XML_NAMESPACE_OPEN = '<ns>';
+const XML_NAMESPACE_CLOSE = '</ns>';
+const XML_TEXT_OPEN = '<text';
+const XML_TEXT_CLOSE = '</text>';
+const XML_SELF_CLOSING = '/>';
+const XML_TEXT_END = '>';
+
+interface WiktionaryScanState {
+  readonly ns: string;
+  readonly rows: readonly CsSourceRow[];
+  readonly text: readonly string[] | null;
+  readonly title: string;
+}
+
+const finishWiktionaryText = (state: WiktionaryScanState, lines: readonly string[]): WiktionaryScanState => ({
+  ns: state.ns,
+  rows:
+    state.ns === '0'
+      ? [...state.rows, ...wiktionaryPageRows(unescapeXml(state.title), unescapeXml(lines.join('\n')))]
+      : state.rows,
+  text: null,
+  title: state.title,
+});
+
+const scanWiktionaryLine = (state: WiktionaryScanState, line: string): WiktionaryScanState => {
+  let current = state;
+  let rest = line;
+  for (;;) {
+    if (current.text !== null) {
+      const close = rest.indexOf(XML_TEXT_CLOSE);
+      if (close === -1) {
+        return { ...current, text: [...current.text, rest] };
+      }
+      current = finishWiktionaryText(current, [...current.text, rest.slice(0, close)]);
+      rest = rest.slice(close + XML_TEXT_CLOSE.length);
+      continue;
+    }
+    const positions = [
+      rest.indexOf(XML_PAGE_OPEN),
+      rest.indexOf(XML_TITLE_OPEN),
+      rest.indexOf(XML_NAMESPACE_OPEN),
+      rest.indexOf(XML_TEXT_OPEN),
+    ].filter((position) => position !== -1);
+    if (positions.length === 0) {
+      return current;
+    }
+    const next = Math.min(...positions);
+    const tag = rest.slice(next);
+    if (tag.startsWith(XML_PAGE_OPEN)) {
+      current = { ns: '', rows: current.rows, text: null, title: '' };
+      rest = tag.slice(XML_PAGE_OPEN.length);
+    } else if (tag.startsWith(XML_TITLE_OPEN)) {
+      const close = tag.indexOf(XML_TITLE_CLOSE);
+      if (close === -1) {
+        return current;
+      }
+      current = { ...current, title: tag.slice(XML_TITLE_OPEN.length, close) };
+      rest = tag.slice(close + XML_TITLE_CLOSE.length);
+    } else if (tag.startsWith(XML_NAMESPACE_OPEN)) {
+      const close = tag.indexOf(XML_NAMESPACE_CLOSE);
+      if (close === -1) {
+        return current;
+      }
+      current = { ...current, ns: tag.slice(XML_NAMESPACE_OPEN.length, close) };
+      rest = tag.slice(close + XML_NAMESPACE_CLOSE.length);
+    } else {
+      const end = tag.indexOf(XML_TEXT_END);
+      if (end === -1) {
+        return current;
+      }
+      rest = tag.slice(end + 1);
+      current = tag.slice(0, end).endsWith(XML_SELF_CLOSING)
+        ? finishWiktionaryText(current, [])
+        : { ...current, text: [] };
+    }
+  }
+};
+
+/** Parses a MediaWiki export stream line by line, keeping no more than the current text block. */
+const scanWiktionaryPages = (fileSystem: FileSystem.FileSystem, path: string) => {
+  const hash = sha256.create();
+  const initial: WiktionaryScanState = { ns: '', rows: [], text: null, title: '' };
+  return fileSystem.stream(path).pipe(
+    Stream.tap((chunk) => Effect.sync(() => hash.update(chunk))),
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.runFold(() => initial, scanWiktionaryLine),
+    Effect.map((state) => ({ hex: bytesToHex(hash.digest()), rows: state.rows })),
+  );
+};
+
+const DOWNLOADED_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+
+const convertCsLexiconSources = Effect.fn('CsLexiconSources.convertCsLexiconSources')(
+  function* convertCsLexiconSources(input: {
+    readonly downloaded: string;
+    readonly majka: string;
+    readonly noticeOut: string;
+    readonly sourceOut: string;
+    readonly supplementOut: string;
+    readonly wiktionary: string;
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const nodePath = yield* Path.Path;
+    const downloaded = yield* DOWNLOADED_DATE.test(input.downloaded)
+      ? Effect.succeed(input.downloaded)
+      : Effect.fail(new CsLexiconSourceInvalid({ reason: 'downloaded-date' }));
+    const majkaBytes = yield* fileSystem
+      .readFile(input.majka)
+      .pipe(Effect.mapError(() => new CsLexiconSourceInvalid({ reason: `cannot read ${input.majka}` })));
+    const majkaHex = bytesToHex(sha256(majkaBytes));
+    const majka = yield* convertMajka(majkaBytes);
+    const wiktionary = yield* scanWiktionaryPages(fileSystem, input.wiktionary).pipe(
+      Effect.mapError(() => new CsLexiconSourceInvalid({ reason: `cannot read ${input.wiktionary}` })),
+    );
+    const { source, supplement } = mergeCsSources({
+      majka: majka.rows,
+      seed: CS_SEED_SOURCE,
+      wiktionary: wiktionary.rows,
+    });
+    const writeText = (path: string, content: string) =>
+      fileSystem
+        .writeFileString(path, content)
+        .pipe(Effect.mapError(() => new CsLexiconSourceInvalid({ reason: `cannot write ${path}` })));
+    yield* writeText(
+      input.sourceOut,
+      renderCsSourceTsv(
+        source,
+        `Majka Czech Limited 2.0 (CC BY-SA 4.0), downloaded ${downloaded}, converted by scripts/convert-cs-lexicon-sources.mts`,
+      ),
+    );
+    yield* writeText(
+      input.supplementOut,
+      renderCsSourceTsv(
+        supplement,
+        `Czech Wiktionary ${nodePath.basename(input.wiktionary)} (CC BY-SA 4.0), downloaded ${downloaded}, converted by scripts/convert-cs-lexicon-sources.mts`,
+      ),
+    );
+    const notice = [
+      'Czech word forms derived from:',
+      `- Majka "Czech Limited" 2.0, Natural Language Processing Centre, Faculty of Informatics, Masaryk University, Brno (https://nlp.fi.muni.cz/ma/), CC BY-SA 4.0; file ${nodePath.basename(input.majka)}, SHA-256 ${majkaHex}.`,
+      `- Czech Wiktionary contributors (https://cs.wiktionary.org), dump ${nodePath.basename(input.wiktionary)}, SHA-256 ${wiktionary.hex}, CC BY-SA 4.0.`,
+      `Downloaded ${downloaded}.`,
+      'Changes: kept Majka nouns, adjectives and verbs and Wiktionary noun and adjective tables; dropped compound-word parts, proper names and capitalised words, and lexemes the reviewed seed already has; negated forms moved to a separate column; Wiktionary only adds lemmas Majka does not have.',
+      'This data file is licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); share-alike applies to this data file.',
+    ].join('\n');
+    yield* writeText(input.noticeOut, `${notice}\n`);
+    yield* Console.log(
+      [
+        `${input.sourceOut}: ${source.length} source rows, ${input.supplementOut}: ${supplement.length} supplement rows,`,
+        `Majka ${majka.entries} entries read, skipped tag ${majka.skipped.tag},`,
+        `pos ${majka.skipped.pos}, name ${majka.skipped.name},`,
+        `no-forms ${majka.skipped['no-forms']}, negated-conflict ${majka.skipped['negated-conflict']}`,
+      ].join(' '),
+    );
+  },
+);
+
+export const convertCsLexiconSourcesCommand = Command.make(
+  'convert-cs-lexicon-sources',
+  {
+    downloaded: Flag.String('downloaded'),
+    majka: Flag.String('majka'),
+    noticeOut: Flag.String('notice-out'),
+    sourceOut: Flag.String('source-out'),
+    supplementOut: Flag.String('supplement-out'),
+    wiktionary: Flag.String('wiktionary'),
+  },
+  convertCsLexiconSources,
+);
+
+const [, invokedPath] = process.argv;
+if (invokedPath !== undefined && import.meta.url === pathToFileURL(invokedPath).href) {
+  const mainLayer = Layer.effectDiscard(Command.run(convertCsLexiconSourcesCommand, { version: '1.0.0' })).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  NodeRuntime.runMain(Effect.scoped(Layer.build(mainLayer)).pipe(Effect.asVoid));
+}
