@@ -1,11 +1,13 @@
 import { observeCatalogProductCategoryChangedWorker } from '../../src/workers/observe-catalog-product-category-changed.worker.ts';
 import { observeCatalogProductDescriptionChangedWorker } from '../../src/workers/observe-catalog-product-description-changed.worker.ts';
+import { observeCatalogProductLifecycleChangedWorker } from '../../src/workers/observe-catalog-product-lifecycle-changed.worker.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import {
   outboxProducerModuleKey as catalogProducerModuleKey,
   outboxTopic as productDescriptionChangedTopic,
 } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-description-changed-v1';
 import { outboxTopic as productCategoryChangedTopic } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-category-changed-v1';
+import { outboxTopic as productLifecycleChangedTopic } from '@app/catalog-selection-contracts/outbox/commerce-catalog-product-lifecycle-changed-v1';
 import { CoreSearchProjectionUnavailable, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import type {
   OutboxWorkerHandlerContext,
@@ -604,6 +606,23 @@ it.effect('a Catalog Product rename notice wakes the runner of every verified se
   }),
 );
 
+it.effect('a Catalog Product lifecycle notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* lifecycleWakesTheRunner() {
+    const { descriptor } = observeCatalogProductLifecycleChangedWorker;
+    expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+      catalogProducerModuleKey,
+      productLifecycleChangedTopic,
+      'required',
+    ]);
+    const delivered = yield* deliverNotice(observeCatalogProductLifecycleChangedWorker, tenantId);
+    expect(delivered.noted).toEqual([
+      `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(delivered.advanced).toEqual([sellerWake]);
+  }),
+);
+
 it.effect(
   'a Catalog Category notice wakes the same runners at once, harmlessly again on redelivery, never another Tenant',
   () =>
@@ -631,10 +650,11 @@ it.effect(
     }),
 );
 
-it('registers Catalog description and Category, Assortment policy and Customer Context notices in the worker host', () => {
+it('registers Catalog description, lifecycle and Category, Assortment policy and Customer Context notices in the worker host', () => {
   expect(outboxWorkers.map(({ descriptor }) => descriptor.topic)).toEqual(
     expect.arrayContaining([
       'commerce.catalog.product-description-changed.v1',
+      'commerce.catalog.product-lifecycle-changed.v1',
       'commerce.catalog.product-category-changed.v1',
       'commerce.assortment.binding-replaced.v1',
       'commerce.customer-context.market-bootstrap-policy.changed',
