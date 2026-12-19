@@ -313,7 +313,7 @@ describe('the statements of the published reads', () => {
         const collection = yield* model.publishing(
           {
             blocks: [{ blockId: 'pick', target: { productRef: product, type: 'product' }, type: 'collectionItem' }],
-            title: 'Výběr',
+            title: 'Stůl výběr',
           },
           { kind: 'COLLECTION' },
         );
