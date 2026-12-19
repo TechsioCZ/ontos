@@ -22,7 +22,6 @@ import {
 } from '@app/commerce-search-contracts/storefront-search-suggestions';
 import { admittedMarket } from '../query/context.ts';
 import { runSuggestions } from '../query/suggestions.ts';
-import { storefrontGroupReaders } from '../query/group-readers.ts';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import type { CompanyAdmission } from '../services/company-admission.ts';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
@@ -98,7 +97,6 @@ export const runStorefrontSearchSuggestions = Effect.fn('CommerceSearch.storefro
         { ...intent, languageTag },
         { ...storefrontSuggestionsQueryOptions, ...admittedMarket(served) },
         linked,
-        storefrontGroupReaders(linked),
       ),
     );
   const query = () => {

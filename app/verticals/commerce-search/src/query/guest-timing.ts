@@ -37,7 +37,6 @@ const guestRefusals = [
   'PriceSortUnbound',
   'GroupReaderMissing',
   'GroupReadFailed',
-  'GroupHitOutsideScope',
   'GroupDisabledImplicitly',
   'ProductsDisabled',
 ] as const;

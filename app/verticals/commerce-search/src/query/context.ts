@@ -15,9 +15,10 @@ import { QueryUnavailable } from './outcome.ts';
 import { timeGuestPhase } from './guest-timing.ts';
 import { queryUnavailable, readServingLane } from './slice-directory.ts';
 import type { StorefrontFastHandle } from './fast-path.ts';
-import type { GroupRoutineReads } from './group-readers.ts';
+import type { GroupHitChecks } from './group-readers.ts';
 import type {
   CompanyLaneKey,
+  DiscoveryGroupPointers,
   DiscoveryGuest,
   DiscoveryLaneKey,
   GuestLaneKey,
@@ -27,17 +28,20 @@ import type {
 } from './slice-directory.ts';
 
 export interface DiscoveryContext {
-  /** Only on the coverage path when the same response reads Catalog titles. */
-  readonly categoryStamp?: string;
   readonly configurationGeneration: number;
+  /**
+   * The serving Category and Content group units of the slice, read in the lane's own statement; an asked group
+   * without one answers unavailable.
+   */
+  readonly groupUnits?: DiscoveryGroupPointers;
   readonly guest: DiscoveryGuest;
   readonly lane: ServingLane;
 }
 
 export interface DiscoveryContextServices {
   readonly directory: SliceDirectory;
-  /** The Category and Content owners' routine reads of Full Search and suggestions; installed in production. */
-  readonly groups?: GroupRoutineReads;
+  /** The owners' one keyed group-hit check statement of the fence or recheck transaction; installed in production. */
+  readonly groupHits?: GroupHitChecks;
   readonly releasedPopulation?: ReleasedPopulationReader;
   /** The storefront fast path's owner-function reads; the production read service factory installs them. */
   readonly storefrontFence?: StorefrontFenceReads;

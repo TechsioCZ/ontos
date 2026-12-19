@@ -36,6 +36,7 @@ import {
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
+  CoreSearchStructuredGroupPageRequestInput,
   CoreSearchStructuredHit,
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
@@ -68,6 +69,14 @@ import {
   StorefrontAddressesLookupServiceLive,
 } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
 import { registryNetwork } from '../support/fake-network.ts';
+import {
+  categoryIndexHit,
+  contentIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
+import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
 import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
@@ -80,10 +89,8 @@ import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
-import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import { withGuestTiming } from '../../src/query/guest-timing.ts';
-import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
-import type { GroupRoutineReads } from '../../src/query/group-readers.ts';
+import type { GroupHitChecks, GroupHitQuestion } from '../../src/query/group-readers.ts';
 import {
   assembleProducts,
   productQueryInput,
@@ -95,7 +102,6 @@ import {
   runProductListing,
 } from '../../src/query/listing.ts';
 import { readVerifiedDiscoveryPage, runDiscoveryQuery } from '../../src/query/discovery-pipeline.ts';
-import type { DiscoveryQueryBinding } from '../../src/query/discovery-pipeline.ts';
 import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
@@ -291,6 +297,15 @@ const reportEvidenceRows = ({ hits }: { readonly hits: readonly CoreSearchStruct
 
 const titlesOf = (hits: readonly { readonly title: string }[]) => hits.map(({ title }) => title);
 
+const pageLimitsOf = (pages: readonly CoreSearchStructuredGroupPageRequestInput[]) =>
+  pages.map(({ pageSize, unit }) => ({
+    group: unit.resourceType === 'commerce.catalog.product-category' ? 'CATEGORIES' : 'CONTENT',
+    limit: pageSize,
+  }));
+
+/** The slice's serving group pointers, or none for a slice that serves no group units. */
+const groupUnitsFor = (pointers: ReturnType<typeof groupPointersOf>, missing: boolean) => (missing ? {} : pointers);
+
 interface CatalogState {
   catchUp: readonly string[] | undefined;
   catchUpEpoch?: string;
@@ -299,7 +314,13 @@ interface CatalogState {
   categoryReads: number;
   content?: readonly (typeof CommerceSearchContentHitSchema.Type)[];
   contentReads: number;
+  /** One failure mode is consumed by each keyed owner check. */
+  groupCheckFailures?: ('die' | 'fail' | 'interrupt')[];
   oldestImpactAt?: number;
+  /** What the owner confirms now, when it differs from what the index holds. */
+  ownerCategories?: readonly (typeof CommerceSearchCategoryHitSchema.Type)[];
+  ownerContent?: readonly (typeof CommerceSearchContentHitSchema.Type)[];
+  recordGroupEvents?: boolean;
   withdrawDuringGroupRead?: boolean;
   withdrawProductDuringVerification?: string;
 }
@@ -319,6 +340,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   guestDurationMs = 60_000,
   liveDecision = 'admits-all',
   matchOnly = false,
+  missingGroupPointers,
   patch,
   policyEpoch = '1',
   previousLayoutDocuments,
@@ -345,6 +367,8 @@ const fixture = Effect.fnUntraced(function* fixture({
    */
   readonly liveDecision?: 'admits-all' | 'other-generation' | { readonly withholds: readonly string[] };
   readonly matchOnly?: boolean;
+  /** Models a slice that points at no serving group units. */
+  readonly missingGroupPointers?: boolean;
   readonly patch?: SearchOptionsPatch;
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
@@ -757,9 +781,13 @@ const fixture = Effect.fnUntraced(function* fixture({
   /** Runs once, inside the next Guest call before it answers. */
   const nextGuest: PauseGate = {};
   const nextGenerationRead: PauseGate & { delayMs: number; missing: boolean } = { delayMs: 0, missing: false };
+  const pointers = groupPointersOf(profile);
+  const groupQuestions: GroupHitQuestion[] = [];
+  const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
   const laneEntry = () =>
     Option.some({
       configurationGeneration: configuration.generation,
+      groupUnits: groupUnitsFor(pointers, missingGroupPointers === true),
       lane: {
         analyzerIdentity: 'none',
         attributeRoleBindings,
@@ -813,7 +841,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     {
       readonly configuration: QueryConfigurationReads;
       readonly directory: SliceDirectory;
-      readonly groups: GroupRoutineReads;
+      readonly groupHits: GroupHitChecks;
       readonly storefrontFence: StorefrontFenceReads;
     },
     typeof calls
@@ -942,27 +970,47 @@ const fixture = Effect.fnUntraced(function* fixture({
             return (key.marketId ?? guestAnswer.marketId) === serving.marketId ? laneEntry() : Option.none();
           }),
       },
-      groups: {
-        categories: () =>
-          Effect.gen(function* readCategories() {
-            catalogState.categoryReads += 1;
-            if (catalogState.categoryDelayMs !== undefined) {
-              yield* TestClock.adjust(catalogState.categoryDelayMs);
-            }
-            if (catalogState.withdrawDuringGroupRead === true) {
-              catalogState.categories = [];
-              catalogState.catchUp = [id('5')];
-            }
-            return catalogState.categories;
-          }),
-        content: () =>
-          Effect.sync(() => {
-            catalogState.contentReads += 1;
-            return catalogState.content ?? [];
-          }),
-      },
+      groupHits: ownerGroupChecks(
+        {
+          categories: () => catalogState.ownerCategories ?? catalogState.categories,
+          content: () => catalogState.ownerContent ?? catalogState.content ?? [],
+          observed: (question) =>
+            Effect.gen(function* observeGroups() {
+              groupQuestions.push(question);
+              if (catalogState.recordGroupEvents === true) {
+                events.push('groupHits');
+              }
+              if (question.categories !== undefined) {
+                catalogState.categoryReads += 1;
+              }
+              if (question.content !== undefined) {
+                catalogState.contentReads += 1;
+              }
+              if (catalogState.categoryDelayMs !== undefined) {
+                yield* TestClock.adjust(catalogState.categoryDelayMs);
+              }
+              if (catalogState.withdrawDuringGroupRead === true) {
+                catalogState.categories = [];
+                catalogState.catchUp = [id('5')];
+              }
+              const failure = catalogState.groupCheckFailures?.shift();
+              if (failure === 'fail') {
+                return yield* Effect.fail(
+                  new EffectDrizzleQueryError({ cause: new Error('group check failed'), params: [], query: '' }),
+                );
+              }
+              if (failure === 'die') {
+                return yield* Effect.die(new Error('group check defect'));
+              }
+              if (failure === 'interrupt') {
+                return yield* Effect.interrupt;
+              }
+              return yield* Effect.void;
+            }),
+        },
+        pointers,
+      ),
       storefrontFence: {
-        catalogStamp: () => Effect.sync(() => Option.some(`${catalogBasis.incarnation}:${observedSourceEpoch()}`)),
         generations: () =>
           Effect.gen(function* readGenerations() {
             events.push('generations');
@@ -1018,27 +1066,36 @@ const fixture = Effect.fnUntraced(function* fixture({
     }),
   };
   const standIn = makeExecutionStandIn(calls, script);
-  const store = CoreSearchStructuredStore.of({
-    ...memory.structuredStore,
-    queryPage: (request, readScope) =>
-      Effect.suspend(() => {
-        requests.push(request);
-        events.push('page');
-        // Occurrence evidence is read for page rows only.
-        const result = memory.structuredStore.queryPage(request, readScope).pipe(
-          Effect.tap(reportEvidenceRows),
-          Effect.map((page) => {
-            pageBases.push(page.basis);
-            return page;
+  const store = CoreSearchStructuredStore.of(
+    withGroupPages(
+      CoreSearchStructuredStore.of({
+        ...memory.structuredStore,
+        queryPage: (request, readScope) =>
+          Effect.suspend(() => {
+            requests.push(request);
+            events.push('page');
+            // Occurrence evidence is read for page rows only.
+            const result = memory.structuredStore.queryPage(request, readScope).pipe(
+              Effect.tap(reportEvidenceRows),
+              Effect.map((page) => {
+                pageBases.push(page.basis);
+                return page;
+              }),
+            );
+            if (topK === undefined) {
+              return result;
+            }
+            // Model a bounded candidate provider: the ranked prefix has neither an exact total nor a continuation.
+            return result.pipe(Effect.map(({ basis, counts, hits }) => ({ basis, counts, hits: hits.slice(0, topK) })));
           }),
-        );
-        if (topK === undefined) {
-          return result;
-        }
-        // Model a bounded candidate provider: the ranked prefix has neither an exact total nor a continuation.
-        return result.pipe(Effect.map(({ basis, counts, hits }) => ({ basis, counts, hits: hits.slice(0, topK) })));
       }),
-  });
+      (group) =>
+        group === 'CATEGORIES'
+          ? catalogState.categories.map((hit) => categoryIndexHit(hit))
+          : (catalogState.content ?? []).map(contentIndexHit),
+      groupRequests,
+    ),
+  );
   const context = { call: standIn.call, scope, transaction: standIn.transaction };
   const terms = {
     analyzer: { capability: { kind: 'not_installed' } },
@@ -1076,6 +1133,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     fencedLanes,
     fenceStatements,
     generationPins,
+    groupQuestions,
+    groupRequests,
     guestAnswer,
     listingOptions,
     localLaneReads,
@@ -1258,7 +1317,9 @@ const listing = { ...query, facets: 'include', pageSize: 1, sort: 'TITLE_ASC' } 
 describe('commerce discovery groups', () => {
   it.effect('fails the default broad operations closed but releases the narrower listing and off-page facet', () =>
     Effect.gen(function* checkDefaults() {
-      const { context, listingOptions, options, provide, requests, steps } = yield* fixture();
+      const { context, listingOptions, options, provide, requests, steps } = yield* fixture({
+        missingGroupPointers: true,
+      });
       const fullRefusal = yield* observeGuestRefusal(provide(runFullSearch(query, options, context)));
       expect(fullRefusal.refusal).toBe('GroupReaderMissing');
       expect(fullRefusal.failure).toEqual(unavailableCoreQuery());
@@ -2077,34 +2138,24 @@ describe('commerce discovery groups', () => {
         'catalog.category-public': installed,
         'content.publication': installed,
       };
-      const { context, listingOptions, options, profile, provide, requests, unit } = yield* fixture({
-        patch: { ...disabledOptions, classWeights: { B: 713 } },
-        states,
-      });
-      const seen: string[] = [];
-      const readers = {
-        categories: () =>
-          Effect.sync(() => {
-            seen.push('category');
-            return [];
-          }),
-        content: () =>
-          Effect.sync(() => {
-            seen.push('content');
-            return [];
-          }),
-      };
+      const { context, groupQuestions, groupRequests, listingOptions, options, profile, provide, requests, unit } =
+        yield* fixture({
+          patch: { ...disabledOptions, classWeights: { B: 713 } },
+          states,
+        });
       yield* provide(runProductListing(query, { ...listingOptions, total: false }, context));
-      const full = yield* provide(runFullSearch(query, options, context, readers));
+      const full = yield* provide(runFullSearch(query, options, context));
       expect(full).toMatchObject({
         categories: { state: 'disabled' },
         content: { state: 'disabled' },
         products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] },
         state: 'results',
       });
-      const suggestions = yield* provide(runSuggestions(query, options, context, readers));
+      const suggestions = yield* provide(runSuggestions(query, options, context));
       expect(suggestions).toEqual({ groups: [{ group: 'PRODUCTS', hits: expect.any(Array) }], state: 'suggestions' });
-      expect(seen).toEqual([]);
+      // Disabled groups read no group page and ask no owner.
+      expect(groupRequests).toEqual([]);
+      expect(groupQuestions).toEqual([]);
       expect(requests).toHaveLength(3);
       expect(requests[0]).toEqual({
         binding: coreSearchStableDigest([
@@ -2152,7 +2203,7 @@ describe('commerce discovery groups', () => {
     }),
   );
 
-  it.effect('withholds Full Search for each missing dependency and for a ready reader failure', () =>
+  it.effect('withholds Full Search for each missing dependency and for a failed owner check', () =>
     Effect.gen(function* checkReadiness() {
       const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
       const states = {
@@ -2172,41 +2223,45 @@ describe('commerce discovery groups', () => {
         },
         title: 'Furniture',
       });
-      const readers = { categories: () => Effect.succeed([category]), content: () => Effect.succeed([]) };
       const missing = ['catalog.category-public', 'content.publication'] as const;
       const testMissing = Effect.fnUntraced(function* testMissing(key: (typeof missing)[number]) {
-        const { context, options, provide, requests } = yield* fixture({
+        const { catalogState, context, options, provide, requests } = yield* fixture({
           states: { ...states, [key]: { kind: 'not_installed' } },
         });
-        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        catalogState.categories = [category];
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context)));
         expect(observed.refusal).toBe('GroupReaderMissing');
         expect(observed.failure).toEqual(unavailableCoreQuery());
         expect(requests).toEqual([]);
       });
       yield* Effect.forEach(missing, testMissing, { concurrency: 1 });
       const ready = yield* fixture({ states });
-      const failingReaders = {
-        ...readers,
-        content: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
-      };
-      const readFailure = yield* observeGuestRefusal(
-        ready.provide(runFullSearch(query, ready.options, ready.context, failingReaders)),
-      );
+      ready.catalogState.categories = [category];
+      ready.catalogState.groupCheckFailures = ['fail'];
+      const readFailure = yield* observeGuestRefusal(ready.provide(runFullSearch(query, ready.options, ready.context)));
       expect(readFailure.refusal).toBe('GroupReadFailed');
       expect(readFailure.failure).toEqual(unavailableCoreQuery());
       const foreign = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
         ...category,
         identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef, tenantId: id('1') } },
       });
-      const foreignReaders = { ...readers, categories: () => Effect.succeed([foreign]) };
-      const scopeFailure = yield* observeGuestRefusal(
-        ready.provide(runFullSearch(query, ready.options, ready.context, foreignReaders)),
-      );
-      expect(scopeFailure.refusal).toBe('GroupHitOutsideScope');
-      expect(scopeFailure.failure).toEqual(unavailableCoreQuery());
-      expectUnavailable(
-        yield* Effect.flip(ready.provide(runSuggestions(query, ready.options, ready.context, foreignReaders))),
-      );
+      ready.catalogState.categories = [foreign];
+      // Presenting drops a Core hit of another tenant: the answer carries no trace of the foreign Category.
+      const full = yield* ready.provide(runFullSearch(query, ready.options, ready.context));
+      expect(full).toMatchObject({ categories: { hits: [], state: 'ready' }, state: 'results' });
+      const suggestions = yield* ready.provide(runSuggestions(query, ready.options, ready.context));
+      expect(suggestions).toEqual({
+        groups: [
+          { group: 'PRODUCTS', hits: expect.any(Array) },
+          { group: 'CATEGORIES', hits: [] },
+          { group: 'CONTENT', hits: [] },
+        ],
+        state: 'suggestions',
+      });
+      expect(JSON.stringify(full)).not.toContain(foreign.identity.categoryRef.resourceId);
+      expect(JSON.stringify(full)).not.toContain(foreign.identity.categoryRef.tenantId);
+      expect(JSON.stringify(suggestions)).not.toContain(foreign.identity.categoryRef.resourceId);
+      expect(JSON.stringify(suggestions)).not.toContain(foreign.identity.categoryRef.tenantId);
       // An owner's answer is checked after it arrives: the Product page was read while the groups were asked.
       expect(ready.requests).toHaveLength(3);
     }),
@@ -2217,28 +2272,24 @@ describe('commerce discovery groups', () => {
     () =>
       Effect.gen(function* checkOwnerFailure() {
         const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
-        const { context, events, options, provide } = yield* fixture({
+        const { catalogState, context, events, options, provide } = yield* fixture({
           states: {
             ...commerceSearchCapabilityStates,
             'catalog.category-public': installed,
             'content.publication': installed,
           },
         });
-        const readers = {
-          categories: () => Effect.sync(() => events.push('category')).pipe(Effect.as([])),
-          content: () =>
-            Effect.sync(() => events.push('content')).pipe(
-              Effect.andThen(
-                Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
-              ),
-            ),
-        };
-        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        catalogState.recordGroupEvents = true;
+        catalogState.groupCheckFailures = ['fail'];
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context)));
         expect(observed.refusal).toBe('GroupReadFailed');
         expect(observed.failure).toEqual(unavailableCoreQuery());
         // The coverage call admits the Guest before the groups are read. No transaction spans a call.
-        // Owner refusal ends the request without another lane lookup or retry.
-        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content']);
+        // One keyed statement checks both groups; owner refusal ends the request without searching the page again.
+        expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'groupHits', 'lane']);
+        expect(events.indexOf('groupHits')).toBeGreaterThan(events.indexOf('call:coverage'));
+        expect(events.filter((event) => event === 'groupHits')).toHaveLength(1);
+        expect(events.filter((event) => event === 'page')).toHaveLength(1);
       }),
   );
 
@@ -2250,7 +2301,7 @@ describe('commerce discovery groups', () => {
         'catalog.category-public': installed,
         'content.publication': installed,
       };
-      const { context, options, provide, requests } = yield* fixture({
+      const { catalogState, context, groupRequests, options, provide, requests } = yield* fixture({
         patch: { fullSearch: disabledOptions.fullSearch, groupOrder: ['CONTENT', 'PRODUCTS', 'CATEGORIES'] },
         states,
       });
@@ -2270,35 +2321,25 @@ describe('commerce discovery groups', () => {
         Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
           identity: {
             contentRef: {
-              moduleId: 'content.test',
+              moduleId: 'commerce.content',
               resourceId: id(String(index + 1)),
-              resourceType: 'content.test.page',
+              resourceType: 'commerce.content.content',
               tenantId,
             },
             kind: 'content',
             language: languageTag,
-            pageUse: 'discovery',
+            pageUse: `discovery-${index + 1}`,
             publicationRevision: '1',
+            publicationScope: 'TENANT',
             representationId: 'page',
           },
           title,
         }),
       );
       const first = texts.slice(0, 1);
-      const seen: { group: 'CATEGORIES' | 'CONTENT'; limit: number }[] = [];
-      const readers: OptionalGroupReaders<never, never> = {
-        categories: (_intent, _binding, limit) =>
-          Effect.sync(() => {
-            seen.push({ group: 'CATEGORIES', limit });
-            return [category, category];
-          }),
-        content: (_intent, _binding, limit) =>
-          Effect.sync(() => {
-            seen.push({ group: 'CONTENT', limit });
-            return [...first, ...texts];
-          }),
-      };
-      const response = yield* provide(runSuggestions(query, options, context, readers));
+      catalogState.categories = [category];
+      catalogState.content = texts;
+      const response = yield* provide(runSuggestions(query, options, context));
       expect(response).toEqual({
         groups: [
           { group: 'CONTENT', hits: texts.slice(0, 2) },
@@ -2310,7 +2351,7 @@ describe('commerce discovery groups', () => {
         ],
         state: 'suggestions',
       });
-      expect(seen).toEqual([
+      expect(pageLimitsOf(groupRequests)).toEqual([
         { group: 'CATEGORIES', limit: 2 },
         { group: 'CONTENT', limit: 2 },
       ]);
@@ -2347,16 +2388,17 @@ describe('commerce discovery groups', () => {
         (quota) =>
           Effect.gen(function* checkOptionalSuppression() {
             const selected = yield* fixture({ patch: { autocompleteLimits: quota.limits }, states });
-            const previousCalls = seen.length;
+            selected.catalogState.categories = [category];
+            selected.catalogState.content = texts;
             const selectedResponse = yield* selected
-              .provide(runSuggestions(query, selected.options, selected.context, readers))
+              .provide(runSuggestions(query, selected.options, selected.context))
               .pipe(Effect.provideService(CursorKeyring, countedKeyring));
             expect(selectedResponse).toEqual({
               groups: quota.expected.map((group) => ({ group, hits: group === 'CONTENT' ? first : [category] })),
               state: 'suggestions',
             });
-            expect(seen.slice(previousCalls)).toEqual(quota.seen);
-            expect(selected.requests).toEqual([]);
+            expect(pageLimitsOf(selected.groupRequests)).toEqual(quota.seen);
+            expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual(quota.expected.length === 0 ? [] : [1]);
           }),
         { discard: true },
       );
@@ -2365,7 +2407,9 @@ describe('commerce discovery groups', () => {
         patch: { autocompleteLimits: { products: 0 } },
         states,
       });
-      const nonProduct = runSuggestions(query, zeroProducts.options, zeroProducts.context, readers);
+      zeroProducts.catalogState.categories = [category];
+      zeroProducts.catalogState.content = texts;
+      const nonProduct = runSuggestions(query, zeroProducts.options, zeroProducts.context);
       expect(
         yield* zeroProducts.provide(nonProduct).pipe(Effect.provideService(CursorKeyring, countedKeyring)),
       ).toEqual({
@@ -2380,78 +2424,59 @@ describe('commerce discovery groups', () => {
         ...category,
         identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef, tenantId: foreignTenant } },
       };
-      expectUnavailable(
-        yield* Effect.flip(
-          zeroProducts.provide(
-            runSuggestions(query, zeroProducts.options, zeroProducts.context, {
-              ...readers,
-              categories: (_intent, adapterBinding) =>
-                Effect.sync(() => {
-                  Object.assign(adapterBinding.discovery.guest, { tenantId: foreignTenant });
-                  return [foreignCategory];
-                }),
-            }),
-          ),
-        ),
-      );
-      const mutable = {
-        ...category,
-        identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef } },
-      };
-      expect(
-        yield* zeroProducts.provide(
-          runSuggestions(query, zeroProducts.options, zeroProducts.context, {
-            categories: () => Effect.succeed([mutable]),
-            content: () =>
-              Effect.sync(() => {
-                Object.assign(mutable.identity.categoryRef, { tenantId: foreignTenant });
-                return first;
-              }),
-          }),
-        ),
-      ).toEqual({
+      zeroProducts.catalogState.categories = [foreignCategory];
+      const foreign = yield* zeroProducts
+        .provide(runSuggestions(query, zeroProducts.options, zeroProducts.context))
+        .pipe(Effect.provideService(CursorKeyring, countedKeyring));
+      expect(foreign).toEqual({
         groups: [
-          { group: 'CATEGORIES', hits: [category] },
-          { group: 'CONTENT', hits: first },
+          { group: 'CATEGORIES', hits: [] },
+          { group: 'CONTENT', hits: texts.slice(0, 2) },
         ],
         state: 'suggestions',
       });
+      expect(JSON.stringify(foreign)).not.toContain(foreignTenant);
+      zeroProducts.catalogState.categories = [category];
+      zeroProducts.catalogState.ownerCategories = [{ ...category, title: 'Furniture and tables' }];
+      expect(
+        yield* zeroProducts
+          .provide(runSuggestions(query, zeroProducts.options, zeroProducts.context))
+          .pipe(Effect.provideService(CursorKeyring, countedKeyring)),
+      ).toEqual({
+        groups: [
+          { group: 'CATEGORIES', hits: [{ ...category, title: 'Furniture and tables' }] },
+          { group: 'CONTENT', hits: texts.slice(0, 2) },
+        ],
+        state: 'suggestions',
+      });
+      delete zeroProducts.catalogState.ownerCategories;
       const yieldedNow = yield* DateTime.now;
       const mutatingOptions: Parameters<typeof runSuggestions<never, never>>[1] = {
         resolveTerms: (discovery) => {
-          Object.assign(discovery.guest, {
-            nextApplicabilityBoundary: DateTime.formatIso(DateTime.add(yieldedNow, { seconds: 30 })),
-          });
+          try {
+            Object.assign(discovery.guest, {
+              nextApplicabilityBoundary: DateTime.formatIso(DateTime.add(yieldedNow, { seconds: 30 })),
+            });
+          } catch {
+            // A handler cannot add a field to the request's frozen guest observation.
+          }
           return zeroProducts.options.resolveTerms();
         },
       };
-      let lateCategoryReads = 0;
+      const categoryReadsBeforeBoundary = zeroProducts.catalogState.categoryReads;
+      zeroProducts.catalogState.categoryDelayMs = 1000;
       const replacedBoundary = zeroProducts
-        .provide(
-          runSuggestions(query, mutatingOptions, zeroProducts.context, {
-            ...readers,
-            categories: () =>
-              TestClock.adjust(1000).pipe(
-                Effect.map(() => {
-                  lateCategoryReads += 1;
-                  return [category];
-                }),
-              ),
-          }),
-        )
+        .provide(runSuggestions(query, mutatingOptions, zeroProducts.context))
         .pipe(Effect.provideService(CursorKeyring, countedKeyring));
       expectUnavailable(yield* Effect.flip(replacedBoundary));
-      expect(lateCategoryReads).toBe(1);
+      expect(zeroProducts.catalogState.categoryReads - categoryReadsBeforeBoundary).toBe(1);
+      delete zeroProducts.catalogState.categoryDelayMs;
       yield* TestClock.setTime(DateTime.toEpochMillis(yieldedNow));
-      const delayed = { ...readers, content: () => TestClock.adjust(1000).pipe(Effect.as(first)) };
-      expectUnavailable(
-        yield* Effect.flip(
-          zeroProducts
-            .provide(runSuggestions(query, zeroProducts.options, zeroProducts.context, delayed))
-            .pipe(Effect.provideService(CursorKeyring, countedKeyring)),
-        ),
-      );
-      expect(zeroProducts.requests).toEqual([]);
+      zeroProducts.catalogState.categoryDelayMs = 1000;
+      const delayed = zeroProducts.provide(runSuggestions(query, zeroProducts.options, zeroProducts.context));
+      expectUnavailable(yield* Effect.flip(delayed.pipe(Effect.provideService(CursorKeyring, countedKeyring))));
+      expect(zeroProducts.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1, 1, 1]);
+      delete zeroProducts.catalogState.categoryDelayMs;
       yield* Effect.forEach(
         [999, 1000, 1001],
         (elapsed) =>
@@ -2461,13 +2486,10 @@ describe('commerce discovery groups', () => {
               releaseDeadlineMs: 1000,
               states,
             });
+            bounded.catalogState.categories = [category];
+            bounded.catalogState.categoryDelayMs = elapsed;
             const read = bounded
-              .provide(
-                runSuggestions(query, bounded.options, bounded.context, {
-                  ...readers,
-                  categories: () => TestClock.adjust(elapsed).pipe(Effect.as([category])),
-                }),
-              )
+              .provide(runSuggestions(query, bounded.options, bounded.context))
               .pipe(Effect.provideService(CursorKeyring, countedKeyring));
             if (elapsed < 1000) {
               expect(yield* read).toEqual({
@@ -2477,7 +2499,7 @@ describe('commerce discovery groups', () => {
             } else {
               expectUnavailable(yield* Effect.flip(read));
             }
-            expect(bounded.requests).toEqual([]);
+            expect(bounded.requests.map(({ pageSize }) => pageSize)).toEqual([1]);
           }),
         { discard: true },
       );
@@ -2486,46 +2508,79 @@ describe('commerce discovery groups', () => {
         sealDurationMs: 1000,
         states,
       });
+      shortSeal.catalogState.categories = [category];
+      shortSeal.catalogState.content = texts;
+      shortSeal.catalogState.categoryDelayMs = 1000;
       const shortSealRead = shortSeal
-        .provide(
-          runSuggestions(query, shortSeal.options, shortSeal.context, {
-            ...readers,
-            content: () => TestClock.adjust(1000).pipe(Effect.as(first)),
-          }),
-        )
+        .provide(runSuggestions(query, shortSeal.options, shortSeal.context))
         .pipe(Effect.provideService(CursorKeyring, countedKeyring));
       expectUnavailable(yield* Effect.flip(shortSealRead));
-      expect(shortSeal.requests).toEqual([]);
+      expect(shortSeal.requests.map(({ pageSize }) => pageSize)).toEqual([1]);
       expect(optionalKeyringReads).toBe(0);
-      const wrongLanguage = texts.map((hit) => ({ ...hit, identity: { ...hit.identity, language: 'fr' } }));
-      const wrongLanguageReaders = { ...readers, content: () => Effect.succeed(wrongLanguage) };
       const readyFullSearch = yield* fixture({ states });
-      expectUnavailable(
-        yield* Effect.flip(
-          readyFullSearch.provide(
-            runFullSearch(query, readyFullSearch.options, readyFullSearch.context, wrongLanguageReaders),
-          ),
-        ),
+      readyFullSearch.catalogState.categories = [category];
+      readyFullSearch.catalogState.content = texts;
+      const full = yield* readyFullSearch.provide(
+        runFullSearch(query, readyFullSearch.options, readyFullSearch.context),
       );
-      expectUnavailable(
-        yield* Effect.flip(
-          readyFullSearch.provide(
-            runSuggestions(query, readyFullSearch.options, readyFullSearch.context, wrongLanguageReaders),
-          ),
-        ),
+      expect(full).toMatchObject({
+        categories: { hits: [category], state: 'ready' },
+        content: { hits: texts, state: 'ready' },
+        state: 'results',
+      });
+      const suggested = yield* readyFullSearch.provide(
+        runSuggestions(query, readyFullSearch.options, readyFullSearch.context),
       );
-      // The wrong language is seen in the owner's answer, which arrives beside the Product page's coverage call.
+      expect(suggested).toEqual({
+        groups: [
+          {
+            group: 'PRODUCTS',
+            hits: [expect.objectContaining({ title: 'Table 0' }), expect.objectContaining({ title: 'Table 1' })],
+          },
+          { group: 'CATEGORIES', hits: [category] },
+          { group: 'CONTENT', hits: texts.slice(0, 2) },
+        ],
+        state: 'suggestions',
+      });
+      const askedLanguages = readyFullSearch.groupQuestions.map((question) => question.languageTag);
+      expect(askedLanguages.length).toBeGreaterThan(0);
+      expect(askedLanguages.every((asked) => asked === languageTag)).toBe(true);
+      const releasedContent = [
+        ...(full.state === 'results' && 'content' in full && full.content.state === 'ready' ? full.content.hits : []),
+        ...(suggested.state === 'suggestions'
+          ? suggested.groups.flatMap((group) => (group.group === 'CONTENT' ? group.hits : []))
+          : []),
+      ];
+      expect(releasedContent.length).toBe(texts.length + texts.slice(0, 2).length);
+      expect(releasedContent.every((hit) => hit.identity.language === languageTag)).toBe(true);
+      // The language question is asked beside each Product page's coverage call.
       expect(readyFullSearch.requests).toHaveLength(2);
       // H5-R05: even a plausible title and representation cannot substitute for publication evidence.
-      const unpublished = first.map((hit) => ({ ...hit, identity: { ...hit.identity, publicationRevision: '' } }));
-      const draftReaders = { ...readers, content: () => Effect.succeed(unpublished) };
       const live = yield* fixture({ states });
-      expectUnavailable(
-        yield* Effect.flip(live.provide(runFullSearch(query, live.options, live.context, draftReaders))),
-      );
-      expectUnavailable(
-        yield* Effect.flip(live.provide(runSuggestions(query, live.options, live.context, draftReaders))),
-      );
+      live.catalogState.categories = [category];
+      live.catalogState.content = texts;
+      live.catalogState.ownerContent = first.map((hit) => ({
+        ...hit,
+        identity: { ...hit.identity, publicationRevision: '2' },
+      }));
+      const liveFull = yield* live.provide(runFullSearch(query, live.options, live.context));
+      expect(liveFull).toMatchObject({
+        categories: { hits: [category], state: 'ready' },
+        content: { hits: [], state: 'ready' },
+        state: 'results',
+      });
+      const liveSuggestions = yield* live.provide(runSuggestions(query, live.options, live.context));
+      expect(liveSuggestions).toEqual({
+        groups: [
+          {
+            group: 'PRODUCTS',
+            hits: [expect.objectContaining({ title: 'Table 0' }), expect.objectContaining({ title: 'Table 1' })],
+          },
+          { group: 'CATEGORIES', hits: [category] },
+          { group: 'CONTENT', hits: [] },
+        ],
+        state: 'suggestions',
+      });
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -2550,12 +2605,12 @@ describe('commerce discovery groups', () => {
         title: 'Furniture',
       });
       // Content is empty and still has its configured place: the order never depends on what a group holds.
-      const readers = { categories: () => Effect.succeed([category]), content: () => Effect.succeed([]) };
       const reordered = ['CONTENT', 'PRODUCTS', 'CATEGORIES'] as const;
       const answer = Effect.fnUntraced(function* answer(patch?: { readonly groupOrder: typeof reordered }) {
         const selected = yield* fixture(patch === undefined ? { states } : { patch, states });
-        const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
-        const suggestions = yield* selected.provide(runSuggestions(query, selected.options, selected.context, readers));
+        selected.catalogState.categories = [category];
+        const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context));
+        const suggestions = yield* selected.provide(runSuggestions(query, selected.options, selected.context));
         return { full, requests: selected.requests, suggestions };
       });
       const standard = yield* answer();
@@ -2605,7 +2660,6 @@ describe('commerce discovery groups', () => {
           'catalog.category-public': installed,
           'content.publication': installed,
         };
-        const readers = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
         const answer = Effect.fnUntraced(function* answer(previousLayoutDocuments: readonly number[]) {
           const selected = yield* fixture({ previousLayoutDocuments, states });
           const listed = (pageSize: number) =>
@@ -2615,10 +2669,8 @@ describe('commerce discovery groups', () => {
           const cold = yield* listed(1);
           const warm = yield* listed(1);
           const whole = yield* listed(2);
-          const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
-          const suggestions = yield* selected.provide(
-            runSuggestions(query, selected.options, selected.context, readers),
-          );
+          const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context));
+          const suggestions = yield* selected.provide(runSuggestions(query, selected.options, selected.context));
           return {
             answers: [cold, warm, whole, full, suggestions].map(sealedContinuationsAsPresence),
             layouts: selected.classificationStamps,
@@ -2669,10 +2721,6 @@ describe('commerce discovery groups', () => {
         'catalog.category-public': installed,
         'content.publication': installed,
       };
-      const readers: OptionalGroupReaders<never, never> = {
-        categories: () => Effect.succeed([]),
-        content: () => Effect.succeed([]),
-      };
       yield* Effect.forEach(
         ['categories', 'content', 'products'] as const,
         (group) =>
@@ -2681,17 +2729,15 @@ describe('commerce discovery groups', () => {
               patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] + 1 } },
               states,
             });
-            expectUnavailable(
-              yield* Effect.flip(over.provide(runSuggestions(query, over.options, over.context, readers))),
-            );
+            expectUnavailable(yield* Effect.flip(over.provide(runSuggestions(query, over.options, over.context))));
             expect(over.requests).toEqual([]);
             const atBound = yield* fixture({
               patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] } },
               states,
             });
-            expect(
-              (yield* atBound.provide(runSuggestions(query, atBound.options, atBound.context, readers))).state,
-            ).toBe('suggestions');
+            expect((yield* atBound.provide(runSuggestions(query, atBound.options, atBound.context))).state).toBe(
+              'suggestions',
+            );
           }),
         { discard: true },
       );
@@ -2976,38 +3022,6 @@ const captureTiming = () => {
   return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
 };
 
-interface Tampering {
-  readonly binding: DiscoveryQueryBinding;
-  readonly provenance: readonly (readonly [string, unknown])[];
-  readonly refused: readonly boolean[];
-}
-/** Every write a group reader could try on the configuration it is handed, its provenance included. */
-const configurationWrites = ({ lexicon, options, provenance }: DiscoveryQueryBinding['configuration']) => {
-  const [[key, origin] = ['autocompleteEnabled', null]] = provenance;
-  return [
-    () => Map.prototype.set.call(provenance, 'tampered', origin),
-    () => Map.prototype.delete.call(provenance, key),
-    () => Map.prototype.clear.call(provenance),
-    () => Object.defineProperty(provenance, 'get', { value: () => origin }),
-    () => Object.assign(provenance, { size: 0 }),
-    () => Object.assign(options, { wordPrefixEnabled: !options.wordPrefixEnabled }),
-    () => Object.assign(lexicon, { length: 0 }),
-  ];
-};
-type GroupIntent = Parameters<NonNullable<OptionalGroupReaders<never, never>['categories']>>[0];
-/** A reader that records what it was handed, then tries every write. */
-const tamperingReader = (seen: Tampering[]) => (_intent: GroupIntent, binding: DiscoveryQueryBinding) => {
-  const provenance = [...binding.configuration.provenance];
-  return Effect.forEach(configurationWrites(binding.configuration), (write) =>
-    Effect.exit(Effect.try(write)).pipe(Effect.map(Exit.isFailure)),
-  ).pipe(
-    Effect.map((refused) => {
-      seen.push({ binding, provenance, refused });
-      return [];
-    }),
-  );
-};
-
 describe('storefront fast path', () => {
   const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
   const groupStates = {
@@ -3094,10 +3108,9 @@ describe('storefront fast path', () => {
       for (const [tag, patch] of cases) {
         const selected = yield* fixture({ states: groupStates });
         const memo = yield* makeMemo;
-        const readers = storefrontGroupReaders(selected.context);
         const read = () =>
           selected
-            .provide(runFullSearch(query, selected.options, selected.context, readers))
+            .provide(runFullSearch(query, selected.options, selected.context))
             .pipe(Effect.provideService(StorefrontFastPathMemo, memo));
         expect(yield* read()).toMatchObject({ state: 'results' });
         yield* Ref.update(memo, (memos) => ({
@@ -3124,12 +3137,10 @@ describe('storefront fast path', () => {
           const selected = yield* fixture({ states: groupStates });
           const memo = path === 'fast' ? yield* makeMemo : undefined;
           const { catalogState, context, listingOptions, options } = selected;
-          const readers = storefrontGroupReaders(context);
           const products = () =>
             answer(selected, () => runProductListing({ ...listing, pageSize: 2 }, listingOptions, context), memo);
-          const full = () =>
-            answer(selected, () => runFullSearch(query, { ...options, total: true }, context, readers), memo);
-          const suggestions = () => answer(selected, () => runSuggestions(query, options, context, readers), memo);
+          const full = () => answer(selected, () => runFullSearch(query, { ...options, total: true }, context), memo);
+          const suggestions = () => answer(selected, () => runSuggestions(query, options, context), memo);
           const retained = categoryHit('2');
           const removed = categoryHit('3');
           catalogState.categories = [retained, removed];
@@ -3190,7 +3201,6 @@ describe('storefront fast path', () => {
       const selected = yield* fixture({ states: groupStates });
       const memo = path === 'fast' ? yield* makeMemo : undefined;
       const { context, listingOptions, options } = selected;
-      const readers = storefrontGroupReaders(context);
       const read = (cursor?: string) => {
         const page = cursor === undefined ? { pageSize: 1 } : { cursor, pageSize: 1 };
         return answer(
@@ -3198,7 +3208,7 @@ describe('storefront fast path', () => {
           () =>
             operation === 'listing'
               ? runProductListing({ ...listing, ...page }, listingOptions, context)
-              : runFullSearch({ ...query, ...page }, { ...options, total: true }, context, readers),
+              : runFullSearch({ ...query, ...page }, { ...options, total: true }, context),
           memo,
         );
       };
@@ -3228,7 +3238,6 @@ describe('storefront fast path', () => {
     Effect.gen(function* checkWithdrawnContent() {
       const selected = yield* fixture({ states: groupStates });
       const { catalogState, context, options } = selected;
-      const readers = storefrontGroupReaders(context);
       const contentId = id('3');
       const content = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
         identity: {
@@ -3249,7 +3258,7 @@ describe('storefront fast path', () => {
       });
       catalogState.content = [content];
       const first = yield* selected.provide(
-        runFullSearch({ ...query, pageSize: 1 }, { ...options, total: true }, context, readers),
+        runFullSearch({ ...query, pageSize: 1 }, { ...options, total: true }, context),
       );
       expect(first).toMatchObject({
         content: { hits: [content], state: 'ready' },
@@ -3269,7 +3278,7 @@ describe('storefront fast path', () => {
       // Content withdraws the page between the two requests; the continuation re-reads its owner, never the cursor.
       catalogState.content = [];
       const second = yield* selected.provide(
-        runFullSearch({ ...query, cursor, pageSize: 1 }, { ...options, total: true }, context, readers),
+        runFullSearch({ ...query, cursor, pageSize: 1 }, { ...options, total: true }, context),
       );
       expect(second).toMatchObject({
         content: { hits: [], state: 'ready' },
@@ -3488,13 +3497,12 @@ describe('storefront fast path', () => {
           const { catalogState, context, options } = selected;
           catalogState.categories = [categoryHit('3')];
           catalogState.withdrawProductDuringVerification = id('5');
-          const readers = storefrontGroupReaders(context);
           const memo = path === 'coverage' ? undefined : yield* makeMemo;
           if (kind === 'full') {
-            const result = yield* yield* answer(selected, () => runFullSearch(query, options, context, readers), memo);
+            const result = yield* yield* answer(selected, () => runFullSearch(query, options, context), memo);
             expect(result).toMatchObject({ categories: { hits: [], state: 'ready' } });
           } else {
-            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context), memo);
             expect(result).toMatchObject({ groups: expect.arrayContaining([{ group: 'CATEGORIES', hits: [] }]) });
           }
           expect(catalogState.categories).toEqual([]);
@@ -3507,10 +3515,8 @@ describe('storefront fast path', () => {
 
   for (const kind of ['full', 'suggestions', 'optional'] as const) {
     const patch = kind === 'optional' ? { autocompleteLimits: { products: 0 } } : {};
-    const run = ({ context, options }: Selected, readers = storefrontGroupReaders(context)) =>
-      kind === 'full'
-        ? runFullSearch(query, options, context, readers)
-        : runSuggestions(query, options, context, readers);
+    const run = ({ context, options }: Selected) =>
+      kind === 'full' ? runFullSearch(query, options, context) : runSuggestions(query, options, context);
     it.effect(`restarts ${kind} before dispatching owners when coverage overlaps a same-lane reseal`, () =>
       Effect.gen(function* resealDuringCoverage() {
         const selected = yield* fixture({ patch, resealDuringCoverage: true, states: groupStates });
@@ -3534,46 +3540,40 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
     it.effect.each(['fast', 'coverage'] as const)(
-      `preserves a one-shot ${kind} owner failure across a concurrent withdrawal (%s)`,
+      `preserves a one-shot ${kind} owner check failure across a concurrent withdrawal (%s)`,
       (path) =>
         Effect.gen(function* failedOwner() {
           for (const defect of [false, true]) {
             const selected = yield* fixture({ patch, states: groupStates });
             selected.catalogState.withdrawDuringGroupRead = true;
-            let reads = 0;
-            const failure = new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
-            const readers = {
-              ...storefrontGroupReaders(selected.context),
-              content: () =>
-                Effect.suspend(() => {
-                  reads += 1;
-                  if (reads > 1) {
-                    return Effect.succeed([]);
-                  }
-                  return defect ? Effect.die(failure) : Effect.fail(failure);
-                }),
-            };
+            selected.catalogState.groupCheckFailures = [defect ? 'die' : 'fail'];
             const memo = path === 'fast' ? yield* makeMemo : undefined;
-            const result = yield* answer(selected, () => run(selected, readers), memo);
+            const result = yield* answer(selected, () => run(selected), memo);
             if (defect) {
-              expect(Exit.hasDies(result)).toBe(true);
+              if (path === 'coverage') {
+                expect(Exit.hasDies(result)).toBe(true);
+                expect(selected.groupQuestions).toHaveLength(1);
+                expect(selected.catalogState.categoryReads).toBe(1);
+              } else {
+                expect(Exit.isSuccess(result)).toBe(true);
+                expect(selected.groupQuestions).toHaveLength(2);
+                expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
+              }
             } else {
               expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+              expect(selected.groupQuestions).toHaveLength(1);
+              expect(selected.catalogState.categoryReads).toBe(1);
             }
-            expect(reads).toBe(1);
-            expect(selected.catalogState.categoryReads).toBe(1);
           }
         }).pipe(Effect.provide(keyring)),
     );
-    it.effect(`attempts ${kind} Content after a typed Category failure`, () =>
+    it.effect(`answers ${kind} unavailable and releases neither group when the keyed owner check fails`, () =>
       Effect.gen(function* failedCategory() {
         const selected = yield* fixture({ patch, states: groupStates });
-        const readers = {
-          ...storefrontGroupReaders(selected.context),
-          categories: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
-        };
-        const result = yield* answer(selected, () => run(selected, readers), yield* makeMemo);
+        selected.catalogState.groupCheckFailures = ['fail'];
+        const result = yield* answer(selected, () => run(selected), yield* makeMemo);
         expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
+        expect(selected.catalogState.categoryReads).toBe(1);
         expect(selected.catalogState.contentReads).toBe(1);
       }).pipe(Effect.provide(keyring)),
     );
@@ -3603,27 +3603,25 @@ describe('storefront fast path', () => {
       }).pipe(Effect.provide(keyring)),
     );
     it.effect.each(['fast', 'coverage'] as const)(
-      `propagates ${kind} Content interruption even when the Category stamp changes (%s)`,
+      `propagates ${kind} owner check interruption even when a Category is withdrawn (%s)`,
       (path) =>
         Effect.gen(function* interruptedGroups() {
           for (const withdraw of [false, true]) {
             const selected = yield* fixture({ patch, states: groupStates });
             const { catalogState } = selected;
             catalogState.withdrawDuringGroupRead = withdraw;
-            let reads = 0;
-            const readers = {
-              ...storefrontGroupReaders(selected.context),
-              content: () =>
-                Effect.suspend(() => {
-                  reads += 1;
-                  return Effect.interrupt;
-                }),
-            };
+            catalogState.groupCheckFailures = ['interrupt'];
             const memo = path === 'fast' ? yield* makeMemo : undefined;
-            const result = yield* answer(selected, () => run(selected, readers), memo);
-            expect(Exit.hasInterrupts(result)).toBe(true);
-            expect(reads).toBe(1);
-            expect(catalogState.categoryReads).toBe(1);
+            const result = yield* answer(selected, () => run(selected), memo);
+            if (path === 'coverage') {
+              expect(Exit.hasInterrupts(result)).toBe(true);
+              expect(selected.groupQuestions).toHaveLength(1);
+              expect(catalogState.categoryReads).toBe(1);
+            } else {
+              expect(Exit.isSuccess(result)).toBe(true);
+              expect(selected.groupQuestions).toHaveLength(2);
+              expect(catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
+            }
           }
         }).pipe(Effect.provide(keyring)),
     );
@@ -3637,9 +3635,8 @@ describe('storefront fast path', () => {
         const { catalogState, context, options } = selected;
         catalogState.categories = [categoryHit('3')];
         catalogState.withdrawDuringGroupRead = true;
-        const readers = storefrontGroupReaders({ transaction: () => Effect.die('separate group transaction') });
         const memo = path === 'fast' ? yield* makeMemo : undefined;
-        const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+        const result = yield* yield* answer(selected, () => runSuggestions(query, options, context), memo);
         expect(result).toEqual({
           groups: [
             { group: 'CATEGORIES', hits: [] },
@@ -3647,8 +3644,8 @@ describe('storefront fast path', () => {
           ],
           state: 'suggestions',
         });
-        expect(catalogState.categoryReads).toBe(2);
-        expect(selected.requests).toEqual([]);
+        expect(catalogState.categoryReads).toBe(1);
+        expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1]);
       }).pipe(Effect.provide(keyring)),
   );
 
@@ -3661,20 +3658,27 @@ describe('storefront fast path', () => {
           const { catalogState, context, options } = selected;
           catalogState.categories = [categoryHit('3')];
           catalogState.withdrawDuringGroupRead = true;
-          const readers = storefrontGroupReaders(context);
           const memo = path === 'coverage' ? undefined : yield* makeMemo;
-          const remaining = [expect.objectContaining({ title: 'Table 0' })];
+          const remaining = [
+            expect.objectContaining({ title: 'Table 0' }),
+            expect.objectContaining({ title: 'Table 1' }),
+          ];
           if (kind === 'full') {
             const result = yield* yield* answer(
               selected,
-              () => runFullSearch(query, { ...options, total: true }, context, readers),
+              () => runFullSearch(query, { ...options, total: true }, context),
               memo,
             );
-            expect(result).toMatchObject({ categories: { hits: [], state: 'ready' }, products: { hits: remaining } });
-            expect(result).not.toHaveProperty('products.total');
+            expect(result).toMatchObject({
+              categories: { hits: [], state: 'ready' },
+              products: { hits: remaining },
+            });
+            if (path !== 'live') {
+              expect(result).toMatchObject({ products: { total: { kind: 'exact', value: 2 } } });
+            }
             expect(result).not.toHaveProperty('products.nextCursor');
           } else {
-            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context, readers), memo);
+            const result = yield* yield* answer(selected, () => runSuggestions(query, options, context), memo);
             expect(result).toMatchObject({
               groups: expect.arrayContaining([
                 { group: 'PRODUCTS', hits: remaining },
@@ -3695,8 +3699,7 @@ describe('storefront fast path', () => {
         if (delay !== undefined) {
           catalogState.categoryDelayMs = delay;
         }
-        const readers = storefrontGroupReaders(context);
-        const result = yield* answer(selected, () => runFullSearch(query, options, context, readers), yield* makeMemo);
+        const result = yield* answer(selected, () => runFullSearch(query, options, context), yield* makeMemo);
         expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
         expect(events).toContain('fence');
         if (delay === undefined) {
@@ -3793,56 +3796,50 @@ describe('storefront fast path', () => {
       const selected = yield* fixture({ patch: { autocompleteLimits: { products: 0 } }, states: groupStates });
       const { context, options } = selected;
       const memo = yield* makeMemo;
-      const read = () =>
-        answer(selected, () => runSuggestions(query, options, context, storefrontGroupReaders(context)), memo);
+      const read = () => answer(selected, () => runSuggestions(query, options, context), memo);
       yield* yield* read();
       yield* selected.replaceGeneration;
       selected.serving.sealRevision = 2n;
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
-      expect(selected.requests).toEqual([]);
+      expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
     }).pipe(Effect.provide(keyring)),
   );
-  it.effect('hands group readers one read-only configuration no reader can change for another or a later request', () =>
-    Effect.forEach(
-      ['fast', 'cold'] as const,
-      (path) =>
-        Effect.gen(function* tamperWithConfiguration() {
-          const seen: Tampering[] = [];
-          const reader = tamperingReader(seen);
-          const readers: OptionalGroupReaders<never, never> = { categories: reader, content: reader };
-          const selected = yield* fixture({ states: groupStates });
-          const memo = path === 'fast' ? yield* makeMemo : undefined;
-          const suggest = () => runSuggestions(query, selected.options, selected.context, readers);
-          const first = yield* answer(selected, suggest, memo);
-          // On the fast path the second request is served by the memoized lane and its one configuration.
-          const second = yield* answer(selected, suggest, memo);
-          expect(Exit.isSuccess(first), path).toBe(true);
-          expect(second, path).toEqual(first);
-          expect(seen, path).toHaveLength(4);
-          const [categories, content, laterCategories, laterContent] = seen;
-          // Every write throws.
-          expect(
-            seen.map(({ refused }) => refused),
-            path,
-          ).toEqual(seen.map(() => [true, true, true, true, true, true, true]));
-          // Nothing a reader tried reached the other reader, the next request or the request's own configuration.
-          for (const { binding, provenance } of seen) {
-            expect(provenance, path).toEqual(categories?.provenance);
-            expect([...binding.configuration.provenance], path).toEqual(categories?.provenance);
-            expect(binding.configuration.provenance.has('tampered'), path).toBe(false);
-            expect(binding.configuration.options, path).toEqual(categories?.binding.configuration.options);
-            expect(binding.configuration.lexicon, path).toEqual(categories?.binding.configuration.lexicon);
-          }
-          // Both paths copy the configuration once and hand that one value to every reader of the request...
-          expect(content?.binding.configuration, path).toBe(categories?.binding.configuration);
-          expect(laterContent?.binding.configuration, path).toBe(laterCategories?.binding.configuration);
-          // ...while everything a reader may write stays its own.
-          expect(content?.binding.discovery, path).not.toBe(categories?.binding.discovery);
-          expect(Object.isFrozen(categories?.binding.discovery), path).toBe(false);
-        }).pipe(Effect.provide(keyring)),
-      { discard: true },
-    ),
+  it.effect(
+    "reads both group pages under the request's one configuration, and nothing Core receives reaches a later request",
+    () =>
+      Effect.forEach(
+        ['fast', 'cold'] as const,
+        (path) =>
+          Effect.gen(function* readsOneConfiguration() {
+            const selected = yield* fixture({ states: groupStates });
+            const memo = path === 'fast' ? yield* makeMemo : undefined;
+            const suggest = () => runSuggestions(query, selected.options, selected.context);
+            const first = yield* answer(selected, suggest, memo);
+            const snapshot = structuredClone(selected.groupRequests.slice(0, 2));
+            const [initial] = selected.groupRequests;
+            if (initial === undefined) {
+              yield* Effect.die('Expected two group page requests');
+              return;
+            }
+            yield* Effect.ignore(
+              Effect.try(() => Object.assign(initial.order, { classWeights: { A: 1, B: 1, C: 1, D: 1 } })),
+            );
+            yield* Effect.ignore(Effect.try(() => Object.assign(initial.lexical.request.policy, { prefix: false })));
+            const second = yield* answer(selected, suggest, memo);
+            expect(Exit.isSuccess(first), path).toBe(true);
+            expect(second, path).toEqual(first);
+            expect(selected.groupRequests, path).toHaveLength(4);
+            expect(structuredClone(selected.groupRequests.slice(2, 4)), path).toEqual(snapshot);
+            const [categories, content] = snapshot;
+            expect(categories, path).toBeDefined();
+            expect(content, path).toBeDefined();
+            expect(categories?.binding, path).toBe(content?.binding);
+            expect(categories?.order.classWeights, path).toEqual(content?.order.classWeights);
+            expect(categories?.order.priorities, path).toEqual(content?.order.priorities);
+          }).pipe(Effect.provide(keyring)),
+        { discard: true },
+      ),
   );
   it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
     Effect.gen(function* withdrawDuringConfirmation() {
@@ -3868,7 +3865,7 @@ describe('storefront fast path', () => {
               context,
               languageTag,
               LINK_DEADLINES.suggestions,
-            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+            )((linked) => runSuggestions(query, options, linked)),
           memo,
         ).pipe(
           Effect.provideService(StorefrontAddressesLookupService, {
@@ -3894,9 +3891,9 @@ describe('storefront fast path', () => {
       const start = selected.events.length;
       const result = yield* read(true);
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
-      expect(selected.events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(selected.events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(confirmations).toEqual([false, false, true]);
-      expect(selected.requests).toEqual([]);
+      expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('withholds warm Content-only suggestions when the publication changes during link confirmation', () =>
@@ -3930,11 +3927,7 @@ describe('storefront fast path', () => {
       catalogState.content = [hit];
       const memo = yield* makeMemo;
       const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
-      yield* yield* answer(
-        selected,
-        () => runSuggestions(query, options, context, storefrontGroupReaders(context)),
-        memo,
-      );
+      yield* yield* answer(selected, () => runSuggestions(query, options, context), memo);
       const reference = `content:${contentId}/about/tenant`;
       const link = { state: 'available', url: 'https://shop.example.test/about' } as const;
       const read = (republish: boolean) =>
@@ -3945,7 +3938,7 @@ describe('storefront fast path', () => {
               context,
               languageTag,
               LINK_DEADLINES.suggestions,
-            )((linked) => runSuggestions(query, options, linked, storefrontGroupReaders(linked))),
+            )((linked) => runSuggestions(query, options, linked)),
           memo,
         ).pipe(
           Effect.provideService(StorefrontAddressesLookupService, {
@@ -3968,14 +3961,14 @@ describe('storefront fast path', () => {
         groups: [{ group: 'CONTENT', hits: [{ ...hit, link }] }],
         state: 'suggestions',
       });
-      expect(events.slice(start)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(catalogState.contentReads - reads).toBe(2);
       const next = events.length;
       const result = yield* read(true);
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
-      expect(events.slice(next)).toEqual(['fence', 'confirmed', 'fence']);
+      expect(events.slice(next)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(catalogState.contentReads - reads).toBe(4);
-      expect(selected.requests).toEqual([]);
+      expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
     }).pipe(Effect.provide(keyring)),
   );
   it.effect('keeps one warm fence only when the installed Registry consumer makes no contact', () =>

@@ -73,7 +73,7 @@ const groupSources = {
 const optionGroups = { CATEGORIES: 'categories', CONTENT: 'content' } as const;
 /**
  * The owner capability each group is read through; a group whose owner this host does not install has no unit. That
- * is the same host-wide fact the query path reads (`prepareOptionalGroup`). A Tenant on which the owner module is not
+ * is the same host-wide fact the query path reads (`groupOwnerInstalled`). A Tenant on which the owner module is not
  * active needs no exception: the owners' runner reads answer the verified Tenant under the owner's tenant RLS with no
  * module check, never refusing, so its unit builds from what the owner holds for it (nothing, for a Tenant that never
  * used the module) and serves; the group answers that, as the query path's owner reads answer it today.

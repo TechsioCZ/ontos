@@ -23,7 +23,6 @@ import {
 } from '@app/commerce-search-contracts/storefront-search';
 import { admittedMarket } from '../query/context.ts';
 import { runFullSearch } from '../query/full-search.ts';
-import { storefrontGroupReaders } from '../query/group-readers.ts';
 import { admitStorefrontCompany } from '../services/company-admission.ts';
 import type { CompanyAdmission } from '../services/company-admission.ts';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
@@ -108,7 +107,6 @@ export const runStorefrontSearch = Effect.fn('CommerceSearch.storefrontSearch')(
           stockRoster: catalogStockRoster((request) => served.call('stockRoster', request)),
         },
         linked,
-        storefrontGroupReaders(linked),
       ),
     );
   const query = () => {
