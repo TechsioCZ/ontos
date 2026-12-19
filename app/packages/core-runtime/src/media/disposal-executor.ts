@@ -135,12 +135,15 @@ export const executeMediaDisposal = Effect.fn('MediaDisposal.execute')(function*
     tenantId: input.mediaAssetRef.tenantId,
   };
   const storageKey = deriveMediaStorageKey(identity);
-  const found = Effect.fn('MediaDisposal.found')(function* found(status: MediaDisposalStatus) {
+  const found = Effect.fn('MediaDisposal.found')(function* found(
+    status: MediaDisposalStatus,
+    notReached?: { readonly storeNotReached: true },
+  ) {
     yield* reported(status, storageKey);
-    return yield* decodeMediaDisposalFinding({ status, storageKey }).pipe(Effect.orDie);
+    return yield* decodeMediaDisposalFinding({ ...notReached, status, storageKey }).pipe(Effect.orDie);
   });
   if (storage.providerId !== input.storageProvider) {
-    return yield* found('blocked');
+    return yield* found('blocked', { storeNotReached: true });
   }
   const marked = yield* writeMarker(deriveMediaDisposalMarkerKey(identity));
   return yield* found(marked ? yield* eraseOfKey(storageKey) : 'technical_failed');

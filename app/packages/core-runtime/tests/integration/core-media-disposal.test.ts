@@ -243,12 +243,20 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
     mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
     key: string,
     status: MediaDisposalStatus,
-    options: { readonly provenFor?: string; readonly runtime?: ReturnType<typeof runtime> } = {},
-  ) =>
-    decodeMediaDisposalFinding({
-      status,
-      storageKey: deriveMediaStorageKey({ mediaAssetId: options.provenFor ?? mediaAssetRef.resourceId, tenantId }),
-    }).pipe(
+    options: {
+      readonly provenFor?: string;
+      readonly runtime?: ReturnType<typeof runtime>;
+      readonly storeNotReached?: true;
+    } = {},
+  ) => {
+    const storageKey = deriveMediaStorageKey({
+      mediaAssetId: options.provenFor ?? mediaAssetRef.resourceId,
+      tenantId,
+    });
+    const proven = { status, storageKey };
+    return decodeMediaDisposalFinding(
+      options.storeNotReached === true ? { ...proven, storeNotReached: true } : proven,
+    ).pipe(
       Effect.flatMap((finding) =>
         (options.runtime ?? allowed)
           .runAction({
@@ -260,6 +268,7 @@ const openWorld = Effect.fn('CoreMediaDisposalTest.world')(function* openWorld()
           .pipe(Effect.provideService(ProvenMediaDisposalFinding, finding)),
       ),
     );
+  };
   const dispose = (
     mediaAssetRef: ReturnType<typeof mediaAssetRefFor>,
     key: string,
@@ -705,7 +714,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media disposal r
     }).pipe(Effect.scoped),
   );
 
-  suite.effect('records only what a host proved of a disposed asset, and only the latest attempt', () =>
+  suite.effect('records only what a host proved of a disposed asset, and keeps a proof nothing contradicted', () =>
     Effect.gen(function* outcomes() {
       const world = yield* openWorld();
       const asset = yield* world.seed('ready');
@@ -739,6 +748,15 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media disposal r
       expect(recorded).toMatchObject({ decision_ref: 'privacy-decision-1', status: 'succeeded' });
       expect(recorded?.executed_at).not.toBeNull();
       expect((yield* world.dispose(asset, 'dispose-after')).status).toBe('succeeded');
+
+      // An attempt that learned nothing about the content is answered as it was and leaves the proof standing.
+      expect((yield* world.record(asset, 'down', 'technical_failed')).status).toBe('technical_failed');
+      const unreached = world.record(asset, 'other-host', 'blocked', { storeNotReached: true });
+      expect((yield* unreached).status).toBe('blocked');
+      expect(yield* world.disposalsOf(asset)).toEqual([recorded]);
+      // A refusal of the provider saw the content, so it replaces the proof.
+      expect((yield* world.record(asset, 'refused', 'blocked')).status).toBe('blocked');
+      expect(yield* world.disposalsOf(asset)).toMatchObject([{ status: 'blocked' }]);
 
       const written = yield* world.evidence;
       expect(written).toContain('not_covered');

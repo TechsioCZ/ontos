@@ -58,7 +58,7 @@ export const mediaDisposalRepositoryFromTransaction = (transaction: ScopedTransa
       );
       return { decisionRef, decisionRevision, status };
     }),
-    /** What the latest erasure attempt of an accepted disposal proved. The caller holds the asset row. */
+    /** What an erasure attempt or a late write proved of an accepted disposal. The caller holds the asset row. */
     recordOutcome: Effect.fn('MediaDisposalRepository.recordOutcome')(function* recordOutcome(
       mediaAssetId: MediaAssetId,
       status: Exclude<MediaDisposalStatus, 'requested'>,

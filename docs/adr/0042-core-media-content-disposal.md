@@ -41,7 +41,8 @@ the stored bytes, so the effect has to be Core Media's.
 6. The object storage port gains one erase of one derived key. It runs with no database transaction
    open, between the request and the Action that records its proven outcome. The outcome is
    `succeeded`, `partial`, `blocked` (Object Lock or a provider refusal), `technical_failed` or
-   `indeterminate`. `succeeded` requires a read back that finds nothing under the key. A byte write
+   `indeterminate`. `succeeded` requires a read back that finds nothing under the key, and a later attempt
+   that learned nothing about the content does not replace it. A byte write
    that was on its way is erased by the upload edge; a status other than `succeeded` of that erasure is
    recorded through the confirm Action, under the uploader's confirm permission, and can only replace
    the record with a non-success. This is best effort: a recorded `succeeded` can still be wrong in the

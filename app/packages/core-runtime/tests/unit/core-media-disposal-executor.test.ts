@@ -103,7 +103,11 @@ it.effect('reports each thing the provider proved, and a failed erase as a techn
 it.effect('sends nothing for an asset another provider holds', () =>
   Effect.gen(function* otherProvider() {
     const { calls, storage } = yield* stored();
-    expect((yield* execute(storage.service, 'another-provider')).status).toBe('blocked');
+    expect(yield* execute(storage.service, 'another-provider')).toEqual({
+      status: 'blocked',
+      storageKey,
+      storeNotReached: true,
+    });
     expect(yield* calls).toEqual([]);
     expect(Option.isSome(yield* storage.peek(storageKey))).toBe(true);
   }),
