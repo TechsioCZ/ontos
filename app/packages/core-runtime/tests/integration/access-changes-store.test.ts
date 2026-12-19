@@ -508,7 +508,7 @@ const seedSharedOffer = Effect.fn('seedSharedOffer')(function* seedSharedOfferEf
   const { admin, scopeA, store } = schema;
   yield* admin.unsafe(`insert into "core"."tenants" values ('${tenantA}')`);
   yield* admin.unsafe(
-    `insert into "core"."principals" (tenant_id, principal_id, kind) values ('${tenantA}', '${principalA}', 'human')`,
+    `insert into "core"."principals" (tenant_id, principal_id, kind, display_name) values ('${tenantA}', '${principalA}', 'human', 'Seeded human')`,
   );
   yield* seedOwner(admin);
   const firstRelease = release(snapshot1, NOW, []);
