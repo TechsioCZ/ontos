@@ -1,13 +1,11 @@
 "use client";
 
-import { cartCollectionStorageKey } from "./cart-collection";
-
 /**
  * What one customer leaves in this browser: carts with their (possibly customer-group) prices in every market, and
  * the checkout's draft, pending order and guest confirmation. A sign-in or a sign-out drops all of it, so the next
  * person on the device never sees the previous one's lines, prices, address or order.
  */
-const localPrefixes = [cartCollectionStorageKey, "akros-demo-cart-v3"] as const;
+const localPrefixes = ["akros-demo-carts-v1", "akros-demo-cart-v3"] as const;
 /** Checkout keys of `checkout-provider.tsx` and `guest-order-confirmation.tsx`, every market and cart. */
 const sessionPrefixes = [
   "sf-checkout-v2",

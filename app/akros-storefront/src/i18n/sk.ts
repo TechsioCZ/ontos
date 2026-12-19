@@ -771,14 +771,23 @@ export const sk: Dictionary = {
       active: "Aktívny košík",
       add: "Pridať košík",
       cancel: "Zrušiť",
+      copy: "Kopírovať",
+      move: "Presunúť",
       name: "Názov košíka",
+
       nameMissing: "Zadajte názov košíka.",
       nameTaken: "Košík s týmto názvom už existuje.",
       remove: "Odstrániť košík",
       removeAria: (name: string) => `Odstrániť košík ${name}`,
       removeDescription: (name: string) => `Košík „${name}“ a jeho položky budú odstránené.`,
       removeTitle: "Odstrániť košík?",
+      rename: "Premenovať",
+      syncFailed:
+        "Košíky sa nepodarilo synchronizovať. Obnovte stránku a skontrolujte posledné zmeny.",
+      target: "Do košíka",
       title: "Vaše košíky",
+      transferFailed:
+        "Položku nemožno pridať v celom množstve. Skontrolujte dostupnosť a obsah cieľového košíka.",
     },
     steps: {
       address: "Dodacie údaje",

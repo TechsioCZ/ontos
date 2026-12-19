@@ -32473,6 +32473,1837 @@
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
     },
+    "/storefront/v1/merchandise/customer-carts": {
+      "get": {
+        "tags": [
+          "storefront-merchandise"
+        ],
+        "operationId": "storefront-merchandise.customer-carts",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "customerAccountId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    },
+                    "marketId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid"
+                    },
+                    "collection": {
+                      "type": "object",
+                      "properties": {
+                        "activeCartId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        },
+                        "carts": {
+                          "type": "array",
+                          "prefixItems": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "cart": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lines": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "cut": {
+                                            "type": "object",
+                                            "properties": {
+                                              "cutLengthMm": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100000
+                                              },
+                                              "pieceCount": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100
+                                              }
+                                            },
+                                            "required": [
+                                              "cutLengthMm",
+                                              "pieceCount"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "cutQuote": {
+                                            "type": "object",
+                                            "properties": {
+                                              "cutLengthMm": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100000
+                                              },
+                                              "pieceCount": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100
+                                              },
+                                              "bars": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "billableCutCount": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cutCount": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cuttingGrossMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cuttingVatMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "kerfMm": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "materialGrossMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "materialNetMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "productionLengthMm": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "profile": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "cuttingNetMinorPerCut": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 9999999
+                                                  },
+                                                  "enabled": {
+                                                    "type": "boolean"
+                                                  },
+                                                  "freeCutsPerBar": {
+                                                    "type": "number",
+                                                    "enum": [
+                                                      0,
+                                                      1
+                                                    ]
+                                                  },
+                                                  "kerfMm": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 25
+                                                  },
+                                                  "minimumLengthMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  },
+                                                  "productionLengthMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  },
+                                                  "stepMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  }
+                                                },
+                                                "required": [
+                                                  "cuttingNetMinorPerCut",
+                                                  "enabled",
+                                                  "freeCutsPerBar",
+                                                  "kerfMm",
+                                                  "minimumLengthMm",
+                                                  "productionLengthMm",
+                                                  "stepMm"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "required": [
+                                              "cutLengthMm",
+                                              "pieceCount",
+                                              "bars",
+                                              "cutCount",
+                                              "cuttingGrossMinor",
+                                              "cuttingVatMinor",
+                                              "kerfMm",
+                                              "productionLengthMm"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "imageAlt": {
+                                            "type": "string"
+                                          },
+                                          "imageSrc": {
+                                            "type": "string"
+                                          },
+                                          "minimumQuantity": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
+                                          "name": {
+                                            "type": "string"
+                                          },
+                                          "priceExcludingVatMinor": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "priceMinor": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "productId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 300
+                                          },
+                                          "quantity": {
+                                            "type": "number",
+                                            "minimum": 0.001,
+                                            "maximum": 1000000
+                                          },
+                                          "quantityPriceFrom": {
+                                            "type": "number"
+                                          },
+                                          "quantityStep": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
+                                          "sku": {
+                                            "type": "string"
+                                          },
+                                          "slug": {
+                                            "type": "string"
+                                          },
+                                          "stockCount": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "unit": {
+                                            "type": "string"
+                                          },
+                                          "unitWeightKg": {
+                                            "type": "number"
+                                          },
+                                          "variantId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 300
+                                          },
+                                          "variantLabel": {
+                                            "type": "string"
+                                          },
+                                          "vatRate": {
+                                            "type": "number"
+                                          },
+                                          "yourPrice": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "imageAlt",
+                                          "imageSrc",
+                                          "minimumQuantity",
+                                          "name",
+                                          "priceMinor",
+                                          "productId",
+                                          "quantity",
+                                          "sku",
+                                          "slug",
+                                          "stockCount",
+                                          "unit"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 50
+                                    },
+                                    "version": {
+                                      "type": "number",
+                                      "enum": [
+                                        3
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "lines",
+                                    "version"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "maxLength": 80
+                                }
+                              },
+                              "required": [
+                                "cart",
+                                "id",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ],
+                          "minItems": 1,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "cart": {
+                                "type": "object",
+                                "properties": {
+                                  "lines": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "cut": {
+                                          "type": "object",
+                                          "properties": {
+                                            "cutLengthMm": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 100000
+                                            },
+                                            "pieceCount": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 100
+                                            }
+                                          },
+                                          "required": [
+                                            "cutLengthMm",
+                                            "pieceCount"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "cutQuote": {
+                                          "type": "object",
+                                          "properties": {
+                                            "cutLengthMm": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 100000
+                                            },
+                                            "pieceCount": {
+                                              "type": "integer",
+                                              "minimum": 1,
+                                              "maximum": 100
+                                            },
+                                            "bars": {
+                                              "type": "integer",
+                                              "maximum": 9007199254740991,
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "billableCutCount": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "cutCount": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "cuttingGrossMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "cuttingVatMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "kerfMm": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "materialGrossMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "materialNetMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "productionLengthMm": {
+                                              "type": "integer",
+                                              "maximum": 9007199254740991,
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "profile": {
+                                              "type": "object",
+                                              "properties": {
+                                                "cuttingNetMinorPerCut": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9999999
+                                                },
+                                                "enabled": {
+                                                  "type": "boolean"
+                                                },
+                                                "freeCutsPerBar": {
+                                                  "type": "number",
+                                                  "enum": [
+                                                    0,
+                                                    1
+                                                  ]
+                                                },
+                                                "kerfMm": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 25
+                                                },
+                                                "minimumLengthMm": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100000
+                                                },
+                                                "productionLengthMm": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100000
+                                                },
+                                                "stepMm": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100000
+                                                }
+                                              },
+                                              "required": [
+                                                "cuttingNetMinorPerCut",
+                                                "enabled",
+                                                "freeCutsPerBar",
+                                                "kerfMm",
+                                                "minimumLengthMm",
+                                                "productionLengthMm",
+                                                "stepMm"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "required": [
+                                            "cutLengthMm",
+                                            "pieceCount",
+                                            "bars",
+                                            "cutCount",
+                                            "cuttingGrossMinor",
+                                            "cuttingVatMinor",
+                                            "kerfMm",
+                                            "productionLengthMm"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "imageAlt": {
+                                          "type": "string"
+                                        },
+                                        "imageSrc": {
+                                          "type": "string"
+                                        },
+                                        "minimumQuantity": {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "priceExcludingVatMinor": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "priceMinor": {
+                                          "type": "integer",
+                                          "minimum": 0,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "productId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 300
+                                        },
+                                        "quantity": {
+                                          "type": "number",
+                                          "minimum": 0.001,
+                                          "maximum": 1000000
+                                        },
+                                        "quantityPriceFrom": {
+                                          "type": "number"
+                                        },
+                                        "quantityStep": {
+                                          "type": "number",
+                                          "exclusiveMinimum": 0
+                                        },
+                                        "sku": {
+                                          "type": "string"
+                                        },
+                                        "slug": {
+                                          "type": "string"
+                                        },
+                                        "stockCount": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "unit": {
+                                          "type": "string"
+                                        },
+                                        "unitWeightKg": {
+                                          "type": "number"
+                                        },
+                                        "variantId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 300
+                                        },
+                                        "variantLabel": {
+                                          "type": "string"
+                                        },
+                                        "vatRate": {
+                                          "type": "number"
+                                        },
+                                        "yourPrice": {
+                                          "type": "boolean",
+                                          "enum": [
+                                            true
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "imageAlt",
+                                        "imageSrc",
+                                        "minimumQuantity",
+                                        "name",
+                                        "priceMinor",
+                                        "productId",
+                                        "quantity",
+                                        "sku",
+                                        "slug",
+                                        "stockCount",
+                                        "unit"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 50
+                                  },
+                                  "version": {
+                                    "type": "number",
+                                    "enum": [
+                                      3
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "lines",
+                                  "version"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 80
+                              },
+                              "name": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                "maxLength": 80
+                              }
+                            },
+                            "required": [
+                              "cart",
+                              "id",
+                              "name"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 30
+                        },
+                        "lastGuestMerge": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid"
+                        }
+                      },
+                      "required": [
+                        "activeCartId",
+                        "carts"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "customerAccountId",
+                    "marketId",
+                    "revision"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Reads only the portal session’s own named carts and active cart for this market. A new account has revision zero and no collection.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "RD-10"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.portal-auth-customer-account",
+          "demo.merchandise.api.records"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      },
+      "post": {
+        "tags": [
+          "storefront-orders"
+        ],
+        "operationId": "storefront-orders.save-carts",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\P{Cc}{1,200}$"
+            },
+            "required": true,
+            "description": "Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key."
+          },
+          {
+            "name": "ontos-customer-session",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The signed-in customer’s session as the storefront holds it. Required on every customer route, which is every route but the public reads and changes: an absent session is a `401`, and so is one the owner does not accept. On the enrollment start it is needed only for an existing account, and its portal cookies are handed to the realm unverified. A secret, never logged."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "revision": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "revision"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Replaces the signed-in customer’s own market cart collection at the revision read, atomically. Stale revisions are refused. Prices are display snapshots, not order authority.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "command": {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "SaveCustomerCarts"
+                        ]
+                      },
+                      "customerAccountId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300
+                      },
+                      "marketId": {
+                        "type": "string",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                        "format": "uuid"
+                      },
+                      "collection": {
+                        "type": "object",
+                        "properties": {
+                          "activeCartId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 80
+                          },
+                          "carts": {
+                            "type": "array",
+                            "prefixItems": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "cart": {
+                                    "type": "object",
+                                    "properties": {
+                                      "lines": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "cut": {
+                                              "type": "object",
+                                              "properties": {
+                                                "cutLengthMm": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100000
+                                                },
+                                                "pieceCount": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100
+                                                }
+                                              },
+                                              "required": [
+                                                "cutLengthMm",
+                                                "pieceCount"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "cutQuote": {
+                                              "type": "object",
+                                              "properties": {
+                                                "cutLengthMm": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100000
+                                                },
+                                                "pieceCount": {
+                                                  "type": "integer",
+                                                  "minimum": 1,
+                                                  "maximum": 100
+                                                },
+                                                "bars": {
+                                                  "type": "integer",
+                                                  "maximum": 9007199254740991,
+                                                  "exclusiveMinimum": 0
+                                                },
+                                                "billableCutCount": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "cutCount": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "cuttingGrossMinor": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "cuttingVatMinor": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "kerfMm": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "materialGrossMinor": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "materialNetMinor": {
+                                                  "type": "integer",
+                                                  "minimum": 0,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "productionLengthMm": {
+                                                  "type": "integer",
+                                                  "maximum": 9007199254740991,
+                                                  "exclusiveMinimum": 0
+                                                },
+                                                "profile": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "cuttingNetMinorPerCut": {
+                                                      "type": "integer",
+                                                      "minimum": 0,
+                                                      "maximum": 9999999
+                                                    },
+                                                    "enabled": {
+                                                      "type": "boolean"
+                                                    },
+                                                    "freeCutsPerBar": {
+                                                      "type": "number",
+                                                      "enum": [
+                                                        0,
+                                                        1
+                                                      ]
+                                                    },
+                                                    "kerfMm": {
+                                                      "type": "integer",
+                                                      "minimum": 0,
+                                                      "maximum": 25
+                                                    },
+                                                    "minimumLengthMm": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 100000
+                                                    },
+                                                    "productionLengthMm": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 100000
+                                                    },
+                                                    "stepMm": {
+                                                      "type": "integer",
+                                                      "minimum": 1,
+                                                      "maximum": 100000
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "cuttingNetMinorPerCut",
+                                                    "enabled",
+                                                    "freeCutsPerBar",
+                                                    "kerfMm",
+                                                    "minimumLengthMm",
+                                                    "productionLengthMm",
+                                                    "stepMm"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "cutLengthMm",
+                                                "pieceCount",
+                                                "bars",
+                                                "cutCount",
+                                                "cuttingGrossMinor",
+                                                "cuttingVatMinor",
+                                                "kerfMm",
+                                                "productionLengthMm"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "imageAlt": {
+                                              "type": "string"
+                                            },
+                                            "imageSrc": {
+                                              "type": "string"
+                                            },
+                                            "minimumQuantity": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "name": {
+                                              "type": "string"
+                                            },
+                                            "priceExcludingVatMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "priceMinor": {
+                                              "type": "integer",
+                                              "minimum": 0,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "productId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 300
+                                            },
+                                            "quantity": {
+                                              "type": "number",
+                                              "minimum": 0.001,
+                                              "maximum": 1000000
+                                            },
+                                            "quantityPriceFrom": {
+                                              "type": "number"
+                                            },
+                                            "quantityStep": {
+                                              "type": "number",
+                                              "exclusiveMinimum": 0
+                                            },
+                                            "sku": {
+                                              "type": "string"
+                                            },
+                                            "slug": {
+                                              "type": "string"
+                                            },
+                                            "stockCount": {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            "unit": {
+                                              "type": "string"
+                                            },
+                                            "unitWeightKg": {
+                                              "type": "number"
+                                            },
+                                            "variantId": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 300
+                                            },
+                                            "variantLabel": {
+                                              "type": "string"
+                                            },
+                                            "vatRate": {
+                                              "type": "number"
+                                            },
+                                            "yourPrice": {
+                                              "type": "boolean",
+                                              "enum": [
+                                                true
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "imageAlt",
+                                            "imageSrc",
+                                            "minimumQuantity",
+                                            "name",
+                                            "priceMinor",
+                                            "productId",
+                                            "quantity",
+                                            "sku",
+                                            "slug",
+                                            "stockCount",
+                                            "unit"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 50
+                                      },
+                                      "version": {
+                                        "type": "number",
+                                        "enum": [
+                                          3
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "lines",
+                                      "version"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                    "maxLength": 80
+                                  }
+                                },
+                                "required": [
+                                  "cart",
+                                  "id",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ],
+                            "minItems": 1,
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "cart": {
+                                  "type": "object",
+                                  "properties": {
+                                    "lines": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "cut": {
+                                            "type": "object",
+                                            "properties": {
+                                              "cutLengthMm": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100000
+                                              },
+                                              "pieceCount": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100
+                                              }
+                                            },
+                                            "required": [
+                                              "cutLengthMm",
+                                              "pieceCount"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "cutQuote": {
+                                            "type": "object",
+                                            "properties": {
+                                              "cutLengthMm": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100000
+                                              },
+                                              "pieceCount": {
+                                                "type": "integer",
+                                                "minimum": 1,
+                                                "maximum": 100
+                                              },
+                                              "bars": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "billableCutCount": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cutCount": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cuttingGrossMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "cuttingVatMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "kerfMm": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "materialGrossMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "materialNetMinor": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
+                                              "productionLengthMm": {
+                                                "type": "integer",
+                                                "maximum": 9007199254740991,
+                                                "exclusiveMinimum": 0
+                                              },
+                                              "profile": {
+                                                "type": "object",
+                                                "properties": {
+                                                  "cuttingNetMinorPerCut": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 9999999
+                                                  },
+                                                  "enabled": {
+                                                    "type": "boolean"
+                                                  },
+                                                  "freeCutsPerBar": {
+                                                    "type": "number",
+                                                    "enum": [
+                                                      0,
+                                                      1
+                                                    ]
+                                                  },
+                                                  "kerfMm": {
+                                                    "type": "integer",
+                                                    "minimum": 0,
+                                                    "maximum": 25
+                                                  },
+                                                  "minimumLengthMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  },
+                                                  "productionLengthMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  },
+                                                  "stepMm": {
+                                                    "type": "integer",
+                                                    "minimum": 1,
+                                                    "maximum": 100000
+                                                  }
+                                                },
+                                                "required": [
+                                                  "cuttingNetMinorPerCut",
+                                                  "enabled",
+                                                  "freeCutsPerBar",
+                                                  "kerfMm",
+                                                  "minimumLengthMm",
+                                                  "productionLengthMm",
+                                                  "stepMm"
+                                                ],
+                                                "additionalProperties": false
+                                              }
+                                            },
+                                            "required": [
+                                              "cutLengthMm",
+                                              "pieceCount",
+                                              "bars",
+                                              "cutCount",
+                                              "cuttingGrossMinor",
+                                              "cuttingVatMinor",
+                                              "kerfMm",
+                                              "productionLengthMm"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "imageAlt": {
+                                            "type": "string"
+                                          },
+                                          "imageSrc": {
+                                            "type": "string"
+                                          },
+                                          "minimumQuantity": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
+                                          "name": {
+                                            "type": "string"
+                                          },
+                                          "priceExcludingVatMinor": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "priceMinor": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "productId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 300
+                                          },
+                                          "quantity": {
+                                            "type": "number",
+                                            "minimum": 0.001,
+                                            "maximum": 1000000
+                                          },
+                                          "quantityPriceFrom": {
+                                            "type": "number"
+                                          },
+                                          "quantityStep": {
+                                            "type": "number",
+                                            "exclusiveMinimum": 0
+                                          },
+                                          "sku": {
+                                            "type": "string"
+                                          },
+                                          "slug": {
+                                            "type": "string"
+                                          },
+                                          "stockCount": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "unit": {
+                                            "type": "string"
+                                          },
+                                          "unitWeightKg": {
+                                            "type": "number"
+                                          },
+                                          "variantId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 300
+                                          },
+                                          "variantLabel": {
+                                            "type": "string"
+                                          },
+                                          "vatRate": {
+                                            "type": "number"
+                                          },
+                                          "yourPrice": {
+                                            "type": "boolean",
+                                            "enum": [
+                                              true
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "imageAlt",
+                                          "imageSrc",
+                                          "minimumQuantity",
+                                          "name",
+                                          "priceMinor",
+                                          "productId",
+                                          "quantity",
+                                          "sku",
+                                          "slug",
+                                          "stockCount",
+                                          "unit"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 50
+                                    },
+                                    "version": {
+                                      "type": "number",
+                                      "enum": [
+                                        3
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "lines",
+                                    "version"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                                  "maxLength": 80
+                                }
+                              },
+                              "required": [
+                                "cart",
+                                "id",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "maxItems": 30
+                          },
+                          "lastGuestMerge": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          }
+                        },
+                        "required": [
+                          "activeCartId",
+                          "carts"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "customerAccountId",
+                      "marketId",
+                      "collection"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "expectedRevision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "command",
+                  "expectedRevision"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-orders.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-orders.test.ts",
+              "rows": [
+                "ACT-10"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_APPROVAL_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_SESSION_INVALID",
+          "CUSTOMER_SESSION_REQUIRED",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.portal-auth-customer-account",
+          "demo.merchandise.place-storefront-order"
+        ],
+        "x-ontos-permission": "demo.merchandise.place-storefront-order; the commerce.storefront-client workload relayed by this edge (accessActor)"
+      }
+    },
     "/storefront/v1/merchandise/customer-orders": {
       "get": {
         "tags": [

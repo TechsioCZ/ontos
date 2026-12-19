@@ -335,7 +335,7 @@ Everything that reaches HTML now uses `sf-` instead of `akros-`:
 The rename was mechanical (a one-off operator script, not kept in the repo). It covers `src`, the
 tests (also `tests/browser/*.mjs`) and the stage readiness probe (`app/scripts/ops/stage-demo-readiness.mjs`).
 These kept their names because they never reach HTML: the CSS partial file names (`src/tokens/**/_akros-*.css`), the
-icon folders, the localStorage/sessionStorage keys (`akros-demo-cart-v3`, `akros-demo-carts-v1`, `akros-favorite-*`,
+icon folders, the localStorage/sessionStorage keys (`akros-demo-cart-v3`, `akros-favorite-*`,
 `akros-ontos-pending:*`), the request headers (`x-akros-market-locale`, `x-akros-store-path`), and the package/directory
 name. (The OntOS request ids were renamed afterwards, see below.)
 

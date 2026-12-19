@@ -13,10 +13,18 @@ import { useDictionary } from "@/ontos/market-context";
 
 export const CartSelector = () => {
   const cs = useDictionary();
-  const { activeCartId, addCart, carts, ready, removeCart, selectCart } = useCart();
-  const [dialog, setDialog] = useState<"create" | NamedCart | null>(null);
+  const { accountBacked, activeCartId, addCart, carts, ready, removeCart, renameCart, selectCart } =
+    useCart();
+  const [dialog, setDialog] = useState<"create" | { rename: NamedCart } | NamedCart | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
+  if (!accountBacked) {
+    return null;
+  }
+  const rename =
+    dialog !== null && dialog !== "create" && "rename" in dialog ? dialog.rename : null;
+  const editing = dialog === "create" || rename !== null;
+  const editLabel = rename ? cs.checkout.selector.rename : cs.checkout.selector.add;
   const create = () => {
     if (!name.trim()) {
       setError(cs.checkout.selector.nameMissing);
@@ -24,13 +32,19 @@ export const CartSelector = () => {
     }
     if (
       carts.some(
-        (cart) => cart.name.toLocaleLowerCase("cs-CZ") === name.trim().toLocaleLowerCase("cs-CZ"),
+        (cart) =>
+          cart.id !== rename?.id &&
+          cart.name.toLocaleLowerCase("cs-CZ") === name.trim().toLocaleLowerCase("cs-CZ"),
       )
     ) {
       setError(cs.checkout.selector.nameTaken);
       return;
     }
-    addCart(name);
+    if (rename) {
+      renameCart(rename.id, name);
+    } else {
+      addCart(name);
+    }
     setDialog(null);
   };
   return (
@@ -74,6 +88,20 @@ export const CartSelector = () => {
                   </RadioGroup.ItemText>
                 </RadioGroup.ItemContent>
               </RadioGroup.Item>
+              <Button
+                appearance="ghost"
+                aria-label={`${cs.checkout.selector.rename} ${cart.name}`}
+                disabled={!ready}
+                onClick={() => {
+                  setName(cart.name);
+                  setError("");
+                  setDialog({ rename: cart });
+                }}
+                severity="secondary"
+                size="sm"
+              >
+                {cs.checkout.selector.rename}
+              </Button>
               <ActionIcon
                 aria-label={cs.checkout.selector.removeAria(cart.name)}
                 disabled={!ready || carts.length === 1}
@@ -90,7 +118,7 @@ export const CartSelector = () => {
         block
         className="mt-(--dimension-24)"
         data-sf-checkout-action
-        disabled={!ready}
+        disabled={!ready || carts.length >= 30}
         onClick={() => {
           setName("");
           setError("");
@@ -110,22 +138,22 @@ export const CartSelector = () => {
             </Button>
             <Button
               onClick={() => {
-                if (dialog === "create") {
+                if (editing) {
                   create();
-                } else if (dialog) {
+                } else if (dialog && "id" in dialog) {
                   removeCart(dialog.id);
                   setDialog(null);
                 }
               }}
-              severity={dialog === "create" ? "primary" : "danger"}
+              severity={editing ? "primary" : "danger"}
             >
-              {dialog === "create" ? cs.checkout.selector.add : cs.checkout.selector.remove}
+              {editing ? editLabel : cs.checkout.selector.remove}
             </Button>
           </>
         }
         customTrigger
         description={
-          dialog !== null && dialog !== "create"
+          dialog !== null && dialog !== "create" && "id" in dialog
             ? cs.checkout.selector.removeDescription(dialog.name)
             : undefined
         }
@@ -135,11 +163,11 @@ export const CartSelector = () => {
           }
         }}
         open={dialog !== null}
-        role={dialog === "create" ? "dialog" : "alertdialog"}
+        role={editing ? "dialog" : "alertdialog"}
         size="sm"
-        title={dialog === "create" ? cs.checkout.selector.add : cs.checkout.selector.removeTitle}
+        title={editing ? editLabel : cs.checkout.selector.removeTitle}
       >
-        {dialog === "create" && (
+        {editing && (
           <FormInput
             helpText={error}
             id="new-cart-name"

@@ -41,15 +41,8 @@ const cartLine = {
 };
 const storedCart = (priceMinor: number) =>
   JSON.stringify({
-    activeCartId: "default",
-    carts: [
-      {
-        cart: { lines: [{ ...cartLine, priceMinor }], version: 3 },
-        id: "default",
-        name: "Výchozí košík",
-      },
-    ],
-    version: 1,
+    lines: [{ ...cartLine, priceMinor }],
+    version: 3,
   });
 
 const Price = () => <output>{useFormatPrice()(123)}</output>;
@@ -158,8 +151,8 @@ describe("market carts", () => {
   it("stores the carts of each market under their own key", async () => {
     const storage = window.localStorage;
     storage.clear();
-    storage.setItem("akros-demo-carts-v1:AKROS-CZ", storedCart(12_100));
-    storage.setItem("akros-demo-carts-v1:AKROS-SK", storedCart(480));
+    storage.setItem("akros-demo-cart-v3:AKROS-CZ", storedCart(12_100));
+    storage.setItem("akros-demo-cart-v3:AKROS-SK", storedCart(480));
     render(
       <MarketProvider market={slovak}>
         <CartProvider storage={storage} storageScope="AKROS-SK">
@@ -177,15 +170,12 @@ describe("market carts", () => {
     );
     // The Czech market's carts are untouched by the Slovak document.
     expect(
-      JSON.parse(storage.getItem("akros-demo-carts-v1:AKROS-CZ") ?? "{}").carts[0].cart.lines[0]
-        .priceMinor,
+      JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-CZ") ?? "{}").lines[0].priceMinor,
     ).toBe(12_100);
-    expect(storage.getItem("akros-demo-carts-v1:AKROS-CZ")).toBe(storedCart(12_100));
+    expect(storage.getItem("akros-demo-cart-v3:AKROS-CZ")).toBe(storedCart(12_100));
     expect(
-      JSON.parse(storage.getItem("akros-demo-carts-v1:AKROS-SK") ?? "{}").carts[0].cart.lines[0]
-        .priceMinor,
+      JSON.parse(storage.getItem("akros-demo-cart-v3:AKROS-SK") ?? "{}").lines[0].priceMinor,
     ).toBe(480);
     expect(storage.getItem("akros-demo-cart-v3")).toBeNull();
-    expect(storage.getItem("akros-demo-carts-v1")).toBeNull();
   });
 });

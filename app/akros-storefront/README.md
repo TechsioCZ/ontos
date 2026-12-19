@@ -222,8 +222,8 @@ utilities. Header, footer and checkout keep their existing layout.
 
 - Editorial, account, order and delivery demo data lives under `src/mock-storefront/fixtures/`.
   The catalog is never read from there; `src/mock-storefront/generated/` is only the OntOS seed input.
-- Named carts are browser-local under `akros-demo-carts-v1`; `akros-demo-cart-v3` mirrors
-  the active cart and is migrated into the default cart when no collection exists.
+- A guest keeps one local cart (`akros-demo-cart-v3`). On sign-in its contents merge into the active
+  account cart. Merchandise owns named carts per account and market; writes check the collection revision.
   Each cart keeps separate contents. Cart deletion requires confirmation; the last cart remains.
 - Checkout has four URL-backed steps: `/kosik`, `/kosik/doprava-platba`,
   `/kosik/dodaci-udaje`, `/kosik/shrnuti`. `/pokladna` redirects into this flow.

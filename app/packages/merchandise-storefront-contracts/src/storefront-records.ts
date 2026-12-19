@@ -4,6 +4,7 @@
  * receipt or status, and a signed-in customer's own orders. Merchandise answers them in its records read; the
  * Storefront API edge's demo records route admits only these views and answers only the storefront fields below.
  */
+import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
 import { MarketCurrencySchema, MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
@@ -171,6 +172,7 @@ const StorefrontCustomerOrdersViewSchema = Schema.Struct({
 
 /** The storefront views of the records read; any other field of the staff view is refused. */
 export const StorefrontRecordsViewSchema = Schema.Union([
+  Schema.Struct({ storefront: Schema.Literal(true), storefrontCustomerCarts: CartLookupSchema }),
   StorefrontCustomerOrdersViewSchema,
   StorefrontGuestReceiptViewSchema,
   StorefrontCatalogViewSchema,
@@ -249,4 +251,5 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),
 });
+export const CartRecordsAnswerSchema = Schema.Struct({ customerCarts: CartSnapshotSchema });
 export type StorefrontRecordsAnswer = typeof StorefrontRecordsAnswerSchema.Type;

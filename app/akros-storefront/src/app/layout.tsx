@@ -11,7 +11,7 @@ import "./globals.css";
 import { getBrand, toClientBrand } from "@/brand";
 import { BrandProvider } from "@/brand/brand-context";
 
-import { CartProvider } from "@/features/cart/cart-provider";
+import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { dictionaryFor, dictionaryLanguage } from "@/i18n";
@@ -95,13 +95,13 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
           <MarketProvider market={market}>
             <CatalogProvider snapshot={snapshot}>
               {/* Each market keeps its own carts: prices and currency differ between markets. */}
-              <CartProvider storageScope={market.marketCode}>
+              <SessionCartProvider storageScope={market.marketCode}>
                 {children}
                 <CartNotifications />
                 <Suspense fallback={null}>
                   <NavigationProgress />
                 </Suspense>
-              </CartProvider>
+              </SessionCartProvider>
             </CatalogProvider>
           </MarketProvider>
         </BrandProvider>

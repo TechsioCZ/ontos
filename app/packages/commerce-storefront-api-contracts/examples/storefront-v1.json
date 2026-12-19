@@ -5999,6 +5999,161 @@
           }
         }
       ]
+    },
+    "storefront-merchandise.customer-carts": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/merchandise/customer-carts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "50000000-0000-4000-8000-000000000001"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "revision": 1,
+              "marketId": "50000000-0000-4000-8000-000000000001",
+              "customerAccountId": "customer-account-1",
+              "collection": {
+                "activeCartId": "default",
+                "carts": [
+                  {
+                    "id": "default",
+                    "name": "Výchozí košík",
+                    "cart": {
+                      "lines": [],
+                      "version": 3
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/merchandise/customer-carts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "50000000-0000-4000-8000-000000000001"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "storefront-orders.save-carts": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/customer-carts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "command": {
+                "_tag": "SaveCustomerCarts",
+                "collection": {
+                  "activeCartId": "default",
+                  "carts": [
+                    {
+                      "id": "default",
+                      "name": "Výchozí košík",
+                      "cart": {
+                        "lines": [],
+                        "version": 3
+                      }
+                    }
+                  ]
+                },
+                "marketId": "50000000-0000-4000-8000-000000000001",
+                "customerAccountId": "customer-account-1"
+              },
+              "expectedRevision": 0
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "revision": 1
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/customer-carts",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "command": {
+                "_tag": "SaveCustomerCarts",
+                "collection": {
+                  "activeCartId": "default",
+                  "carts": [
+                    {
+                      "id": "default",
+                      "name": "Výchozí košík",
+                      "cart": {
+                        "lines": [],
+                        "version": 3
+                      }
+                    }
+                  ]
+                },
+                "marketId": "50000000-0000-4000-8000-000000000001",
+                "customerAccountId": "customer-account-1"
+              },
+              "expectedRevision": 0
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

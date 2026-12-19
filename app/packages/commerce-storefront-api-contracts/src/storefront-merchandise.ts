@@ -6,6 +6,7 @@
  * states. A customer's orders are read for the account the presented portal session proves, never for an account the
  * storefront names.
  */
+import { CartSnapshotSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
@@ -84,6 +85,11 @@ const storefrontMerchandiseEndpoints = [
     payload: StorefrontOrderDocumentRequestSchema,
     success: StorefrontOrderDocumentSchema,
   }),
+  HttpApiEndpoint.get('customer-carts', '/storefront/v1/merchandise/customer-carts', {
+    error: storefrontProblemSchemas,
+    query: Schema.Struct({ marketId: CartSnapshotSchema.fields.marketId }),
+    success: CartSnapshotSchema,
+  }),
   HttpApiEndpoint.get('customer-orders', '/storefront/v1/merchandise/customer-orders', {
     error: storefrontProblemSchemas,
     query: StorefrontCustomerOrdersQuerySchema,
@@ -97,6 +103,15 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
     .middleware(StorefrontChannelBoundary)
     .annotateMerge(
       storefrontEndpoints(storefrontMerchandiseEndpoints, {
+        'customer-carts': publicRead({
+          audience,
+          errorCodes: customerOrdersCodes,
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04')],
+          ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, MERCHANDISE_RECORDS],
+          positive: [edgeTest(TEST_FILE, 'RD-10')],
+          purpose:
+            'Reads only the portal session’s own named carts and active cart for this market. A new account has revision zero and no collection.',
+        }),
         'customer-orders': publicRead({
           audience,
           errorCodes: customerOrdersCodes,

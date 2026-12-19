@@ -231,3 +231,67 @@ export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
   command: StorefrontOrderCommandSchema,
   expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
+
+/** Editable presentation snapshots only. An order always revalidates the selections and prices. */
+export const CartDraftLineSchema = Schema.Struct({
+  cut: Schema.optionalKey(OrderCutRequestSchema),
+  cutQuote: Schema.optionalKey(OrderCutSnapshotSchema),
+  imageAlt: Schema.String,
+  imageSrc: Schema.String,
+  minimumQuantity: Schema.Finite.check(Schema.isGreaterThan(0)),
+  name: Schema.String,
+  priceExcludingVatMinor: Schema.optionalKey(MinorAmountSchema),
+  priceMinor: MinorAmountSchema,
+  productId: ProductIdSchema,
+  quantity: QuantitySchema,
+  quantityPriceFrom: Schema.optionalKey(Schema.Finite),
+  quantityStep: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  sku: Schema.String,
+  slug: Schema.String,
+  stockCount: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  unit: Schema.String,
+  unitWeightKg: Schema.optionalKey(Schema.Finite),
+  variantId: Schema.optionalKey(VariantIdSchema),
+  variantLabel: Schema.optionalKey(Schema.String),
+  vatRate: Schema.optionalKey(Schema.Finite),
+  yourPrice: Schema.optionalKey(Schema.Literal(true)),
+});
+
+const cartId = Schema.NonEmptyString.check(Schema.isMaxLength(80)).pipe(Schema.brand('StorefrontCartId'));
+export const CartCollectionSchema = Schema.Struct({
+  activeCartId: cartId,
+  carts: Schema.NonEmptyArray(
+    Schema.Struct({
+      cart: Schema.Struct({
+        lines: Schema.Array(CartDraftLineSchema).check(Schema.isMaxLength(50)),
+        version: Schema.Literal(3),
+      }),
+      id: cartId,
+      name: Schema.NonEmptyString.check(Schema.isTrimmed(), Schema.isMaxLength(80)),
+    }),
+  ).check(Schema.isMaxLength(30)),
+  lastGuestMerge: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+}).check(
+  Schema.makeFilter(({ activeCartId, carts }) => {
+    const ids = new Set(carts.map(({ id }) => id));
+    return (
+      ids.has(activeCartId) &&
+      ids.size === carts.length &&
+      new Set(carts.map(({ name }) => name.toLocaleLowerCase('cs-CZ'))).size === carts.length
+    );
+  }),
+);
+export const CartLookupSchema = Schema.Struct({ customerAccountId: CustomerAccountIdSchema, marketId: MarketIdSchema });
+export const CartSnapshotSchema = Schema.Struct({
+  ...CartLookupSchema.fields,
+  collection: Schema.optionalKey(CartCollectionSchema),
+  revision: PlaceStorefrontOrderPayloadSchema.fields.expectedRevision,
+});
+export const SaveCustomerCartsSchema = Schema.TaggedStruct('SaveCustomerCarts', {
+  ...CartLookupSchema.fields,
+  collection: CartCollectionSchema,
+});
+export const SaveCustomerCartsPayloadSchema = Schema.Struct({
+  command: SaveCustomerCartsSchema,
+  expectedRevision: PlaceStorefrontOrderPayloadSchema.fields.expectedRevision,
+});

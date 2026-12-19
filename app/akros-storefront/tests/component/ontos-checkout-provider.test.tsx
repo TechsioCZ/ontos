@@ -7,7 +7,7 @@ import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import type { CartLine } from "@/features/cart/cart-state";
-import { cartCollectionStorageKey, createCartCollection } from "@/features/cart/cart-collection";
+import { createCartCollection } from "@/features/cart/cart-collection";
 import { checkoutSaveError } from "@/ontos/checkout-response";
 import { CheckoutLayout } from "@/features/checkout/checkout-layout";
 import { ReviewStep } from "@/features/checkout/review-step";
@@ -564,13 +564,29 @@ describe("OntOS submission recovery", () => {
   it("submits once and clears only the submitted cart after switching carts during an order request", async () => {
     const user = userEvent.setup();
     const cart = JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null");
-    const collection = createCartCollection(cart);
+    let collection = createCartCollection(cart, {
+      commission: "Komisní košík",
+      default: "Výchozí košík",
+    });
     collection.carts[1].cart = { ...cart, lines: [{ ...cart.lines[0], quantity: 3 }] };
-    localStorage.setItem(cartCollectionStorageKey, JSON.stringify({ version: 1, ...collection }));
+    localStorage.clear();
     const pendingOrder = Promise.withResolvers<Response>();
     const orderArrived = Promise.withResolvers<null>();
     await startNetwork(async (request) => {
       const url = new URL(request.url).pathname;
+      if (url.endsWith("/carts")) {
+        if (request.method === "POST") {
+          const body = await request.json();
+          ({ collection } = body.command);
+          return Response.json({ revision: body.expectedRevision + 1 });
+        }
+        return Response.json({
+          collection,
+          customerAccountId: "customer",
+          marketId: "50000000-0000-4000-8000-000000000001",
+          revision: 1,
+        });
+      }
       if (url.endsWith("/checkout")) {
         return Response.json({
           paymentMethods: [
@@ -597,7 +613,7 @@ describe("OntOS submission recovery", () => {
       return await pendingOrder.promise;
     });
     render(
-      <CartProvider>
+      <CartProvider accountBacked>
         <CheckoutProvider>
           <Probe />
         </CheckoutProvider>
@@ -625,7 +641,7 @@ describe("OntOS submission recovery", () => {
     });
     expect(screen.getByLabelText("Cart").textContent).toBe("1");
     await waitFor(() => {
-      const stored = JSON.parse(localStorage.getItem(cartCollectionStorageKey) ?? "null");
+      const stored = collection;
       expect(stored.activeCartId).toBe("commission");
       expect(stored.carts[0].cart.lines).toEqual([]);
       expect(stored.carts[1].cart.lines[0].quantity).toBe(3);

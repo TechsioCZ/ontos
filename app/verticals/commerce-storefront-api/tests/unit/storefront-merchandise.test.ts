@@ -163,3 +163,31 @@ describe('Storefront Merchandise reads (demo)', () => {
     }),
   );
 });
+
+it.live('RD-10 reads only the session’s carts and refuses another account’s collection', () =>
+  Effect.gen(function* carts() {
+    const marketId = '50000000-0000-4000-8000-000000000001';
+    const sent = {
+      ...customerOrders('', { 'ontos-customer-session': SESSION }),
+      path: `/merchandise/customer-carts?marketId=${marketId}`,
+    };
+    const own = { customerAccountId: accountId, marketId, revision: 0 };
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+      request.pathname === RECORDS_PATH ? json(200, { customerCarts: own }) : owners(request),
+    );
+    const answer = yield* wire.send(sent);
+    expect(answer.status).toBe(200);
+    expect(decodeJson(answer.text)).toStrictEqual(own);
+    expect(wire.calls.at(-1)?.body).toStrictEqual({
+      view: { storefront: true, storefrontCustomerCarts: { customerAccountId: accountId, marketId } },
+    });
+    const wrong = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+      request.pathname === RECORDS_PATH
+        ? json(200, { customerCarts: { ...own, customerAccountId: 'other-account' } })
+        : owners(request),
+    );
+    const refused = yield* wrong.send(sent);
+    expect(refused.status).not.toBe(200);
+    expect(refused.text).not.toContain('other-account');
+  }),
+);

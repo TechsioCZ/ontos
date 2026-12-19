@@ -770,14 +770,23 @@ export const cs = {
       active: "Aktivní košík",
       add: "Přidat košík",
       cancel: "Zrušit",
+      copy: "Kopírovat",
+      move: "Přesunout",
       name: "Název košíku",
+
       nameMissing: "Zadejte název košíku.",
       nameTaken: "Košík s tímto názvem již existuje.",
       remove: "Odstranit košík",
       removeAria: (name: string) => `Odstranit košík ${name}`,
       removeDescription: (name: string) => `Košík „${name}“ a jeho položky budou odstraněny.`,
       removeTitle: "Odstranit košík?",
+      rename: "Přejmenovat",
+      syncFailed:
+        "Košíky se nepodařilo synchronizovat. Obnovte stránku a zkontrolujte poslední změny.",
+      target: "Do košíku",
       title: "Vaše košíky",
+      transferFailed:
+        "Položku nelze přidat v celém množství. Zkontrolujte dostupnost a obsah cílového košíku.",
     },
     steps: {
       address: "Dodací údaje",

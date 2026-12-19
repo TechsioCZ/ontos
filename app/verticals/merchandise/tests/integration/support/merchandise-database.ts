@@ -12,6 +12,7 @@ import { MerchandiseStateSchema } from '../../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../../shared/apis/records.ts';
 import {
   abandonedSubmissions,
+  customerCarts,
   catalogHeads,
   categories,
   marketProductOffers,
@@ -53,6 +54,7 @@ const deleteScope = (db: MerchandiseTestDatabase, scope: StoreScope) =>
       yield* transaction.delete(stockMovements).where(whereScope(stockMovements, scope));
       yield* transaction.delete(orders).where(whereScope(orders, scope));
       yield* transaction.delete(abandonedSubmissions).where(whereScope(abandonedSubmissions, scope));
+      yield* transaction.delete(customerCarts).where(whereScope(customerCarts, scope));
       yield* transaction.delete(categories).where(whereScope(categories, scope));
       yield* transaction.delete(catalogHeads).where(whereScope(catalogHeads, scope));
     }),

@@ -128,6 +128,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       RemoveMarket: () => NOTHING,
       ResetDemoData: () => NOTHING,
       RestoreProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),
+      SaveCustomerCarts: () => NOTHING,
       SetMarketProductOffers: () => NOTHING,
       SetProductMarketOffer: () => NOTHING,
       SetSymmyLink: (value) => ({ ...NOTHING, productIds: [value.id] }),

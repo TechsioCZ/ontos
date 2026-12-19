@@ -12,7 +12,11 @@ import { FormInput } from "@/components/form-controls";
 import StoreLink from "@/components/store-link";
 import { VerificationResendForm } from "@/components/verification-resend-form";
 import { marketRequestHeaders } from "@/ontos/market-locale";
-import { browserIsGuest, refreshHeaderSession } from "@/features/account/header-session";
+import {
+  browserIsGuest,
+  publishHeaderSession,
+  refreshHeaderSession,
+} from "@/features/account/header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
@@ -89,6 +93,7 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
         // could not read, starts empty: never another account's lines, prices or address on a shared device.
         if (!wasGuest) {
           resetCustomerData();
+          publishHeaderSession(null);
         }
         form.reset();
         refreshHeaderSession();
