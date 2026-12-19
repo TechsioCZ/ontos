@@ -9,7 +9,11 @@ import { Effect, Schema } from 'effect';
 
 import { csLexiconFixtureData } from '../../../../packages/core-runtime/tests/support/cs-lexicon-fixture.ts';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import { LEXICON_PARSE_OPTIONS, LexiconRuleSchema } from '../../src/configuration/lexicon/rules.ts';
+import {
+  LEXICON_PARSE_OPTIONS,
+  LexiconRuleSchema,
+  resolveEffectiveLexicon,
+} from '../../src/configuration/lexicon/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
@@ -126,6 +130,106 @@ describe('Czech dictionary matching', () => {
             query: 'pohovky',
           },
         ],
+      });
+    }),
+  );
+
+  it.effect('keeps the hand-written seed form when the dictionary does not know the surface', () =>
+    Effect.gen(function* matchesSeedForm() {
+      const { identity, outcome } = yield* search('zidlemi', cfg, 'Jídelní židle');
+      const { paths } = yield* matched(outcome);
+      expect(paths[0]?.evidence[0]).toMatchObject({
+        kind: 'morphology',
+        tokens: [
+          {
+            dictionary: identity,
+            kind: 'morphology',
+            lexemeId: 'židle:noun:1',
+            matched: 'židle',
+            query: 'zidlemi',
+          },
+        ],
+      });
+    }),
+  );
+
+  it.effect('matches an unknown word through an EQUIVALENT lexicon rule', () =>
+    Effect.gen(function* matchesEquivalentRule() {
+      const sofa = rule({
+        kind: 'EQUIVALENT',
+        languageTag: 'cs',
+        revision: '1',
+        ruleId: 'sofa',
+        terms: ['pohovka', 'gauč'],
+      });
+      const { outcome } = yield* search('gauč', { ...cfg, lexicon: [sofa] }, 'Rozkládací pohovky');
+      const { paths } = yield* matched(outcome);
+      expect(paths[0]?.evidence).toContainEqual(expect.objectContaining({ kind: 'synonym', ruleRef: 'sofa' }));
+    }),
+  );
+
+  it.effect('does not match an unknown word through an EQUIVALENT rule when no rules are configured', () =>
+    Effect.gen(function* ignoresEquivalentRuleWithoutRules() {
+      const { outcome } = yield* search('gauč', { ...cfg, lexicon: [] }, 'Rozkládací pohovky');
+      expect(outcome).toEqual({ kind: 'no_match' });
+    }),
+  );
+
+  it.effect('lets a staff Lexicon rule override the Czech dictionary', () =>
+    Effect.gen(function* staffRulesOverrideDictionary() {
+      const television = {
+        from: 'TV',
+        kind: 'ONE_WAY',
+        languageTag: 'cs',
+        revision: '1',
+        ruleId: 'television',
+        to: ['televizor'],
+      } as const;
+      const tenant = {
+        changes: [{ kind: 'ADD', rule: television }],
+        kind: 'TENANT',
+      } as const;
+      const storefront = {
+        changes: [{ kind: 'OVERRIDE', rule: { ...television, revision: '2', to: ['obrazovka'] } }],
+        kind: 'STOREFRONT',
+        storefrontAppId: 'kitchen-shop',
+      } as const;
+      const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const effectiveRules = (storefrontAppId: string) =>
+        Effect.gen(function* resolveRules() {
+          const scope = { languageTag: 'cs', storefrontAppId, tenantId };
+          return yield* resolveEffectiveLexicon({ layers: [tenant, storefront], retiredRuleIds: [], scope });
+        });
+
+      const kitchenRules = yield* effectiveRules('kitchen-shop');
+      const kitchenCfg: LexicalConfiguration = {
+        ...cfg,
+        lexicon: kitchenRules,
+        scope: scopeFor('cs', 'kitchen-shop'),
+      };
+      const hidden = yield* search('TV', kitchenCfg, 'Držák na televizory');
+      expect(hidden.outcome).toEqual({ kind: 'no_match' });
+      const overridden = yield* search('TV', kitchenCfg, 'Ochranná obrazovka');
+      const { paths } = yield* matched(overridden.outcome);
+      expect(paths[0]?.evidence).toContainEqual(expect.objectContaining({ kind: 'synonym', ruleRef: 'television' }));
+
+      const gardenRules = yield* effectiveRules('garden-shop');
+      const gardenCfg: LexicalConfiguration = {
+        ...cfg,
+        lexicon: gardenRules,
+        scope: scopeFor('cs', 'garden-shop'),
+      };
+      const inherited = yield* search('TV', gardenCfg, 'Držák na televizory');
+      const inheritedPaths = yield* matched(inherited.outcome);
+      const synonymEvidence = inheritedPaths.paths[0]?.evidence.find((entry) => entry.kind === 'synonym');
+      expect(synonymEvidence).toMatchObject({
+        kind: 'synonym',
+        tokens: expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'morphology',
+            lexemeId: 'televizor:noun:1',
+          }),
+        ]),
       });
     }),
   );
