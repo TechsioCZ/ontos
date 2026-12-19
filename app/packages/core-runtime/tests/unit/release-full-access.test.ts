@@ -27,6 +27,7 @@ import { CatalogSnapshotSchema, RoleRevisionSchema, RoleSchema } from '../../src
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import {
+  RELEASE_ACTOR_WORKLOAD_KEY,
   followReleaseFullAccess,
   releaseActorId,
   releaseFullAccessLines,
@@ -172,72 +173,80 @@ const projected: TenantProjectionWrite = {
 
 const unused = () => Effect.die('the release step never calls this method');
 
-const harness = Effect.gen(function* harness() {
-  const revisions: RecordRoleRevisionInput[] = [];
-  const reconciled: string[] = [];
-  let roles: readonly RoleWithRevision[] = [fullAccess, changedByPerson, manual];
-  let settingTenant = '';
-  const executor = yield* makeTestDatabase((statement, params) => {
-    if (statement.includes('set_config')) {
-      settingTenant = String(params[0]);
-      // The shared runtime installs its scope and reads it back in the same statement.
-      return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
-    }
-    if (statement.includes("current_setting('ontos.tenant_id'")) {
-      return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
-    }
-    if (statement.startsWith('select') && statement.includes('"core"."principals"')) {
-      return Effect.succeed([
-        { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null },
-      ]);
-    }
-    return Effect.succeed([]);
-  });
-  const store: AccessChangesStoreService = {
-    loadPublishedCatalog: () => Effect.succeed(Option.some(newest)),
-    loadReleaseHistory: () => Effect.succeed([previous, newest]),
-    loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
-    publishCatalog: unused,
-    recordAdoption: unused,
-    recordChangeItems: unused,
-    recordDecline: unused,
-    recordRole: unused,
-    recordRoleRevision: (input) =>
-      Effect.sync(() => {
-        revisions.push(input);
-        // The store keeps the successor `template`, so the next release finds the role unchanged.
-        roles = roles.map((role) =>
-          role.role.id === input.edit.roleId
-            ? {
-                ...role,
-                revision: { ...role.revision, catalogSnapshotId: input.catalogSnapshotId, cells: input.edit.cells },
-              }
-            : role,
-        );
-      }),
-    recordUndo: unused,
-  };
-  const loader: TenantIntentLoaderService = {
-    loadAuthorityCells: unused,
-    loadAuthorityCellsMany: unused,
-    loadCompanyOwnership: unused,
-    loadConfigureBases: unused,
-    loadConnection: unused,
-    loadProjection: () => Effect.succeed(intent),
-    loadScope: unused,
-    loadTeamIds: unused,
-    loadTenantContextScopeId: unused,
-  };
-  const context = Context.make(AccessChangesStore, store).pipe(
-    Context.add(TenantIntentLoader, loader),
-    Context.add(AccessProjectionWriter, {
-      reconcileTenant: ({ scope }) => Effect.sync(() => reconciled.push(scope.tenantId)).pipe(Effect.as(projected)),
-    }),
-    Context.add(CoreDatabase, { executor }),
-    Context.add(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+/** The store keeps the successor `template`, so the next release finds the role unchanged. */
+const withFollowedRevision = (
+  roles: readonly RoleWithRevision[],
+  input: RecordRoleRevisionInput,
+): readonly RoleWithRevision[] =>
+  roles.map((role) =>
+    role.role.id === input.edit.roleId
+      ? {
+          ...role,
+          revision: { ...role.revision, catalogSnapshotId: input.catalogSnapshotId, cells: input.edit.cells },
+        }
+      : role,
   );
-  return { context, reconciled, revisions };
-});
+
+const harnessWith = (storedWorkload: string | null) =>
+  Effect.gen(function* harness() {
+    const revisions: RecordRoleRevisionInput[] = [];
+    const reconciled: string[] = [];
+    let roles: readonly RoleWithRevision[] = [fullAccess, changedByPerson, manual];
+    let settingTenant = '';
+    const executor = yield* makeTestDatabase((statement, params) => {
+      if (statement.includes('set_config')) {
+        settingTenant = String(params[0]);
+        // The shared runtime installs its scope and reads it back in the same statement.
+        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
+      }
+      if (statement.includes("current_setting('ontos.tenant_id'")) {
+        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: settingTenant }]);
+      }
+      if (statement.startsWith('select') && statement.includes('"core"."principals"')) {
+        return Effect.succeed([
+          { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: storedWorkload },
+        ]);
+      }
+      return Effect.succeed([]);
+    });
+    const store: AccessChangesStoreService = {
+      loadPublishedCatalog: () => Effect.succeed(Option.some(newest)),
+      loadReleaseHistory: () => Effect.succeed([previous, newest]),
+      loadTenantChanges: () => Effect.sync(() => ({ decisions: [], items: [], revisions: [], roles })),
+      publishCatalog: unused,
+      recordAdoption: unused,
+      recordChangeItems: unused,
+      recordDecline: unused,
+      recordRole: unused,
+      recordRoleRevision: (input) =>
+        Effect.sync(() => {
+          revisions.push(input);
+          roles = withFollowedRevision(roles, input);
+        }),
+      recordUndo: unused,
+    };
+    const loader: TenantIntentLoaderService = {
+      loadAuthorityCells: unused,
+      loadAuthorityCellsMany: unused,
+      loadCompanyOwnership: unused,
+      loadConfigureBases: unused,
+      loadConnection: unused,
+      loadProjection: () => Effect.succeed(intent),
+      loadScope: unused,
+      loadTeamIds: unused,
+      loadTenantContextScopeId: unused,
+    };
+    const context = Context.make(AccessChangesStore, store).pipe(
+      Context.add(TenantIntentLoader, loader),
+      Context.add(AccessProjectionWriter, {
+        reconcileTenant: ({ scope }) => Effect.sync(() => reconciled.push(scope.tenantId)).pipe(Effect.as(projected)),
+      }),
+      Context.add(CoreDatabase, { executor }),
+      Context.add(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+    );
+    return { context, reconciled, revisions };
+  });
+const harness = harnessWith(RELEASE_ACTOR_WORKLOAD_KEY);
 
 it.effect('gives the unchanged full-access role exactly the installed new capabilities, as the release actor', () =>
   Effect.gen(function* fullAccessFollows() {
@@ -373,6 +382,25 @@ it.effect('refuses a stale publication before writing a role or reconciling', ()
     expect(error.reason).toContain('no longer current');
     expect(revisions).toEqual([]);
     expect(reconciled).toEqual([]);
+  }),
+);
+
+it.effect('refuses a release actor row that records no job or another job, and writes nothing', () =>
+  Effect.gen(function* foreignActor() {
+    for (const storedWorkload of [null, 'core.media.integrity']) {
+      const { context, reconciled, revisions } = yield* harnessWith(storedWorkload);
+      const { report } = yield* followReleaseFullAccess(newest.id, [TENANT]).pipe(Effect.provideContext(context));
+      expect(report).toEqual([
+        {
+          failure: `ReleaseFullAccessError: principal ${releaseActorId(TENANT)} is not the Tenant's active release actor`,
+          followed: 0,
+          retired: 0,
+          tenantId: TENANT,
+        },
+      ]);
+      expect(revisions).toEqual([]);
+      expect(reconciled).toEqual([]);
+    }
   }),
 );
 

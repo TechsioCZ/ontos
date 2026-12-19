@@ -42,6 +42,13 @@ export const RELEASE_ACTOR_DISPLAY_NAME = 'OntOS · vydání oprávnění';
 /** The Tenant's release actor: derived from the Tenant, so every release names the same principal. */
 export const releaseActorId = (tenantId: string): string => stableUuid(`ontos.access.release-actor:${tenantId}`);
 
+/**
+ * The one job the release actor runs as, recorded as its `system_workload_key`: the database requires one on every
+ * `system` principal (`core_principals_system_workload_required_ck`). No module can declare it (a module's keys start
+ * with its own dotted id), so no enrollment ever adopts, binds or ends the release actor, and it holds no binding.
+ */
+export const RELEASE_ACTOR_WORKLOAD_KEY = 'core.access-release';
+
 export class ReleaseFullAccessError extends Schema.TaggedError<ReleaseFullAccessError>()('ReleaseFullAccessError', {
   reason: Schema.String,
 }) {}
@@ -62,17 +69,18 @@ export interface ReleaseFullAccessTenant {
 /** The Tenant-wide system scope the Tenant's release actor acts in. */
 const releaseActorScope = Effect.fn('ReleaseFullAccess.scope')(function* releaseActorScope(tenantId: string) {
   const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-    authContextRef: `job:core.access-release:run:${tenantId}`,
+    authContextRef: `job:${RELEASE_ACTOR_WORKLOAD_KEY}:run:${tenantId}`,
     authMethod: 'system',
     principalId: releaseActorId(tenantId),
     tenantId,
   });
-  const scope: OperationalScope = { ...principal, correlationId: `core.access-release:${tenantId}` };
+  const scope: OperationalScope = { ...principal, correlationId: `${RELEASE_ACTOR_WORKLOAD_KEY}:${tenantId}` };
   return scope;
 });
 
 /**
- * The Tenant's release actor, created once as a `system` principal of the Tenant; any other row is refused. The demo
+ * The Tenant's release actor, created once as a `system` principal of the Tenant that records the release job; any
+ * other row, one without that job included, is refused. The demo
  * trunk's release-time steps (module installation, internal and system workload enrollment, the access fence sweep)
  * ensure the same actor here before they resolve it as their trusted system scope.
  */
@@ -91,6 +99,7 @@ export const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function*
             platformRole: 'access_release_actor',
             principalId,
             status: 'active',
+            systemWorkloadKey: RELEASE_ACTOR_WORKLOAD_KEY,
             tenantId,
           })
           .onConflictDoNothing({ target: principals.principalId })
@@ -114,7 +123,7 @@ export const ensureReleaseActor = Effect.fn('ReleaseFullAccess.actor')(function*
     actor?.kind !== 'system' ||
     actor.platformRole !== 'access_release_actor' ||
     actor.status !== 'active' ||
-    actor.workload !== null
+    actor.workload !== RELEASE_ACTOR_WORKLOAD_KEY
   ) {
     return yield* refusal(`principal ${principalId} is not the Tenant's active release actor`);
   }

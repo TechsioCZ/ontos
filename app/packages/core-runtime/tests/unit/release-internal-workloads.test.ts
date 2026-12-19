@@ -58,7 +58,9 @@ const fixture = (failurePoint?: FailurePoint) => {
         return [{ legalEntityId, legalName: 'Company', status: 'active' }];
       }
       if (sql.startsWith('select "kind", "platform_role"')) {
-        return [{ kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null }];
+        return [
+          { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: 'core.access-release' },
+        ];
       }
       if (sql.startsWith('select') && sql.includes('join "core"."tenants"')) {
         return [{ kind: 'system', principalStatus: 'active', tenantStatus: 'active' }];

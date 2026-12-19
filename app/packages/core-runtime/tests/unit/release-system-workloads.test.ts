@@ -52,7 +52,7 @@ const fixture = (
     }
     if (sql.startsWith('select') && sql.includes('"platform_role"')) {
       return Effect.succeed([
-        { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: null },
+        { kind: 'system', platformRole: 'access_release_actor', status: 'active', workload: 'core.access-release' },
       ]);
     }
     if (sql.startsWith('select') && sql.includes('"kind"') && sql.includes('join "core"."tenants"')) {
