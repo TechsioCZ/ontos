@@ -226,10 +226,15 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
     const content = contentOwner();
     prepare(content);
     const seller = sellerOf(row);
+    let generations = 0;
     const ports: GroupBuildPorts & GroupCatchUpPorts = {
       context: worker,
       leased: (work) => work({ owners: content.owners, state: seller.state }),
-      newId: Effect.succeed('50000000-0000-4000-8000-000000000071'),
+      // Every build begins a new generation with its own key.
+      newId: Effect.sync(() => {
+        generations += 1;
+        return `50000000-0000-4000-8000-${String(70 + generations).padStart(12, '0')}`;
+      }),
       storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
     };
     const titleSearch = (query: string): CoreSearchStructuredPageRequestInput => ({
@@ -260,8 +265,9 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
     const found = (query: string) =>
       core.structuredStore.queryPage(titleSearch(query), scope).pipe(Effect.map(({ hits }) => servedHits(hits)));
     const catchUp = catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
-    yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
-    return { catchUp, content, found, seller };
+    const runBuild = () => buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
+    yield* runBuild();
+    return { catchUp, content, found, runBuild, seller };
   });
 
 const fixture = fixtureWith(() => {});
@@ -380,5 +386,32 @@ describe('Search Content group revisions', () => {
       expect(yield* found('pece')).toStrictEqual([]);
       expect(yield* found('dubovy')).toStrictEqual([]);
     }),
+  );
+
+  it.effect(
+    'discovers a page use Search never knew on a Content inventory rebuild with no change event naming it',
+    () =>
+      Effect.gen(function* lostFirstSignal() {
+        const { catchUp, content, found, runBuild, seller } = yield* fixtureWith((owner) =>
+          owner.publish(Option.none()),
+        );
+        expect(yield* found('pece')).toStrictEqual([]);
+
+        // Content publishes the use for the first time, but the change feed Search reads never names it: the first
+        // publication signal was lost. Catch-up has no key to re-read, so the use stays unknown.
+        content.publish(Option.some(r2));
+        yield* catchUp;
+        expect(content.reads.at(-1)).toBe('changes:10:1000');
+        expect(content.reads.filter((read) => read.startsWith('keyed:'))).toStrictEqual([]);
+        expect(yield* found('pece')).toStrictEqual([]);
+
+        // A rebuild walks Content's Current published inventory from the start position, without an ID list or a change
+        // event, and discovers the use with its Current safe owner data.
+        yield* seller.state.rebuildUnits();
+        expect(yield* runBuild()).toEqual({ pending: false });
+        expect(content.reads.slice(-2)).toStrictEqual(['changes:0:0', 'page:100']);
+        expect(yield* found('pece')).toStrictEqual([hitOf(r2)]);
+        expect(seller.current()).toMatchObject({ coveredPosition: Option.some('10'), state: 'SERVING' });
+      }),
   );
 });
