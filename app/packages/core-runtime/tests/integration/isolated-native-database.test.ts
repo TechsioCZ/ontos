@@ -558,6 +558,31 @@ it.layer(nativeServices, { excludeTestServices: true })('isolated native databas
       expect((yield* fixture.composition.observe()).phase).toBe('active');
     }),
   );
+  suite.effect(
+    'keeps the migration-owned standard symbol conversions in a schema-only clone without copying business rows',
+    () =>
+      Effect.gen(function* migrationReferenceRows() {
+        const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const sourceClient = yield* makeTestPgClient(source.admin.connectionString);
+        const expected = yield* sourceClient`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+          from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`;
+        expect(expected).toEqual([
+          { denominator: '1', from_symbol: 'cm', measured_quantity: 'length', numerator: '10', to_symbol: 'mm' },
+          { denominator: '10', from_symbol: 'mm', measured_quantity: 'length', numerator: '1', to_symbol: 'cm' },
+        ]);
+        const fixture = yield* makeIsolatedNativeDatabaseFixture({
+          mode: 'schema-only',
+          purpose: 'stabilization-1258-privacy-drain',
+        });
+        const clone = yield* makeTestPgClient(fixture.connections.admin.connectionString);
+        expect(
+          yield* clone`select measured_quantity,from_symbol,to_symbol,numerator,denominator
+            from catalog.standard_symbol_conversions order by measured_quantity,from_symbol,to_symbol`,
+        ).toEqual(expected);
+        const [other] = yield* clone<{ readonly tenants: number }>`select count(*)::int as tenants from core.tenants`;
+        expect(other?.tenants).toBe(0);
+      }),
+  );
   suite.effect('allocates an empty migrated preproposal source without sharing composition authority', () =>
     Effect.gen(function* preproposalSchemaClone() {
       const fixture = yield* makeIsolatedNativeDatabaseFixture({
