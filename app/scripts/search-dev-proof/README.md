@@ -182,8 +182,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      (`commerce.search.storefront-search-configuration-draft.save`, `…-lexicon-draft.save`,
      `…-merchandising-draft.save` and `commerce.search.storefront-search-configuration.validate`) on the Storefront
      Client's storefront, and the four Tenant keys (`commerce.search.tenant-search-…`) in the Tenant. Each must be
-     ALLOWED through an unchanged Full access role ("Plný přístup", provenance `template`) that the key's release
-     item lists in `automaticRoleIds`, not in `automaticPendingRoleIds`, with no Adoption of it in the item's history.
+     ALLOWED through the unchanged Tenant Full access role ("Plný přístup": scope `tenant`, provenance `template`,
+     template key `full_access`) that the key's release item lists in `automaticRoleIds`, not in
+     `automaticPendingRoleIds`, with no Adoption of it in the item's history. Any other role, however it follows the
+     release, FAILs.
      A key no release item brought (the tenant got it at bootstrap) or withheld role metadata is BLOCKED.
      demo-owner's explanation of demo-sales must be DENIED for all eight keys by a published declaration
      (`deny.declaration_missing` FAILs; an ALLOWED key BLOCKs the refusal checks). demo-sales then saves a Storefront

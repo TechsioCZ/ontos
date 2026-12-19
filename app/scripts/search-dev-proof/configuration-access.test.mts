@@ -56,8 +56,11 @@ const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${
 const unused = () => Effect.die('demo-owner writes nothing in the access checks');
 
 interface Scenario {
-  /** How demo-owner's Full access role came to hold the split keys, or that no release brought them. */
-  readonly follow: 'adopted' | 'automatic' | 'unreleased';
+  /**
+   * How a role holds the split keys: the Tenant Full access template by the release step alone (`automatic`) or by
+   * Adoption, a Company-scoped or another template role by the release step, or no release brought them.
+   */
+  readonly follow: 'adopted' | 'automatic' | 'company' | 'otherTemplate' | 'unreleased';
   /** What demo-owner's explanation of demo-sales answers for every split key. */
   readonly sales: 'ALLOWED' | 'DENIED' | 'UNDECLARED';
   /** Whether Search wrongly admits demo-sales' draft and writes it. */
@@ -95,7 +98,7 @@ const releaseItem = (capabilityKey: string, index: number, follow: Scenario['fol
   affectedAgentCount: 0,
   affectedHumanCount: 1,
   automaticPendingRoleIds: [],
-  automaticRoleIds: follow === 'automatic' ? [FULL_ACCESS] : [],
+  automaticRoleIds: follow === 'adopted' ? [] : [FULL_ACCESS],
   batchEligible: false,
   capabilityKey,
   catalogSnapshotId: RELEASE,
@@ -131,8 +134,8 @@ const novinky = (follow: Scenario['follow']) => ({
       provenance: follow === 'adopted' ? 'customer_changed' : 'template',
       revision: 2,
       revisionId: ROLE_REVISION,
-      scope: 'tenant',
-      templateKey: 'full_access',
+      scope: follow === 'company' ? 'company' : 'tenant',
+      templateKey: follow === 'otherTemplate' ? 'sales' : 'full_access',
     },
   ],
   writeAvailability: { available: true, reason: 'ready' },
@@ -264,6 +267,23 @@ it.effect('blocks without a release item for the keys, and writes nothing while 
     const result = yield* exercise({ follow: 'unreleased', sales: 'ALLOWED', saveAdmitted: false });
     expect(result.steps).toEqual([...followSteps('BLOCKED'), [SALES_ACCESS, 'BLOCKED'], [NOROLE_STEP, 'PASS']]);
     expect(result.calls).toEqual([]);
+  }),
+);
+
+it.effect('fails a role that follows the release by itself but is not the Tenant Full access template', () =>
+  Effect.gen(function* notFullAccess() {
+    const company = yield* exercise({ follow: 'company', sales: 'DENIED', saveAdmitted: false });
+    const otherTemplate = yield* exercise({ follow: 'otherTemplate', sales: 'DENIED', saveAdmitted: false });
+    const steps = [
+      ...followSteps('FAIL'),
+      [SALES_ACCESS, 'PASS'],
+      [SALES_SAVE, 'PASS'],
+      [SALES_VALIDATE, 'PASS'],
+      [DRAFT_STEP, 'PASS'],
+      [NOROLE_STEP, 'PASS'],
+    ];
+    expect(company.steps).toEqual(steps);
+    expect(otherTemplate.steps).toEqual(steps);
   }),
 );
 

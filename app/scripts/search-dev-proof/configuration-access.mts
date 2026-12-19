@@ -51,6 +51,8 @@ const AUDIENCE = 'commerce-search';
 const MODULE_KEY = 'commerce.search';
 const STOREFRONT = 'STOREFRONT';
 const TEMPLATE = 'template';
+const FULL_ACCESS_TEMPLATE = 'full_access';
+const TENANT = 'tenant';
 const ADOPT = 'adopt';
 const ALLOWED = 'ALLOWED';
 const DENIED = 'DENIED';
@@ -80,8 +82,8 @@ const SPLIT_KEYS: readonly string[] = [...STOREFRONT_KEYS, ...TENANT_KEYS];
 
 const FOLLOW_STEP = 'Full access follows the access release';
 const FOLLOW_EXPECTED =
-  'ALLOWED to demo-owner through an unchanged Full access role that Novinky lists as holding the release item ' +
-  'automatically (automaticRoleIds, not pending, no Adoption)';
+  'ALLOWED to demo-owner through the unchanged Tenant Full access role (template full_access) that Novinky lists ' +
+  'as holding the release item automatically (automaticRoleIds, not pending, no Adoption)';
 const NOVINKY_EXPECTED = 'demo-owner reads Novinky of a published access release';
 const ACCESS_EXPECTED = 'every split Search configuration capability published and explained DENIED';
 const DRAFT_STEP = 'refused writes leave the Storefront configuration draft head as it was';
@@ -201,7 +203,7 @@ const sessionOf = (staff: StaffBrowser, compositionRevision: string) =>
 
 /** One access question in the Tenant context; a Storefront key names the proof storefront as its record. */
 const explainBody = (capabilityKey: string, storefrontAppId: string, subject: Option.Option<string>): JsonBody => {
-  const capability = { capabilityKey, mode: 'run', scope: { kind: 'tenant' } };
+  const capability = { capabilityKey, mode: 'run', scope: { kind: TENANT } };
   const question = STOREFRONT_KEYS.some((key) => key === capabilityKey)
     ? { ...capability, target: { moduleKey: MODULE_KEY, recordKey: storefrontAppId } }
     : capability;
@@ -258,7 +260,9 @@ const judgeFollow = (novinky: Novinky, capabilityKey: string, answer: Exchange):
   );
   const followed = novinky.roles.find(
     (role) =>
+      role.scope === TENANT &&
       role.provenance === TEMPLATE &&
+      role.templateKey === FULL_ACCESS_TEMPLATE &&
       roleIds.some((id) => id === role.id) &&
       items.some((item) => followedAutomatically(item, role.id)),
   );
