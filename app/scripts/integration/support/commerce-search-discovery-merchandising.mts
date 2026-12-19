@@ -47,7 +47,9 @@ interface Controls<R> {
   readonly activate: (rules: typeof MerchandisingRulesSchema.Encoded) => Effect.Effect<DiscoveryActivation, unknown, R>;
   /**
    * A rollback activates history but leaves the Tenant's one draft as it was. Every later validation requires the
-   * draft to equal the active configuration outside its own target, so the merchandising draft is withdrawn again.
+   * draft to equal the active configuration outside its own target, so the draft returns to the rolled-back
+   * synonym-add revision, merchandising and lexicon both, leaving later Tenant drafts with no pending storefront
+   * change.
    */
   readonly discardDraft: Effect.Effect<unknown, unknown, R>;
   readonly history: Effect.Effect<readonly ActivationHistory[], unknown, R>;

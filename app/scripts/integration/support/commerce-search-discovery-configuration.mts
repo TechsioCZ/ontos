@@ -602,6 +602,8 @@ const lexiconSteps = {
     generation: 6,
   },
 } as const;
+/** The storefront lexicon layer saved by the synonym-add step, including the potentially retired rule's ADD. */
+export const discoveryLexiconAddChanges = lexiconSteps.add.changes;
 
 /** Save, validate READY and activate one lexicon step for the storefront, with no options change. */
 export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(function* activateLexicon(

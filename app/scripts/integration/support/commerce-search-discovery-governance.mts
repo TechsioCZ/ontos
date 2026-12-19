@@ -9,6 +9,7 @@ import { ActivateTenantSearchConfigurationResultSchema } from '../../../vertical
 import { SaveSearchConfigurationDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import type { ConfigurationRecordIdSchema } from '../../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { SaveSearchMerchandisingDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-merchandising-draft.ts';
+import { SaveSearchLexiconDraftResultSchema } from '../../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import type { SearchConfigurationCurrentRequest } from '../../../verticals/commerce-search/shared/apis/search-configuration-current.ts';
 import type { SearchConfigurationRevisionsRequest } from '../../../verticals/commerce-search/shared/apis/search-configuration-revisions.ts';
@@ -16,12 +17,14 @@ import {
   ConfigurationRevisionsPageSchema,
   ConfigurationViewSchema,
 } from '../../../verticals/commerce-search/shared/configuration-contracts.ts';
+import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/configuration/lexicon.ts';
 import { MerchandisingRulesSchema } from '../../../verticals/commerce-search/shared/configuration/merchandising.ts';
 import { SearchOptionsPatchSchema } from '../../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeActivateTenantSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-tenant-search-configuration-action-client.ts';
 import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
 import { executeSaveSearchMerchandisingDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-merchandising-draft-action-client.ts';
+import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts.mts';
 
@@ -209,6 +212,34 @@ export const saveDiscoveryMerchandisingDraft = Effect.fn('Discovery.saveMerchand
   );
   if (saved.draftVersion !== counters.expectedDraftVersion + 1) {
     return yield* unexpected(merchandisingDraft);
+  }
+  return { counters, saved, target };
+});
+
+/**
+ * Replace the storefront's lexicon layer in the Tenant's one draft, without validating or activating. This returns
+ * the draft to a historical revision's lexicon, for example the synonym-add revision a rollback activated.
+ */
+export const saveDiscoveryLexiconDraft = Effect.fn('Discovery.saveLexiconDraft')(function* saveLexicon(
+  input: DiscoveryGovernanceAccess & { readonly storefrontAppId: string },
+  changes: typeof LexiconChangesSchema.Encoded,
+) {
+  const action = 'save-search-lexicon-draft';
+  const target = yield* decodeTarget({ kind: 'STOREFRONT', storefrontAppId: input.storefrontAppId });
+  const counters = yield* readCounters(input);
+  const decoded = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(changes).pipe(
+    Effect.mapError(() => new Error('Discovery governance: invalid lexicon changes')),
+  );
+  const saved = yield* runDiscoveryOwnerAction(
+    action,
+    SaveSearchLexiconDraftResultSchema,
+    executeSaveSearchLexiconDraftWithAuthorization(
+      { changes: decoded, expectedDraftVersion: counters.expectedDraftVersion, target },
+      ...(yield* credentialsFor(input)(action)),
+    ),
+  );
+  if (saved.draftVersion !== counters.expectedDraftVersion + 1) {
+    return yield* unexpected(action);
   }
   return { counters, saved, target };
 });

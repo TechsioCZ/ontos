@@ -47,6 +47,7 @@ import {
   activateDiscoveryContentField,
   activateDiscoveryLexicon,
   activateDiscoveryProductsOnly,
+  discoveryLexiconAddChanges,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
 import { runDiscoveryCategoryMove } from './commerce-search-discovery-category-move.mts';
@@ -106,6 +107,7 @@ import {
   activateDiscoveryOptions,
   readDiscoveryActivations,
   rollbackDiscoveryStorefront,
+  saveDiscoveryLexiconDraft,
   saveDiscoveryMerchandisingDraft,
 } from './commerce-search-discovery-governance.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
@@ -519,7 +521,10 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
     {
       activate: (rules) => activateDiscoveryMerchandising(first, rules),
-      discardDraft: saveDiscoveryMerchandisingDraft(first, []),
+      discardDraft: Effect.andThen(
+        saveDiscoveryMerchandisingDraft(first, []),
+        saveDiscoveryLexiconDraft(first, discoveryLexiconAddChanges),
+      ),
       history: readDiscoveryActivations(governance),
       previous,
       rollback: (source) => rollbackDiscoveryStorefront(first, source),
