@@ -71,6 +71,9 @@ jobs:
     environment:
       name: stage-edge
       deployment: false
+    # The released commit, for the regression suite that follows the delivery.
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
     env:
       ZEROPS_PROJECT_ID: ${{ vars.ZEROPS_PROJECT_ID }}
       ZEROPS_APP_SERVICE_ID: ${{ vars.ZEROPS_APP_SERVICE_ID }}
@@ -367,3 +370,84 @@ jobs:
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
         run: node ops/zerops-stable/stage-markets.mjs
+
+  # After a delivery that finished, the AKROS regression suite (app/e2e/akros) runs against the released STABLE, from the
+  # released commit, so the next build cannot break a shopper flow unseen. Its orders go to the Abra testing company.
+  # continue-on-error: the suite never changes the delivery. delivery-plan.mts reads each run's conclusion to find the
+  # verified base, so a red suite must not turn a delivered run into an unverified one that redelivers every service;
+  # the job still shows red with its HTML report attached.
+  e2e:
+    name: AKROS regression suite against STABLE
+    needs: [deliver]
+    if: github.ref == 'refs/heads/demo/sales-crm'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: stage-edge
+      deployment: false
+    permissions:
+      actions: read
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.deliver.outputs.sha }}
+    steps:
+      - name: Require the suite's credentials
+        env:
+          AKROS_E2E_STAFF_PASSWORD: ${{ secrets.AKROS_E2E_STAFF_PASSWORD }}
+          AKROS_E2E_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
+          AKROS_E2E_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
+        run: |
+          missing=0
+          for name in AKROS_E2E_STAFF_PASSWORD AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error title=AKROS regression suite cannot run::the stage-edge environment has no $name secret (STABLE's back-office password, and an e-mail-verified customer's e-mail and password)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Checkout the released commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.deliver.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: app/e2e/akros
+
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 26.13.1
+          cache: npm
+          cache-dependency-path: app/e2e/akros/package-lock.json
+
+      - name: Install the suite
+        working-directory: app/e2e/akros
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: app/e2e/akros
+        run: npm run install:browser:ci
+
+      - name: Run the suite against STABLE
+        working-directory: app/e2e/akros
+        env:
+          AKROS_URL: ${{ env.STAGE_STOREFRONT_URL }}
+          AKROS_STAFF_URL: ${{ env.STAGE_SHELL_URL }}
+          AKROS_N1_URL: ${{ env.STAGE_N1_URL }}
+          AKROS_STAFF_PASSWORD: ${{ secrets.AKROS_E2E_STAFF_PASSWORD }}
+          AKROS_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
+          AKROS_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
+        run: npm run run
+
+      - name: Upload the HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: akros-e2e-report-stable
+          path: |
+            app/e2e/akros/.e2e/report.html
+            app/e2e/akros/.e2e/results
+          if-no-files-found: ignore
+          retention-days: 14

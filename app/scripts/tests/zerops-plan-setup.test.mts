@@ -106,8 +106,11 @@ it.effect('releases in one job that alone takes the zerops-stage turn, marks the
   Effect.gen(function* oneReleaseJob() {
     const workflow = yield* readStageWorkflow;
     expect(workflow.concurrency).toBeUndefined();
-    expect(Object.keys(workflow.jobs)).toEqual(['deliver']);
-    const { deliver } = workflow.jobs;
+    // The one delivery job, then the regression suite of the released commit, which changes nothing on stage.
+    expect(Object.keys(workflow.jobs)).toEqual(['deliver', 'e2e']);
+    const { deliver, e2e } = workflow.jobs;
+    expect(e2e?.needs).toEqual(['deliver']);
+    expect(e2e?.concurrency).toBeUndefined();
     expect(deliver?.needs).toBeUndefined();
     expect(deliver?.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
     expect(deliver?.concurrency).toEqual({ 'cancel-in-progress': false, group: 'zerops-stage' });

@@ -674,8 +674,8 @@ const APP_PLANNED = "steps.head.outputs.current == 'true' && steps.plan.outputs.
 // that every public origin answers. The browser and proof assertions went with those steps.
 it('releases only a CI-proven commit on the trunk and marks the attempt before any remote mutation', () => {
   const jobs = stageJob();
-  // No lint and no unit build: the proof linted and built the exact commit.
-  expect(Object.keys(jobs)).toEqual(['deliver']);
+  // No lint and no unit build: the proof linted and built the exact commit. The regression suite runs after the delivery.
+  expect(Object.keys(jobs)).toEqual(['deliver', 'e2e']);
   const job = jobs['deliver'];
   assert(job !== undefined, 'Expected the deliver job');
   expect(job.if).toBe("github.ref == 'refs/heads/demo/sales-crm'");
