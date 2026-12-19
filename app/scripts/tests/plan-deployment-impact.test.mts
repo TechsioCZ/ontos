@@ -1536,6 +1536,7 @@ for (const changedPath of [
   'scripts/generate-ontos-module-contract.mts',
   'scripts/ontos-shell-runtime-contract.ts',
   'scripts/application-migration-inventory.mts',
+  'scripts/migration-reader.mts',
   'scripts/application-migration-plan.mts',
   'scripts/application-migration-publication.mts',
   'scripts/application-migration-runtime.mts',
