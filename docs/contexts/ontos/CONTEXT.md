@@ -387,6 +387,12 @@ business assignments.
 identity, independent of its filename or similarity to another upload. Its existence does not
 by itself establish that its bytes are usable.
 
+**Media Public Use Grant** — Explicit, revocable Core-owned decision for a ready supported raster
+Media Asset, with either a Tenant-wide Storefront audience or an exact Storefront Application of
+that Tenant. Both scopes can coexist. It governs issuance of a public id, not staff Permission,
+Content Publication, business assignment or Media Asset version. A holder of a valid public id can
+retrieve its bytes while the grant is current. See [ADR-0031](../../adr/0031-core-media-launch-single-version-current.md#accepted-amendment-explicit-public-use-of-one-image).
+
 **Media Link** — Core-recorded association between a Media Asset and another Resource. It does
 not transfer ownership of the target's business meaning or assignment, nor grant Permission.
 
@@ -492,7 +498,7 @@ Entity.
 
 **Capability** — One declared permission made available in one scope (a company or the Tenant
 context) where its module is installed. Scope admins can always configure it, installed or not; a
-delegate only within its live delegation envelope. Nobody can use it without an adopted grant in an
+delegate only within its live delegation envelope. Nobody can use it without a compiled grant in an
 assigned Role. Uninstalling the module stops every use while keeping its configuration.
 _Avoid_: confusing it with capability issuance (credentials) or a module capability; the engine type
 is `access_capability`, and a Capability is never a grant and never a module boundary.
@@ -505,12 +511,21 @@ entry.
 **Risk tier** — Routine, sensitive or critical classification of a declared permission. Sensitive
 covers personal data, financial visibility, exports, bulk changes and external communication;
 critical covers money movement, irreversible or legal effects, destructive operations and authority
-changes. Risk drives warnings, Adoption, approvals and agent limits, never an automatic grant.
+changes. Risk drives warnings, manual Adoption, approvals and agent limits. The unchanged Full
+access Role follows approved releases across all risk tiers.
 
 **Role** — A Tenant-defined job description, such as Účetní or Obchodník, defined once and
-assigned per company. A role's levels, switches and limits compile to exact permissions pinned to
-the catalog at save time; something new never slips into a level silently.
+assigned in a Tenant or Legal Entity scope. A Role's levels, switches and limits compile to exact
+permissions pinned to the catalog at save time. Other than the unchanged original Full access
+Role, new or broader rights require authorized Adoption or Role edit.
 _Avoid_: treating an admin or owner title as a Role; it is management power, not data access.
+
+**Full access** — The original unchanged Role template whose assignment commits to every present
+and future applicable permission, across all risk tiers, through approved compatible releases.
+Core compiles exact grants. Deliberate human customization permanently makes the Role custom;
+copies and manual Roles do not follow. Other Roles in the same applicable scope and effective
+period add no authorization and cannot narrow Full access. Existing Assignments are not
+automatically deleted. See [ADR-0030](../../adr/0030-granular-authorization.md#accepted-amendment-full-access-follows-future-permissions).
 
 **Role revision** — One immutable saved state of a Role, with provenance (template,
 customer-changed or manual). Editing a Role creates a new revision.
@@ -525,21 +540,22 @@ further or gain the module's future permissions automatically.
 
 **Authorization Catalog Release** — An immutable snapshot of the capability declarations of the
 approved Application Composition, including retained artifacts. Publication makes one release
-current for an environment. It grants no permissions. A Tenant can still be waiting for its own
-Access changes after publication.
+current for an environment. Publication alone grants no permissions. The separate verified release
+step updates unchanged Full access. A Tenant can still be waiting for its own Access changes.
 
 **Access change** — One Tenant’s item in Novinky v oprávněních for a change in a published release.
-Suggested Roles help the administrator choose. They confer no authority. The item is resolved once
-for the whole Tenant, even when the administrator selects only some Roles.
+Suggested Roles help the administrator choose. They confer no authority. Distinguish automatic Full access effects from manual decisions. The
+item is resolved once for the whole Tenant, even when the administrator selects only some Roles.
 
 **Adoption** — An explicit authorized decision for selected Roles within the permitted scope.
+Unchanged Full access follows separately without manual Adoption.
 Only the chosen Roles receive the reviewed effect. An authorized administrator can later add an
 unselected Role through the Role editor. History records the actual selection. Genuinely new routine
 permissions can be accepted in one batch per release. Material expansions, sensitive and critical
 permissions each require a named decision. Use also requires an active Assignment and current checks.
 
 **Decline** — An administrator with Tenant-wide authority can decline an Access change for the
-whole Tenant. This grants nothing. An authorized administrator can reconsider it manually in
+whole Tenant. This grants nothing and does not revoke a separate Full access follow effect. An authorized administrator can reconsider it manually in
 Novinky. The new decision preserves the earlier history and requires fresh authorization.
 
 **Principal and agent** — In the authorization graph a Principal is a verified person: only
