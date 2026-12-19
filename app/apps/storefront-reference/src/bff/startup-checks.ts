@@ -1,3 +1,4 @@
+import { SEARCH_PATH } from '../search/search-wire.ts';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import { Effect } from 'effect';
 
@@ -8,6 +9,7 @@ import { FRAMEWORK_ASSET_FILES, FRAMEWORK_ASSET_PREFIXES } from './storefront-gu
 /** The first path of the framework that a language of the deployment would hide, if any. */
 export const collidingSegment = (segments: readonly string[]): string | undefined => {
   const taken = new Set([
+    SEARCH_PATH.slice(1),
     ...FRAMEWORK_ASSET_PREFIXES.map((prefix) => prefix.replaceAll('/', '')),
     ...FRAMEWORK_ASSET_FILES.map((file) => file.slice(1)),
   ]);
