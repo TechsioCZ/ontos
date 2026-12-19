@@ -147,8 +147,7 @@ const seedLinkTargets = Effect.fn('Discovery.seedLinkTargets')(function* seedLin
     storefrontRegistrationId,
     tenantId,
   });
-  yield* publishSlice(host, 'ENROLL', { languageTag: LANGUAGE, marketId, storefrontAppId });
-  return { addressReader, catalog, categories, content, storefrontAppId, storefrontRegistrationId, tenantId };
+  return { addressReader, catalog, categories, content, marketId, storefrontAppId, storefrontRegistrationId, tenantId };
 });
 type LinkTargets = Effect.Success<ReturnType<typeof seedLinkTargets>>;
 
@@ -508,6 +507,13 @@ const verifyDiscoveryLinks = Effect.fn('Discovery.links')(function* verifyLinks(
   const targets = { application, ...resourceRefs(seeded) };
   yield* assignCanonicalAddresses(host, seeded, targets);
   yield* grantSearchReader(host, seeded, targets);
+  // Published after every Registry application write: the slice's basis key carries the application revision,
+  // and a slice sealed under an older revision is stale to Search.
+  yield* publishSlice(host, 'ENROLL', {
+    languageTag: LANGUAGE,
+    marketId: seeded.marketId,
+    storefrontAppId: seeded.storefrontAppId,
+  });
   const guest = yield* mintDiscoveryGuestClient({
     d24BaseUrl: host.ownerBaseUrl(EDGE),
     shellBaseUrl: host.environment.ONTOS_SHELL_GATEWAY_BASE_URL,
