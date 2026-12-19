@@ -379,7 +379,7 @@ export const OntosStaffSearchRegistrationSchema = Schema.Struct({
    * The units of other owners whose entries this unit's entries may be related to: an entry also matches what an
    * admitted related entry matches, under that unit's own authorization and field grants.
    */
-  relations: CoreSearchStaffUnitSchema.pipe(Schema.Array, Schema.optionalKey),
+  relations: Schema.optionalKey(Schema.Array(CoreSearchStaffUnitSchema)),
   unit: CoreSearchStaffUnitSchema,
 });
 
