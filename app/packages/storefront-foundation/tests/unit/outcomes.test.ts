@@ -51,7 +51,11 @@ it('treats the two Search codes as the contract states them: a stale cursor is n
 });
 
 it('distrusts a code the contract does not declare for the operation', () => {
-  expect(dispositionOf('products.detail', 'CONTENT_NOT_FOUND')).toEqual({ failure: 'MISMATCH', kind: 'FAILURE' });
+  expect(dispositionOf('products.price', 'CONTENT_NOT_FOUND')).toEqual({ failure: 'MISMATCH', kind: 'FAILURE' });
+  expect(dispositionOf('products.detail', 'CONTENT_NOT_FOUND')).toEqual({
+    kind: 'REFUSAL',
+    outcome: 'CONTENT_NOT_PUBLISHED',
+  });
   expect(dispositionOf('products.detail', 'PRODUCT_NOT_FOUND_OR_VISIBLE')).toEqual({
     kind: 'REFUSAL',
     outcome: 'NOT_DISCLOSED',

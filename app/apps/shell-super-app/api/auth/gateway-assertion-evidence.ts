@@ -133,7 +133,7 @@ export const admitStorefrontAccessToken = Effect.fn('GatewayDelegation.admitStor
               code: cause.reason === 'credential' ? 'authentication_required' : 'forbidden',
             }),
           ),
-        StorefrontClientUnavailable: (cause) => Effect.fail(delegationUnavailable(cause)),
+        StorefrontClientUnavailable: (cause) => cause.pipe(delegationUnavailable, Effect.fail),
       }),
     );
     return source.principal;

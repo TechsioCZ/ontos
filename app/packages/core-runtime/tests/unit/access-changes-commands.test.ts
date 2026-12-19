@@ -191,7 +191,7 @@ describe('released catalog read', () => {
   });
 
   test('carries the release field for field and nothing of any tenant', () => {
-    const published = Option.getOrThrow(publishedReleaseView(Option.some(snapshot)));
+    const published = Option.some(snapshot).pipe(publishedReleaseView, Option.getOrThrow);
 
     expect(published.catalogSnapshotId).toBe(CATALOG);
     expect(published.digest).toBe(CATALOG_DIGEST);

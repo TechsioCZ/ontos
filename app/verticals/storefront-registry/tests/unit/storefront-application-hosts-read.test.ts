@@ -179,17 +179,20 @@ describe('Storefront address inventory scope', () => {
       const rejected = yield* Effect.forEach(
         [
           scope,
+          { ...scope, authMethod: 'system' as const },
           { ...verified, tenantId: clientId },
           { ...verified, trustedStorefrontId: 'other' },
           { ...verified, trustedStorefrontResourceId: clientId },
         ],
         (actor) => Effect.flip(read(actor)),
       );
-      expect(rejected.map(({ code }) => code)).toEqual(Array.from({ length: 4 }, () => 'read_permission_denied'));
+      expect(rejected.map(({ code }) => code)).toEqual(Array.from({ length: 5 }, () => 'read_permission_denied'));
       expect(seen).toHaveLength(0);
       services.admitted = true;
       expect((yield* read(verified)).evidence).toEqual({ resultCount: 0 });
       expect(seen).toHaveLength(1);
+      expect((yield* read({ ...scope, authMethod: 'system' })).evidence).toEqual({ resultCount: 0 });
+      expect(seen).toHaveLength(2);
     }),
   );
 });

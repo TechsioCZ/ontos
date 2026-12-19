@@ -185,13 +185,13 @@ const unavailableAuthority: DecisionAuthorityPort = {
 const transportOf = (idempotencyKey: string) => ({ correlationId: `media-upload-${idempotencyKey}`, idempotencyKey });
 
 const hasFailure = <Failure>(exit: Exit.Exit<unknown, Failure>, tag: string): boolean =>
-  Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), Predicate.isTagged(tag));
+  Exit.isFailure(exit) && exit.cause.pipe(Cause.findErrorOption, Option.exists(Predicate.isTagged(tag)));
 
 const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | undefined => {
   if (!Exit.isFailure(exit)) {
     return undefined;
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const failure = exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;
 };
 

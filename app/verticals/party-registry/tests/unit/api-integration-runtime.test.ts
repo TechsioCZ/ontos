@@ -269,9 +269,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         const actionRuntimeLayer = Layer.mergeAll(
           Layer.succeed(ActionRuntime, actionRuntime),
           assertionConfigurationLive,
-          Layer.succeed(
-            ActiveApplicationCompositionSource,
-            Context.get(compositionSourceContext, ActiveApplicationCompositionSource),
+          compositionSourceContext.pipe(
+            Context.get(ActiveApplicationCompositionSource),
+            Layer.succeed(ActiveApplicationCompositionSource),
           ),
         );
         const aresSubjectLayer = Layer.effect(

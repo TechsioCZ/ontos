@@ -137,6 +137,8 @@ export const loadSpiceDbConfig = (
 
   return loadDotEnvProvider(envPath, configFailureWithCause).pipe(
     Effect.withSpan('Config.loadFileConfigProvider'),
-    Effect.flatMap((fileProvider) => parseSpiceDbConfigWith(ConfigProvider.orElse(environmentProvider, fileProvider))),
+    Effect.flatMap((fileProvider) =>
+      environmentProvider.pipe(ConfigProvider.orElse(fileProvider), parseSpiceDbConfigWith),
+    ),
   );
 };

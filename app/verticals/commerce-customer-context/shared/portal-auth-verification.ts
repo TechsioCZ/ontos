@@ -29,8 +29,9 @@ export const CommercePortalAuthVerificationRequestSchema = Schema.Struct({
 export type CommercePortalAuthVerificationRequest = typeof CommercePortalAuthVerificationRequestSchema.Type;
 
 export const CommercePortalAuthVerificationHeadersSchema = Schema.Struct({
-  authorization: Schema.optionalKey(
-    Schema.Redacted(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
+  authorization: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)).pipe(
+    Schema.Redacted,
+    Schema.optionalKey,
   ),
   'x-correlation-id': Schema.optionalKey(boundedReference),
 });

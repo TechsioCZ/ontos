@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
  * whatever it is, does not count. What a child printed is kept, so a deployment that fails to start says why.
  */
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 
 export const APPLICATION_DIRECTORY = fileURLToPath(new URL('../../../../storefront-reference/', import.meta.url));
 const BUILD_OUTPUT = 'dist/server/modern.server.js';
@@ -355,22 +355,7 @@ export const startDeployment = Effect.fn('AcceptanceDeployments.start')(function
   previousOutput?: ChildOutput,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { application, contentUses, d24, ingress, queryClasses, reservedPaths } = deploymentProfileOf(
-    fixture,
-    identity,
-    endpoints,
-  );
-  const profile = JSON.stringify({
-    application,
-    contentUses,
-    d24,
-    ingress,
-    queryClasses: {
-      measurementParameters: queryClasses.measurementParameters,
-      measurementPrefixes: queryClasses.measurementPrefixes,
-    },
-    reservedPaths,
-  });
+  const profile = JSON.stringify(deploymentProfileOf(fixture, identity, endpoints));
   const output = childOutputBuffer();
   if (previousOutput === undefined) {
     outputs.push({ id: fixture.id, output });

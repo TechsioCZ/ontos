@@ -88,11 +88,13 @@ import { catalogDocumentCurrentReadApiLive } from './catalog-document-current-re
 import { catalogDocumentDisclosureReadApiLive } from './catalog-document-disclosure-read-server.ts';
 import { catalogMediaCurrentReadApiLive } from './catalog-media-current-read-server.ts';
 import { catalogProductInventoryReadApiLive } from './catalog-product-inventory-read-server.ts';
+import { catalogPublicationSourceReadApiLive } from './catalog-publication-source-read-server.ts';
 import { catalogSearchCurrentnessReadApiLive } from './catalog-search-currentness-read-server.ts';
 import { catalogSearchSourceReadApiLive } from './catalog-search-source-read-server.ts';
 import { catalogSourceProductPageReadApiLive } from './catalog-source-product-page-read-server.ts';
 import { catalogSourceProductsReadApiLive } from './catalog-source-products-read-server.ts';
 import { catalogSourceResolutionReadApiLive } from './catalog-source-resolution-read-server.ts';
+import { catalogTaxCategoryReadApiLive } from './catalog-tax-category-read-server.ts';
 import { changeLocalOverrideActionApiLive } from './change-local-override-action-server.ts';
 import { changeLocalOverrideRecoveryReadApiLive } from './change-local-override-recovery-read-server.ts';
 import { changeProductManufacturerActionApiLive } from './change-product-manufacturer-action-server.ts';
@@ -262,6 +264,10 @@ import { selectionEvidenceReadApiLive } from './selection-evidence-read-server.t
 import { selectionStockMeaningReadApiLive } from './selection-stock-meaning-read-server.ts';
 import { setCompositionCurrentReadApiLive } from './set-composition-current-read-server.ts';
 import { setCompositionHistoryReadApiLive } from './set-composition-history-read-server.ts';
+import { setPackageOptionTaxCategoryActionApiLive } from './set-package-option-tax-category-action-server.ts';
+import { setPackageOptionTaxCategoryRecoveryReadApiLive } from './set-package-option-tax-category-recovery-read-server.ts';
+import { setPackageOptionNameActionApiLive } from './set-package-option-name-action-server.ts';
+import { setPackageOptionNameRecoveryReadApiLive } from './set-package-option-name-recovery-read-server.ts';
 import { setProductAttributeValuesActionApiLive } from './set-product-attribute-values-action-server.ts';
 import { setProductAttributeValuesRecoveryReadApiLive } from './set-product-attribute-values-recovery-read-server.ts';
 import { setProductBrandActionApiLive } from './set-product-brand-action-server.ts';
@@ -489,11 +495,13 @@ export const makeCatalogApiRuntime = (
     ),
     catalogMediaCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogProductInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogPublicationSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchCurrentnessReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSearchSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceProductsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     catalogSourceResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    catalogTaxCategoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     changeLocalOverrideActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     changeLocalOverrideRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     changeProductManufacturerActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -666,6 +674,10 @@ export const makeCatalogApiRuntime = (
     selectionStockMeaningReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setCompositionHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    setPackageOptionTaxCategoryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setPackageOptionTaxCategoryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    setPackageOptionNameActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setPackageOptionNameRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductAttributeValuesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setProductAttributeValuesRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductBrandActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

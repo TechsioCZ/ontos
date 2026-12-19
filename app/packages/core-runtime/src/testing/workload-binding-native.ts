@@ -80,7 +80,7 @@ export interface NativeWorkloadBindingReference {
 
 export class NativeWorkloadBindingControlError extends Schema.TaggedError<NativeWorkloadBindingControlError>()(
   'NativeWorkloadBindingControlError',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 export interface OwnedNativeWorkloadBindingControl {

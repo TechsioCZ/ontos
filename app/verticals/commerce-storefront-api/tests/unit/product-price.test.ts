@@ -5,10 +5,12 @@ import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-contex
 import { StorefrontPriceSchema } from '@app/commerce-storefront-api-contracts/price';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
-import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ChannelRequestState } from '../../api/ingress/channel-gateway.ts';
+import { readTaxInclusivePrice } from '../../api/ingress/product-price-tax.ts';
 import {
   classifyQuantityPreparation,
   projectPricingDecision,
@@ -233,6 +235,121 @@ describe('The standalone price read', () => {
       const slow = channelWith(() => Effect.never);
       const priced = yield* readStandalonePrice(slow, purchase, issued, slow.delegate('pricing'), yield* finishIn(50));
       expect(priced).toStrictEqual(unverified);
+    }),
+  );
+});
+
+const observedAt = '2026-12-01T08:00:00.000Z';
+const statedCategory = {
+  category: 'cz-standard-goods',
+  factRef: 'fact',
+  factRevisionRef: '1',
+  observedAt,
+  outcome: 'STATED',
+  productId,
+  variantId,
+};
+const publicNet = {
+  currencyCode: 'CZK',
+  monetaryBoundary: 'PRE_TAX',
+  netAmount: '200',
+  observedAt,
+  outcome: 'PRICED',
+  ownerRevision: 'revision',
+};
+const gross = {
+  currencyCode: 'CZK',
+  grossAmount: '242',
+  observedAt,
+  outcome: 'GROSS',
+  ownerRevision: 'revision',
+  vatRatePercent: '21',
+};
+
+/** The owners' Reads, each answering as told and recording what was asked. */
+const answeringOwners =
+  (
+    owners: Readonly<Record<string, Schema.JsonObject>>,
+    asked: string[],
+    sent: Map<string, unknown>,
+  ): typeof globalThis.fetch =>
+  (input, init) => {
+    const request = new Request(input, init);
+    const read = request.url.split('/reads/')[1] ?? '';
+    asked.push(read);
+    return request.json().then((body) => {
+      sent.set(read, body);
+      return Response.json(Object.entries(owners).find(([name]) => name === read)?.[1]);
+    });
+  };
+
+/** The price with Tax of a shown `200 CZK`, when the owners answer these; and which of them were asked. */
+const taxed = (answers: {
+  readonly category?: Schema.JsonObject;
+  readonly gross?: Schema.JsonObject;
+  readonly net?: Schema.JsonObject;
+}) =>
+  Effect.gen(function* askTax() {
+    const asked: string[] = [];
+    const sent = new Map<string, unknown>();
+    const owners = {
+      'catalog-tax-category': answers.category ?? statedCategory,
+      'public-gross-price': answers.gross ?? gross,
+      'public-offer-price': answers.net ?? publicNet,
+    };
+    const fetch = answeringOwners(owners, asked, sent);
+    const stated = yield* readTaxInclusivePrice(
+      channelWith(() => Effect.succeed(nothingListens)),
+      purchase,
+      issued,
+      { quantity: { resulting: '2' }, quantityBasis: { unitRuleRevision: 1 } },
+      { amount: '200.00', currencyCode: 'CZK' },
+    ).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)));
+    return { asked: asked.toSorted((left, right) => left.localeCompare(right)), sent, stated };
+  });
+
+describe('The price with Tax of a shown price', () => {
+  it.effect("is Tax's amount of the public price before Tax the page shows", () =>
+    Effect.gen(function* same() {
+      const { stated } = yield* taxed({});
+      expect(Option.getOrThrow(stated)).toStrictEqual({ amount: '242', currencyCode: 'CZK', vatRatePercent: '21' });
+    }),
+  );
+
+  it.effect("states a declared reduction with Tax's reference amount, and without one states none", () =>
+    Effect.gen(function* reduced() {
+      const startedAt = '2026-11-20T00:00:00.000Z';
+      const charges = [{ from: '2026-10-21T00:00:00.000Z', netAmount: '250', to: startedAt }];
+      const answers = {
+        category: { ...statedCategory, statedSince: '2026-01-01T00:00:00.000Z' },
+        net: { ...publicNet, reduction: { charges, startedAt } },
+      };
+      const referenced = yield* taxed({ ...answers, gross: { ...gross, referenceGrossAmount: '302.5' } });
+      expect(Option.getOrThrow(referenced.stated)).toStrictEqual({
+        amount: '242',
+        currencyCode: 'CZK',
+        reduction: { referenceAmount: '302.5', startedAt },
+        vatRatePercent: '21',
+      });
+      expect(referenced.sent.get('public-gross-price')).toMatchObject({
+        priorPrice: { categoryStatedSince: '2026-01-01T00:00:00.000Z', charges },
+      });
+      const unreferenced = yield* taxed(answers);
+      expect(Option.getOrThrow(unreferenced.stated)).not.toHaveProperty('reduction');
+    }),
+  );
+
+  it.effect('is not stated, and Tax is not asked, when the public price is another or no category is stated', () =>
+    Effect.gen(function* withheld() {
+      for (const answers of [
+        { net: { ...publicNet, netAmount: '199' } },
+        { net: { outcome: 'NO_PRICE', reason: 'PRICE_ABSENT' } },
+        { category: { outcome: 'NOT_STATED' } },
+      ]) {
+        const { asked, stated } = yield* taxed(answers);
+        expect(Option.isNone(stated)).toBe(true);
+        expect(asked).toStrictEqual(['catalog-tax-category', 'public-offer-price']);
+      }
     }),
   );
 });

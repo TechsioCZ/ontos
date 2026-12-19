@@ -1,5 +1,5 @@
-import { StorefrontAddressResponseSchema } from '@app/commerce-storefront-api-contracts/host-bindings';
-import { Effect, Match, Predicate, Schema } from 'effect';
+import { resourceAnswer } from './page-answer.ts';
+import { Effect, Predicate, Schema } from 'effect';
 import { StorefrontAddressesResponseSchema } from '../../../../../../packages/storefront-url-contracts/src/apis/storefront-addresses.ts';
 import { commandScopeOf } from '../addresses.ts';
 import { registryRead } from '../consumers.ts';
@@ -16,17 +16,6 @@ export interface Lookup {
   readonly url?: string;
 }
 
-const targetOf = (route: string, query: Readonly<Record<string, string>>) => {
-  const [, kind, id] = route.split('/');
-  return Match.value(kind).pipe(
-    Match.when('products', () => `product:${id}`),
-    Match.when('categories', () => `category:${id}`),
-    Match.when('contents', () => `content:${id}/${query['useKey']}/${query['scope']}`),
-    Match.when('homepage', () => 'homepage'),
-    Match.orElse(() => ''),
-  );
-};
-
 /** Public eligibility comes from the deployment's D24 credential. Only the independent
  * publication identity below can read reservations or unpublished targets. */
 export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openConsumer(
@@ -42,54 +31,67 @@ export const openConsumer = Effect.fn('Acceptance.openConsumer')(function* openC
     query: Readonly<Record<string, string>>,
     note: string,
   ) {
-    const target = targetOf(route, query);
-    const variant = route.split('/').at(4);
-    const resolve = Effect.fnUntraced(function* resolve(language: string) {
-      const params = new URLSearchParams({ language, marketId: deployment.client.marketId, target });
-      if (variant !== undefined) {
-        params.set('variantId', variant);
-      }
-      if (query['hint'] !== undefined) {
-        params.set('hintVariantId', query['hint'].slice('variant:'.length));
-      }
-      const path = `addresses?${params.toString()}`;
-      const response = yield* timed(world.storefrontCall({ bearer, path }));
-      const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
-      if (response.status !== 200) {
-        return yield* Effect.fail(`D24 address returned ${response.status} for ${note}`);
-      }
-      const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontAddressResponseSchema))(
-        response.text,
-      ).pipe(Effect.mapError(() => 'Invalid D24 address'));
-      if (!Predicate.isTagged(result, 'FOUND')) {
-        return { answer: { outcome: 'NOT_RESOLVED', reason: result._tag } satisfies Lookup, artifact };
-      }
-      if (result.variantId !== variant || result.language !== language) {
-        return yield* Effect.fail('Mismatched exact selection or language');
-      }
-      const link = new URL(result.path, `https://${result.host}`);
-      if (result.variantId !== undefined) {
-        link.searchParams.set('variant', result.variantId);
-      }
-      return {
-        answer: { navigationHint: result.navigationHint, outcome: 'RESOLVED', url: link.href } satisfies Lookup,
-        artifact,
-      };
+    const segments = route.split('/');
+    const endpoint = segments.slice(1, 3).join('/');
+    const variant = segments.at(4);
+    const language = query['language'] ?? '';
+    const params = new URLSearchParams({
+      host: deployment.fixture.hosts[0] ?? '',
+      marketId: deployment.client.marketId,
+      sellingLegalEntityId: deployment.client.sellingLegalEntityId,
     });
-    const primary = yield* resolve(query['language'] ?? '');
-    const alternates: { language: string; url: string }[] = [];
-    if (query['alternates'] === 'true') {
-      for (const { language } of deployment.fixture.languages) {
-        if (language !== query['language']) {
-          const { answer } = yield* resolve(language);
-          if (answer.url !== undefined) {
-            alternates.push({ language, url: answer.url });
-          }
-        }
+    for (const selector of ['language', 'contentId', 'contentScope']) {
+      const value = query[selector];
+      if (value !== undefined) {
+        params.set(selector, value);
       }
     }
-    const answer: Lookup = { ...primary.answer, alternates: { alternates } };
-    return { answer, artifact: primary.artifact };
+    if (variant !== undefined) {
+      params.set('variantId', variant);
+    }
+    if (query['hint'] !== undefined) {
+      params.set('hintVariantId', query['hint'].slice('variant:'.length));
+    }
+    const path = `${endpoint}?${params.toString()}`;
+    const response = yield* timed(world.storefrontCall({ bearer, path }));
+    const artifact = yield* recordEdge(context, row, deploymentId, path, note, response);
+    if (response.status !== 200) {
+      return yield* Effect.fail(`D24 address returned ${response.status} for ${note}`);
+    }
+    const answer = resourceAnswer(endpoint, response.text);
+    if (answer === null) {
+      return yield* Effect.fail(`Invalid D24 ${endpoint} response`);
+    }
+    const { page: result } = answer;
+    if (!Predicate.isTagged(result, 'FOUND')) {
+      return { answer: { outcome: 'NOT_RESOLVED', reason: result._tag } satisfies Lookup, artifact };
+    }
+    if (result.variantId !== variant || result.language !== language) {
+      return yield* Effect.fail('Mismatched exact selection or language');
+    }
+    if (result.canonicalUrl === undefined) {
+      return yield* Effect.fail('Missing canonical URL');
+    }
+    const link = new URL(result.canonicalUrl);
+    if (result.variantId !== undefined) {
+      link.searchParams.set('variant', result.variantId);
+    }
+    const alternates =
+      query['alternates'] === 'true' && result.alternates?.status === 'COMPLETE'
+        ? result.alternates.entries.map((entry) => ({
+            language: entry.language,
+            url: entry.url ?? '',
+          }))
+        : [];
+    return {
+      answer: {
+        alternates: { alternates },
+        navigationHint: result.navigationHint,
+        outcome: 'RESOLVED',
+        url: link.href,
+      } satisfies Lookup,
+      artifact,
+    };
   });
   const read = Effect.fn('Acceptance.inventory')(function* read(
     host: string,

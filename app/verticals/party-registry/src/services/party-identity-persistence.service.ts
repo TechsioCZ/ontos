@@ -141,7 +141,7 @@ export const insertPartyRecord = Effect.fn('PartyIdentityPersistenceService.inse
   yield* lockTenantIdentityWrites(transaction, tenantId);
   const evaluation = yield* requirePartySubjectEvidence(candidate).pipe(
     Effect.flatMap(Schema.encodeEffect(PartyEvidenceEvaluationSchema)),
-    Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))),
+    Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)),
   );
   const externalEvidence =
     candidate.provenance.externalEvidence === undefined
@@ -239,7 +239,7 @@ const evaluateTypeEnrichment = (current: PartyRecord, input: UpdatePartyIdentity
     subjectEvidence: input.subjectEvidence ?? [],
   }).pipe(
     Effect.flatMap(Schema.encodeEffect(PartyEvidenceEvaluationSchema)),
-    Effect.catchTag('SchemaError', (cause) => Effect.fail(unavailable(cause))),
+    Effect.catchTag('SchemaError', (cause) => cause.pipe(unavailable, Effect.fail)),
   );
 };
 

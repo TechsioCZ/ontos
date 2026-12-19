@@ -79,7 +79,7 @@ import type { CoreSearchStaffWriters } from '../search/foundation/contracts.ts';
 import { withFixtureStaffWriters } from './staff-writers.ts';
 
 export class NativeReadTestError extends Schema.TaggedError<NativeReadTestError>()('NativeReadTestError', {
-  cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())),
+  cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey),
   code: Schema.Literal('native_read_test_failed'),
   reason: Schema.String,
 }) {}

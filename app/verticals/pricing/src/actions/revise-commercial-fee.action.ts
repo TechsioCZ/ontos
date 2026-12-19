@@ -295,7 +295,7 @@ export const handleReviseCommercialFee = Effect.fn('ReviseCommercialFeeAction.ha
       context.services,
     ).pipe(
       Effect.catchTag('ReviseCommercialFeeAcknowledgementRequired', (warning) =>
-        Effect.succeed(commitActionThenReject(warning)),
+        warning.pipe(commitActionThenReject, Effect.succeed),
       ),
     );
     yield* context.recordAuditEvidence({

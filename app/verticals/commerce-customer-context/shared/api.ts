@@ -124,6 +124,7 @@ import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-c
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
 import { PrivacyRetentionObligationsApi } from './apis/privacy-retention-obligations.ts';
 import { ProfileReconciliationReadApi } from './apis/profile-reconciliation-read.ts';
+import { PublicMinimumQuantityApi } from '@app/commerce-customer-context-contracts/public-minimum-quantity';
 import { PurchaseCurrencyPolicyCurrentApi } from './apis/purchase-currency-policy-current.ts';
 import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resolution.ts';
 import { PurchaseLimitEvaluationApi } from './apis/purchase-limit-evaluation.ts';
@@ -335,6 +336,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PrivacyMeasureExecutionApi
   | typeof PrivacyRetentionObligationsApi
   | typeof ProfileReconciliationReadApi
+  | typeof PublicMinimumQuantityApi
   | typeof PurchaseCurrencyPolicyCurrentApi
   | typeof PurchasingContextResolutionApi
   | typeof PurchaseCurrencyResolutionApi
@@ -515,6 +517,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PrivacyMeasureExecutionApi)
   .addHttpApi(PrivacyRetentionObligationsApi)
   .addHttpApi(ProfileReconciliationReadApi)
+  .addHttpApi(PublicMinimumQuantityApi)
   .addHttpApi(PurchaseCurrencyPolicyCurrentApi)
   .addHttpApi(PurchaseCurrencyResolutionApi)
   .addHttpApi(PurchaseLimitEvaluationApi)

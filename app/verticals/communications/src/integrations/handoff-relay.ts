@@ -48,12 +48,18 @@ const credentialOf = (tenantId: string) =>
     Effect.option,
     Effect.map(
       Option.flatMap((configured) => {
-        const keys = Option.getOrElse(decodeDocument(Redacted.value(configured)), () => []).flatMap((entry) =>
-          Option.match(decodeEntry(entry), {
-            onNone: () => [],
-            onSome: (decoded) => (decoded.tenantId === tenantId ? [decoded.apiKey] : []),
-          }),
-        );
+        const keys = configured
+          .pipe(
+            Redacted.value,
+            decodeDocument,
+            Option.getOrElse(() => []),
+          )
+          .flatMap((entry) =>
+            Option.match(decodeEntry(entry), {
+              onNone: () => [],
+              onSome: (decoded) => (decoded.tenantId === tenantId ? [decoded.apiKey] : []),
+            }),
+          );
         return keys.length === 1 ? Option.fromNullishOr(keys[0]) : Option.none();
       }),
     ),

@@ -195,11 +195,13 @@ export const makeActionPermissionLive = (
   loadConfiguration: () => Effect.Effect<SpiceDbConfigValue, SpiceDbConfigError> = loadSpiceDbConfig,
 ): Effect.Effect<ActionPermissionService, never, Scope.Scope> =>
   Effect.matchEffect(loadConfiguration(), {
-    onFailure: (cause) => Effect.succeed(unavailablePermissionService(cause)),
+    onFailure: (cause) => cause.pipe(unavailablePermissionService, Effect.succeed),
     onSuccess: (configuration) =>
       acquirePermissionClientResource(() => clientFactory(configuration, SPICEDB_CHECK_TIMEOUT_MS)).pipe(
         Effect.map(makeActionPermissionService),
-        Effect.catchTag('ActionPermissionCheckError', (cause) => Effect.succeed(unavailablePermissionService(cause))),
+        Effect.catchTag('ActionPermissionCheckError', (cause) =>
+          cause.pipe(unavailablePermissionService, Effect.succeed),
+        ),
       ),
   });
 

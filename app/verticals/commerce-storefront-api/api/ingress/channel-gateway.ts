@@ -1,3 +1,8 @@
+import {
+  ownerResponseTransport,
+  ownerResponseLimits,
+  STOREFRONT_RESPONSE_BYTES,
+} from '../../src/integrations/storefront-owner/storefront-owner-response-budget.service.ts';
 import { makeStorefrontProblem, StorefrontProblemSchema } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontChannel,
@@ -77,6 +82,7 @@ import {
   channelRouteLimits,
   channelRoutes,
   isChangeForm,
+  PUBLISHED_CHANNEL_ROUTES,
 } from './channel-routes.ts';
 import type {
   ChangeRouteKey,
@@ -288,6 +294,16 @@ export const publicAction = <const Key extends ChangeRouteKey, Request, Success,
 export const channelOutboundTransport = Context.make(FetchHttpClient.RequestInit, {
   cache: 'no-store',
   redirect: 'manual',
+});
+
+/** Capture the request's host context at the HTTP-to-transport adapter seam. */
+export const boundedOwnerFetch = Effect.fn('Storefront.boundOwnerResponses')(function* boundedOwnerFetch(
+  fetch: typeof globalThis.fetch,
+  limits: { readonly perResponse: number; readonly total: number } = ownerResponseLimits,
+  deadlineMillis?: number,
+) {
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  return ownerResponseTransport(run, fetch, limits, deadlineMillis ?? 60_000);
 });
 
 /** Required deployment configuration, read per request so that a missing value fails only that request. */
@@ -609,7 +625,7 @@ const challengeOf = (problem: StorefrontProblem): string =>
 
 const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
+    response.pipe(HttpServerResponse.setHeader(name, value), Effect.succeed),
   );
 
 /**
@@ -716,6 +732,24 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
   return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
 });
 
+/** A known response-budget exhaustion is an operational failure, never an internal defect. */
+export const oversizedResponseCause = (routeKey: ChannelRouteKey): StorefrontProblemCause => {
+  const { form } = channelRoutes[routeKey];
+  if (isChangeForm(form)) {
+    return { code: 'ACTION_COMMIT_UNCONFIRMED' };
+  }
+  if (routeKey.startsWith('products.')) {
+    return { code: 'PRODUCT_DATA_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('contents.')) {
+    return { code: 'CONTENT_UNAVAILABLE' };
+  }
+  if (routeKey.startsWith('search.')) {
+    return { code: 'SEARCH_UNAVAILABLE' };
+  }
+  return { code: form === 'customerRead' ? 'CUSTOMER_DATA_UNAVAILABLE' : 'AUTHORIZATION_UNAVAILABLE' };
+};
+
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /** A visitor's change: its idempotency key, admitted with the headers, and the moment it is forwarded. */
@@ -770,6 +804,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       Effect.catchTag('ConfigError', () => fail(configurationUnavailable)),
     );
     const route = channelRoutes[routeKey];
+    const transport = yield* boundedOwnerFetch(
+      Context.get(propagation, FetchHttpClient.Fetch),
+      ownerResponseLimits,
+      limits.deadlineMillis,
+    );
     const sent = yield* Ref.make(false);
 
     const [inFlightLimit, requestRate, namedLimits] = yield* Config.all([
@@ -785,10 +824,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const admittedHeaders = yield* admitChannelRequestHeaders(routeKey, request.headers);
       const { channel } = admittedHeaders;
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const claimAttempt = yield* makeAttemptBudget(
-        requestOwnerAttempts(routeKey, limits.maxOwnerAttempts, request.url),
-        fail,
-      );
+      const claimAttempt = yield* makeAttemptBudget(requestOwnerAttempts(routeKey, limits.maxOwnerAttempts), fail);
       const delegation = { claimAttempt, owners, refuse: fail, retryAfter, searchRead: isSearchRead(routeKey), token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
@@ -802,6 +838,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         tenantId: token.tenantId,
       };
       const registration = yield* requireCurrentApplication(application);
+      if (
+        PUBLISHED_CHANNEL_ROUTES.has(routeKey) &&
+        registration.publicPublicationChannels?.includes(channel) !== true
+      ) {
+        return yield* fail({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+      }
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = route.form === 'publicRead' || route.form === 'publicAction';
@@ -829,6 +871,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
               ...('guestSessionRef' in admittedHeaders
                 ? { guestSessionRef: admittedHeaders.guestSessionRef }
                 : undefined),
+              storefrontApplicationId: registration.storefrontApplicationId,
             }),
           ),
         ),
@@ -867,6 +910,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     });
 
     return yield* run.pipe(
+      Effect.provideContext(Context.make(FetchHttpClient.Fetch, transport)),
+      Effect.flatMap((response) =>
+        Predicate.isTagged(response.body, 'Uint8Array') && response.body.body.byteLength > STOREFRONT_RESPONSE_BYTES
+          ? fail(oversizedResponseCause(routeKey))
+          : Effect.succeed(response),
+      ),
       Effect.catchTag('ChannelAdmissionRejected', ({ code }) => fail({ code })),
       Effect.timeoutOrElse({
         duration: Duration.millis(limits.deadlineMillis),

@@ -256,7 +256,7 @@ customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)
    missing key or a smaller number answers that route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
    `commerce.market-catalog` and `commerce.catalog`. Pricing's database migrations are applied.
-3. **Pricing's module binding.** Pricing calls Customer Context, Catalog and Market Catalog while it
+3. **Pricing's module binding.** Pricing calls Customer Context, Catalog, Market Catalog and Promotion (when installed) while it
    answers: its module credential, Shell gateway URL and entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
    updated with every release.
 4. **Customer Context** purchasing context key (`ONTOS_PURCHASING_CONTEXT_KEY`), a Current Purchase
@@ -359,9 +359,10 @@ The route limit keys of these routes begin with `counterparty-profile.`, `counte
 existing `ONTOS_STOREFRONT_ROUTE_LIMITS` value, a local `.env` included, needs the new keys **before or
 with** the release.
 
-The host binding read adds the route key `host-bindings.read` (at least 2 owner attempts), and a deployment that
-serves a storefront through it must add the entry before or with the release; without it that one route answers 503
-`STOREFRONT_CONFIGURATION_UNAVAILABLE`. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
+Set `products.detail`, `contents.read` and `contents.list` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
+to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list` and 8 each
+for `contents.product-read` and `contents.variant-read`.
+Remove the former host lookup, address lookup and guest issuance limits. The scoped Content positions (`contentScope=CHANNEL|STOREFRONT`) are keyed by
 `ONTOS_STOREFRONT_CURSOR_KEY`: rotating it makes every scoped position a storefront holds refused, and the storefront
 restarts its Content feed from `0`. Publishing Content for a Channel or Storefront also needs the staff capability
 `commerce.storefront-registry.storefront-application.read-current` for the publisher, because Content confirms the
@@ -658,8 +659,12 @@ remove it.
 
 Off until an operator switches it on by name
 ([ADR-0036](../adr/0036-display-price-before-a-cart.md)), **after** a security review of the relay: one
-entry for each destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
-`"sourceAudience": "pricing"`, and the storefront's `gateway-context` entry for `pricing`. A
+entry for each required destination (`commerce-customer-context`, `catalog`, `commerce-market-catalog`,
+`promotion` when installed), each with `"sourceAudience": "pricing"`, and the storefront's `gateway-context`
+entry for `pricing`. The separate Promotion pair was retained by the Product Owner on 19 December 2026 but is
+**not security-signed-off**. Do not add its grant until the conditions in
+[ADR-0035](../adr/0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion)
+are satisfied and the named security review is recorded. Do not enable a broader relay for Cart. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
 `commerce-customer-context`, never admits Pricing. Beside the list above:
 

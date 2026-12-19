@@ -30,6 +30,13 @@ export const pricingMcpContribution = defineOntosMcpContribution({
         en: 'Manage a standing external price source policy',
       },
     },
+    'manage-price-reduction': {
+      destructive: true,
+      title: {
+        cs: 'Spravovat vyhlášenou slevu z ceny',
+        en: 'Manage a declared price reduction',
+      },
+    },
     'manage-product-commercial-fees-bulk': {
       title: {
         cs: 'Hromadně spravovat poplatky produktů',
@@ -141,6 +148,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
     },
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'price-source-result-lookup': OntosMcpHidden,
+    // Owner-to-owner read of the public price; never a general agent tool.
+    'public-offer-price': OntosMcpHidden,
     'quantity-tier-result-lookup': 'hidden',
     'quotation-result-lookup': 'hidden',
     'quotation-verification': 'hidden',

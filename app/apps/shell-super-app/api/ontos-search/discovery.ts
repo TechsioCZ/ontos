@@ -201,7 +201,7 @@ export const NARROWER_FIELD_REASON =
 
 /** The client-held continuation: Core's cursor as URL-safe Base64 of its JSON form. */
 const ContinuationSchema = Schema.StringFromBase64Url.pipe(
-  Schema.decodeTo(Schema.fromJsonString(Schema.toEncoded(CoreSearchStructuredCursorSchema))),
+  Schema.decodeTo(CoreSearchStructuredCursorSchema.pipe(Schema.toEncoded, Schema.fromJsonString)),
 );
 const decodeContinuation = Schema.decodeUnknownEffect(ContinuationSchema);
 const encodeContinuation = Schema.encodeEffect(ContinuationSchema);
@@ -667,9 +667,11 @@ const respond = (
     results: page.results,
     total: page.total,
   };
-  return decodeResponse(
-    Option.match(page.next, { onNone: () => answer, onSome: (next) => ({ ...answer, next }) }),
-  ).pipe(Effect.mapError((failure) => unavailable(failure._tag)));
+  return page.next.pipe(
+    Option.match({ onNone: () => answer, onSome: (next) => ({ ...answer, next }) }),
+    decodeResponse,
+    Effect.mapError((failure) => unavailable(failure._tag)),
+  );
 };
 
 /** The authorized units Core reports as serving nothing yet: not ready, never an empty match. */

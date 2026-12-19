@@ -29,3 +29,4 @@ export { MediaRestoreHold, mediaRestoreHoldLayer } from './restore-hold.ts';
 export { makeS3ObjectStorage } from './s3-object-storage.ts';
 export { recordAssetIntegrityFailureAction } from '../modules/actions/record-asset-integrity-failure.action.ts';
 export type { MediaVerifiableAsset as MediaVerifiableAssetOffer } from './verified-read.ts';
+export { checkPublicMedia, openPublicMedia } from './public-serving.ts';

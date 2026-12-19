@@ -27,8 +27,11 @@ const AuditEvidenceSchema = Schema.Struct({
   businessCode: Schema.String,
   governanceOwnerId: Schema.toEncoded(Schema.String.pipe(Schema.brand('PrivacyGovernanceOwnerId'))),
   purposeId: Schema.toEncoded(Schema.String.pipe(Schema.brand('PrivacyPurposeId'))),
-  versionId: Schema.toEncoded(
-    Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)).pipe(Schema.brand('PrivacyVersionId')),
+  versionId: Schema.String.pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.brand('PrivacyVersionId'),
+    Schema.toEncoded,
   ),
 });
 const domainEvents = {} as const;

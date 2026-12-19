@@ -226,7 +226,7 @@ it.layer(services, { excludeTestServices: true })((suite) =>
         );
         const healthy = yield* port.assess(ready.alternate);
         expect(healthy).toMatchObject({ purpose: 'PRICING', selection: ready.alternate, status: 'VALID' });
-        const at = yield* Schema.decodeUnknownEffect(PricingInstantSchema)(DateTime.formatIso(ready.observedAt));
+        const at = yield* ready.observedAt.pipe(DateTime.formatIso, Schema.decodeUnknownEffect(PricingInstantSchema));
         const { tenantId } = ready.actor;
         const root = yield* Schema.decodeUnknownEffect(PricingCurrencySupportRootRefSchema)({
           moduleId: 'commerce.pricing',

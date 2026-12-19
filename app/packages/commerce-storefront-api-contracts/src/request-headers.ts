@@ -55,7 +55,7 @@ export const StorefrontIdempotencyKeySchema = idempotencyKeyText.pipe(
   Schema.decodeTo(idempotencyKeyText),
 );
 
-/** Customer Context's reference of one Guest session, as the issue route answers it. It grants no access by itself. */
+/** An existing Guest session reference issued by Customer Context. It grants no access by itself. */
 export const StorefrontGuestSessionRefSchema = Schema.String.check(
   Schema.isPattern(/^ccc:guest-session:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
 );
@@ -68,10 +68,13 @@ export const STOREFRONT_PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront
 
 /**
  * Whether a route reads the optional Guest session header: exactly the ones that ask for a Guest's purchasing context of
- * a purchase of a visible Product. The Market list asks the same owner for display currencies only and reads none.
+ * a purchase of a visible Product on `B2C`, the only Channel a Guest session is issued for. The Market list asks the
+ * same owner for display currencies only and reads none.
  */
-export const storefrontAcceptsGuestSession = (ownerOperations: readonly string[]) =>
-  ownerOperations.includes(STOREFRONT_PRODUCT_VISIBILITY) && ownerOperations.includes(STOREFRONT_PURCHASING_CONTEXT);
+export const storefrontAcceptsGuestSession = (ownerOperations: readonly string[], channels: readonly string[]) =>
+  channels.includes('B2C') &&
+  ownerOperations.includes(STOREFRONT_PRODUCT_VISIBILITY) &&
+  ownerOperations.includes(STOREFRONT_PURCHASING_CONTEXT);
 
 const readHeaderFields = {
   'ontos-channel': StorefrontChannelSchema,

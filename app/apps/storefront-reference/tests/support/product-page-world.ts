@@ -1,7 +1,6 @@
 import {
   CallLimits,
   D24DisclosureGate,
-  D24HostAdmission,
   D24Reader,
   RetailPriceReads,
   StorefrontOwnerFacts,
@@ -15,11 +14,13 @@ import { registryPageLayer } from '@app/storefront-foundation/resolution';
 import {
   documentedBody as documented,
   fakeNetwork,
+  hostAdmissionDouble,
   json,
   referenceTokenIssued,
 } from '@app/storefront-foundation/testing';
 import type { SeenRequest } from '@app/storefront-foundation/testing';
 import { CsrfTokens } from '@app/storefront-foundation/bff';
+import { HostResolutionSchema } from '@app/storefront-url-contracts';
 import { Duration, Layer, Redacted, Schema } from 'effect';
 import { Digest, Kdf, Mac, SecureRandom } from 'effect/crypto';
 
@@ -66,7 +67,6 @@ const profileOf = (
   Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)({
     application: identity,
     approvedHosts: [host, alternateHost].map((name) => ({ host: name, origin: `https://${name}` })),
-    bindingSnapshot: 'a'.repeat(64),
     contentUses: { homepage: tenantUses(homepageUses), product: tenantUses(uses) },
     d24: {
       apiBaseUrl: 'https://api.example.test/commerce-storefront-api-api',
@@ -117,6 +117,11 @@ const productAddress = (id: string, path: string) => ({
 });
 
 const isToken = (seen: SeenRequest) => seen.url.pathname.endsWith('/auth/oauth2/token');
+const publicPath = (url: URL) =>
+  url.pathname.endsWith('/contents')
+    ? url.searchParams.get('path')
+    : decodeURIComponent(url.pathname.slice(url.pathname.lastIndexOf('/') + 1));
+
 const localeOf = (seen: SeenRequest) => seen.url.searchParams.get('locale') ?? '';
 
 export interface ProductWorldOptions {
@@ -135,6 +140,8 @@ export interface ProductWorldOptions {
   readonly movedTo?: string;
   /** The public name every language's Product page starts with. */
   readonly name?: string;
+  /** A valid Product by ID, missing the requested localized representation. */
+  readonly plainProduct?: boolean;
   /** The text the Product's Content starts with. */
   readonly text?: string;
   readonly unassigned?: number;
@@ -146,6 +153,7 @@ export interface ProductWorldOptions {
 /** A Product with an address and a text in every language, which the Storefront API never discloses. */
 export const hiddenProductId = uuid(900);
 export const hiddenSlug = 'skryta';
+const CONTENT_READ = 'contents.read';
 const PRODUCT_DETAIL = 'products.detail';
 
 const linkSpan = (n: number) => ({
@@ -176,6 +184,7 @@ export const productWorld = ({
   links = 0,
   movedTo,
   name = 'Vrtačka',
+  plainProduct = false,
   text = 'Text ',
   unassigned = 0,
   uses = ['product-description'],
@@ -252,76 +261,153 @@ export const productWorld = ({
         type: 'paragraph',
       },
     ],
+    destinations: Array.from({ length: links }, (_, n) => uuid(100 + n)).flatMap((id) =>
+      hiddenIds.has(id)
+        ? []
+        : placed.flatMap((entry) =>
+            entry.language === seen.url.searchParams.get('language') &&
+            entry.target.kind === 'PRODUCT' &&
+            entry.target.productId === id
+              ? [{ productId: id, url: `https://${host}${entry.path}` }]
+              : [],
+          ),
+    ),
     language: seen.url.searchParams.get('language') ?? 'cs',
     useKey: seen.url.pathname.split('/').at(-1) ?? '',
   });
+  const reply = (resource: Readonly<Record<string, Schema.Json>>) =>
+    json(200, {
+      hostRevision: 1,
+      indexable: true,
+      ...designation,
+      context: documented('context.read', 200),
+      ...resource,
+    });
+  const localizedProduct = (seen: SeenRequest, language: WorldLanguage, id: string) => {
+    const product = documented(
+      PRODUCT_DETAIL,
+      200,
+      { locale: 'cs-CZ' },
+      {
+        locale: LANGUAGES[language].locale,
+        name: `${publicName} ${language}`,
+        productId: id,
+        variants: [{ name: 'Základní', unitId, unitLabel: 'ks', variantId }],
+      },
+    );
+    if (seen.url.searchParams.get('variantId') !== variantId) {
+      return { product };
+    }
+    const selected = { product, variantId };
+    if (!seen.url.searchParams.has('quantity')) {
+      return selected;
+    }
+    const quantity = askedQuantity(seen);
+    const price = changedAmount === undefined ? { quantity } : { amount: changedAmount, quantity };
+    return {
+      ...selected,
+      purchase: {
+        availability: documented('products.availability', 200, undefined, { availability: stockOf(quantity) }),
+        price: documented('products.price', 200, undefined, { price }),
+      },
+    };
+  };
+  const placement = (path: string | null, requestedHost: string | null) => {
+    const alias = aliases.get(path ?? '');
+    const destination = alias?.path ?? path;
+    const disposition = alias?.disposition ?? (requestedHost === alternateHost ? 'PERMANENT' : 'CANONICAL');
+    const row = placed.find(
+      (entry) => entry.path === destination && (requestedHost === host || requestedHost === alternateHost),
+    );
+    return { disposition, row };
+  };
   const network = fakeNetwork([
     [isToken, referenceTokenIssued('token-1')],
-    [(seen) => seen.url.pathname.endsWith('/context'), json(200, documented('context.read', 200))],
     [
-      (seen) => seen.url.pathname.endsWith('/host-bindings'),
-      json(
-        200,
-        documented('host-bindings.read', 200, undefined, {
-          hosts: [host, alternateHost].map((domain) => ({ host: domain, revision: 1 })),
-          routing: {
-            bindingSnapshot: 'a'.repeat(64),
-            defaultLanguage: 'cs',
-            indexable: true,
-            languages: profile.languages,
-            ...designation,
-          },
-          storefrontAppId: identity.storefrontAppId,
-          storefrontApplicationId: identity.storefrontApplicationId,
-          tenantId,
-        }),
-      ),
+      (seen) => seen.url.pathname.endsWith('/context') && !seen.url.searchParams.has('view'),
+      json(200, documented('context.read', 200)),
     ],
     [
-      (seen) => seen.url.pathname.endsWith('/addresses'),
+      ({ url }) => plainProduct && url.pathname.includes('/products/%2F'),
+      () => json(200, documented(PRODUCT_DETAIL, 200, { locale: 'cs-CZ' })),
+    ],
+    [
+      ({ url }) =>
+        url.searchParams.has('host') && /\/(?:products\/%2F[^/]+|contents(?:\/%2F[^/]+)?)$/u.test(url.pathname),
       (seen: SeenRequest) => {
         const params = seen.url.searchParams;
-        const reference = params.get('target');
+
         if (addressOutage) {
           return json(503, documented(PRODUCT_DETAIL, 503));
         }
-        const path = params.get('path');
+        const path = publicPath(seen.url);
         if (path === '/cs/cs-p/retired') {
-          return json(200, { _tag: 'GONE' });
+          return reply({ _tag: 'GONE' });
         }
-        const alias = aliases.get(path ?? '');
-        const destination = alias?.path ?? path;
-        const requestedHost = params.get('host');
-        const row = placed.find(
-          (entry) =>
-            entry.language === params.get('language') &&
-            (reference === null
-              ? entry.path === destination && (requestedHost === host || requestedHost === alternateHost)
-              : entry.reference === reference),
-        );
+        const { disposition, row } = placement(path, params.get('host'));
         if (row === undefined || (row.target.kind === 'PRODUCT' && hiddenIds.has(row.target.productId))) {
-          return json(200, { _tag: 'UNKNOWN' });
+          return reply({ _tag: 'UNKNOWN' });
         }
         if (row.target.kind === 'PRODUCT' && row.target.productId === productId && refusedWith !== undefined) {
-          return refusedWith === 404 ? json(200, { _tag: 'UNKNOWN' }) : json(503, documented(PRODUCT_DETAIL, 503));
+          return refusedWith === 404 ? reply({ _tag: 'UNKNOWN' }) : json(503, documented(PRODUCT_DETAIL, 503));
+        }
+        if (row.target.kind === 'PRODUCT_CATEGORY') {
+          return reply({ _tag: 'UNKNOWN' });
         }
         const found = {
           _tag: 'FOUND',
-          disposition: alias?.disposition ?? (requestedHost === alternateHost ? 'PERMANENT' : 'CANONICAL'),
+          canonicalUrl: `https://${host}${row.path}`,
+          disposition,
           host,
           language: row.language,
           path: row.path,
-          revision: reference !== null && row.language === changedRevisionFor ? 2 : 1,
-          target: row.target,
+          revision: 1,
         };
-        if (params.get('alternates') !== 'true') {
-          return json(200, found);
-        }
+
         const entries = placed
           .filter((entry) => entry.reference === row.reference && entry.language !== row.language)
-          .map(({ language, path: otherPath }) => ({ host, language, path: otherPath }));
-        const revision = entries.some(({ language }) => language === changedRevisionFor) ? 2 : found.revision;
-        return json(200, { ...found, alternates: { entries, revision, status: alternateStatus } });
+          .map(({ language, path: otherPath }) => ({
+            host,
+            language,
+            path: otherPath,
+            url: `https://${host}${otherPath}`,
+          }));
+        const revision = [row.language, ...entries.map(({ language }) => language)].some(
+          (language) => language === changedRevisionFor,
+        )
+          ? 2
+          : found.revision;
+        if (row.target.kind === 'CONTENT') {
+          return reply({
+            ...found,
+            alternates: { entries, revision, status: alternateStatus },
+            content: documented(CONTENT_READ, 200, undefined, {
+              ...publishedText(seen),
+              contentId: articleId,
+              kind: 'ARTICLE',
+              language: row.language,
+              title: articleTitles.get(row.language) ?? 'Test article',
+              useKey: 'about',
+            }),
+            contentScope: row.target.contentScope,
+          });
+        }
+        if (row.target.kind === 'HOMEPAGE') {
+          const homepage = homepageUses.map((useKey) => ({
+            content: documented(CONTENT_READ, 200, undefined, {
+              ...publishedText(seen),
+              language: row.language,
+              useKey,
+            }),
+            contentScope: 'TENANT',
+          }));
+          return reply({ ...found, alternates: { entries, revision, status: alternateStatus }, entries: homepage });
+        }
+        return reply({
+          ...found,
+          ...localizedProduct(seen, row.language, row.target.productId),
+          alternates: { entries, revision, status: alternateStatus },
+        });
       },
     ],
     [(seen) => /\/products\/[^/]+$/u.test(seen.url.pathname), (seen: SeenRequest) => detail(seen)],
@@ -349,7 +435,7 @@ export const productWorld = ({
       (seen: SeenRequest) =>
         json(
           200,
-          documented('contents.read', 200, undefined, {
+          documented(CONTENT_READ, 200, undefined, {
             ...publishedText(seen),
             contentId: articleId,
             kind: 'ARTICLE',
@@ -383,7 +469,17 @@ export const productWorld = ({
   );
   const layer = Layer.mergeAll(
     registryPageLayer.pipe(Layer.orDie),
-    D24HostAdmission,
+    hostAdmissionDouble(
+      new Map(
+        profile.approvedHosts.map(({ host: domain }) => [
+          domain,
+          Schema.decodeUnknownSync(HostResolutionSchema)({
+            binding: { application: identity, bindingRevision: 1, host: domain, state: 'CURRENT' },
+            outcome: 'BOUND',
+          }),
+        ]),
+      ),
+    ),
     RetailPriceReads.layer,
     mediaDeliveryBlocked,
     categoryPageUnavailable,
@@ -397,6 +493,11 @@ export const productWorld = ({
     productPath: `/cs/cs-p/${slugOf('cs')}`,
     profile,
     reads,
+    server: D24Reader.connectionLayer.pipe(
+      Layer.provideMerge(CallLimits.layer),
+      Layer.provideMerge(StorefrontTokenProvider.connectionLayer),
+      Layer.provideMerge(base),
+    ),
     /** From now on the Storefront API answers the page's own Product with this status. */
     refuseProduct: (status: 404 | 503) => {
       refusedWith = status;

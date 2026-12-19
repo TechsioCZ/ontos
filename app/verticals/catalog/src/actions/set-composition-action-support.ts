@@ -65,6 +65,9 @@ export const handleSetCompositionMutation = Effect.fn('SetCompositionAction.hand
       lifecycleState: payload.lifecycleState,
       revision,
     };
+    if (payload.definedBy !== undefined) {
+      Object.assign(publishInput, { definedBy: payload.definedBy });
+    }
     if (payload.effectiveTo !== undefined) {
       Object.assign(publishInput, { effectiveTo: DateTime.toDateUtc(DateTime.makeUnsafe(payload.effectiveTo)) });
     }

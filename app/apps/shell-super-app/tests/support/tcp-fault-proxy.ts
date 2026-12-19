@@ -6,7 +6,7 @@ import { Effect } from 'effect';
  * a network partition looks like to the client. Test support only; no production barrel exports it.
  */
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 type Server = ReturnType<typeof net.createServer>;
 type Socket = ReturnType<typeof net.connect>;
 

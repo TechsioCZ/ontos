@@ -55,7 +55,7 @@ export type OrganizationMigrationFixtureInput = typeof SeedSchema.Type & {
 };
 export class OrganizationMigrationFixtureError extends Schema.TaggedError<OrganizationMigrationFixtureError>()(
   'OrganizationMigrationFixtureError',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 const unavailable = (cause?: unknown) => {
   const reason = 'The owned isolated INTERNAL Party organization migration fixture is unavailable';

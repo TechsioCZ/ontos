@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { ResolveCommerceMarketRequestSchema } from '../../shared/apis/resolve-commerce-market.ts';
+import { ResolveCommerceMarketRequestSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { EligibleMarketTuple, MarketLifecycle } from '../../shared/market-contracts.ts';
 import { discoverEligibleMarketTuples, resolveCommerceMarket } from '../../src/domain/market-resolution.ts';
 import type { MarketEligibilitySnapshot } from '../../src/domain/market-resolution.ts';

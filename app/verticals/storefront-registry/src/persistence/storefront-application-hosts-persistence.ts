@@ -46,6 +46,7 @@ const readHostsRoutine = defineScopedRoutine({
 type BoundPayload = Extract<typeof HostsPayloadSchema.Type, { readonly _tag: 'bound' }>;
 export type StorefrontApplicationHosts = Omit<BoundPayload, '_tag'> & {
   readonly address?: typeof BindingAddressSchema.Type;
+  readonly destinations?: readonly (typeof BindingAddressSchema.Type)[];
 };
 
 export interface StorefrontApplicationHostsPersistence {
@@ -220,6 +221,31 @@ export const storefrontApplicationHostsPersistence = (
         ),
       ),
       Effect.flatMap((bound) => {
+        const { products } = request;
+        if (Option.isSome(bound) && products !== undefined) {
+          const binding = bound.value;
+          const routes =
+            binding.routing?.languages.filter(
+              (route) =>
+                route.enabled &&
+                (products.language === undefined || route.language === products.language) &&
+                (products.locale === undefined || route.catalogLocale === products.locale),
+            ) ?? [];
+          const [route] = routes;
+          if (route === undefined || routes.length !== 1) {
+            return Effect.succeed(Option.some({ ...binding, destinations: [] }));
+          }
+          return Effect.forEach(
+            [...new Set(products.ids)],
+            (id) =>
+              resolveBinding(transaction, binding, {
+                channel: products.channel,
+                language: route.language,
+                selector: { _tag: 'TARGET', reference: `product:${id}` },
+              }),
+            { concurrency: 1 },
+          ).pipe(Effect.map((destinations) => Option.some({ ...binding, destinations })));
+        }
         if (Option.isNone(bound) || request.lookup === undefined) {
           return Effect.succeed(bound);
         }

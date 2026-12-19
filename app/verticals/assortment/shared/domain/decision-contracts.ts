@@ -564,7 +564,7 @@ export type AssortmentPublicDecisionResponse = typeof AssortmentPublicDecisionRe
 /** Governed explanation/evidence is an owner-internal contract, not a public response. */
 export const AssortmentDecisionEvidenceSchema = Schema.Struct({
   boundaryPath: Schema.optionalKey(AssortmentBoundaryPathSchema),
-  candidates: Schema.optionalKey(Schema.Array(AssortmentCandidateSchema)),
+  candidates: AssortmentCandidateSchema.pipe(Schema.Array, Schema.optionalKey),
   factCurrentness: Schema.Array(AssortmentFactCurrentnessEvidenceSchema),
   operationTime: InstantSchema,
   setCompleteness: Schema.Array(AssortmentSetCompletenessEvidenceSchema),

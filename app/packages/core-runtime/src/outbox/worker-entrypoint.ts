@@ -1,4 +1,5 @@
 export {
+  SystemPrincipalContextDeniedError,
   SystemPrincipalContextResolver,
   SystemPrincipalContextResolverLive,
   registeredAdmissionAuthContextRef,
@@ -6,7 +7,16 @@ export {
 export { registerSystemWorkload } from '../auth/system-workload-registration.ts';
 /** Focused server-only entrypoint used to bundle the combined Outbox Worker host and its MicroVertical entries. */
 export { defineAction, defineActionOwnerPermissions, defineActionResourcePermission } from '../actions/definition.ts';
-export { ActionPermissionCheckError } from '../actions/errors.ts';
+export { ActionPermissionCheckError, ActionPermissionDenied } from '../actions/errors.ts';
+// An owner whose scheduler acts through its own registered system Actions runs Core's Action runtime in the host.
+export { ActionRuntime, makeActionRuntimeLive } from '../actions/runtime.ts';
+export { ModuleStateDeniedError } from '../modules/module-state-gate-errors.ts';
+export { tenantStatesAllowingAccess } from '../modules/module-state-gate.ts';
+export { TenantModuleStateService, TenantModuleStateServiceLive } from '../modules/tenant-module-state-service.ts';
+// An owner whose worker builds the module of its public routes loads their service, which reads the Tenant status.
+export { TenantServingStatus } from '../modules/tenant-serving-status.ts';
+export { TenantWorkloadBindingStatus } from '../modules/tenant-workload-binding-status.ts';
+export { DatabaseConnectionError } from '../db/client.ts';
 export { commitActionThenReject } from '../actions/context.ts';
 export { actionChangeCommitReadServices, readActionChangeCommit } from '../actions/commit-lookup.ts';
 export { defineMicroverticalPolicy, denyPolicy } from '../actions/policy.ts';
@@ -53,7 +63,11 @@ export {
 export { defineOntosModuleManifest, OntosModuleIdSchema } from '../modules/manifest.ts';
 export { defineOntosMcpContribution, OntosMcpHidden } from '../modules/mcp-contribution.ts';
 export { defineTenantModuleEntrypoint } from '../modules/module-entrypoint.ts';
-export { defineScopedRoutine, ScopedRoutineInvocationError } from '../db/scoped-routine.ts';
+export {
+  defineScopedRoutine,
+  ScopedRoutineInvocationError,
+  scopedRoutineInvokerFromTransaction,
+} from '../db/scoped-routine.ts';
 export {
   ActionAuthorizationPreflightDatabase,
   ActionAuthorizationPreflightDatabaseLive,
@@ -90,7 +104,7 @@ export {
   tenantLegalEntityRlsPolicies,
   tenantRlsPolicies,
 } from '../db/scoped-transaction.ts';
-export { DatabaseConfigLive, makeDatabaseConfigLive } from '../db/config.ts';
+export { DatabaseConfig, DatabaseConfigLive, makeDatabaseConfigLive } from '../db/config.ts';
 export {
   CoreDatabasePool,
   DATABASE_POOLS,

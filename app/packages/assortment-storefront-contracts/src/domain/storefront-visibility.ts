@@ -10,6 +10,10 @@ export const StorefrontVisibilityProductIdSchema = canonicalId.pipe(Schema.brand
 export type StorefrontVisibilityProductId = typeof StorefrontVisibilityProductIdSchema.Type;
 export const StorefrontVisibilityMarketIdSchema = canonicalId.pipe(Schema.brand('StorefrontVisibilityMarketId'));
 export type StorefrontVisibilityMarketId = typeof StorefrontVisibilityMarketIdSchema.Type;
+export const StorefrontVisibilityVariantIdSchema = canonicalId.pipe(Schema.brand('StorefrontVisibilityVariantId'));
+export const StorefrontVisibilityPackageOptionIdSchema = canonicalId.pipe(
+  Schema.brand('StorefrontVisibilityPackageOptionId'),
+);
 
 /**
  * Anonymous browse is B2C. The Storefront, the Tenant, the Selling Legal Entity and the visitor come only from the

@@ -63,7 +63,7 @@ const scopeOf = (tenantId: string, principalId: string): Effect.Effect<Operation
 const failureOf = <Value>(effect: Effect.Effect<Value, AccessIntentError>) =>
   Effect.gen(function* storeFailureOf() {
     const exit = yield* Effect.exit(effect);
-    return Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+    return Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
   });
 
 const REQUIRED_IDENTITY_TABLES = [

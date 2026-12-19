@@ -25,6 +25,7 @@ export type { D24Read, D24ReaderService, D24Result, StorefrontApiClient } from '
 export { D24_OPERATIONS, DECLARED_CODES, DISPOSITION_OF_CODE, dispositionOf, isDeclaredFor } from './outcomes.ts';
 export type { ApiRefusal, D24Operation, Disposition } from './outcomes.ts';
 export { D24HostAdmission } from './host-admission.ts';
+export { readLocalizedResource, resourceOperation } from './localized-resource.ts';
 export { D24DisclosureGate } from './disclosure-gate.ts';
 export { StorefrontOwnerFacts } from './owner-facts.ts';
 export { RetailPriceReads } from './retail-price-reads.ts';

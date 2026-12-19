@@ -48,8 +48,9 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   customer relay starts at Customer Context. The customer's context decides the Purchase Currency again for their
   own Purchasing Subject, from the Current policy and the Pricing support sealed in the storefront reference, and is
   refused when the currency is no longer allowed for them.
-- **Pricing may relay a signed-in customer** under ADR-0035, over exactly `pricing` to `commerce-customer-context`,
-  `catalog` and `commerce-market-catalog`. Each is dormant until the Tenant's `delegation-revalidate` grant for that
+- **Pricing may relay a signed-in customer** under ADR-0035, over the fixed pairs `pricing` to `commerce-customer-context`,
+  `catalog`, `commerce-market-catalog` and, when installed, `promotion` (see the
+  [19 December 2026 amendment of ADR-0035](0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion)). Each is dormant until the Tenant's `delegation-revalidate` grant for that
   destination that names Pricing (`sourceAudience: "pricing"`). A grant that names no source never admits Pricing, and
   Pricing's grant admits no other source: the user approved this relay only if it stays off until reviewed.
 - **A customer asks Pricing under Pricing's own portal role**, holding `commerce.pricing.decision.read` and nothing
@@ -60,13 +61,16 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Revocation.** Revoking a binding or grant ends a customer's context at its next use. An anonymous context cannot be
   withdrawn by itself: it ends with its five minutes, with the storefront's credential, or with rotation of the key,
   which ends every context. It grants nothing beyond what anonymous browsing may see.
-- **Only Pricing's opt-in names its source.** The other pairs of ADR-0035 stay opted in per destination: such a grant
-  admits every reviewed source of that destination except Pricing.
+- **Every opt-in names its source.** Since the 8 December 2026 amendment of ADR-0035, each grant names one Tenant,
+  source and destination. An unnamed grant admits no relay. The Pricing → Promotion pair remains dormant until
+  the explicit security release conditions in ADR-0035 are met.
 - **What a relayed customer can reach.** Delegation is addressed to a module, so besides the price decision's own reads
   a compromised Pricing could ask, for a customer it is serving: in Catalog the selection evidence and Variant snapshot
   reads; in Market Catalog the current catalog read; in Customer Context the proposal basis operations, which bind every
   basis to its buyer, and the Price Group resolution, which refuses a relayed customer any profile but their own. The
-  lists are pinned by a test in each destination module.
+  lists are pinned by a test in each destination module. In Promotion the Current proof Read uses `identity`; the
+  issue Action uses `rights` and is not authorized by the display role. The residual subject-binding risk and
+  release gate are recorded in ADR-0035.
 - **The currency of a decision is verified only when issued.** Purchase Context verification carries no currency, so
   Customer Context cannot see that Pricing was asked about the currency it resolved. The edge takes it from the issued
   context; a signed-in customer calling Pricing directly could ask about another currency Pricing supports. Today the
@@ -104,9 +108,11 @@ preflight reports the owner-backed Guest reader as BLOCKED.
 
 ## Note of 10 December 2026: Guest session
 
-Decided by the implementing agent under owner delegation, not approved by a Product Owner (#1803). A storefront may now
-obtain a Guest session that Customer Context records, and present it on the price and availability
-([ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)). Such
+Historical addition decided by the implementing agent under owner delegation (#1803). Customer Context can issue a
+recorded Guest session; a storefront can present an existing reference on price and availability. The separate public
+issuance route was removed in #2280; see [ADR-0037](0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations).
+For the first Cart operation, OntOS obtains or verifies continuity internally through Customer Context, without a
+preliminary storefront request. This is the accepted one-operation boundary from ADR-0041 and #1931/#2171. Such
 a request is no longer display-only about its Guest: the context seals the session, Customer Context reads it again at
 every verification and states its own session and evidence references with the record's revision. The price stays a
 display price: no Quotation, no reservation, no Order input. A request without a session keeps the
@@ -124,3 +130,45 @@ reader as BLOCKED.
    facts that depend on no customer.
 4. **Let the edge ask Pricing as the storefront for a signed-in customer.** Rejected: an application identity never
    stands in for a customer.
+
+## Proposed amendment: a tax-inclusive public price without a context (D27, #1722, #1730, #1731)
+
+Status: **proposed**. No person has approved or reviewed it; the decision above is unchanged.
+
+A public feed has no visitor, so it cannot use a display context. It states the VAT-inclusive price anybody pays for one
+exact offer, and the amounts stay with their owners:
+
+- **Catalog** states the tax category of a Variant (`commerce.catalog.api.catalog-tax-category`).
+- **Pricing** states what it charges everybody before Tax (`commerce.pricing.api.public-offer-price`): no Purchasing
+  Context, Guest, Profile or Price Group, no contractual discount and no promotion. It is a second statement next to the
+  price decision, never a substitute: it is no Quotation and no input to an Order.
+- **Tax** states the gross amount (`commerce.tax.api.public-gross-price`) of an ordinary Czech domestic sale now. It
+  derives the classification itself from the category the caller read; it is not a Tax Decision about a purchase.
+
+Each Read admits Channel Publication's enrolled `owner-reads` worker, a person's session with the right and a call the
+storefront edge relays. An amount an owner cannot establish is not stated.
+
+A reduced price is stated only for a reduction the merchant declares. These are working defaults the product owner can
+change; the legal reading of the 30-day reference price rule is **not verified**.
+
+- The declaration is an explicit governed Pricing Action (`commerce.pricing.manage-price-reduction`) on one Price
+  Revision, with a start not before that Revision applies and an optional end. A lower price alone is no reduction, so a
+  correction is no discount. A new Price Revision ends the statement; a declaration can be withdrawn. The period starts
+  no earlier than the price was recorded, so a backdated price is not reduced before anybody could pay it, ends no later
+  than the price does, and the reduction is stated only while everything charged since its start equals the current
+  amount.
+- The reference price is the lowest amount with Tax charged to everybody for the same whole offer quantity in the 30 days
+  before the start. Pricing states what was charged, as recorded at each instant, so a later correction does not rewrite
+  the past. Tax computes each past instant under the seller's regime and the Tax Rules effective then, and Catalog states
+  since when the tax category holds.
+- Where the recorded price history, the tax category, the VAT regime or a Tax Rule does not cover all 30 days, a VAT
+  regime, rule, correction or rule end that decides a past instant was recorded after that instant, or the reference is
+  not higher than the current price, no reduction is stated and the current price stays stated.
+
+The storefront's public price read may state the same amount as `taxInclusive` beside its price before Tax, only when
+the price Pricing publishes to everybody equals the decision it shows. The field is additive; the display decision above,
+its amount and its outcomes are unchanged.
+
+Residual risk: Tax cannot verify that the category it is given is what the Catalog states; both admitted callers read it
+from the Catalog in the same request. Pricing and Tax publish no change events, so a published amount can be stale until
+the next build or the owner's stated boundary.

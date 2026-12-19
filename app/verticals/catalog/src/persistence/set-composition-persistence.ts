@@ -1,3 +1,4 @@
+import type { CatalogDefinitionOrigin } from '@app/catalog-selection-contracts/catalog-publication-source';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -72,6 +73,7 @@ export interface SetCompositionSelectionImpact {
 export interface PublishSetCompositionInput {
   readonly actingPrincipalId: string;
   readonly actionInvocationId: string;
+  readonly definedBy?: CatalogDefinitionOrigin;
   readonly effectiveFrom: Date;
   readonly effectiveTo?: Date;
   readonly expectedRevision: number;
@@ -130,6 +132,18 @@ const sameInstant = (left: Date | undefined, right: Date | undefined) =>
     ? right === undefined
     : right !== undefined &&
       DateTime.toEpochMillis(DateTime.makeUnsafe(left)) === DateTime.toEpochMillis(DateTime.makeUnsafe(right));
+/** Whether a repeated invocation asks for exactly what its retained revision states. */
+const sameReplay = (
+  retained: StoredSetCompositionRevision,
+  prior: { readonly actingPrincipalId: string; readonly definedBy: string | null },
+  input: PublishSetCompositionInput,
+): boolean =>
+  Schema.toEquivalence(SetCompositionRevisionSchema)(retained.revision, input.revision) &&
+  prior.actingPrincipalId === input.actingPrincipalId &&
+  prior.definedBy === (input.definedBy ?? null) &&
+  sameInstant(retained.effectiveFrom, input.effectiveFrom) &&
+  sameInstant(retained.effectiveTo, input.effectiveTo) &&
+  retained.lifecycleState === input.lifecycleState;
 const validEvidence = (values: readonly string[]) =>
   values.length > 0 && values.every((value) => value.length > 0 && value.length <= 300 && value.trim() === value);
 const classificationFailure = (previous: SetCompositionRevision, next: SetCompositionRevision): string | undefined => {
@@ -449,14 +463,7 @@ export const setCompositionPersistenceForScope = (
         if (Option.isNone(retained)) {
           return yield* unavailable();
         }
-        const same = Schema.toEquivalence(SetCompositionRevisionSchema)(retained.value.revision, revision);
-        if (
-          !same ||
-          priorInvocation.actingPrincipalId !== input.actingPrincipalId ||
-          !sameInstant(retained.value.effectiveFrom, input.effectiveFrom) ||
-          !sameInstant(retained.value.effectiveTo, input.effectiveTo) ||
-          retained.value.lifecycleState !== input.lifecycleState
-        ) {
+        if (!sameReplay(retained.value, priorInvocation, input)) {
           return { _tag: 'invalid', reason: 'Action invocation payload differs from retained Set revision' };
         }
         return { _tag: 'published', revision: priorInvocation.revision };
@@ -507,6 +514,7 @@ export const setCompositionPersistenceForScope = (
           actionInvocationId: input.actionInvocationId,
           changeKind: revision.provenance.changeKind,
           compositionId,
+          definedBy: input.definedBy ?? null,
           effectiveFrom: input.effectiveFrom,
           effectiveTo: input.effectiveTo ?? null,
           evidenceRefs: [...revision.provenance.evidenceRefs],

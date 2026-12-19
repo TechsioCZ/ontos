@@ -46,7 +46,7 @@ const readExecution = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    job: Schema.toEncoded(Schema.OptionFromNullOr(SymmyExecutionJobSchema)),
+    job: SymmyExecutionJobSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     state: Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']),
   }),
   routineKey: 'symmy-job.read-execution',

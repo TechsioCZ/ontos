@@ -386,7 +386,7 @@ const approvedHostCall = (
   }
   const canonical = target.value === 'http' ? 'node:http' : target.value;
   return (
-    (target.value === 'node:fs' || target.value === 'node:path' || target.value === 'http') &&
+    (target.value === 'node:fs' || target.value === 'node:path' || canonical === 'node:http') &&
     Schema.is(Schema.String)(canonical) &&
     resolveImport(module.file, canonical)?.kind === 'other-native'
   );

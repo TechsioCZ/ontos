@@ -1,3 +1,4 @@
+import workspacePackage from '../../package.json' with { type: 'json' };
 import path from 'node:path';
 
 import { verifyNodeReleaseEnvelopeStaging } from '@modern-js/app-tools-extensions/release-envelope/framework-output';
@@ -15,7 +16,7 @@ const PACKAGE = '@app/promotion';
 const PACKAGE_DIR = 'verticals/promotion';
 const ENTRY = 'console.log("built output");\n';
 const OUTPUT_PACKAGE = {
-  dependencies: { effect: '4.0.7' },
+  dependencies: { effect: workspacePackage.devDependencies.effect },
   name: '@app/promotion-prod',
   type: 'commonjs',
 };

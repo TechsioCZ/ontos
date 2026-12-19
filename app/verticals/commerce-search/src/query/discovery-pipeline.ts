@@ -951,7 +951,7 @@ export const withPublicationRestart = <A, E, R>(
       Exit.isSuccess(exit) ||
       restarts === publicationRestarts ||
       Option.isNone(bound) ||
-      !Option.exists(Exit.findErrorOption(exit), Schema.is(QueryUnavailable)) ||
+      !exit.pipe(Exit.findErrorOption, Option.exists(Schema.is(QueryUnavailable))) ||
       !(yield* publicationMoved(bound.value, context))
     ) {
       return yield* exit;

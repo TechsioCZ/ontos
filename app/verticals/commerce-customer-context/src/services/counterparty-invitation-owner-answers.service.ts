@@ -169,7 +169,7 @@ const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAd
     }),
   );
   if (Option.isSome(resolved)) {
-    yield* releasedText(Redacted.value(resolved.value));
+    yield* resolved.value.pipe(Redacted.value, releasedText);
   }
   return resolved;
 });
@@ -241,7 +241,7 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
     );
     const expiresAt = yield* Option.match(DateTime.make(decision.sealBinding.expiresAt), {
       onNone: () => Effect.fail(unavailable()),
-      onSome: (instant) => Effect.succeed(DateTime.toUtc(instant)),
+      onSome: (instant) => instant.pipe(DateTime.toUtc, Effect.succeed),
     });
     return {
       claimLinkTemplate: linkConfigured ? ('CONFIGURED' as const) : ('MISSING' as const),
@@ -298,7 +298,7 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
         proofReference: input.proofReference,
       }),
     );
-    yield* releasedText(Redacted.value(claimLink));
+    yield* claimLink.pipe(Redacted.value, releasedText);
     return {
       binding: input.binding,
       claimLink,

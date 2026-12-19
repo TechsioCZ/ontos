@@ -52,7 +52,7 @@ const throttledProblem = (retryAfterSeconds: number) =>
 
 const setHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
+    response.pipe(HttpServerResponse.setHeader(name, value), Effect.succeed),
   );
 
 export const failThrottled = (retryAfterSeconds: number) =>

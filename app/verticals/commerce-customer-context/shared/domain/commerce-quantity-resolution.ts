@@ -7,6 +7,7 @@ import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-pro
 import type {
   CurrentCommerceQuantityAssignment,
   CurrentCommerceQuantityPolicySet,
+  CurrentCommerceQuantityRuleSet,
 } from './customer-commerce-policy-administration.ts';
 import type {
   CommerceQuantityBasis,
@@ -155,7 +156,7 @@ export interface CommerceQuantityResolutionInput {
 type RuleCandidate = CurrentCommerceQuantityPolicySet['ruleSet']['candidates'][number];
 type Decimal = Readonly<{ coefficient: bigint; scale: number }>;
 
-const decimal = (value: string): Decimal => {
+export const decimal = (value: string): Decimal => {
   const [integer = '0', fraction = ''] = value.split('.');
   return { coefficient: BigInt(`${integer}${fraction}`), scale: fraction.length };
 };
@@ -177,9 +178,8 @@ const compare = (left: string, right: string): -1 | 0 | 1 => {
   return scaledLeft > scaledRight ? 1 : 0;
 };
 
-const add = (left: string, right: string): ExactPositiveCommerceQuantity => {
-  const [scaledLeft, scaledRight, scale] = align(decimal(left), decimal(right));
-  const coefficient = scaledLeft + scaledRight;
+/** A positive coefficient at a scale as a canonical decimal, without trailing fraction zeros. */
+export const formatDecimal = (coefficient: bigint, scale: number): ExactPositiveCommerceQuantity => {
   if (scale === 0) {
     return coefficient.toString() as ExactPositiveCommerceQuantity;
   }
@@ -192,6 +192,11 @@ const add = (left: string, right: string): ExactPositiveCommerceQuantity => {
   }
   const fraction = rawFraction.slice(0, fractionEnd);
   return (fraction.length === 0 ? integer : `${integer}.${fraction}`) as ExactPositiveCommerceQuantity;
+};
+
+const add = (left: string, right: string): ExactPositiveCommerceQuantity => {
+  const [scaledLeft, scaledRight, scale] = align(decimal(left), decimal(right));
+  return formatDecimal(scaledLeft + scaledRight, scale);
 };
 
 const isMultiple = (value: string, multiple: string): boolean => {
@@ -208,22 +213,22 @@ const refEquals = (
   left.resourceType === right.resourceType &&
   left.tenantId === right.tenantId;
 
-const selectorMatches = (
-  selector: CommerceQuantitySelector,
-  selection: CurrentCommerceQuantityCatalogSelection,
-): boolean => {
+/** The exact Catalog things a rule's selector is compared with. */
+type CommerceQuantityTargetRefs = Pick<
+  CurrentCommerceQuantityCatalogSelection['catalogSelection'],
+  'productRef' | 'variantRef'
+> & { readonly packageOption?: { readonly optionRef: Parameters<typeof refEquals>[0] } };
+
+const selectorMatches = (selector: CommerceQuantitySelector, refs: CommerceQuantityTargetRefs): boolean => {
   switch (selector.kind) {
     case 'ALL':
       return true;
     case 'PRODUCT':
-      return refEquals(selector.productRef, selection.catalogSelection.productRef);
+      return refEquals(selector.productRef, refs.productRef);
     case 'VARIANT':
-      return refEquals(selector.variantRef, selection.catalogSelection.variantRef);
+      return refEquals(selector.variantRef, refs.variantRef);
     case 'PACKAGE_OPTION':
-      return (
-        selection.catalogSelection.packageOption !== undefined &&
-        refEquals(selector.packageOptionRef, selection.catalogSelection.packageOption.optionRef)
-      );
+      return refs.packageOption !== undefined && refEquals(selector.packageOptionRef, refs.packageOption.optionRef);
   }
 };
 
@@ -268,11 +273,14 @@ const profileMatches = (
   assignment.profile.kind === subject.kind &&
   refEquals(assignment.profile.profileRef, subject.profileRef);
 
-const policyBasisCompatible = (policy: CommerceQuantityPolicyBasis, current: CommerceQuantityBasis): boolean =>
+export const policyBasisCompatible = (
+  policy: CommerceQuantityPolicyBasis,
+  current: Pick<CommerceQuantityBasis, 'unitRef' | 'unitRuleRevision'>,
+): boolean =>
   refEquals(policy.unitRef, current.unitRef) &&
   (!('unitRuleRevision' in policy) || policy.unitRuleRevision === current.unitRuleRevision);
 
-const completenessCurrentAt = (
+export const completenessCurrentAt = (
   evidence: CurrentCommerceQuantityPolicySet['ruleSet']['completeness'],
   at: string,
 ): boolean =>
@@ -360,16 +368,42 @@ const firstBrokenAssignment = (
       ),
   );
 
-const applicableCandidates = (
-  input: CommerceQuantityResolutionInput,
-  selection: CurrentCommerceQuantityCatalogSelection,
+/** The Current rules the subject may see whose selector and scope cover this target. */
+export const applicableCandidates = (
+  { candidates }: CurrentCommerceQuantityRuleSet,
+  assignments: readonly CurrentCommerceQuantityAssignment[],
+  subject: CommerceQuantityResolutionSubject,
+  context: CommerceQuantityPurchasingContext,
+  refs: CommerceQuantityTargetRefs,
 ): readonly RuleCandidate[] =>
-  input.policy.ruleSet.candidates.filter(
+  candidates.filter(
     (candidate) =>
-      candidateVisibleTo(candidate, input.policy.assignmentSet.assignments, input.request.subject) &&
-      selectorMatches(candidate.value.selector, selection) &&
-      scopeMatches(candidate.scope, input.request.purchasingContext),
+      candidateVisibleTo(candidate, assignments, subject) &&
+      selectorMatches(candidate.value.selector, refs) &&
+      scopeMatches(candidate.scope, context),
   );
+
+/**
+ * The rules that govern a quantity: the most specific envelopes among the applicable ones, together with every
+ * constraint that cannot be relaxed. No envelope is no policy; two equally specific ones contradict each other.
+ */
+export const governingQuantityRules = (
+  candidates: readonly RuleCandidate[],
+  assignments: readonly CurrentCommerceQuantityAssignment[],
+  subject: CommerceQuantityResolutionSubject,
+) => {
+  const ranked = candidates
+    .filter(({ value }) => value.constraintMode === 'REPLACEABLE_ENVELOPE')
+    .map((candidate) => ({ candidate, rank: candidateRank(candidate, assignments, subject) }));
+  const winningRank = ranked.reduce(
+    (best, candidate) => (compareRank(candidate.rank, best) > 0 ? candidate.rank : best),
+    ranked[0]?.rank ?? [0, 0, 0],
+  );
+  return {
+    constraints: candidates.filter(({ value }) => value.constraintMode === 'NON_RELAXABLE_CONSTRAINT'),
+    winners: ranked.filter(({ rank }) => compareRank(rank, winningRank) === 0).map(({ candidate }) => candidate),
+  };
+};
 
 const violation = (
   quantity: ExactPositiveCommerceQuantity,
@@ -447,34 +481,32 @@ export const resolveCommerceQuantity = (input: CommerceQuantityResolutionInput):
     if (representative === undefined) {
       continue;
     }
-    const candidates = applicableCandidates(input, representative.selection);
-    const envelopes = candidates.filter(({ value }) => value.constraintMode === 'REPLACEABLE_ENVELOPE');
-    if (envelopes.length === 0) {
+    const { assignments } = input.policy.assignmentSet;
+    const { constraints, winners } = governingQuantityRules(
+      applicableCandidates(
+        input.policy.ruleSet,
+        assignments,
+        input.request.subject,
+        input.request.purchasingContext,
+        representative.selection.catalogSelection,
+      ),
+      assignments,
+      input.request.subject,
+    );
+    const [winner] = winners;
+    if (winner === undefined) {
       return {
         _tag: 'MISSING_COMMERCE_QUANTITY_POLICY',
         equivalentSelectionKey,
         lineIds: lines.map(({ lineId }) => lineId),
       };
     }
-    const ranked = envelopes.map((candidate) => ({
-      candidate,
-      rank: candidateRank(candidate, input.policy.assignmentSet.assignments, input.request.subject),
-    }));
-    const winningRank = ranked.reduce(
-      (best, candidate) => (compareRank(candidate.rank, best) > 0 ? candidate.rank : best),
-      ranked[0]?.rank ?? [0, 0, 0],
-    );
-    const winners = ranked.filter(({ rank }) => compareRank(rank, winningRank) === 0).map(({ candidate }) => candidate);
     if (winners.length !== 1) {
       return {
         _tag: 'INCONSISTENT_COMMERCE_QUANTITY_POLICY',
         equivalentSelectionKey,
         ruleRevisionIds: winners.map(({ policyRevisionId }) => policyRevisionId).sort(),
       };
-    }
-    const winner = winners[0];
-    if (winner === undefined) {
-      return { _tag: 'MISSING_COMMERCE_QUANTITY_POLICY', equivalentSelectionKey, lineIds: [] };
     }
     let total = lines[0]?.selection.normalizedQuantity;
     if (total === undefined) {
@@ -510,7 +542,6 @@ export const resolveCommerceQuantity = (input: CommerceQuantityResolutionInput):
         reason: 'PHYSICAL_NOT_MULTIPLE',
       };
     }
-    const constraints = candidates.filter(({ value }) => value.constraintMode === 'NON_RELAXABLE_CONSTRAINT');
     const allEnvelopes = [winner, ...constraints];
     if (allEnvelopes.some(({ value }) => !policyBasisCompatible(value.basis, representative.selection.basis))) {
       return { _tag: 'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE', reason: 'CATALOG_BASIS_STALE' };

@@ -13,19 +13,21 @@ const stored = { addresses: [productRow] };
 const hidden = { gate: Effect.succeed({ outcome: 'NOT_DISCLOSED' } as const) };
 const visible = { gate: open, product: Effect.succeed(disclosed(detail(10, [20, 21]))) } as const;
 
-it.effect(
-  'spends one address lookup for hidden Products, Content and unannounced retirements as for absent paths',
-  () =>
-    Effect.gen(function* costs() {
-      for (const path of [productPath, '/cs/clanky/o-nas', '/cs/produkt/stazeno', '/cs/produkt/nikdy']) {
-        const served = world({ ...stored, hidden: true });
-        expect(yield* receive(served, 'GET', path)).toMatchObject({ status: 404 });
-        expect(served.calls.market).toBe(1);
-        expect(served.calls.addresses.map(({ url }) => url.searchParams.get('path'))).toEqual([path]);
-        expect(served.calls.gate).toHaveLength(0);
-        expect(served.calls.product).toHaveLength(0);
-      }
-    }),
+it.effect('requests a hidden or absent resource once with the public path as its key', () =>
+  Effect.gen(function* costs() {
+    for (const path of [productPath, '/cs/clanky/o-nas', '/cs/produkt/stazeno', '/cs/produkt/nikdy']) {
+      const served = world({ ...stored, hidden: true });
+      expect(yield* receive(served, 'GET', path)).toMatchObject({ status: 404 });
+      expect(served.calls.market).toBe(1);
+      const resource = path.includes('/produkt/') ? 'products' : 'contents';
+      expect(served.calls.addresses.map(({ url }) => url.pathname)).toEqual([
+        `/storefront/v1/${resource}/${encodeURIComponent(path)}`,
+      ]);
+      expect(served.calls.addresses[0]?.url.searchParams.has('path')).toBe(false);
+      expect(served.calls.gate).toHaveLength(0);
+      expect(served.calls.product).toHaveLength(0);
+    }
+  }),
 );
 
 // review M2: where no address can be told apart by the read, none is made

@@ -136,8 +136,8 @@ export const StorefrontSearchProductPageSchema = Schema.Struct({
 });
 
 const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits, state: Schema.Literal(readyState) });
-export const StorefrontSearchCategoriesReadySchema = readyGroup(Schema.Array(CommerceSearchCategoryHitSchema));
-export const StorefrontSearchContentReadySchema = readyGroup(Schema.Array(CommerceSearchContentHitSchema));
+export const StorefrontSearchCategoriesReadySchema = CommerceSearchCategoryHitSchema.pipe(Schema.Array, readyGroup);
+export const StorefrontSearchContentReadySchema = CommerceSearchContentHitSchema.pipe(Schema.Array, readyGroup);
 
 export const StorefrontFullSearchResultsSchema = Schema.Struct({
   categories: Schema.Union([StorefrontSearchCategoriesReadySchema, StorefrontSearchDisabledSchema]),

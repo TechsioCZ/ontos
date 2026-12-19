@@ -82,6 +82,10 @@ export type DecisionSetReadTransaction = Pick<ScopedTransactionExecutor, 'invoke
 /** An ordinary candidate query before a target is chosen; the candidate rows do not depend on the target. */
 export type OrdinaryCandidateScope = Omit<AssortmentOrdinaryCandidateQueryV1, 'target'>;
 
+/** What a stored row is materialized against. Only a SUBJECT Binding needs the subject; a SHARED one has none. */
+export type CandidateMaterializationScope = Pick<OrdinaryCandidateScope, 'tenantId' | 'trustedContext'> &
+  Partial<Pick<OrdinaryCandidateScope, 'subject'>>;
+
 /** The one failure of a decision-set read: the owner cannot prove the set now. */
 export const unavailable = (cause?: unknown): Failure => {
   const failure = new AssortmentPolicyPersistenceUnavailable({
@@ -164,7 +168,7 @@ const audienceMatchesFor = (query: OrdinaryCandidateScope) => {
 };
 
 const audienceFromBinding = (
-  query: OrdinaryCandidateScope,
+  query: CandidateMaterializationScope,
   bindingKind: string,
   customerGroupResourceId: string | null,
   subjectKind: string | null,
@@ -188,7 +192,7 @@ const audienceFromBinding = (
     bindingKind === 'SUBJECT' &&
     subjectKind !== null &&
     subjectResourceId !== null &&
-    query.subject.kind === 'IDENTIFIED'
+    query.subject?.kind === 'IDENTIFIED'
   ) {
     return { kind: 'SUBJECT' as const, subject: query.subject.subject };
   }
@@ -744,7 +748,7 @@ export type OrdinaryCandidateRow = Pick<
 >;
 
 export const materializeOrdinaryCandidate = Effect.fn('AssortmentDecisionSetReader.materializeOrdinaryCandidate')(
-  function* materializeOrdinaryCandidate(query: OrdinaryCandidateScope, row: OrdinaryCandidateRow) {
+  function* materializeOrdinaryCandidate(query: CandidateMaterializationScope, row: OrdinaryCandidateRow) {
     const selectorKind = yield* decode(AssortmentCatalogSelectorKindSchema, row.selectorKind);
     const selectorTarget =
       row.selectorOwnerModuleId === null || row.selectorResourceId === null || row.selectorResourceType === null

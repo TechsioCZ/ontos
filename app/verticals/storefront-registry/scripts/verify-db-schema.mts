@@ -49,12 +49,14 @@ const runtimeRoutines = [
   'read_storefront_application_hosts',
   'read_storefront_applications',
   'read_storefront_client_binding',
+  'read_storefront_dispatch_time',
   'register_storefront_application',
   'register_storefront_client_binding',
   'release_storefront_host',
   'transfer_storefront_host',
   'revise_storefront_application',
   'revoke_storefront_client_binding',
+  'set_storefront_dispatch_time',
 ] as const;
 
 const verification = Effect.gen(function* verifyStorefrontRegistryDatabase() {

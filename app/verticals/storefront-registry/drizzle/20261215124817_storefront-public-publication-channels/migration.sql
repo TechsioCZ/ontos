@@ -1,0 +1,2 @@
+ALTER TABLE "storefront_registry"."storefront_application_revisions" ADD COLUMN "public_publication_channels" jsonb DEFAULT '[]' NOT NULL;--> statement-breakpoint
+ALTER TABLE "storefront_registry"."storefront_application_revisions" ADD CONSTRAINT "storefront_registry_revisions_publication_ck" CHECK (jsonb_typeof("public_publication_channels") = 'array' and "allowed_channels" @> "public_publication_channels");

@@ -1,3 +1,4 @@
+import type { StorefrontPageResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import examples from '@app/commerce-storefront-api-contracts/examples/storefront-v1.json' with { type: 'json' };
@@ -80,8 +81,13 @@ export const exampleBody = (key: string, status: number, query?: Record<string, 
   Schema.decodeUnknownSync(JsonObjectSchema)(exampleExchange(key, status, query).response.body);
 
 /** The whole page: its own call budget, correlation id and the owner fact ports over the scripted network. */
-export const pageLayer = (network: ReturnType<typeof fakeNetwork>, calls = 8, profile = decodeProfile()) => {
-  const base = Layer.merge(network.layer, deploymentLayer(profile));
+export const pageLayer = (
+  network: ReturnType<typeof fakeNetwork>,
+  calls = 8,
+  profile = decodeProfile(),
+  response?: StorefrontPageResponse,
+) => {
+  const base = Layer.merge(network.layer, deploymentLayer(profile, response));
   const tokens = StorefrontTokenProvider.layer.pipe(Layer.provide(base));
   const reader = D24Reader.layer.pipe(Layer.provide(Layer.mergeAll(base, tokens, CallLimits.layer)));
   const facts = StorefrontOwnerFacts.layer.pipe(Layer.provide(Layer.merge(base, reader)));

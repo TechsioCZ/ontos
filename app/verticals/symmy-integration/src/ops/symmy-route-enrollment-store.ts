@@ -198,7 +198,7 @@ const coreRefusals = Effect.fn('SymmyRouteEnrollment.coreRefusals')(function* co
       .pipe(
         Effect.as(true),
         Effect.catchTag('LegalEntityContextUnavailableError', (cause) =>
-          Effect.fail(unavailable('The company could not be read')(cause)),
+          cause.pipe(unavailable('The company could not be read'), Effect.fail),
         ),
         Effect.orElseSucceed(() => false),
       ));
@@ -570,7 +570,7 @@ export const enrollSymmyRoute = Effect.fn('SymmyRouteEnrollment.enroll')(functio
     .pipe(
       Effect.catchIf(
         (failure) => !(isRefused(failure) || isUnavailable(failure)),
-        (cause) => Effect.fail(unavailable('The enrollment transaction did not commit')(cause)),
+        (cause) => cause.pipe(unavailable('The enrollment transaction did not commit'), Effect.fail),
       ),
     );
 });
@@ -664,7 +664,7 @@ export const deactivateSymmyRoute = Effect.fn('SymmyRouteEnrollment.deactivate')
     .pipe(
       Effect.catchIf(
         (failure) => !(isRefused(failure) || isUnavailable(failure)),
-        (cause) => Effect.fail(unavailable('The enrollment transaction did not commit')(cause)),
+        (cause) => cause.pipe(unavailable('The enrollment transaction did not commit'), Effect.fail),
       ),
     );
 });
@@ -726,7 +726,7 @@ export const runSymmyRouteEnrollment = Effect.fn('SymmyRouteEnrollment.run')(fun
   yield* refused(plan.refusals);
   const retention = yield* Config.option(
     Config.schema(
-      Schema.fromJsonString(Schema.Array(SymmyJobRetentionPolicySchema)),
+      SymmyJobRetentionPolicySchema.pipe(Schema.Array, Schema.fromJsonString),
       'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     ),
   ).pipe(Effect.mapError(unavailable('ONTOS_SYMMY_JOB_RETENTION_POLICIES is invalid')));

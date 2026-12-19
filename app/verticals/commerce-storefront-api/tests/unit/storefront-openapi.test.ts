@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
 import {
   storefrontDocumentationPaths,
@@ -84,6 +85,7 @@ describe('Storefront API OpenAPI document', () => {
         'x-ontos-audience': endpoint.annotations.audience,
         'x-ontos-availability': endpoint.annotations.availability,
         'x-ontos-error-codes': endpoint.annotations.errorCodes,
+        'x-ontos-owner-attempt-budget': expect.any(Number),
         'x-ontos-owner-operations': endpoint.annotations.ownerOperations,
         'x-ontos-permission': endpoint.annotations.permission,
       });
@@ -127,12 +129,31 @@ const startRuntime = Effect.acquireRelease(
   (resource) => Effect.promise(resource.dispose.bind(resource)),
 ).pipe(
   Effect.map(
-    (resource) => (path: string) =>
-      Effect.promise(() => resource.handler(new Request(`http://localhost${apiPrefix}${path}`))),
+    (resource) =>
+      (path: string, method = 'GET') =>
+        Effect.promise(() => resource.handler(new Request(`http://localhost${apiPrefix}${path}`, { method }))),
   ),
 );
 
 describe('Storefront API documentation routes', () => {
+  it.live('leaves no handler for retired storefront routes', () =>
+    Effect.gen(function* retiredRoutes() {
+      const send = yield* startRuntime;
+      for (const [method, path] of [
+        ['GET', 'pages'],
+        ['GET', 'homepage'],
+        ['GET', 'product-details'],
+        ['GET', 'articles'],
+        ['GET', 'host-bindings'],
+        ['GET', 'addresses'],
+        ['POST', 'guest-sessions'],
+      ] as const) {
+        const response = yield* send(`/storefront/v1/${path}`, method);
+        expect(response.status, path).toBe(404);
+      }
+    }),
+  );
+
   it.live('serves the OpenAPI document without a token', () =>
     Effect.gen(function* servesDocument() {
       const send = yield* startRuntime;
@@ -167,5 +188,11 @@ describe('Storefront API documentation routes', () => {
       expect(Object.keys(document.paths)).toContain('/commerce-storefront-api/readiness');
       expect(Object.keys(document.paths)).toContain('/storefront/v1/context');
     }),
+  );
+});
+
+it('preserves the approved OpenAPI including additive item URLs, headers, errors and schema constraints', () => {
+  expect(createHash('sha256').update(readFileSync(documentFile)).digest('hex')).toBe(
+    '2999edde51558aba304b64fdadcb3993c4f85011a59bb4a093dd998b4c22eac3',
   );
 });

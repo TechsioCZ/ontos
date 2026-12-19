@@ -40,7 +40,7 @@ export const CustomerProfileSourceRequestSchema = Schema.Union([
   }),
   Schema.Struct({
     ...CustomerProfileSourceAuthoritySchema.fields,
-    cursor: Schema.toEncoded(Schema.OptionFromNullOr(CustomerProfileSourceAssertionSchema.fields.recordId)),
+    cursor: CustomerProfileSourceAssertionSchema.fields.recordId.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
     limit: Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 1 })),
     mode: Schema.Literal('LIST'),
   }),
@@ -83,7 +83,7 @@ export const CustomerProfileSourceResponseSchema = Schema.Union([
   Schema.TaggedStruct('CURRENT', { item: CustomerProfileSourceItemSchema }),
   Schema.TaggedStruct('PAGE', {
     items: Schema.Array(CustomerProfileSourceItemSchema),
-    nextCursor: Schema.toEncoded(Schema.OptionFromNullOr(CustomerProfileSourceAssertionSchema.fields.recordId)),
+    nextCursor: CustomerProfileSourceAssertionSchema.fields.recordId.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   }),
   Schema.TaggedStruct('RECEIPT', {
     current: CustomerProfileSourceItemSchema,

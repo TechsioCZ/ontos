@@ -16,6 +16,7 @@
  * - No fallback: another language, variant or context never answers instead.
  */
 import { Schema } from 'effect';
+import { ProductDestinationSchema } from './product-model.ts';
 
 import { ChangePositionSchema, ContentKindSchema } from './published-content/domain/content.ts';
 import { ContentLanguageSchema } from './published-content/domain/language.ts';
@@ -50,6 +51,7 @@ const { attribution, blocks, legal, seo, title } = PublishedContentSchema.fields
 export const StorefrontContentSchema = Schema.Struct({
   attribution,
   blocks,
+  destinations: Schema.optionalKey(Schema.Array(ProductDestinationSchema).check(Schema.isMaxLength(16))),
   /**
    * The change position the text was read at, in the scope it was read in; a later change feed entry can make it
    * stale. A position of a Channel or Storefront scope is that scope's: keep one for each.

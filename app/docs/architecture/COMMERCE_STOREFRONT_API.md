@@ -26,6 +26,8 @@ Shell's side of [Storefront Client identity](#storefront-client-identity) is _Im
 last checked at revision `666edb33f7` and have not been checked again except where a section says otherwise; the file
 and the named symbol are the anchor, a line may have moved.
 
+The [ADR-0041 endpoint audit](./COMMERCE_STOREFRONT_ADR0041_AUDIT.md) records the current operation inventory, composition guarantees and verification evidence.
+
 ## Deployment shape
 
 _Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
@@ -121,12 +123,12 @@ edge admits a request itself before anything of it is decoded (`StorefrontChanne
 the headers would answer a request the edge accepts today as another problem. The OpenAPI document states them
 instead, generated from the header schemas of `request-headers.ts` and attached to the documented copy of the API only
 (`src/openapi-request-headers.ts`). It declares `Ontos-Channel` (required), `traceparent` and `X-Correlation-Id`
-(optional) on all 56 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
-`Ontos-Guest-Session` (optional) on the anonymous Variant price and availability, `Idempotency-Key` on the 25 changes
+(optional) on all 54 operations, `Ontos-Customer-Session` on the 38 customer routes (optional on the enrollment start),
+`Ontos-Guest-Session` (optional) on localized product purchases, anonymous Variant price and availability, `Idempotency-Key` on the 24 changes
 and `If-Match` on the 17 versioned changes, all in lower case, and one Bearer scheme, `components.securitySchemes.bearer`,
-on every operation. The two documentation routes are tokenless and not operations of the document. Eight changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
+on every operation. The two documentation routes are tokenless and not operations of the document. Seven changes read an `If-Match` they never use (a malformed one is `400`) without declaring it: `counterparty-access-change.grant` and
 `.revoke`, `counterparty-address-book.add`, `retail-address-book.add`, `counterparty-invitation.create`, `invitation-acceptance.accept`,
-`customer-enrollments.start` and `guest-sessions.issue`; `storefront-rest-conventions.test.ts` lists them, so a ninth
+`customer-enrollments.start`; `storefront-rest-conventions.test.ts` lists them, so an eighth
 fails there. What the
 document still leaves out (the headers an error answer carries, the statuses a route can really answer, which
 `Location` is readable, which change answers `Idempotent-Replayed`) is in the consumer page, [What the OpenAPI document
@@ -415,7 +417,7 @@ refuses it and answers as it does when none is presented. A customer route refus
    ([ADR-0039](../../../docs/adr/0039-storefront-access-is-allowlisted-by-registry-registration.md)). The server guard
    answers an `OPTIONS` preflight of a published path itself, for any well-formed origin.
 6. On a customer route, verify `Ontos-Customer-Session`. A public route or a visitor's change (`publicAction`:
-   `POST /storefront/v1/customer-enrollments` and `POST /storefront/v1/guest-sessions`) does not verify it, and only the
+   `POST /storefront/v1/customer-enrollments`) does not verify it, and only the
    enrollment of an existing account hands it to the realm; a change of either kind needs `Idempotency-Key`.
 
 An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
@@ -895,8 +897,10 @@ No deployment grants it. Its published users are the signed-in [price](#price), 
 and the customer's [own marketing Consent](#own-marketing-consent). The Product Owner signed off the three pairs of
 8 December 2026 (Customer Context to Payment Term Catalog, Customer Context to Party Registry, Privacy to Customer
 Context) on 8 December 2026, in a chat approval in the implementing session; that is a Product Owner sign-off, not an
-independent security audit, and agents reviewed each lane's change. No person has security-reviewed Pricing's relay;
-a Product Owner security review is required before its release. Each pair stays off until the operator grants it.
+independent security audit, and agents reviewed each lane's change. The 19 December 2026 Product Owner decision retains the narrow Pricing → Promotion pair. A static agent review
+is recorded in [ADR-0035](../../../docs/adr/0035-delegation-for-signed-in-shop-customers.md#amendment-19-december-2026-pricing-to-promotion),
+including the Promotion Read's residual subject-binding risk. The required named security sign-off before production
+release is still outstanding. Each pair stays off until the operator grants it under the ADR's release conditions.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -907,9 +911,9 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
    "subject"`.
 2. A reviewed pair, in the admitted release: for a [display price](#price), `pricing` to
    `commerce-customer-context`, `catalog`, `commerce-market-catalog` or, when Promotion is installed, `promotion`
-   (an agent-made addition of December 2026 for #1803 and #1808: Pricing asks Promotion for the Current proof of
-   every price calculation, offer-free ones included, and Promotion's `pricing-delegation-surface` test pins the two
-   operations admitting `pricing`; it has no Product Owner sign-off or security review yet); for the
+   (added in #1803/#1808 and retained by Q1 A on 19 December 2026: Pricing asks for the Current proof, offer-free
+   calculations included; the `pricing-delegation-surface` test pins the receiving operations. The proof Read is
+   `identity`, the issue Action is `rights`; the production release conditions in ADR-0035 still apply); for the
    [payment term preference set](#payment-terms) (ADR-0035 amendment of 8 December 2026),
    `commerce-customer-context` to `payment-term-catalog`, whose only operation admitting Customer Context is the
    Current read `current-payment-terms`; for an [invitation](#counterparty-invitations)'s contact,
@@ -948,6 +952,11 @@ module in a test. Party Registry lets a relayed customer reach only `contact-poi
 operations that admit Customer Context by identity alone (`counterparty-read`, `party-match`, `create-party`)
 refuse a Commerce Portal session themselves.
 
+For future purchase operations, [ADR-0041](../../../docs/adr/0041-storefront-principle-of-one-endpoint.md#customer-bound-purchase-composition)
+requires independent fresh first-hop customer assertions from D24 where needed and exact owner-verified purchase
+inputs. It does not expand the relay list or authorize a workload to substitute for a customer. The full Cart
+purchase path is not yet built.
+
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
@@ -963,19 +972,16 @@ stay unpublished.
 
 #### Guest session
 
-Decided by the implementing agent under owner delegation, not approved by a Product Owner
-([ADR-0037 addition](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#addition-of-10-december-2026-guest-session)).
+The original public issuance route was retired in #2280. The remaining handling of existing references is described
+below. [ADR-0037's 19 December amendment](../../../docs/adr/0037-storefront-api-is-rest-defined-by-effect-httpapi.md#amendment-19-december-2026-guest-continuity-and-purchase-operations)
+records the target: the first Cart operation obtains or verifies Customer Context continuity internally (#1931/#1974),
+without a public preparatory call. That Cart adoption is not implemented here.
 
-- `POST guest-sessions` (`guest-sessions.issue`, `B2C`, `Idempotency-Key`) runs Customer Context's
-  `commerce.customer-context.issue-guest-session` as the storefront workload and answers `201` with `guestSessionRef`,
-  `issuedAt`, `expiresAt` and `channel`. It names no person and opens no Account.
-- All visitors of a storefront share its key namespace and the request has no body, so a reused key answers the
-  earlier session, even an expired or revoked one. Send a fresh random `Idempotency-Key` for each visitor and each new
-  session, and repeat it only to retry that one request.
-- Both are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
+- Customer Context owns session issuance. The Storefront API only accepts existing references.
+- Variant price and availability are anonymous `B2C` routes under registered access (ADR-0039): a request with `Origin` is admitted only from a
   listed origin, the answer carries the CORS headers, and a preflight allows `Ontos-Guest-Session`.
-- The storefront keeps the reference and sends it as `Ontos-Guest-Session` on the Variant price and availability; no
-  other route reads it, the Market list included. The
+- The storefront may send an existing reference in `Ontos-Guest-Session` when asking for Variant price,
+  availability or both on a localized product detail. No other route reads it. The purchasing
   context then seals the session, lasts no longer than it, and Customer Context reads it again at every verification:
   Pricing's proof names the session and its evidence (`ccc:guest-session:…`, `ccc:guest-evidence:…`) with the record's
   revision. The price is still a display price.
@@ -991,7 +997,7 @@ is refused); customer-specific Assortment is not published in v1.
 
 ### Anonymous Product list and detail
 
-_Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
+_Implemented_ (`api/application/read-products.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
 notices and, on detail, the recorded active Variants (an empty list for a Product with none), each
@@ -1323,7 +1329,7 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
 - **Cursor.** The list cursor is sealed like the Product cursor, bound to the request and its scope and carrying whether an earlier
   page left a Variant use out; `content-changes` pages by the feed position `after`.
 - **A page can be short and still continue.** The edge drops withheld entries after the owner filled the page and does
-  not refill it (`contents-ingress.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
+  not refill it (`api/application/read-content.ts`, `answerList` and `answerChanges`), so a list page can hold fewer entries than
   `limit` and still carry `nextCursor`, and a changes page can hold fewer than `limit` with `complete: false`. The
   Products rule of a complete page or a `503` does not apply to Content. The shape is legal for the owner too (its
   set read may end a page early at its answer-size budget and says only `nextCursor` tells whether more remain), so
@@ -1333,30 +1339,42 @@ the optional `contentScope` (ADR-0037, [amendment of 11 December 2026](../../../
   `CONTENT_NOT_FOUND` and one not published in the asked language `CONTENT_LANGUAGE_MISSING`; a feed position the
   feed no longer holds is `CONTENT_CHANGES_RESTART_REQUIRED`.
 
-## Host bindings
+## Localized pages
 
-_Implemented_ (`api/ingress/host-bindings-ingress.ts`), `B2C` and `B2B`, anonymous. `GET /storefront/v1/host-bindings`
-(route key `host-bindings.read`) is the one read by which a storefront backend proves that the hostname it serves, its
-configuration and the client credential the API verified name the same application and Tenant (ADR-0037, amendment of
-11 December 2026; #1568).
+A B2C backend authenticates with OAuth 2.0 Client Credentials. Select the operation for the requested resource.
 
-- **Request.** No parameter, and a query member is `400` `REQUEST_INVALID`, as on the Content routes. Tenant and
-  Storefront come from the access token, like every route; nothing of the request reaches the Registry, so no host,
-  application or Tenant other than the credential's own can be asked.
-- **Owner.** The edge relays the credential's own identity to the Storefront Registry's
-  `storefront-application-hosts` read with the `tenant` delegation (the read states no Legal Entity), after the
-  Registry's Current application check every route makes. The Registry's `accessActor` admits only this edge.
-- **Answer.** `storefrontAppId`, `storefrontApplicationId`, `tenantId` and the Current hosts with their `revision`,
-  ordered by `host` in code-unit order, each host in the Registry's normalized form (lower-case ASCII labels, no port). A released host is not listed. The edge never relays an answer about another Tenant or application
-  than the verified token's: that is `503` `AUTHORIZATION_UNAVAILABLE`.
-- **Routing (#2244).** The optional `routing` object carries the effective Registry revision's `indexable` flag and
-  enabled language routes. The edge omits routes whose preferred host is no longer current. It omits
-  `defaultLanguage` if that language is unavailable. Neither list order nor the request host chooses a replacement.
-  A missing `urlSegment` preserves the existing prefixless path. A route alone establishes no public URL, translation,
-  Market, seller, page visibility or right to index a page. The response excludes reservations and address history.
-- **Failure.** An application that is not ACTIVE, or a client without a binding, is `403` `STOREFRONT_NOT_CURRENT`; a
-  Registry that cannot answer is `503` `AUTHORIZATION_UNAVAILABLE`. An answer is never an empty list for a failure and
-  is never cached: a released host or a revoked binding stops being listed with the next read.
+| Intent            | Example request                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| Product detail    | `GET /storefront/v1/products/%2Fprodukt%2Fvrtacka?host=obchod.example.cz`            |
+| Published article | `GET /storefront/v1/contents/%2Fclanky%2Fo-nas?host=obchod.example.cz`               |
+| Homepage          | `GET /storefront/v1/contents?host=obchod.example.cz&path=%2F&uses=TENANT%3Aabout-us` |
+
+Each operation accepts its own selectors and returns only its declared resource type. A canonical path for a different type yields `UNKNOWN`.
+A verified alias outside the resource namespace returns only a `REDIRECT` with its approved destination, disposition, language and revision.
+
+The application operation in `api/application/read-page.ts` checks the current binding, selects the
+language from Registry configuration and resolves market, disclosure and translations under one deadline.
+It compares the binding snapshot across the Registry reads. A changed snapshot fails closed.
+A public path is an alternate key on the existing product and content item routes. Encode it as one path
+segment. A caller that knows the UUID or use key can supply that key directly with `host` and `language`.
+Known content identities also require the exact `contentId` and `contentScope`. The edge checks the
+Registry result against that identity before reading owner data. Without `host`, the catalog, content
+and paginated collection contracts retain their original selectors and response formats.
+The caller never needs to retrieve that reference from a discovery service.
+
+The response carries the admitted host revision, indexing policy, market context and resource. It omits application identities and the host and language inventories. For a resolved market, a visible
+product or article includes the localized representation. A homepage carries its canonical identity and up to 14 required scoped texts.
+A product can include up to eight optional scoped notes. The product operation reuses the visible
+product and its variants to verify those notes and omits any it cannot verify.
+With an exact `variantId` and `quantity`, a canonical product with a known sales unit also includes
+`purchase`. Pricing and Availability share one purchasing context and run concurrently.
+Either can return its own unverified outcome. A missing unit leaves purchase information absent.
+The canonical host and path and the verified translations come from Registry. Honor permanent and temporary
+redirects separately. Unknown and hidden pages are indistinguishable. A withdrawal is `GONE`.
+An incomplete alternate set has no entries. A failed mandatory read is a typed failure.
+The limit is 51 owner attempts for a primary and eight alternatives, including up to two calls for
+product links. A list can carry a URL on each localized product. A scoped text can carry up to 16
+product destinations. If optional enrichment is unavailable, render a label without a link.
 
 ## Search
 
@@ -1381,6 +1399,9 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   `total` only when exact); nothing of Search's contract is passed through. A question without searchable text is
   `200` `empty_query`; a group the Tenant or storefront turned off is its `disabled` state. A Product listing is
   not `products.list`: that one is the unfiltered catalogue page, this one searches, filters, sorts and counts.
+- Each hit carries a verified link or an explicit link-unavailable outcome. When Search supplies
+  no destination evidence, the edge reports `TEMPORARILY_UNAVAILABLE`. Each group holds at most 24
+  hits. An oversized group fails the request before any partial results reach the caller.
 - **Failure.** A cursor of a result Search no longer serves is `409` `SEARCH_RESTART_REQUIRED`: start again from the
   first page. Search that does not answer, or answers what the edge cannot state, is `503` `SEARCH_UNAVAILABLE`
   (retryable, with the delay Search stated for its declared outage). Neither Problem repeats the question.

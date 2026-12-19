@@ -1,4 +1,5 @@
 import '../d24/server-only.ts';
+import type { StorefrontPageResponse } from '@app/commerce-storefront-api-contracts/host-bindings';
 import { Config, Context, Effect, Layer, Redacted, Schema } from 'effect';
 
 import {
@@ -9,7 +10,7 @@ import {
 import { mismatchedMembers } from './mismatched-members.ts';
 import { StorefrontProfileInvalidError } from './profile-invalid-error.ts';
 import type { StorefrontDeploymentProfile } from './profile.ts';
-import { StorefrontConnectionSchema, StorefrontDeploymentProfileSchema } from './profile.ts';
+import { StorefrontDeploymentProfileSchema } from './profile.ts';
 
 import { StorefrontConnection } from './storefront-connection.ts';
 
@@ -22,6 +23,9 @@ export interface StorefrontDeploymentValue {
     readonly clientSecret: Redacted.Redacted;
   };
   readonly profile: StorefrontDeploymentProfile;
+  /** The authenticated response belongs exclusively to this inbound request. */
+  readonly requestHost?: string;
+  readonly response?: StorefrontPageResponse;
 }
 
 const invalid = (reason: string) => (cause: unknown) =>
@@ -43,12 +47,15 @@ const credential = Effect.fn('StorefrontDeployment.credential')(function* readCr
 const statedProfile = Config.Redacted(STOREFRONT_DEPLOYMENT_PROFILE_ENV).pipe(
   Effect.mapError(invalid(`The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is missing`)),
   Effect.flatMap((source) =>
-    decodeProfile(Redacted.value(source)).pipe(
+    source.pipe(
+      Redacted.value,
+      decodeProfile,
       Effect.catchTag('SchemaError', (mismatch) =>
-        Effect.fail(
+        mismatch.pipe(
           invalid(
             `The storefront deployment profile ${STOREFRONT_DEPLOYMENT_PROFILE_ENV} is not valid at: ${mismatchedMembers(mismatch)}`,
-          )(mismatch),
+          ),
+          Effect.fail,
         ),
       ),
     ),
@@ -74,17 +81,4 @@ export class StorefrontDeployment extends Context.Service<StorefrontDeployment, 
   static readonly layer = Layer.effect(StorefrontDeployment, loadStorefrontDeployment);
 }
 
-export const connectionLayer = Layer.effect(
-  StorefrontConnection,
-  Effect.gen(function* connection() {
-    const source = yield* Config.Redacted(STOREFRONT_DEPLOYMENT_PROFILE_ENV);
-    const profile = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontConnectionSchema), {
-      onExcessProperty: 'error',
-    })(Redacted.value(source)).pipe(Effect.mapError(invalid('Invalid storefront connection')));
-    const { clientId, clientSecret } = yield* Effect.all(
-      { clientId: credential(STOREFRONT_CLIENT_ID_ENV), clientSecret: credential(STOREFRONT_CLIENT_SECRET_ENV) },
-      { concurrency: 1 },
-    );
-    return { credentials: { clientId, clientSecret }, profile };
-  }),
-);
+export const connectionLayer = Layer.effect(StorefrontConnection, loadStorefrontDeployment);

@@ -333,6 +333,7 @@ const hostEdges = (file: string, source: string): PgDecoderImportEdge | undefine
   source === 'node:fs' || source === 'node:path' ? { kind: otherNativeKind } : importEdge(file, source);
 for (const [name, source, expected] of [
   ['the two actual bootstrap fs/path sites', hostPrelude, true],
+  ['an HTTP host lookup without a trusted native edge', "process.getBuiltinModule('node:http').createServer();", false],
   ['a dynamic host target', 'process.getBuiltinModule(target);', false],
   ['a module-loader host target', "process.getBuiltinModule('node:module');", false],
   ['a shadowed process origin', `const process={getBuiltinModule:foreign};${hostPrelude}`, false],

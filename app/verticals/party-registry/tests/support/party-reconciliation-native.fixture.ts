@@ -251,7 +251,10 @@ export const makePartyReconciliationGateway = Effect.fn('PartyReconciliation.mak
       ),
     );
     const redemption = Context.get(redemptionContext, GatewayAssertionRedemptionService);
-    const compositionContext = yield* Layer.build(makeActiveApplicationCompositionLayer(Effect.succeed(composition)));
+    const compositionContext = yield* Effect.succeed(composition).pipe(
+      makeActiveApplicationCompositionLayer,
+      Layer.build,
+    );
     const verifier = bindGatewayPrincipalVerifier('party-registry', ultramodernApiMarker);
     const authorization = Effect.fn('PartyReconciliation.authorization')(function* authorization(
       actor: typeof TrustedPrincipalContextSchema.Type,

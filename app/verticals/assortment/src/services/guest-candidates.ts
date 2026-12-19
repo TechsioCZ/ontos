@@ -30,7 +30,7 @@ const StoredValueSchema = Schema.String.pipe(Schema.brand('AssortmentStoredPolic
 const optionalValue = Schema.OptionFromNullOr(StoredValueSchema);
 const optionalInstant = Schema.OptionFromNullOr(Schema.DateTimeUtcFromString);
 
-const StoredBindingSchema = Schema.Struct({
+export const StoredBindingSchema = Schema.Struct({
   bindingEnd: optionalInstant,
   bindingId: StoredValueSchema,
   channelResourceId: StoredValueSchema,
@@ -121,17 +121,17 @@ const hasCanonicalSelector = (binding: StoredBinding, purpose: AssortmentDecisio
 
 /**
  * A stored Commercial Scope and Catalog selector can be compared with certainty only in the canonical spelling:
- * Channel `B2C`/`B2B`, Market Catalog and Storefront Registry application UUIDs, Catalog Product and Category refs.
- * Writes require it; rows written before that are still checked here.
+ * Channel `B2C`/`B2B`, Market Catalog and Storefront Registry application UUIDs, Catalog Product, Category and Variant
+ * refs. Writes require it; rows written before that are still checked here.
  */
-const isCanonicalBinding = (binding: StoredBinding, purpose: AssortmentDecisionPurpose): boolean =>
+export const isCanonicalBinding = (binding: StoredBinding, purpose: AssortmentDecisionPurpose): boolean =>
   isCanonicalAssortmentChannelId(binding.channelResourceId) &&
   isCanonicalOptionalId(binding.marketResourceId) &&
   isCanonicalOptionalId(binding.storefrontResourceId) &&
   hasCanonicalSelector(binding, purpose);
 
 /** Whether a stored scope dimension leaves this context in: absent (any), or exactly the context's own id. */
-const admits = (stored: Option.Option<string>, current: string): boolean =>
+export const admits = (stored: Option.Option<string>, current: string): boolean =>
   Option.match(stored, { onNone: () => true, onSome: (id) => id === current });
 
 interface AssortmentGuestCandidateContext {
@@ -155,7 +155,7 @@ type GuestTarget =
   | { readonly kind: 'CATALOG_SELECTION'; readonly selection: AssortmentCatalogSelection }
   | { readonly kind: 'PRODUCT'; readonly productRef: CatalogProductRef };
 
-const candidateRow = (binding: StoredBinding): OrdinaryCandidateRow => ({
+export const candidateRow = (binding: StoredBinding): OrdinaryCandidateRow => ({
   ...binding,
   bindingEnd: binding.bindingEnd.pipe(Option.map(DateTime.toDateUtc), Option.getOrNull),
   bindingKind: 'SHARED',

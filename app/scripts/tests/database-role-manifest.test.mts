@@ -129,6 +129,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select', 'insert', 'update'], table: 'catalog.discovery_unit_bindings' },
     { privileges: ['select'], table: 'catalog.search_source_epochs' },
     { privileges: ['select'], table: 'catalog.search_source_impacts' },
+    { privileges: ['select'], table: 'catalog.publication_source_epochs' },
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_activations' },
     { privileges: ['select', 'insert', 'update'], table: 'commerce_search.configuration_heads' },
     { privileges: ['select', 'insert'], table: 'commerce_search.configuration_revisions' },

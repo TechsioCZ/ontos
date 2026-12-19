@@ -1,9 +1,14 @@
+import {
+  isLocalizedResourceKey,
+  channelRouteKeys,
+  channelRouteOwnerAttempts,
+  routingOwnerAttempts,
+} from '@app/commerce-storefront-api-contracts/deployment';
 import { randomBytes } from 'node:crypto';
 
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
-import { channelRouteKeys, channelRouteOwnerAttempts } from '@app/commerce-storefront-api-contracts/deployment';
 import type { ChannelRouteKey } from '@app/commerce-storefront-api-contracts/deployment';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
@@ -77,7 +82,7 @@ const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

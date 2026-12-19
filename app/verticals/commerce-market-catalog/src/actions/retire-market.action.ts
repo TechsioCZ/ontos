@@ -163,7 +163,7 @@ const validateAssessment = Effect.fn('RetireMarketAction.validateAssessment')(fu
     return yield* staleAssessment('The retirement effective instant changed after owner impact evidence was reserved');
   }
   yield* validateProviderSet(assessment);
-  const evidenceUsedAt = DateTime.formatIso(DateTime.min(payload.effectiveAt, yield* DateTime.now));
+  const evidenceUsedAt = payload.effectiveAt.pipe(DateTime.min(yield* DateTime.now), DateTime.formatIso);
   yield* Effect.forEach(
     assessment.providers,
     (provider) => validateProviderCurrentness(provider, effectiveAt, evidenceUsedAt),

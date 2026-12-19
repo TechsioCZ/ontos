@@ -1,21 +1,12 @@
-/**
- * The hosts the storefront's own application is bound to now (ADR-0037, amendment of 11 December 2026). A storefront
- * backend reads it with its own credential to prove that the hostname it serves, its configuration and the client
- * credential the API verified all name the same application and Tenant. The Storefront Registry answers it for the
- * credential's own binding; no parameter names another application, host or Tenant, so no other one can be read.
- */
-import { StorefrontContentUseKeySchema } from './product-content.ts';
-import { Schema } from 'effect';
-import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-
-import { storefrontEndpoints } from './annotations.ts';
-import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { subjectTextCodes, subjectOperations } from './contents.ts';
-import { edgeTest, publicRead, PRODUCT_LISTING } from './endpoint-facts.ts';
-import { storefrontProblemSchemas } from './problems.ts';
-
-/** The Registry's read of the hosts of the calling client's own application. */
-export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';
+import { Schema, SchemaTransformation, Struct, Predicate } from 'effect';
+import { StorefrontContentUseKeySchema, StorefrontContentSchema } from './product-content.ts';
+import { StorefrontExactQuantitySchema } from './price.ts';
+import {
+  StorefrontProductsDetailResponseSchema,
+  StorefrontProductVariantAvailabilityResponseSchema,
+  StorefrontProductVariantPriceResponseSchema,
+} from './product-model.ts';
+import { StorefrontContextResponseSchema } from './context.ts';
 
 const storefrontAppId = Schema.toEncoded(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)).pipe(Schema.brand('StorefrontAppId')),
@@ -64,7 +55,7 @@ const publicRouting = Schema.Struct({
   xDefaultLanguage: Schema.optionalKey(tag),
 });
 
-/** The public answer: declare allowlisted fields here, never an owner schema. */
+/** Internal routing snapshot. Never include the binding in a public resource response. */
 export const StorefrontHostBindingsResponseSchema = Schema.Struct({
   /** The Current bound hosts of the application, ordered by `host`. Empty: the application holds none now. */
   hosts: Schema.Array(StorefrontHostBindingSchema),
@@ -82,116 +73,346 @@ export type StorefrontHostBindingsResponse = typeof StorefrontHostBindingsRespon
 const identifier = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const addressPath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048));
 const addressLanguage = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64));
+const contentScope = Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']);
+const home = Schema.Struct({ kind: Schema.Literal('HOMEPAGE') });
+const product = Schema.Struct({
+  kind: Schema.Literal('PRODUCT'),
+  productId: Schema.toEncoded(identifier.pipe(Schema.brand('ProductId'))),
+});
+const article = Schema.Struct({
+  contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
+  contentScope,
+  kind: Schema.Literal('CONTENT'),
+  productId: identifier.pipe(Schema.brand('ProductId'), Schema.toEncoded, Schema.optionalKey),
+  useKey: StorefrontContentUseKeySchema,
+});
 const publicTarget = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('HOMEPAGE') }),
-  Schema.Struct({
-    kind: Schema.Literal('PRODUCT'),
-    productId: Schema.toEncoded(identifier.pipe(Schema.brand('ProductId'))),
-  }),
+  home,
+  product,
+  article,
   Schema.Struct({
     categoryId: Schema.toEncoded(identifier.pipe(Schema.brand('CategoryId'))),
     kind: Schema.Literal('PRODUCT_CATEGORY'),
-  }),
-  Schema.Struct({
-    contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
-    contentScope: Schema.Literals(['TENANT', 'CHANNEL', 'STOREFRONT']),
-    kind: Schema.Literal('CONTENT'),
-    productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
-    useKey: StorefrontContentUseKeySchema,
   }),
 ]);
 
 const variantId = Schema.toEncoded(identifier.pipe(Schema.brand('VariantId')));
 export const MAXIMUM_ADDRESS_ALTERNATES = 8;
-export const StorefrontAddressQuerySchema = Schema.Struct({
-  alternates: Schema.optionalKey(Schema.Literal('true')),
-  bindingSnapshot: Schema.optionalKey(bindingSnapshot),
+export const MAXIMUM_HOMEPAGE_USES = 14;
+export const StorefrontPageQuerySchema = Schema.Struct({
   hintVariantId: Schema.optionalKey(variantId),
-  host: Schema.optionalKey(StorefrontHostBindingSchema.fields.host),
-  language: addressLanguage,
-  marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
+  homepageUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1847))),
+  host: StorefrontHostBindingSchema.fields.host,
+  includeHomepage: Schema.optionalKey(Schema.Literal('true')),
+  language: Schema.optionalKey(addressLanguage),
+  marketId: identifier.pipe(Schema.brand('MarketId'), Schema.toEncoded, Schema.optionalKey),
   path: Schema.optionalKey(addressPath),
-  target: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+  productUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1055))),
+  quantity: Schema.optionalKey(StorefrontExactQuantitySchema),
+  resource: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+  sellingLegalEntityId: identifier.pipe(Schema.brand('SellingLegalEntityId'), Schema.toEncoded, Schema.optionalKey),
   variantId: Schema.optionalKey(variantId),
 });
-export type StorefrontAddressQuery = typeof StorefrontAddressQuerySchema.Type;
+export type StorefrontPageQuery = typeof StorefrontPageQuerySchema.Type;
+export const StorefrontPublicPathSchema = addressPath.check(Schema.isPattern(/^\//u));
+export const localizedSelectors = {
+  homepageUses: StorefrontPageQuerySchema.fields.homepageUses,
+  host: Schema.optionalKey(StorefrontHostBindingSchema.fields.host),
+  includeHomepage: StorefrontPageQuerySchema.fields.includeHomepage,
+  sellingLegalEntityId: StorefrontPageQuerySchema.fields.sellingLegalEntityId,
+};
+const query = StorefrontPageQuerySchema.fields;
+const commonQuery = {
+  homepageUses: query.homepageUses,
+  host: query.host,
+  language: query.language,
+  marketId: query.marketId,
+  path: query.path,
+  sellingLegalEntityId: query.sellingLegalEntityId,
+};
+export const HomepageQuerySchema = Schema.Struct({
+  ...commonQuery,
+  resource: Schema.optionalKey(Schema.Literal('homepage')),
+});
+export const LocalizedArticleQuerySchema = Schema.Struct({
+  ...commonQuery,
+  includeHomepage: query.includeHomepage,
+  resource: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^content:.+/u), Schema.isMaxLength(1024))),
+});
+export const LocalizedProductQuerySchema = Schema.Struct({
+  ...query,
+  resource: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^product:.+/u), Schema.isMaxLength(1024))),
+});
+
+const purchase = Schema.Struct({
+  availability: StorefrontProductVariantAvailabilityResponseSchema,
+  price: StorefrontProductVariantPriceResponseSchema,
+});
+const alternates = Schema.Struct({
+  entries: Schema.Array(
+    Schema.Struct({
+      host: StorefrontHostBindingSchema.fields.host,
+      language: addressLanguage,
+      path: addressPath,
+      url: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2400))),
+    }),
+  ).check(Schema.isMaxLength(MAXIMUM_ADDRESS_ALTERNATES)),
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+  status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
+});
+const canonicalUrl = Schema.String.check(Schema.isMaxLength(2400));
+/** Verified self links for existing identifier-based item reads; absent only without a public address. */
+export const StorefrontResourceUrlFields = {
+  alternates: Schema.optionalKey(alternates),
+  canonicalUrl: Schema.optionalKey(canonicalUrl),
+};
+// A campaign or historical alias outside the resource's namespace can only release a verified redirect.
+const redirect = Schema.TaggedStruct('REDIRECT', {
+  canonicalUrl,
+  disposition: Schema.Literals(['TEMPORARY', 'PERMANENT']),
+  host: StorefrontHostBindingSchema.fields.host,
+  language: addressLanguage,
+  path: addressPath,
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
+});
 export const StorefrontAddressResponseSchema = Schema.Union([
   Schema.TaggedStruct('UNKNOWN', {}),
   Schema.TaggedStruct('GONE', {}),
   Schema.TaggedStruct('FOUND', {
-    alternates: Schema.optionalKey(
+    alternates: Schema.optionalKey(alternates),
+    canonicalUrl: Schema.optionalKey(canonicalUrl),
+    content: Schema.optionalKey(StorefrontContentSchema),
+    disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
+    homepage: Schema.optionalKey(
       Schema.Struct({
-        entries: Schema.Array(
-          Schema.Struct({
-            host: StorefrontHostBindingSchema.fields.host,
-            language: addressLanguage,
-            path: addressPath,
-          }),
-        ).check(Schema.isMaxLength(MAXIMUM_ADDRESS_ALTERNATES)),
-        revision: Schema.Int.check(Schema.isGreaterThan(0)),
-        status: Schema.Literals(['COMPLETE', 'LIMIT_REACHED', 'UNAVAILABLE']),
+        host: StorefrontHostBindingSchema.fields.host,
+        path: addressPath,
       }),
     ),
-    disposition: Schema.Literals(['CANONICAL', 'PERMANENT', 'TEMPORARY']),
     host: StorefrontHostBindingSchema.fields.host,
     language: addressLanguage,
     navigationHint: Schema.optionalKey(Schema.Literals(['APPLIED', 'NOT_APPLIED'])),
     path: addressPath,
+    product: Schema.optionalKey(StorefrontProductsDetailResponseSchema),
+    purchase: Schema.optionalKey(purchase),
     revision: Schema.Int.check(Schema.isGreaterThan(0)),
     target: publicTarget,
+    texts: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          content: StorefrontContentSchema,
+          contentScope,
+        }),
+      ).check(Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES)),
+    ),
     variantId: Schema.optionalKey(variantId),
   }),
+  redirect,
 ]);
 export type StorefrontAddressResponse = typeof StorefrontAddressResponseSchema.Type;
 
-const hostBindingsEndpoints = [
-  HttpApiEndpoint.get('resolve', '/storefront/v1/addresses', {
-    error: storefrontProblemSchemas,
-    query: StorefrontAddressQuerySchema,
-    success: StorefrontAddressResponseSchema,
-  }),
-  HttpApiEndpoint.get('read', '/storefront/v1/host-bindings', {
-    error: storefrontProblemSchemas,
-    success: StorefrontHostBindingsResponseSchema,
-  }),
-] as const;
+const shared = {
+  catalogLocale: Schema.optionalKey(tag),
+  context: StorefrontContextResponseSchema,
+  hostRevision: StorefrontHostBindingSchema.fields.revision,
+  indexable: Schema.Boolean,
+  variantParameter: publicRouting.fields.variantParameter,
+  xDefaultLanguage: publicRouting.fields.xDefaultLanguage,
+};
+const pageResponse = Schema.Struct({
+  ...shared,
+  page: StorefrontAddressResponseSchema,
+});
+export type StorefrontPageResponse = typeof pageResponse.Type;
+export interface StorefrontPageCodec extends Schema.Codec<StorefrontPageResponse, typeof pageResponse.Encoded> {
+  readonly fields: typeof pageResponse.fields;
+}
+export const StorefrontPageResponseSchema: StorefrontPageCodec = pageResponse;
 
-const bindingGroup = 'host-bindings';
-export const HostBindingsChannelApi = HttpApi.make('HostBindingsChannelApi').add(
-  HttpApiGroup.make('host-bindings')
-    .add(...hostBindingsEndpoints)
-    .middleware(StorefrontChannelBoundary)
-    .annotateMerge(
-      storefrontEndpoints(hostBindingsEndpoints, {
-        read: publicRead({
-          audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
-          errorCodes: [
-            'AUTHORIZATION_UNAVAILABLE',
-            'INTERNAL_ERROR',
-            'ORIGIN_NOT_ALLOWED',
-            'OWNER_SERVICE_TIMEOUT',
-            'REQUEST_INVALID',
-            'REQUEST_LIMIT_EXCEEDED',
-            'REQUEST_TOO_LARGE',
-            'STOREFRONT_AUTHENTICATION_FAILED',
-            'STOREFRONT_CHANNEL_FORBIDDEN',
-            'STOREFRONT_CONFIGURATION_UNAVAILABLE',
-            'STOREFRONT_NOT_CURRENT',
-            'STOREFRONT_NOT_PERMITTED',
-          ],
-          ownerOperations: [STOREFRONT_APPLICATION_HOSTS],
-          positive: [edgeTest(bindingGroup, 'RD-01')],
-          purpose:
-            'The hosts the storefront’s own application is bound to now: the application’s `storefrontAppId`, its Registry `storefrontApplicationId`, its `tenantId` and each Current host with its binding revision, ordered by `host`. A host the application released is not listed, and no host or application of another Tenant is ever answered. The read takes no parameter: any query member is `REQUEST_INVALID`. A storefront backend compares the answer with the host it serves and with its configuration before it serves a request; `STOREFRONT_NOT_CURRENT` means the application is not serving, `AUTHORIZATION_UNAVAILABLE` that the Registry cannot say.',
-        }),
-        resolve: publicRead({
-          audience: { actors: ['guest'], channels: ['B2C'] },
-          errorCodes: subjectTextCodes,
-          ownerOperations: [STOREFRONT_APPLICATION_HOSTS, ...subjectOperations, PRODUCT_LISTING],
-          positive: [edgeTest(bindingGroup, 'RD-02')],
-          purpose:
-            'Resolve an exact host and path or look up a target in the requested language. Pass routing.bindingSnapshot from the host binding read to reject changes to the current hosts or public routing during page assembly. Pass alternates=true to check up to eight other assigned languages in the same address inventory revision. COMPLETE includes only verified translations, possibly none. LIMIT_REACHED and UNAVAILABLE retain the primary and return no alternate entries. Only publish a complete set. Homepage Content uses require separate verification by the storefront. Supply either host and path together or target alone. Target references are homepage, product:<uuid> or content:<uuid>/<useKey>/<scope> with an optional /product:<uuid>. Scope is tenant, channel:B2C or storefront:B2C:<appId>. Only a currently visible representation returns its preferred host and canonical path. PERMANENT and TEMPORARY redirect directly to that address. For a Product, variantId requires exact membership in the visible detail. A missing exact Variant returns UNKNOWN. Alternatively hintVariantId reports APPLIED or NOT_APPLIED without changing the canonical address. UNKNOWN discloses nothing. GONE indicates explicit withdrawal.',
-        }),
+const [unknown, gone, found] = StorefrontAddressResponseSchema.members;
+const routeFields = {
+  alternates,
+  canonicalUrl,
+  disposition: found.fields.disposition,
+  host: found.fields.host,
+  language: found.fields.language,
+  path: found.fields.path,
+  revision: found.fields.revision,
+};
+const localizedProduct = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    redirect,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      homepage: found.fields.homepage,
+      navigationHint: found.fields.navigationHint,
+      product: StorefrontProductsDetailResponseSchema,
+      purchase: found.fields.purchase,
+      target: product,
+      texts: found.fields.texts,
+      variantId: found.fields.variantId,
+    }),
+  ]),
+});
+const localizedArticle = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    redirect,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      content: StorefrontContentSchema,
+      homepage: found.fields.homepage,
+      target: article,
+    }),
+  ]),
+});
+const homepage = Schema.Struct({
+  ...shared,
+  page: Schema.Union([
+    unknown,
+    gone,
+    redirect,
+    Schema.TaggedStruct('FOUND', {
+      ...routeFields,
+      target: home,
+      texts: found.fields.texts,
+    }),
+  ]),
+});
+export type LocalizedProductResponse = typeof localizedProduct.Type;
+export type LocalizedArticleResponse = typeof localizedArticle.Type;
+export type HomepageResponse = typeof homepage.Type;
+
+// The storefront renderer uses a common routing model internally. Each HTTP resource
+// exposes only its own representation and derives its identity from the returned record.
+const metadata = [
+  'catalogLocale',
+  'context',
+  'hostRevision',
+  'indexable',
+  'variantParameter',
+  'xDefaultLanguage',
+] as const;
+const outcomes = [
+  Schema.TaggedStruct('UNKNOWN', shared),
+  Schema.TaggedStruct('GONE', shared),
+  Schema.Struct({ ...shared, ...redirect.fields }),
+] as const;
+const routed = { ...shared, ...routeFields };
+const productWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    homepage: found.fields.homepage,
+    navigationHint: found.fields.navigationHint,
+    product: StorefrontProductsDetailResponseSchema,
+    purchase: found.fields.purchase,
+    texts: found.fields.texts,
+    variantId: found.fields.variantId,
+  }),
+]);
+const articleWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    content: StorefrontContentSchema,
+    contentScope,
+    homepage: found.fields.homepage,
+    productId: article.fields.productId,
+  }),
+]);
+const collectionWire = Schema.Union([
+  ...outcomes,
+  Schema.TaggedStruct('FOUND', {
+    ...routed,
+    entries: Schema.Array(Schema.Struct({ content: StorefrontContentSchema, contentScope })).check(
+      Schema.isMaxLength(MAXIMUM_HOMEPAGE_USES),
+    ),
+  }),
+]);
+const outcome = (value: (typeof outcomes)[number]['Type']) => ({
+  ...Struct.pick(value, metadata),
+  page: Predicate.isTagged(value, 'REDIRECT') ? Struct.omit(value, metadata) : { _tag: value._tag },
+});
+export const LocalizedProductResponseSchema: Schema.Codec<LocalizedProductResponse, typeof productWire.Encoded> =
+  productWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(localizedProduct),
+      SchemaTransformation.transform({
+        decode: (value): LocalizedProductResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          return {
+            ...Struct.pick(value, metadata),
+            page: { ...Struct.omit(value, metadata), target: { kind: 'PRODUCT', productId: value.product.productId } },
+          };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          return { ...base, ...Struct.omit(page, ['target']) };
+        },
       }),
     ),
-);
+  );
+export const LocalizedArticleResponseSchema: Schema.Codec<LocalizedArticleResponse, typeof articleWire.Encoded> =
+  articleWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(localizedArticle),
+      SchemaTransformation.transform({
+        decode: (value): LocalizedArticleResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          const { contentScope: scope, productId, ...row } = Struct.omit(value, metadata);
+          const target = {
+            contentId: value.content.contentId,
+            contentScope: scope,
+            kind: 'CONTENT' as const,
+            useKey: value.content.useKey,
+          };
+          return {
+            ...Struct.pick(value, metadata),
+            page: { ...row, target: productId === undefined ? target : { ...target, productId } },
+          };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          const { target, ...row } = page;
+          const item = { ...base, ...row, contentScope: target.contentScope };
+          return target.productId === undefined ? item : { ...item, productId: target.productId };
+        },
+      }),
+    ),
+  );
+export const HomepageResponseSchema: Schema.Codec<HomepageResponse, typeof collectionWire.Encoded> =
+  collectionWire.pipe(
+    Schema.decodeTo(
+      Schema.toType(homepage),
+      SchemaTransformation.transform({
+        decode: (value): HomepageResponse => {
+          if (!Predicate.isTagged(value, 'FOUND')) {
+            return outcome(value);
+          }
+          const { entries, ...row } = Struct.omit(value, metadata);
+          return { ...Struct.pick(value, metadata), page: { ...row, target: { kind: 'HOMEPAGE' }, texts: entries } };
+        },
+        encode: ({ page, ...base }) => {
+          if (!Predicate.isTagged(page, 'FOUND')) {
+            return { ...base, ...page };
+          }
+          const { texts, ...row } = Struct.omit(page, ['target']);
+          return { ...base, ...row, entries: texts ?? [] };
+        },
+      }),
+    ),
+  );

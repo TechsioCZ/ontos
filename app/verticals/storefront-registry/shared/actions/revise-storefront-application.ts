@@ -1,6 +1,10 @@
 import { StorefrontSiteAreaSchema } from '@app/storefront-url-contracts';
-import { StorefrontAllowedOriginsSchema } from '@app/storefront-registry-contracts';
 import { StorefrontRoutingSchema, languageProblem } from '@app/storefront-registry-contracts/storefront-host';
+import {
+  StorefrontAllowedOriginsSchema,
+  StorefrontPublicPublicationChannelsSchema,
+  publishedChannelsAreAllowed,
+} from '@app/storefront-registry-contracts';
 import { Schema } from 'effect';
 import {
   StorefrontAdministrationReasonSchema,
@@ -32,11 +36,13 @@ export const ReviseStorefrontApplicationPayloadSchema = Schema.Struct({
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
   expectedRevision: StorefrontApplicationRevisionSchema,
   lifecycle: StorefrontApplicationLifecycleSchema,
+  /** The allowed channels this revision publishes to anyone; omitted publishes none. */
+  publicPublicationChannels: Schema.optionalKey(StorefrontPublicPublicationChannelsSchema),
   reason: StorefrontAdministrationReasonSchema,
   /** Omission preserves the previous routing revision during unrelated lifecycle changes. */
   routing: Schema.optionalKey(managedRouting),
   storefrontApplicationRef: StorefrontApplicationRefSchema,
-});
+}).check(publishedChannelsAreAllowed);
 export type ReviseStorefrontApplicationPayload = typeof ReviseStorefrontApplicationPayloadSchema.Type;
 
 export const ReviseStorefrontApplicationResultSchema = Schema.Struct({

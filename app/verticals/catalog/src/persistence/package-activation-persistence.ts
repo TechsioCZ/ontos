@@ -147,7 +147,12 @@ const decodeContent = (content: Content, definition: Definition) => {
             revision: content.setCompositionRevision,
           },
         };
-  return Schema.decodeUnknownEffect(PackageDefinitionContentInputSchema)(withSet).pipe(Effect.mapError(unavailable));
+  const withOrigin = content.definedBy === null ? withSet : { ...withSet, definedBy: content.definedBy };
+  const stated =
+    content.identicalItemCount === null
+      ? withOrigin
+      : { ...withOrigin, identicalItemCount: content.identicalItemCount };
+  return Schema.decodeUnknownEffect(PackageDefinitionContentInputSchema)(stated).pipe(Effect.mapError(unavailable));
 };
 
 const pinnedLowerActive = (
@@ -415,8 +420,10 @@ export const packageActivationPersistenceForScope = (
         amount: content.amount,
         changeKind: 'physical_change',
         configurationKey: content.configurationKey,
+        definedBy: content.definedBy,
         effectiveAt: now,
         evidenceRefs: [...input.evidenceRefs],
+        identicalItemCount: content.identicalItemCount,
         lifecycleState: 'ACTIVE',
         lowerCount: content.lowerCount,
         lowerPackageDefinitionId: content.lowerPackageDefinitionId,

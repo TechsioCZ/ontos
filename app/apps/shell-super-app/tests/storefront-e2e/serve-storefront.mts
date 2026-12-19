@@ -8,7 +8,7 @@ import { deploymentProfileOf } from '../support/storefront-acceptance/profiles.t
  * The server of the storefront browser project: builds the reference storefront and serves it with the deployment profile
  * of the first deployment of the composed world, in the foreground, so Playwright can start and stop it as its web
  * server. The profile is the one `deploymentProfileOf` builds, decoded by the foundation's own schema before it is
- * used. Only token and host discovery have a loopback fixture. The guard must refuse unknown hosts before it needs
+ * used. The loopback fixture supports token acquisition and a single homepage request. The guard must refuse unknown hosts before it needs
  * a Market, and return 503 for admitted hosts because the Market is offline. This is separate from composed E1.
  */
 
@@ -34,37 +34,27 @@ const profile = Schema.decodeUnknownSync(StorefrontDeploymentProfileSchema)(
   ),
 );
 
-const {
-  application,
-  approvedHosts,
-  contentUses,
-  d24,
-  defaultLanguage,
-  ingress,
-  languages,
-  queryClasses: { measurementParameters, measurementPrefixes },
-  reservedPaths,
-} = profile;
-const discovery = process.getBuiltinModule('node:http').createServer((request, response) => {
+const edge = process.getBuiltinModule('node:http').createServer((request, response) => {
   const path = request.url?.split('?')[0];
   response.setHeader('content-type', 'application/json');
   if (path === '/token') {
     response.end(JSON.stringify({ access_token: 'fixture-only', expires_in: 300, token_type: 'Bearer' }));
-  } else if (path?.endsWith('/host-bindings') === true) {
+  } else if (path === '/api/storefront/v1/contents' && request.headers.authorization === 'Bearer fixture-only') {
     response.end(
       JSON.stringify({
-        ...application,
-        hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
-        routing: { defaultLanguage, indexable: false, languages },
+        _tag: 'UNKNOWN',
+        context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
+        hostRevision: 1,
+        indexable: false,
       }),
     );
   } else {
     response.writeHead(503).end();
   }
 });
-discovery.listen(0, 'localhost');
-await process.getBuiltinModule('node:events').once(discovery, 'listening');
-const { port } = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Int }))(discovery.address());
+edge.listen(0, 'localhost');
+await process.getBuiltinModule('node:events').once(edge, 'listening');
+const { port } = Schema.decodeUnknownSync(Schema.Struct({ port: Schema.Int }))(edge.address());
 const origin = `http://localhost:${port}`;
 
 const environment = {
@@ -74,12 +64,8 @@ const environment = {
   ONTOS_STOREFRONT_CLIENT_ID: 'playwright-client',
   ONTOS_STOREFRONT_CLIENT_SECRET: 'playwright-secret',
   ONTOS_STOREFRONT_DEPLOYMENT_PROFILE: JSON.stringify({
-    application,
-    contentUses,
-    d24: { ...d24, apiBaseUrl: `${origin}/api`, tokenUrl: `${origin}/token` },
-    ingress,
-    queryClasses: { measurementParameters, measurementPrefixes },
-    reservedPaths,
+    ...profile,
+    d24: { ...profile.d24, apiBaseUrl: `${origin}/api`, tokenUrl: `${origin}/token` },
   }),
 };
 const options = { cwd: '../storefront-reference', env: environment, stdio: 'inherit' } as const;

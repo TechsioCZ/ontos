@@ -163,6 +163,8 @@ const privacyMcpContributionWith = (
       'responsibility-assignments': {
         title: { cs: 'Přiřazené odpovědnosti za ochranu údajů', en: 'Privacy responsibility assignments' },
       },
+      // Asked by the workload that keeps the records, under its delivery; staff read `retention-rules`.
+      'retention-classification': OntosMcpHidden,
       'retention-rules': { title: { cs: 'Pravidla uchování údajů', en: 'Data retention rules' } },
       // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
       'source-processing-eligibility': OntosMcpHidden,

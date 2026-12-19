@@ -198,6 +198,7 @@ export { assetDownloadRead } from './generated-reads/asset-download.ts';
 
 // @ontos-core-read asset-current
 export { assetCurrentRead } from './generated-reads/asset-current.ts';
+export { assetPublicUseRead } from './generated-reads/asset-public-use.ts';
 
 // @ontos-core-read asset-byte-source
 export { assetByteSourceRead } from './generated-reads/asset-byte-source.ts';
@@ -812,6 +813,18 @@ export {
   validateTenantModuleStateTransition,
 } from './modules/tenant-module-state-service.ts';
 export {
+  TenantServingStatus,
+  TenantServingStatusLive,
+  makeTenantServingStatus,
+} from './modules/tenant-serving-status.ts';
+export type { TenantServingStatusContract } from './modules/tenant-serving-status.ts';
+export {
+  TenantWorkloadBindingStatus,
+  TenantWorkloadBindingStatusLive,
+  makeTenantWorkloadBindingStatus,
+} from './modules/tenant-workload-binding-status.ts';
+export type { TenantWorkloadBindingStatusContract } from './modules/tenant-workload-binding-status.ts';
+export {
   ONTOS_APPLICATION_COMPOSITION_SCHEMA_VERSION,
   ONTOS_SHELL_CONTRIBUTION_ABI,
   ONTOS_SHELL_RUNTIME_CONTRACT_PATH,
@@ -1099,10 +1112,12 @@ export { changeSystemWorkloadEnrollmentAction } from './modules/actions/change-s
 export { changeTenantModuleStateAction } from './modules/actions/change-tenant-module-state.action.ts';
 export { confirmAssetAction } from './modules/actions/confirm-asset.action.ts';
 export { createNonHumanPrincipalAction } from './modules/actions/create-non-human-principal.action.ts';
+export { grantPublicUseAction } from './modules/actions/grant-public-use.action.ts';
 export { recordAssetIntegrityFailureAction } from './modules/actions/record-asset-integrity-failure.action.ts';
 export { recordSupportImpersonationAction } from './modules/actions/record-support-impersonation.action.ts';
 export { renameDisplayFilenameAction } from './modules/actions/rename-display-filename.action.ts';
 export { reservePrincipalBindingAction } from './modules/actions/reserve-principal-binding.action.ts';
+export { revokePublicUseAction } from './modules/actions/revoke-public-use.action.ts';
 export { saveTenantThemeAction } from './modules/actions/save-tenant-theme.action.ts';
 export { setManagedApiKeyBindingStatusAction } from './modules/actions/set-managed-api-key-binding-status.action.ts';
 export { setSelfApiKeyBindingStatusAction } from './modules/actions/set-self-api-key-binding-status.action.ts';

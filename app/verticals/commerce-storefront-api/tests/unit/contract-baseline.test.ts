@@ -63,6 +63,12 @@ describe('Commerce Storefront released contract baseline', () => {
     }),
   );
 
+  it.effect('keeps the complete published interface frozen during ADR-0041 alignment', () =>
+    Effect.gen(function* frozenInterface() {
+      expect(yield* currentContract).toStrictEqual(yield* releasedBaseline);
+    }),
+  );
+
   it.effect('states the method and the path the definition states, without the mount prefix', () =>
     Effect.gen(function* statedRoutes() {
       const released = yield* releasedBaseline;

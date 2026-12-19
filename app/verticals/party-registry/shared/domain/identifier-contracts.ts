@@ -72,20 +72,22 @@ const originalDigitsIssue = (assertion: {
     : 'original ICO digits must normalize to the asserted canonical value';
 
 const officialIdentifierAssertionFields = {
-  externalEvidence: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(AresAppliedEvidenceSchema))),
+  externalEvidence: AresAppliedEvidenceSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
   identifierType: OfficialIdentifierTypeSchema,
   namespace: Schema.String,
   normalizedValue: Schema.String,
   // Additive V1 evidence: omitted by older producers; NULL means no retained source proof.
-  originalInputDigits: Schema.optionalKey(
-    Schema.toEncoded(Schema.OptionFromNullOr(Schema.String.check(Schema.isPattern(/^\d{1,8}$/u)))),
+  originalInputDigits: Schema.String.check(Schema.isPattern(/^\d{1,8}$/u)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
   ),
   officialIdentifierRef: PartyOfficialIdentifierRefSchema,
   partyRef: PartyRefSchema,
   recordedAt: CanonicalUtcTimestampJsonSchema,
   state: OfficialIdentifierAssertionStateSchema,
   validFrom: CanonicalUtcTimestampJsonSchema,
-  validTo: Schema.toEncoded(Schema.OptionFromNullOr(CanonicalUtcTimestampJsonSchema)),
+  validTo: CanonicalUtcTimestampJsonSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 };
 
 export const OfficialIdentifierAssertionSchema = Schema.Struct(officialIdentifierAssertionFields).check(

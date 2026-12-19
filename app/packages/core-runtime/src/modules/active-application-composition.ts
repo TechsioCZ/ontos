@@ -80,8 +80,8 @@ export const checkActiveApplicationCompositionSnapshot = Effect.fn('ActiveApplic
     const decoded = yield* Schema.decodeEffect(Schema.toType(ActiveApplicationCompositionSnapshotSchema), {
       onExcessProperty: 'error',
     })(snapshot).pipe(Effect.mapError(unavailableActiveApplicationComposition));
-    const observedAt = DateTime.make(DateTime.toEpochMillis(decoded.observedAt));
-    const validUntil = DateTime.make(DateTime.toEpochMillis(decoded.validUntil));
+    const observedAt = decoded.observedAt.pipe(DateTime.toEpochMillis, DateTime.make);
+    const validUntil = decoded.validUntil.pipe(DateTime.toEpochMillis, DateTime.make);
     if (Option.isNone(observedAt) || Option.isNone(validUntil)) {
       return yield* unavailableActiveApplicationComposition('Application Composition authority dates are invalid');
     }
@@ -343,7 +343,7 @@ export const makeActiveApplicationCompositionService = (
 export const makeActiveApplicationCompositionLayer = (
   load: Effect.Effect<ActiveApplicationCompositionSnapshot, ActiveApplicationCompositionUnavailableError>,
 ): Layer.Layer<ActiveApplicationCompositionService> =>
-  Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(load));
+  load.pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService));
 
 /**
  * Server runtime adapter. Deployment automation publishes the immutable active snapshot as one atomic

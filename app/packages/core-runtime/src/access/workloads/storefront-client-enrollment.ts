@@ -1,5 +1,6 @@
 import { Result, Schema } from 'effect';
 
+import type { PrincipalKind } from '../../db/schema.ts';
 import { workloadKeysWithStatus } from './operator-enrollment.ts';
 import type { OperatorEnrollmentFacts } from './operator-enrollment.ts';
 
@@ -30,9 +31,11 @@ const isEnrollmentWorkload = Schema.is(StorefrontClientEnrollmentWorkloadSchema)
 
 export const StorefrontClientRefusalCodeSchema = Schema.Literals([
   'conflicting_workload',
+  'not_a_publication_integration',
   'not_a_storefront_client',
   'principal_has_api_key',
   'principal_not_active',
+  'principal_not_integration',
   'principal_not_service',
   'principal_unknown',
   'revoked_binding_not_confirmed',
@@ -50,16 +53,43 @@ const refusal = (code: StorefrontClientRefusalCode, detail: string): StorefrontC
 const refuseWhen = (failed: boolean, code: StorefrontClientRefusalCode, detail: string) =>
   failed ? [refusal(code, detail)] : [];
 
-const principalRefusals = ({ principal }: OperatorEnrollmentFacts): readonly StorefrontClientRefusal[] => {
+/** The kinds of machine Principal an operator enrolls here. */
+type EnrolledPrincipalKind = Extract<PrincipalKind, 'integration' | 'service'>;
+
+const principalRefusals = (
+  { principal }: OperatorEnrollmentFacts,
+  kind: EnrolledPrincipalKind = 'service',
+): readonly StorefrontClientRefusal[] => {
   if (principal === null) {
     return [refusal('principal_unknown', 'The Tenant has no such Principal')];
   }
   return refuseWhen(
-    principal.kind !== 'service',
-    'principal_not_service',
-    `A Storefront Client is a service Principal; this one is of kind ${principal.kind}`,
+    principal.kind !== kind,
+    `principal_not_${kind}`,
+    `This enrollment takes ${kind === 'service' ? 'a service' : 'an integration'} Principal; this one is of kind ${principal.kind}`,
   );
 };
+
+/** Why nothing is bound to this Principal at all: it, or its Tenant, is not an active Principal of the kind. */
+const activityRefusals = (
+  facts: OperatorEnrollmentFacts,
+  kind: EnrolledPrincipalKind = 'service',
+): readonly StorefrontClientRefusal[] => [
+  ...refuseWhen(facts.tenantStatus !== 'active', 'tenant_not_active', 'The Tenant is not active'),
+  ...principalRefusals(facts, kind),
+  ...refuseWhen(
+    facts.principal !== null && facts.principal.status !== 'active',
+    'principal_not_active',
+    'The Principal is not active',
+  ),
+];
+
+const conflictingWorkloads = (others: readonly string[]) =>
+  refuseWhen(
+    others.length > 0,
+    'conflicting_workload',
+    `The Principal already runs another workload: ${others.toSorted().join(', ')}. Use a Principal of its own`,
+  );
 
 /** The workloads a registration binds now; none when the client already holds every one asked for. */
 export const decideStorefrontClientRegistration = (
@@ -77,18 +107,8 @@ export const decideStorefrontClientRegistration = (
   const ended = workloadKeysWithStatus(facts, 'revoked');
   const revoked = missing.filter((workloadKey) => ended.has(workloadKey));
   const refusals = [
-    ...refuseWhen(facts.tenantStatus !== 'active', 'tenant_not_active', 'The Tenant is not active'),
-    ...principalRefusals(facts),
-    ...refuseWhen(
-      facts.principal !== null && facts.principal.status !== 'active',
-      'principal_not_active',
-      'The Principal is not active',
-    ),
-    ...refuseWhen(
-      others.length > 0,
-      'conflicting_workload',
-      `The Principal already runs another workload: ${others.toSorted().join(', ')}. Use a Principal of its own`,
-    ),
+    ...activityRefusals(facts),
+    ...conflictingWorkloads(others),
     ...refuseWhen(
       missing.includes(STOREFRONT_CLIENT_WORKLOAD) && facts.hasApiKey,
       'principal_has_api_key',
@@ -134,3 +154,91 @@ export const decideStorefrontClientRevocation = (
       .toSorted((left, right) => left.workloadKey.localeCompare(right.workloadKey)),
   );
 };
+
+/*
+ * A dedicated workload Principal is a machine Principal of its own that holds exactly one workload, with the companion
+ * keys its calls need under another module's namespace (O73). Revoking the bindings ends it; a binding again after that
+ * has to be asked for.
+ */
+interface DedicatedWorkload {
+  readonly companionWorkloadKeys?: readonly string[];
+  readonly kind: EnrolledPrincipalKind;
+  readonly neverHeld: StorefrontClientRefusal;
+  readonly workloadKey: string;
+}
+
+const dedicatedKeys = ({ companionWorkloadKeys = [], workloadKey }: DedicatedWorkload): readonly string[] => [
+  workloadKey,
+  ...companionWorkloadKeys,
+];
+
+/** The workloads a registration binds now; none when the Principal already holds every one. */
+const decideDedicatedRegistration = (
+  dedicated: DedicatedWorkload,
+  request: { readonly rebindRevoked: boolean },
+  facts: OperatorEnrollmentFacts,
+): Result.Result<readonly string[], readonly StorefrontClientRefusal[]> => {
+  const keys = new Set(dedicatedKeys(dedicated));
+  const active = workloadKeysWithStatus(facts, 'active');
+  const missing = [...keys].filter((workloadKey) => !active.has(workloadKey));
+  const ended = workloadKeysWithStatus(facts, 'revoked');
+  const revoked = missing.filter((workloadKey) => ended.has(workloadKey));
+  const refusals = [
+    ...activityRefusals(facts, dedicated.kind),
+    ...conflictingWorkloads([...active].filter((held) => !keys.has(held))),
+    ...refuseWhen(
+      !request.rebindRevoked && revoked.length > 0,
+      'revoked_binding_not_confirmed',
+      `Revoked before: ${revoked.join(', ')}. Confirm with --rebind-revoked`,
+    ),
+  ];
+  return refusals.length === 0 ? Result.succeed(missing) : Result.fail(refusals);
+};
+
+/** The bindings a revocation ends. It asks neither an active Principal nor an active Tenant. */
+const decideDedicatedRevocation = (
+  dedicated: DedicatedWorkload,
+  facts: OperatorEnrollmentFacts,
+): Result.Result<
+  readonly { readonly bindingId: string; readonly workloadKey: string }[],
+  readonly StorefrontClientRefusal[]
+> => {
+  const refusals = principalRefusals(facts, dedicated.kind);
+  if (refusals.length > 0) {
+    return Result.fail(refusals);
+  }
+  const keys = new Set(dedicatedKeys(dedicated));
+  const held = facts.bindings.filter(({ workloadKey }) => keys.has(workloadKey));
+  return held.length === 0
+    ? Result.fail([dedicated.neverHeld])
+    : Result.succeed(held.filter(({ status }) => status === 'active'));
+};
+
+/*
+ * The publication integration of a Tenant (D27, #1722) is the `integration` Principal whose managed API key the Channel
+ * Publication worker admits refreshes with. It holds the owner-reads workload, and beside it the Privacy workload under
+ * which a build asks which Retention Rule covers its records: the Shell delegates such a Read only when the admitting
+ * integration holds the Read's workload too. A registered workload holds no role: Core lets it act in every company of
+ * its Tenant while a binding is active and in none afterwards (O73), so these bindings are also its access to each
+ * selling legal entity of the Tenant's feeds.
+ */
+export const PUBLICATION_INTEGRATION_WORKLOAD = 'commerce.channel-publication.owner-reads';
+export const PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD = 'commerce.storefront-registry.address-reader';
+export const PUBLICATION_INTEGRATION_RETENTION_WORKLOAD = 'privacy.core.retention-classification-check';
+const publicationIntegration: DedicatedWorkload = {
+  companionWorkloadKeys: [PUBLICATION_INTEGRATION_RETENTION_WORKLOAD, PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD],
+  kind: 'integration',
+  neverHeld: refusal(
+    'not_a_publication_integration',
+    'The Principal never held the owner-reads workload; nothing is revoked',
+  ),
+  workloadKey: PUBLICATION_INTEGRATION_WORKLOAD,
+};
+
+export const decidePublicationIntegrationRegistration = (
+  request: { readonly rebindRevoked: boolean },
+  facts: OperatorEnrollmentFacts,
+) => decideDedicatedRegistration(publicationIntegration, request, facts);
+
+export const decidePublicationIntegrationRevocation = (facts: OperatorEnrollmentFacts) =>
+  decideDedicatedRevocation(publicationIntegration, facts);

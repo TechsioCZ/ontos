@@ -1,3 +1,4 @@
+import { verifyStorefrontExchange } from './storefront-operation.ts';
 import { apiKey } from '@better-auth/api-key';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
@@ -182,8 +183,11 @@ export const uuid = Effect.sync(() => globalThis.crypto.randomUUID());
 
 export const send = (url: string, init: RequestInit) =>
   Effect.promise(async () => {
-    const response = await fetch(url, init);
-    return { headers: response.headers, status: response.status, text: await response.text() };
+    const request = new Request(url, init);
+    const response = await fetch(request);
+    const text = await response.text();
+    verifyStorefrontExchange(request, response, text);
+    return { headers: response.headers, status: response.status, text };
   });
 
 export class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFailure>()('ComposedFixtureFailure', {
@@ -1555,6 +1559,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     snapshot,
     sql,
     storefront,
+    storefrontAppId,
     storefrontCall,
     tenantA,
     unregistered,

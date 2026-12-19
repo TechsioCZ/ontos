@@ -360,6 +360,38 @@ Privacy operation reads the variable. `zerops.yaml` passes it as
 `privacy-worker` and `outbox-worker-host`, generated from `scripts/ops/owner-runtime-configuration.mts`), and
 `.env.example` documents it with no value.
 
+`ONTOS_PRIVACY_RETENTION_RULE_APPROVALS` (not secret; a JSON array of at most 4096 `{ tenantId, legalEntityId, rule }`)
+is wired the same way and read by the `privacy.core.upsert-retention-rule` Action only. It states the Retention Rule
+versions the Controller and its Retention Rule Authority approved (#586, #587): the operator adds an entry, then staff
+records that version with the Action, which refuses a request that differs from the entry in any term. Without an entry,
+with a value that does not decode or with two entries for one version the Action is refused. Retroactive applicability
+has no approval source and is refused. No rule ships with the release.
+
+Channel Publication reads the values below. `zerops.yaml` passes each as a `migrator` reference, generated from
+`scripts/ops/owner-runtime-configuration.mts`; operators set them on `migrator`.
+
+| Variable (`ONTOS_CHANNEL_PUBLICATION_` +)      | Services                                                                  | Value and effect when missing                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_BASE_URL`                              | `channel-publication`, `channel-publication-worker`, `outbox-worker-host` | The unit's public API base, `https://<host>/channel-publication-api`. Without it no publication has a public address                                                                                                                                                                                                                                                                                 |
+| `PUBLIC_KEY_SECRET` (sensitive service secret) | the same three                                                            | At least 32 bytes; public document keys are derived from it. Without it no new publication gets a key and no public address is named or observed; published documents stay served, because serving reads only the stored digest (withdrawal or a restore hold stops serving). Changing it leaves the old addresses served and no longer names them, so it is set once and not rotated in v1          |
+| `RESTORE_HOLD`                                 | the same three                                                            | Optional JSON list of per-Tenant holds for a database restore, read at boot; unset means no hold, an unreadable value holds every Tenant ([restore runbook](../../../docs/runbooks/channel-publication-restore.md)). It must be set before a restore: an unannounced restore is not detected                                                                                                         |
+| `RECORD_CONTROLLERS`                           | the same three                                                            | A JSON array `[{ "tenantId": <uuid>, "legalEntityId": <uuid> }]`, one entry per Tenant: the Legal Entity that is the Controller of what its sitemaps leave behind. A sitemap refresh is admitted in it, so the integration needs its access there. Without one entry no sitemap is built, because no retention rule can be asked ([retention](CHANNEL_PUBLICATION.md#evidence-and-retention-dev-06)) |
+| `SCHEDULER_TENANTS`                            | `channel-publication-worker`, `outbox-worker-host`                        | A JSON array of Tenant ids; without it nothing is refreshed on a schedule                                                                                                                                                                                                                                                                                                                            |
+
+Image addresses in a feed are built under `ONTOS_CORE_MEDIA_PUBLIC_BASE_URL` (the same three services), the Shell's
+public origin that serves the [anonymous media route](CORE_MEDIA.md#public-use-and-the-anonymous-route). Without it no
+feed is built.
+
+A feed that asks owners also needs `ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS` on `channel-publication-worker` and
+`outbox-worker-host` (sensitive): a JSON array `[{ "tenantId": <uuid>, "apiKey": <managed API key> }]`, one entry per Tenant,
+of the integration Principal that admits its refreshes, and the unit's module credential. Without them nothing is built from
+owners. Provisioning that Principal is described in [Channel Publication](CHANNEL_PUBLICATION.md#owner-reads-in-production-1722).
+
+Public addresses are the OntOS Registry's ([#2244](https://github.com/TechsioCZ/ontos/issues/2244)); no address credential is configured for Channel Publication until D25 delivers the Registry address Reads, and without them nothing that needs an address is verified or built.
+
+Each scheduled or built Tenant also needs its system Principals enrolled
+([Channel Publication](CHANNEL_PUBLICATION.md#refresh-workers-and-recovery-1738-to-1741)). The worker logs what it misses.
+
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
 it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The
 REST release adds the Variant price and availability, Content, invitation revoke and payment term preference clear
@@ -370,11 +402,11 @@ keys and drops the three change-resolution keys. The invitation delivery release
 The registered-access release (ADR-0039) adds `markets.list` (at least 12 owner attempts: Registry, the Market
 bootstrap and one display currency for each of up to 10 Markets), `customer-enrollments.start` and
 `customer-enrollment-detail.read` (at least 2 each).
-The host binding read (#1568) adds `host-bindings.read` (at least 2 owner attempts: Storefront Registry's Current
-application, then its hosts of the client's own application). **A deployment must add that entry to
-`ONTOS_STOREFRONT_ROUTE_LIMITS` before or with the release**: without it the one route answers 503
-`STOREFRONT_CONFIGURATION_UNAVAILABLE` and no storefront backend can prove its host. The environment template and the
-local generator carry it; an existing value, a local `.env` included, does not get it by itself.
+Set `products.detail`, `contents.read` and `contents.list` in `ONTOS_STOREFRONT_ROUTE_LIMITS`
+to 51 owner attempts each for up to eight alternatives. The minimum is 12 for product details and 11 for each content operation. Allow 2 for `context.read`, 50 for `products.list` and 8 each
+for `contents.product-read` and `contents.variant-read`.
+Remove separate host, address and Guest issuance entries.
+The ordinary Market read uses at most two attempts.
 `ONTOS_STOREFRONT_CURSOR_KEY` also keys the scoped Content change positions (#2231): rotating it refuses every position
 and cursor a storefront holds, and storefronts restart their Content feeds from `0`.
 The Search release adds `search.list`, `search.full` and `search.suggestions` (at least 2 owner
@@ -553,7 +585,7 @@ Rollback restores the previous application artifact. A rollback must not resurre
 
 ### Access catalog release
 
-The approved Application Composition determines the global [authorization catalog](./AUTHORIZATION.md). Installation affects use. Bootstrap pins the current release, creating the first release only if none exists. Later publication records changes for explicit review in Novinky. Publishing alone never grants access.
+The approved Application Composition determines the global [authorization catalog](./AUTHORIZATION.md). Installation affects use. Bootstrap pins the current release, creating the first release only if none exists. Later publication records Access changes in Novinky. Publishing alone never grants access. The accepted [Full access amendment](../../../docs/adr/0030-granular-authorization.md#accepted-amendment-full-access-follows-future-permissions) requires the separate verified release-follow step for the original unchanged Full access Role after approved compatible publication; other Roles retain explicit Adoption. PR #2257 tracks the follow implementation. Verify actual resulting Role revisions and projection, including partial handoff and retry, on the final combined build.
 
 **Build and retain evidence.** Run `mise exec -- pnpm authorization:catalog:artifact:check` before building. The committed `topology/authorization-catalog.json` supplies declaration data. Each generated deployment contract pins the SHA-256 of that owner's decoded declarations, including the owner ID and even an explicitly empty set. The Shell runtime contract pins Shell and Core together. Keep the original inventory with each immutable release. The approved Composition binds these pins to exact deployments through their contract documents and the observed Shell runtime.
 
@@ -689,6 +721,7 @@ privacy.core.organization-ico-check
 privacy.core.organization-profile-ico-check
 privacy.core.organization-business-check
 privacy.core.pre-verification-subject-source
+privacy.core.retention-classification-check
 privacy.core.communications-pre-verification-check
 privacy.core.communications-source-processing-check
 commerce.market-catalog.source-read
@@ -710,6 +743,11 @@ commerce.customer-context.communications-protected-release
 commerce.customer-context.communications-invitation-assessment
 commerce.customer-context.communications-invitation-release
 communications.core.handoff-relay
+commerce.channel-publication.refresh-scheduler
+commerce.channel-publication.signal-intake
+commerce.channel-publication.revision-builder
+commerce.channel-publication.withdrawal-worker
+commerce.channel-publication.owner-reads
 commerce.catalog.communications-document-disclosure
 ```
 

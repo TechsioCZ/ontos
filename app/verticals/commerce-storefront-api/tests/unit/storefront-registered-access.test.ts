@@ -17,7 +17,6 @@ const sellerId = client.sellingLegalEntityId;
 const attemptId = '99999999-9999-4999-8999-999999999999';
 const czech = '11111111-1111-4111-8111-111111111111';
 const slovak = '22222222-2222-4222-8222-222222222222';
-const guestSessionRef = 'ccc:guest-session:33333333-3333-4333-8333-333333333333';
 
 const tuple = (marketId: string) => ({
   channel: 'B2C',
@@ -61,14 +60,6 @@ const owners: Owners = ({ body, pathname }) => {
     return JSON.stringify(body).includes(czech)
       ? json(200, issuedContext)
       : json(200, { outcome: 'CURRENCY_UNAVAILABLE' });
-  }
-  if (pathname.endsWith('/actions/issue-guest-session')) {
-    return json(200, {
-      expiresAt: '2026-12-11T10:00:00.000Z',
-      guestSessionRef,
-      issuedAt: '2026-12-10T10:00:00.000Z',
-      revision: 1,
-    });
   }
   return pathname.endsWith('/api/portal-auth/enrollment/start')
     ? json(200, {
@@ -148,24 +139,46 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
     }),
   );
 
-  it.live('holds a Guest session to the same allowlist: no owner for another origin, CORS for a listed one', () =>
-    Effect.gen(function* guestSessionOrigin() {
-      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
-      const issue = (origin: string) =>
-        wire.send({
-          channel: 'B2C',
-          headers: { 'idempotency-key': 'guest-1', origin },
-          method: 'POST',
-          path: '/guest-sessions',
+  it.live('bounds currency decisions by distinct market and refuses an oversized registration before fan-out', () =>
+    Effect.gen(function* marketBudget() {
+      for (const size of [1, 10, 11]) {
+        const ids = Array.from({ length: size }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`);
+        const tuples = ids.map(tuple);
+        const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) => {
+          if (!request.pathname.endsWith('/reads/market-bootstrap-resolution')) {
+            return owners(request);
+          }
+          return json(200, {
+            eligibleMarketResponse: {
+              markets: ids.map((id, i) => definition(id, `M${String(i)}`, ['cs-CZ'])),
+              outcome: 'ELIGIBLE_MARKET_TUPLES',
+              tuples: [...tuples, ...tuples],
+            },
+            marketResolution:
+              size === 1
+                ? {
+                    outcome: 'MARKET_RESOLVED',
+                    selectedTuple: tuple(ids[0] ?? czech),
+                    selectionSource: 'SOLE_ELIGIBLE',
+                  }
+                : { choices: tuples, outcome: 'MARKET_SELECTION_REQUIRED' },
+          });
         });
-      const refused = yield* issue('https://evil.example');
-      expect(refused.status).toBe(403);
-      expect(refused.headers['access-control-allow-origin']).toBeUndefined();
-      expect(wire.calls).toStrictEqual([]);
-
-      const admitted = yield* issue(STOREFRONT_ORIGIN);
-      expect(admitted.status).toBe(201);
-      expect(admitted.headers['access-control-allow-origin']).toBe(STOREFRONT_ORIGIN);
+        const answer = yield* wire.send({ channel: 'B2C', method: 'GET', path: '/markets' });
+        expect(ownerCalled(wire.calls, '/reads/market-bootstrap-resolution')).toHaveLength(1);
+        const currency = ownerCalled(wire.calls, '/reads/storefront-purchasing-context');
+        if (size > 10) {
+          expect(answer.status).toBe(503);
+          expect(currency).toHaveLength(0);
+        } else {
+          expect(answer.status).toBe(200);
+          expect(currency.map(({ body }) => body)).toStrictEqual(ids.map((marketId) => ({ channel: 'B2C', marketId })));
+          expect(
+            Schema.decodeUnknownSync(Schema.Struct({ markets: Schema.Array(Schema.Json) }))(decodeJson(answer.text))
+              .markets,
+          ).toHaveLength(size);
+        }
+      }
     }),
   );
 

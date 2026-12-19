@@ -135,11 +135,18 @@ describe('the Storefront API definition the conventions are read from', () => {
     expect(gaps).toStrictEqual([]);
     expect(routes).toHaveLength(57);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 29, 2, 10, 7]);
-    expect(routeById('host-bindings.resolve').endpoint).toMatchObject({
-      method: 'GET',
-      path: '/storefront/v1/addresses',
-    });
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 30, 2, 9, 7]);
+    for (const path of [
+      '/storefront/v1/pages',
+      '/storefront/v1/product-details',
+      '/storefront/v1/articles',
+      '/storefront/v1/homepage',
+      '/storefront/v1/addresses',
+      '/storefront/v1/host-bindings',
+      '/storefront/v1/guest-sessions',
+    ]) {
+      expect(document.paths).not.toHaveProperty(path);
+    }
     expect(routes.every(({ successes }) => successes.size > 0)).toBe(true);
   });
 });
@@ -223,7 +230,6 @@ describe('POST creates with 201 and Location', () => {
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
       'customer-enrollments.start',
-      'guest-sessions.issue',
       'retail-address-book.add',
     ]);
     for (const route of posts) {
@@ -264,7 +270,7 @@ describe('PUT and PATCH answer 200', () => {
 describe('every change requires an Idempotency-Key, which is a 428', () => {
   it('declares ACTION_IDEMPOTENCY_KEY_REQUIRED, a 428, on every change route', () => {
     expect(statusesOfCode('ACTION_IDEMPOTENCY_KEY_REQUIRED')).toStrictEqual([428]);
-    expect(changes).toHaveLength(25);
+    expect(changes).toHaveLength(24);
     expect(idsOf(changes.filter((route) => !hasCode(route, 'ACTION_IDEMPOTENCY_KEY_REQUIRED')))).toStrictEqual([]);
   });
 
@@ -275,7 +281,7 @@ describe('every change requires an Idempotency-Key, which is a 428', () => {
 
 describe('a read declares no ACTION_ code', () => {
   it('states no ACTION_ error code on any GET, and never a Replayed or revision refusal', () => {
-    expect(reads).toHaveLength(29);
+    expect(reads).toHaveLength(30);
     expect(reads.flatMap((route) => [...route.codes].filter((code) => code.startsWith('ACTION_')))).toStrictEqual([]);
     expect(reads.filter((route) => declaresHeader(route, 'idempotent-replayed')).map(({ id }) => id)).toStrictEqual([]);
   });
@@ -345,7 +351,6 @@ describe('a versioned change declares 428 and 412', () => {
       'counterparty-access-change.revoke',
       'counterparty-address-book.add',
       'counterparty-invitation.create',
-      'guest-sessions.issue',
       'invitation-acceptance.accept',
       'retail-address-book.add',
     ]);
@@ -400,7 +405,6 @@ describe('Idempotent-Replayed and ETag declarations', () => {
       'counterparty-invitation.create',
       'counterparty-invitation.deliver',
       'counterparty-invitation.revoke',
-      'guest-sessions.issue',
       'retail-payment-term-preference.clear',
     ]);
   });
@@ -519,7 +523,6 @@ describe('the document states the request headers and the Bearer security (T2-4,
     'counterparty-address-book.add',
     'counterparty-invitation.create',
     'customer-enrollments.start',
-    'guest-sessions.issue',
     'invitation-acceptance.accept',
     'retail-address-book.add',
   ];
@@ -561,7 +564,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
     expect(idsOf(declaring(storefrontHeaderNames.ifMatch))).toStrictEqual(idsOf(versioned));
   });
 
-  it('lists the changes that read an If-Match without declaring one, so a ninth fails here', () => {
+  it('lists the changes that read an If-Match without declaring one, so an eighth fails here', () => {
     expect(idsExist(readsIfMatchWithoutNeedingIt)).toStrictEqual([]);
     expect(idsOf(changes.filter(({ headers }) => !headers.has(storefrontHeaderNames.ifMatch)))).toStrictEqual(
       readsIfMatchWithoutNeedingIt,
@@ -580,7 +583,6 @@ describe('the document states the request headers and the Bearer security (T2-4,
     ).toStrictEqual(['customer-enrollments.start']);
     expect(idsOf(changes.filter((route) => edgeFormOf(route) !== 'customerAction'))).toStrictEqual([
       'customer-enrollments.start',
-      'guest-sessions.issue',
     ]);
   });
 

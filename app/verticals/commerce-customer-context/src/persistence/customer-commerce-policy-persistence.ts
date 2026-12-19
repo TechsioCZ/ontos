@@ -73,10 +73,10 @@ const makePolicyStateSchema = <
   revision: Revision,
 ) =>
   Schema.Struct({
-    commandReceipts: Schema.optionalKey(Schema.Array(commandReceipt)),
+    commandReceipts: commandReceipt.pipe(Schema.Array, Schema.optionalKey),
     field: Schema.Literal(field),
     generation,
-    lifecycleTransitions: Schema.optionalKey(Schema.Array(lifecycleTransition)),
+    lifecycleTransitions: lifecycleTransition.pipe(Schema.Array, Schema.optionalKey),
     revisions: Schema.Array(revision),
   });
 
@@ -92,21 +92,17 @@ const CommerceQuantityRuleStateSchema = makePolicyStateSchema(
 );
 const CommerceQuantityAssignmentStateSchema = Schema.Struct({
   assignments: Schema.Array(CommerceQuantityRuleAssignmentSchema),
-  commandReceipts: Schema.optionalKey(Schema.Array(commandReceipt)),
+  commandReceipts: commandReceipt.pipe(Schema.Array, Schema.optionalKey),
   generation,
-  unassignments: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        actionInvocationId: Schema.String,
-        actorPrincipalId: Schema.String,
-        assignmentId: Schema.String,
-        effectiveAt: CustomerCommercePolicyInstantSchema,
-        idempotencyKey: Schema.String,
-        observedAt: CustomerCommercePolicyInstantSchema,
-        reason: Schema.String,
-      }),
-    ),
-  ),
+  unassignments: Schema.Struct({
+    actionInvocationId: Schema.String,
+    actorPrincipalId: Schema.String,
+    assignmentId: Schema.String,
+    effectiveAt: CustomerCommercePolicyInstantSchema,
+    idempotencyKey: Schema.String,
+    observedAt: CustomerCommercePolicyInstantSchema,
+    reason: Schema.String,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 /* oxlint-enable effect-native/no-unbranded-identifier-schema */
 

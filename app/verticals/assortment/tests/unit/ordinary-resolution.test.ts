@@ -9,10 +9,15 @@ import {
   AssortmentCustomerGroupMembershipSetSchema,
   AssortmentSetCompletenessRequestSchema,
 } from '../../shared/domain/ports/owner-evidence.ts';
-import { AssortmentCandidateSchema, AssortmentOwnerResourceRefSchema } from '../../shared/domain/decision-contracts.ts';
+import {
+  AssortmentCandidateSchema,
+  AssortmentOwnerResourceRefSchema,
+  CatalogProductRefSchema,
+} from '../../shared/domain/decision-contracts.ts';
 import {
   AssortmentOrdinaryResolutionInputSchema,
   resolveAssortmentOrdinary,
+  resolveAssortmentSharedVariantPurchase,
 } from '../../shared/domain/ordinary-resolution.ts';
 
 const tenantId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a11';
@@ -724,5 +729,38 @@ it.effect('consumes native Membership adapter proof without translating its dige
         ).toEqual({ kind: 'INDETERMINATE', reason: 'MEMBERSHIP_SET_INCOMPLETE' });
       }
     }
+  }),
+);
+
+it.effect('applies a Package Option’s public PURCHASE rule to that pack and never to the Variant sold on its own', () =>
+  Effect.sync(() => {
+    const packageOptionRef = ref('catalog.owner', 'catalog.package-definition', 'pack-12');
+    const variantRef = ref('catalog.owner', 'catalog.variant', 'variant-1');
+    const refusedPack = [
+      candidate({ decisionPurpose: 'PURCHASE' }),
+      candidate({
+        bindingRef: ref('commerce.assortment', 'commerce.assortment.applicability-binding', 'binding-pack'),
+        decisionPurpose: 'PURCHASE',
+        effect: 'DENY',
+        selector: {
+          kind: 'PACKAGE_OPTION',
+          packageOptionRef: ref('catalog.owner', 'catalog.package-option', 'pack-12'),
+        },
+      }),
+    ];
+    const context = input(refusedPack).trustedContext;
+    const product = Schema.decodeUnknownSync(CatalogProductRefSchema)(productRef);
+    const decide = (asked?: typeof packageOptionRef) =>
+      resolveAssortmentSharedVariantPurchase({
+        candidates: refusedPack,
+        context,
+        packageOptionRef: asked,
+        productRef: product,
+        variantRef,
+      });
+
+    expect(decide()).toBe('ADMITTED');
+    expect(decide(packageOptionRef)).toBe('NOT_ADMITTED');
+    expect(decide(ref('catalog.owner', 'catalog.package-definition', 'pack-6'))).toBe('ADMITTED');
   }),
 );

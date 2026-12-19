@@ -41,6 +41,9 @@ import { renameContentAction } from './src/actions/rename-content.action.ts';
 import { saveRevisionAction } from './src/actions/save-revision.action.ts';
 import { withdrawPublicationAction } from './src/actions/withdraw-publication.action.ts';
 // </generated-module-manifest-imports>
+import { PUBLICATION_WORKLOAD } from './src/services/published-content-query.service.ts';
+
+const registryApplicationRead = 'commerce.storefront-registry.storefront-application.read-current';
 
 /**
  * Storefront Registry's published Current read, relayed for the requester and nobody else. A Storefront context or
@@ -58,6 +61,21 @@ const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
     schemaVersion: '1',
   },
 });
+
+/**
+ * The published reads Channel Publication's build is admitted to (D27, #2230). The build is a registered workload, so
+ * Content asks Storefront Registry about the publication as that same workload, under its own registered call.
+ */
+const publicationCurrentRequirement = (entrypointKey: string, name: string) => {
+  const requirement = storefrontCurrentRequirement(entrypointKey, name);
+  const registered = {
+    declarationKey: registryApplicationRead,
+    kind: 'registered' as const,
+    legalEntityScope: 'tenant' as const,
+    pinPrincipal: false,
+  };
+  return { ...requirement, callers: [...requirement.callers, registered] };
+};
 
 /** The Content module: its manifest identity and the writer of its staff search units. */
 const contentModuleId = 'commerce.content';
@@ -229,6 +247,18 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
       ...contentStaffSearchRegistrations,
     ],
   },
+  registeredWorkloadCalls: [
+    {
+      audience: 'storefront-registry',
+      declarationKey: registryApplicationRead,
+      entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+      jobKey: 'commerce.channel-publication.revision-builder',
+      legalEntityScope: 'optional',
+      schemaVersion: '1',
+      sourceWorkloadKey: PUBLICATION_WORKLOAD,
+      workloadKey: PUBLICATION_WORKLOAD,
+    },
+  ],
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
@@ -245,10 +275,10 @@ export const contentManifest: OntosModuleManifestInput = defineOntosModuleManife
         provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
       },
       storefrontCurrentRequirement(changeSelectionAction.descriptor.entrypoint.entrypointKey, 'change-selection'),
-      storefrontCurrentRequirement(contentChangesRead.descriptor.entrypoint.entrypointKey, 'content-changes'),
+      publicationCurrentRequirement(contentChangesRead.descriptor.entrypoint.entrypointKey, 'content-changes'),
       storefrontCurrentRequirement(contentMediaCurrentRead.descriptor.entrypoint.entrypointKey, 'content-media'),
-      storefrontCurrentRequirement(publishedContentRead.descriptor.entrypoint.entrypointKey, 'published-content'),
-      storefrontCurrentRequirement(
+      publicationCurrentRequirement(publishedContentRead.descriptor.entrypoint.entrypointKey, 'published-content'),
+      publicationCurrentRequirement(
         publishedContentSetRead.descriptor.entrypoint.entrypointKey,
         'published-content-set',
       ),

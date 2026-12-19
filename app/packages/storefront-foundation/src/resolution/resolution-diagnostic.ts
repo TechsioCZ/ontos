@@ -16,7 +16,6 @@ export const ResolutionReasonSchema = Schema.Literals([
    * why, unless the Registry has no lifecycle to state) or the client is revoked. An answer, not an outage, so it is not
    * retried.
    */
-  'HOST_ADMISSION_REFUSED',
   'LANGUAGE_UNSUPPORTED',
   'ADDRESS_UNKNOWN',
   /** The address is retired and the retirement attests both facts: the one reason a request is answered gone. */

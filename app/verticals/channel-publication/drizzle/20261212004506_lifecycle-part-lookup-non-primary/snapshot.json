@@ -1,0 +1,6567 @@
+{
+  "id": "fb3790bc-4f4b-4a71-9416-a9d361dda6ec",
+  "prevIds": [
+    "5fe3b0d6-eed1-44bf-8d37-64090ffaa915"
+  ],
+  "version": "8",
+  "dialect": "postgres",
+  "ddl": [
+    {
+      "name": "channel_publication",
+      "entityType": "schemas"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "artifact_chunk",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "change_signal",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_entry",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "configuration_version",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "context_evidence",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "gateway_assertion_redemptions",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "generation_attempt",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "intent_event",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "invalidation",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "issuance",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "owner_position",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "publication_item",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "publication_revision",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "publication_target",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "published_revision",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "recipient_acknowledgement",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "recipient_offer_key",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "recipient_registration_claim",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "refresh_intent",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "refresh_schedule",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "revision_artifact",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "revision_evidence",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "source_evidence",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "withdrawal_path_effect",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "withdrawal",
+      "entityType": "tables",
+      "schema": "channel_publication"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "artifact_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "bytes",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chunk_number",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "handled_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "item_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observed_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_position",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "scope_kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": {
+        "type": "always",
+        "name": "change_signal_signal_sequence_seq",
+        "increment": "1",
+        "startWith": "1",
+        "minValue": "1",
+        "maxValue": "9223372036854775807",
+        "cache": 1,
+        "cycle": false
+      },
+      "name": "signal_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "introduced_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "retired_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "value",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_by_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "contract_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "dimension",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reference",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "verified_value",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuer",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "jti",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "redeemed_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "configuration_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failure_reason",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "fencing_token",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "finished_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "generation_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invalidation_sequence_seen",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_expires_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_holder",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "started_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'RUNNING'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "actor_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_intent_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_intent_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observed_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "subject_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_intent_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "issued_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "handled_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "identity_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "completeness_evidence_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'COMPLETE'",
+      "generated": null,
+      "identity": null,
+      "name": "completeness_state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "configuration_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "generation_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invalidation_sequence_seen",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "item_count",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'PUBLIC'",
+      "generated": null,
+      "identity": null,
+      "name": "audience",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "channel",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "created_by_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "currency",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "current_configuration_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "generation_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "identity_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "intent_state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "invalidation_sequence",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "language",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "market_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "output",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "public_key_digest",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "selling_legal_entity_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "site_host",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "site_path_prefix",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_app_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "storefront_application_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "issuance_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "switched_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "evidence_ref",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observed_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "external_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "held_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "item_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "namespace",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "released_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'HELD'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "account_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attested_by_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "feed_label",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "held_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "output",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "release_attestation_ref",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "released_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'HELD'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_country",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_intent_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "requested_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "requested_by_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "resolved_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "satisfied_by_attempt_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'REQUESTED'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "interval_seconds",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "next_due_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "byte_length",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chunk_count",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_type",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "is_primary",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'IDENTITY'",
+      "generated": null,
+      "identity": null,
+      "name": "representation",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sha256",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "evidence_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "completeness",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "contract_version",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "observed_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reference",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "role",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "valid_until",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'UNVERIFIED'",
+      "generated": null,
+      "identity": null,
+      "name": "effect",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "evidence_ref",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "path",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "withdrawal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "activation_epoch",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "business_intent_key",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "requested_at",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "requested_by_principal_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'ACCEPTED'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "target_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "artifact_chunk_revision_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "kind",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "subject_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"retired_version\" is null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "configuration_entry_active_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "context_evidence_target_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "channel_publication_gateway_redemptions_expiry_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" in ('RUNNING', 'UNKNOWN')",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "generation_attempt_in_flight_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_application_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "site_host",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "site_path_prefix",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"output\" = 'SITEMAP'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "publication_target_sitemap_scope_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "output",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "storefront_application_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "channel",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "language",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "market_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "selling_legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "currency",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"output\" <> 'SITEMAP'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "publication_target_feed_scope_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "published_revision_revision_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "namespace",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "external_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" = 'HELD'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "recipient_offer_key_namespace_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "item_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" = 'HELD'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "recipient_offer_key_item_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "output",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "account_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "source_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" = 'HELD'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "recipient_registration_claim_scope_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" = 'HELD'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "recipient_registration_claim_target_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"state\" in ('REQUESTED', 'UNRESOLVED')",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "refresh_intent_open_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "next_due_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "refresh_schedule_due_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"is_primary\"",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "revision_artifact_primary_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "target_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "name",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "not \"is_primary\"",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "revision_artifact_part_name_uk",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "source_evidence_attempt_idx",
+      "entityType": "indexes",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "artifact_id",
+        "revision_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "revision_artifact",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "revision_id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "artifact_chunk_artifact_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "introduced_version"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "configuration_version",
+      "columnsTo": [
+        "tenant_id",
+        "target_id",
+        "version"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "configuration_entry_introduced_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "retired_version"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "configuration_version",
+      "columnsTo": [
+        "tenant_id",
+        "target_id",
+        "version"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "configuration_entry_retired_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "configuration_version_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "context_evidence_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "generation_attempt_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "intent_event_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "invalidation_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_revision",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "issuance_revision_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "previous_revision_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_revision",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "issuance_previous_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "publication_item_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "attempt_id",
+        "target_id",
+        "generation_sequence",
+        "activation_epoch",
+        "configuration_version",
+        "invalidation_sequence_seen"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "generation_attempt",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id",
+        "generation_sequence",
+        "activation_epoch",
+        "configuration_version",
+        "invalidation_sequence_seen"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "publication_revision_attempt_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "completeness_evidence_id",
+        "completeness_state"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "source_evidence",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "completeness"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "publication_revision_completeness_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "issuance_id",
+        "target_id",
+        "revision_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "issuance",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id",
+        "revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "published_revision_issuance_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_revision",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "recipient_acknowledgement_revision_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "item_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_item",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "recipient_offer_key_item_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "output"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "output"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "recipient_registration_claim_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "refresh_intent_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "satisfied_by_attempt_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "generation_attempt",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "refresh_intent_attempt_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "refresh_schedule_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_revision",
+      "columnsTo": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "revision_artifact_revision_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_revision",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "revision_evidence_revision_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "evidence_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "source_evidence",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "revision_evidence_evidence_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "attempt_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "generation_attempt",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "source_evidence_attempt_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "withdrawal_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "withdrawal",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "withdrawal_path_effect_withdrawal_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "schemaTo": "channel_publication",
+      "tableTo": "publication_target",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "withdrawal_target_fk",
+      "entityType": "fks",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "artifact_id",
+        "chunk_number"
+      ],
+      "nameExplicit": true,
+      "name": "artifact_chunk_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "change_signal_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "configuration_entry_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "version"
+      ],
+      "nameExplicit": true,
+      "name": "configuration_version_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "context_evidence_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "generation_attempt_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "intent_event_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "invalidation_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "issuance_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "owner",
+        "storefront_application_id"
+      ],
+      "nameExplicit": true,
+      "name": "owner_position_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "publication_item_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "publication_revision_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "publication_target_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "nameExplicit": true,
+      "name": "published_revision_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "recipient_acknowledgement_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "recipient_offer_key_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "recipient_registration_claim_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "refresh_intent_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "target_id"
+      ],
+      "nameExplicit": true,
+      "name": "refresh_schedule_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "revision_artifact_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "evidence_id"
+      ],
+      "nameExplicit": true,
+      "name": "revision_evidence_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "source_evidence_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "withdrawal_id",
+        "path"
+      ],
+      "nameExplicit": true,
+      "name": "withdrawal_path_effect_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "name": "withdrawal_pk",
+      "entityType": "pks",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "owner",
+        "storefront_application_id",
+        "owner_position"
+      ],
+      "nullsNotDistinct": false,
+      "name": "change_signal_position_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "signal_sequence"
+      ],
+      "nullsNotDistinct": false,
+      "name": "change_signal_sequence_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "issuer",
+        "audience",
+        "jti"
+      ],
+      "nullsNotDistinct": false,
+      "name": "channel_publication_gateway_redemptions_identity_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "gateway_assertion_redemptions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "generation_sequence"
+      ],
+      "nullsNotDistinct": false,
+      "name": "generation_attempt_sequence_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "target_id",
+        "generation_sequence",
+        "activation_epoch",
+        "configuration_version",
+        "invalidation_sequence_seen"
+      ],
+      "nullsNotDistinct": false,
+      "name": "generation_attempt_revision_basis_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "business_intent_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "intent_event_business_intent_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "kind",
+        "activation_epoch"
+      ],
+      "nullsNotDistinct": false,
+      "name": "intent_event_epoch_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "sequence"
+      ],
+      "nullsNotDistinct": false,
+      "name": "invalidation_sequence_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "business_intent_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "invalidation_business_intent_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "business_intent_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "issuance_business_intent_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "issuance_revision_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "target_id",
+        "revision_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "issuance_pointer_basis_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "identity_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_item_identity_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_item_target_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "target_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_revision_target_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "attempt_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_revision_attempt_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "generation_sequence"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_revision_sequence_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "identity_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_target_identity_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "output"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_target_output_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "public_key_digest"
+      ],
+      "nullsNotDistinct": false,
+      "name": "publication_target_public_key_digest_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "business_intent_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "refresh_intent_business_intent_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "revision_id",
+        "name"
+      ],
+      "nullsNotDistinct": false,
+      "name": "revision_artifact_name_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "revision_id",
+        "target_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "revision_artifact_chunk_basis_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id",
+        "completeness"
+      ],
+      "nullsNotDistinct": false,
+      "name": "source_evidence_completeness_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "target_id",
+        "activation_epoch"
+      ],
+      "nullsNotDistinct": false,
+      "name": "withdrawal_epoch_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "business_intent_key"
+      ],
+      "nullsNotDistinct": false,
+      "name": "withdrawal_business_intent_uk",
+      "entityType": "uniques",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "value": "\"chunk_number\" >= 0",
+      "name": "artifact_chunk_number_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "value": "octet_length(\"bytes\") between 1 and 1048576",
+      "name": "artifact_chunk_size_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "value": "\"owner\" in ('STOREFRONT_REGISTRY', 'COMMERCE_MARKET_CATALOG', 'STOREFRONT_ADDRESSES', 'CONTENT', 'CATALOG', 'ASSORTMENT', 'PRICING', 'TAX', 'AVAILABILITY', 'CORE_MEDIA', 'COMMERCE_CUSTOMER_CONTEXT', 'DISPATCH')",
+      "name": "change_signal_owner_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "value": "\"scope_kind\" in ('ITEM', 'APPLICATION')",
+      "name": "change_signal_scope_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "value": "(\"scope_kind\" = 'ITEM') = (\"item_key\" is not null)",
+      "name": "change_signal_item_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "value": "length(\"owner_position\") between 1 and 2000",
+      "name": "change_signal_position_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "value": "\"kind\" in ('CATEGORY_MAPPING', 'OFFER_OVERRIDE', 'EXCLUSION', 'PRODUCT_CONFIGURATION_SELECTION')",
+      "name": "configuration_entry_kind_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "value": "\"retired_version\" is null or \"retired_version\" > \"introduced_version\"",
+      "name": "configuration_entry_versions_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "value": "length(\"subject_key\") between 1 and 2000",
+      "name": "configuration_entry_subject_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "value": "\"version\" >= 1",
+      "name": "configuration_version_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "value": "\"dimension\" in ('STOREFRONT_APPLICATION', 'AUDIENCE', 'CHANNEL', 'SITE_SCOPE', 'COMMERCIAL_SCOPE', 'LANGUAGE')",
+      "name": "context_evidence_dimension_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "value": "\"owner\" in ('STOREFRONT_REGISTRY', 'COMMERCE_MARKET_CATALOG', 'STOREFRONT_ADDRESSES', 'CONTENT', 'CATALOG', 'ASSORTMENT', 'PRICING', 'TAX', 'AVAILABILITY', 'CORE_MEDIA', 'COMMERCE_CUSTOMER_CONTEXT', 'DISPATCH')",
+      "name": "context_evidence_owner_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "value": "length(\"reference\") between 1 and 500",
+      "name": "context_evidence_reference_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "value": "length(\"verified_value\") between 1 and 2000",
+      "name": "context_evidence_value_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "value": "\"state\" in ('RUNNING', 'COMPLETED', 'FAILED', 'SUPERSEDED', 'UNKNOWN')",
+      "name": "generation_attempt_state_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "value": "(\"state\" in ('RUNNING', 'UNKNOWN')) = (\"finished_at\" is null) or \"state\" = 'UNKNOWN'",
+      "name": "generation_attempt_finish_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "value": "\"generation_sequence\" >= 1 and \"activation_epoch\" >= 1 and \"configuration_version\" >= 1 and \"invalidation_sequence_seen\" >= 0 and \"fencing_token\" >= 1",
+      "name": "generation_attempt_counters_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "value": "length(\"lease_holder\") between 1 and 200",
+      "name": "generation_attempt_holder_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "value": "\"kind\" in ('ACTIVATED', 'WITHDRAWN', 'RECOVERED')",
+      "name": "intent_event_kind_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "value": "\"activation_epoch\" >= 1",
+      "name": "intent_event_epoch_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "value": "length(\"business_intent_key\") between 1 and 2000",
+      "name": "intent_event_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "value": "\"reason\" in ('OWNER_SIGNAL', 'REVOCATION', 'CONFIGURATION_CHANGED', 'MANUAL', 'REVALIDATION')",
+      "name": "invalidation_reason_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "value": "\"owner\" is null or \"owner\" in ('STOREFRONT_REGISTRY', 'COMMERCE_MARKET_CATALOG', 'STOREFRONT_ADDRESSES', 'CONTENT', 'CATALOG', 'ASSORTMENT', 'PRICING', 'TAX', 'AVAILABILITY', 'CORE_MEDIA', 'COMMERCE_CUSTOMER_CONTEXT', 'DISPATCH')",
+      "name": "invalidation_owner_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "value": "length(\"business_intent_key\") between 1 and 2000",
+      "name": "invalidation_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "value": "\"activation_epoch\" >= 1",
+      "name": "issuance_epoch_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "value": "length(\"business_intent_key\") between 1 and 2000",
+      "name": "issuance_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "value": "\"owner\" in ('STOREFRONT_REGISTRY', 'COMMERCE_MARKET_CATALOG', 'STOREFRONT_ADDRESSES', 'CONTENT', 'CATALOG', 'ASSORTMENT', 'PRICING', 'TAX', 'AVAILABILITY', 'CORE_MEDIA', 'COMMERCE_CUSTOMER_CONTEXT', 'DISPATCH')",
+      "name": "owner_position_owner_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "value": "\"handled_sequence\" >= 0",
+      "name": "owner_position_sequence_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "value": "\"kind\" in ('ROUTE', 'OFFER')",
+      "name": "publication_item_kind_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "value": "length(\"identity_key\") between 1 and 2000",
+      "name": "publication_item_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "value": "\"completeness_state\" = 'COMPLETE'",
+      "name": "publication_revision_complete_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "value": "\"item_count\" >= 0",
+      "name": "publication_revision_item_count_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "value": "\"output\" in ('SITEMAP', 'GOOGLE_MERCHANT', 'HEUREKA', 'ZBOZI')",
+      "name": "publication_target_output_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "\"channel\" in ('B2C', 'B2B')",
+      "name": "publication_target_channel_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "\"audience\" = 'PUBLIC'",
+      "name": "publication_target_audience_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "length(\"identity_key\") between 1 and 2000",
+      "name": "publication_target_identity_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "length(\"storefront_app_id\") between 1 and 100",
+      "name": "publication_target_app_id_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "octet_length(\"public_key_digest\") = 32",
+      "name": "publication_target_digest_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "case when \"output\" = 'SITEMAP'\n        then \"site_host\" is not null and \"site_path_prefix\" is not null and \"language\" is null and \"selling_legal_entity_id\" is null and \"market_id\" is null and \"currency\" is null\n        else \"site_host\" is null and \"site_path_prefix\" is null and \"language\" is not null and \"selling_legal_entity_id\" is not null and \"market_id\" is not null and \"currency\" = 'CZK'\n      end",
+      "name": "publication_target_context_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "case \"intent_state\"\n        when 'NEVER_ACTIVATED' then \"activation_epoch\" = 0 and \"output\" <> 'SITEMAP'\n        when 'ACTIVE' then \"activation_epoch\" >= 1\n        when 'WITHDRAWN' then \"activation_epoch\" >= 1\n        else false\n      end",
+      "name": "publication_target_intent_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "\"current_configuration_version\" >= 1 and \"invalidation_sequence\" >= 0 and \"generation_sequence\" >= 0 and \"version\" >= 1",
+      "name": "publication_target_counters_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "value": "\"activation_epoch\" >= 1",
+      "name": "published_revision_epoch_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "value": "length(\"evidence_ref\") between 1 and 500",
+      "name": "recipient_acknowledgement_evidence_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "value": "\"state\" in ('HELD', 'RELEASED')",
+      "name": "recipient_offer_key_state_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "value": "(\"state\" = 'RELEASED') = (\"released_at\" is not null)",
+      "name": "recipient_offer_key_release_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "value": "length(\"external_id\") between 1 and 500",
+      "name": "recipient_offer_key_external_id_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "value": "length(\"namespace\") between 1 and 2000",
+      "name": "recipient_offer_key_namespace_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "value": "\"output\" in ('GOOGLE_MERCHANT', 'HEUREKA', 'ZBOZI')",
+      "name": "recipient_registration_claim_output_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "\"state\" in ('HELD', 'RELEASED')",
+      "name": "recipient_registration_claim_state_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "(\"state\" = 'RELEASED') = (\"released_at\" is not null and \"release_attestation_ref\" is not null and \"attested_by_principal_id\" is not null)",
+      "name": "recipient_registration_claim_release_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "(\"output\" = 'GOOGLE_MERCHANT') = (\"feed_label\" is not null)",
+      "name": "recipient_registration_claim_label_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "\"target_country\" ~ '^[A-Z]{2}$'",
+      "name": "recipient_registration_claim_country_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "length(\"account_key\") between 1 and 200",
+      "name": "recipient_registration_claim_account_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "length(\"source_key\") between 1 and 200",
+      "name": "recipient_registration_claim_source_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "value": "\"kind\" in ('SCHEDULED', 'MANUAL', 'INVALIDATION', 'CONFIGURATION')",
+      "name": "refresh_intent_kind_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "value": "\"state\" in ('REQUESTED', 'SATISFIED', 'REJECTED', 'UNRESOLVED')",
+      "name": "refresh_intent_state_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "value": "(\"state\" in ('SATISFIED', 'REJECTED')) = (\"resolved_at\" is not null) and (\"satisfied_by_attempt_id\" is null or \"state\" = 'SATISFIED')",
+      "name": "refresh_intent_resolution_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "value": "length(\"business_intent_key\") between 1 and 2000",
+      "name": "refresh_intent_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "value": "\"interval_seconds\" between 60 and 2592000",
+      "name": "refresh_schedule_interval_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "value": "\"version\" >= 1",
+      "name": "refresh_schedule_version_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "value": "\"kind\" in ('SITEMAP_INDEX', 'SITEMAP_PART', 'FEED')",
+      "name": "revision_artifact_kind_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "\"content_type\" = 'application/xml; charset=utf-8'",
+      "name": "revision_artifact_content_type_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "octet_length(\"sha256\") = 32",
+      "name": "revision_artifact_sha256_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "\"representation\" = 'IDENTITY'",
+      "name": "revision_artifact_representation_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "\"name\" ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$'",
+      "name": "revision_artifact_name_chars_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "\"byte_length\" >= 0 and \"chunk_count\" >= 0",
+      "name": "revision_artifact_size_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "length(\"name\") between 1 and 200",
+      "name": "revision_artifact_name_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "value": "\"owner\" in ('STOREFRONT_REGISTRY', 'COMMERCE_MARKET_CATALOG', 'STOREFRONT_ADDRESSES', 'CONTENT', 'CATALOG', 'ASSORTMENT', 'PRICING', 'TAX', 'AVAILABILITY', 'CORE_MEDIA', 'COMMERCE_CUSTOMER_CONTEXT', 'DISPATCH')",
+      "name": "source_evidence_owner_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "value": "\"role\" in ('INPUT', 'COMPLETENESS')",
+      "name": "source_evidence_role_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "value": "(\"role\" = 'COMPLETENESS') = (\"completeness\" is not null) and (\"completeness\" is null or \"completeness\" in ('COMPLETE', 'NOT_ESTABLISHED'))",
+      "name": "source_evidence_completeness_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "value": "length(\"reference\") between 1 and 500",
+      "name": "source_evidence_reference_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "value": "length(\"contract_version\") between 1 and 100",
+      "name": "source_evidence_contract_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "value": "\"path\" in ('ORIGIN', 'PART_URLS', 'RESPONSE_CACHE', 'STOREFRONT_ROUTE')",
+      "name": "withdrawal_path_effect_path_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "value": "\"effect\" in ('PROVEN_STOPPED', 'UNVERIFIED')",
+      "name": "withdrawal_path_effect_effect_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "value": "(\"effect\" = 'PROVEN_STOPPED') = (\"evidence_ref\" is not null)",
+      "name": "withdrawal_path_effect_evidence_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "value": "\"state\" in ('ACCEPTED', 'PARTIALLY_VERIFIED', 'COMPLETE')",
+      "name": "withdrawal_state_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "value": "\"activation_epoch\" >= 1",
+      "name": "withdrawal_epoch_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "value": "length(\"business_intent_key\") between 1 and 2000",
+      "name": "withdrawal_key_ck",
+      "entityType": "checks",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"artifact_chunk\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "artifact_chunk_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"artifact_chunk\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "artifact_chunk_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"artifact_chunk\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"artifact_chunk\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "artifact_chunk_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"artifact_chunk\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "artifact_chunk_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "artifact_chunk"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"change_signal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "change_signal_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"change_signal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "change_signal_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"change_signal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"change_signal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "change_signal_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"change_signal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "change_signal_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "change_signal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_entry\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_entry_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"configuration_entry\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "configuration_entry_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_entry\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"configuration_entry\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "configuration_entry_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_entry\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_entry_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_entry"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_version\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_version_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"configuration_version\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "configuration_version_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_version\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"configuration_version\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "configuration_version_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"configuration_version\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "configuration_version_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "configuration_version"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"context_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "context_evidence_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"context_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "context_evidence_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"context_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"context_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "context_evidence_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"context_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "context_evidence_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "context_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"generation_attempt\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "generation_attempt_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"generation_attempt\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "generation_attempt_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"generation_attempt\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"generation_attempt\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "generation_attempt_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"generation_attempt\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "generation_attempt_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "generation_attempt"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"intent_event\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "intent_event_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"intent_event\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "intent_event_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"intent_event\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"intent_event\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "intent_event_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"intent_event\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "intent_event_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "intent_event"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"invalidation\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invalidation_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"invalidation\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "invalidation_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"invalidation\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"invalidation\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "invalidation_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"invalidation\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "invalidation_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "invalidation"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"issuance\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "issuance_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"issuance\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "issuance_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"issuance\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"issuance\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "issuance_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"issuance\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "issuance_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "issuance"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"owner_position\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "owner_position_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"owner_position\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "owner_position_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"owner_position\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"owner_position\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "owner_position_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"owner_position\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "owner_position_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "owner_position"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_item\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_item_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"publication_item\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_item_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_item\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"publication_item\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_item_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_item\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_item_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_item"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_revision_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"publication_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_revision_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"publication_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_revision_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_revision_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_target\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_target_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"publication_target\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_target_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_target\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"publication_target\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "publication_target_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"publication_target\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "publication_target_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "publication_target"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"published_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "published_revision_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"published_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "published_revision_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"published_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"published_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "published_revision_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"published_revision\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "published_revision_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "published_revision"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_acknowledgement\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_acknowledgement_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"recipient_acknowledgement\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_acknowledgement_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_acknowledgement\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"recipient_acknowledgement\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_acknowledgement_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_acknowledgement\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_acknowledgement_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_acknowledgement"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_offer_key\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_offer_key_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"recipient_offer_key\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_offer_key_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_offer_key\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"recipient_offer_key\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_offer_key_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_offer_key\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_offer_key_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_offer_key"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_registration_claim\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_registration_claim_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"recipient_registration_claim\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_registration_claim_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_registration_claim\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"recipient_registration_claim\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "recipient_registration_claim_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"recipient_registration_claim\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "recipient_registration_claim_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "recipient_registration_claim"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_intent\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "refresh_intent_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"refresh_intent\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "refresh_intent_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_intent\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"refresh_intent\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "refresh_intent_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_intent\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "refresh_intent_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_intent"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_schedule\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "refresh_schedule_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"refresh_schedule\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "refresh_schedule_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_schedule\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"refresh_schedule\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "refresh_schedule_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"refresh_schedule\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "refresh_schedule_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "refresh_schedule"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_artifact\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "revision_artifact_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"revision_artifact\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "revision_artifact_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_artifact\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"revision_artifact\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "revision_artifact_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_artifact\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "revision_artifact_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_artifact"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "revision_evidence_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"revision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "revision_evidence_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"revision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "revision_evidence_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"revision_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "revision_evidence_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "revision_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"source_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "source_evidence_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"source_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "source_evidence_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"source_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"source_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "source_evidence_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"source_evidence\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "source_evidence_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "source_evidence"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal_path_effect\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "withdrawal_path_effect_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"withdrawal_path_effect\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "withdrawal_path_effect_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal_path_effect\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"withdrawal_path_effect\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "withdrawal_path_effect_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal_path_effect\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "withdrawal_path_effect_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal_path_effect"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "withdrawal_tenant_select",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"channel_publication\".\"withdrawal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "withdrawal_tenant_insert",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"channel_publication\".\"withdrawal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "withdrawal_tenant_update",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"channel_publication\".\"withdrawal\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "withdrawal_tenant_delete",
+      "entityType": "policies",
+      "schema": "channel_publication",
+      "table": "withdrawal"
+    }
+  ],
+  "renames": []
+}

@@ -112,7 +112,7 @@ export const AccessDeniedAuditEvidenceSchema = Schema.Struct({
   operation: AccessDenialOperationSchema,
   permission: Schema.optionalKey(CounterpartyPermissionCodeSchema),
   recipient: AccessDenialRecipientSchema,
-  requestedPermissions: Schema.optionalKey(Schema.Array(CounterpartyPermissionCodeSchema)),
+  requestedPermissions: CounterpartyPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   requestedScope: CounterpartyPermissionScopeSchema,
 });
 export type AccessDeniedAuditEvidence = typeof AccessDeniedAuditEvidenceSchema.Type;

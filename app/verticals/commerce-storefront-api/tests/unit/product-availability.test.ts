@@ -71,6 +71,14 @@ describe('Product availability projection', () => {
     });
   });
 
+  it('answers a pack only from a decision about that pack, never from one about its Variant', () => {
+    const packageDefinitionId = '5c2a1d0e-7f64-4a0b-8d3c-2b9f1e6a7c45';
+    const pack = { ...question, packageOption: { packageDefinitionId, revision: 2, revisionId: packageDefinitionId } };
+    expect(
+      projectProductAvailability(pack, Option.some(answerOf('AVAILABLE', 'OWNER_VERIFIED_CURRENT'))),
+    ).toMatchObject({ outcome: 'INDETERMINATE', packageOptionId: packageDefinitionId });
+  });
+
   it('never states an informational negative as unavailable: a negative needs proof for the exact use', () => {
     for (const authority of ['INFORMATIONAL_ONLY', 'HISTORICAL_ONLY', 'UNPROVEN']) {
       const availability = projectProductAvailability(
@@ -82,6 +90,25 @@ describe('Product availability projection', () => {
         notices: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
       });
       expect(served(availability).provenance).not.toHaveProperty('availability');
+    }
+  });
+
+  it('states a Current informational negative only in its own optional field, beside the unchanged outcome', () => {
+    expect(served(projected('UNAVAILABLE')).availability).toMatchObject({
+      informationalOutcome: 'UNAVAILABLE',
+      outcome: 'INDETERMINATE',
+    });
+    for (const availability of [
+      projected('AVAILABLE'),
+      projected('INDETERMINATE'),
+      projected('UNAVAILABLE', 'INDETERMINATE'),
+      projectProductAvailability(question, Option.none()),
+      projectProductAvailability(
+        question,
+        Option.some(answerOf('UNAVAILABLE', 'OWNER_VERIFIED_CURRENT', '2', 'HISTORICAL_ONLY')),
+      ),
+    ]) {
+      expect(served(availability).availability).not.toHaveProperty('informationalOutcome');
     }
   });
 

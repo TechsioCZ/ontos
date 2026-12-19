@@ -48,7 +48,7 @@ export type ExternalStockTarget = typeof ExternalStockTargetSchema.Type;
 
 export const ExternalStockCorrelationEffectivePeriodSchema = Schema.Struct({
   from: ExternalStockCorrelationInstantSchema,
-  to: Schema.toEncoded(Schema.OptionFromNullOr(ExternalStockCorrelationInstantSchema)),
+  to: ExternalStockCorrelationInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 }).check(
   Schema.makeFilter(({ from, to }) =>
     to === null || from < to ? undefined : 'Effective Period must be non-empty and half-open',

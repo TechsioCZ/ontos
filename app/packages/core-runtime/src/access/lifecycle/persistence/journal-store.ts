@@ -230,20 +230,25 @@ const fenceSqlRefusal = (failure: DriverFailure): AccessLifecycleError => {
   // A fence PostgreSQL refuses can never be written by anybody: this scope's fence is not storable as
   // the command describes it, so the writer re-reads instead of retrying the same write (R4-M1).
   if (isDatabaseIntegrityRefusal(failure)) {
-    return fenceOutOfScope(
-      Option.match(findPostgresFailure(failure), {
+    return failure.pipe(
+      findPostgresFailure,
+      Option.match({
         onNone: () => 'PostgreSQL refused the scope fence this write changes',
         onSome: ({ code }) =>
           `PostgreSQL refused the scope fence this write changes (PostgreSQL ${code}), so nothing may write`,
       }),
+      fenceOutOfScope,
     );
   }
   return lifecycleRefusal(
     'fence_store_unavailable',
-    Option.match(findPostgresFailure(failure), {
-      onNone: () => 'The scope fence store is unavailable',
-      onSome: ({ code }) => `The scope fence store is unavailable (PostgreSQL ${code})`,
-    }),
+    failure.pipe(
+      findPostgresFailure,
+      Option.match({
+        onNone: () => 'The scope fence store is unavailable',
+        onSome: ({ code }) => `The scope fence store is unavailable (PostgreSQL ${code})`,
+      }),
+    ),
   );
 };
 
@@ -261,10 +266,13 @@ const journalSqlRefusal = (failure: DriverFailure): AccessLifecycleError => {
   // operation only advances, and a row breaks one of the table's own checks. Retrying the same write
   // cannot succeed, so it is a lifecycle refusal and never unavailability (R4-M1).
   if (isDatabaseIntegrityRefusal(failure)) {
-    const reason = Option.match(findPostgresFailure(failure), {
-      onNone: () => 'PostgreSQL refused the journal this write describes',
-      onSome: ({ code }) => `PostgreSQL refused the journal this write describes (PostgreSQL ${code})`,
-    });
+    const reason = failure.pipe(
+      findPostgresFailure,
+      Option.match({
+        onNone: () => 'PostgreSQL refused the journal this write describes',
+        onSome: ({ code }) => `PostgreSQL refused the journal this write describes (PostgreSQL ${code})`,
+      }),
+    );
     return isDatabaseGuardRefusal(failure)
       ? lifecycleRefusal('operation_phase_regression', reason)
       : lifecycleRefusal('operation_journal_invalid', reason);

@@ -41,6 +41,13 @@ export interface TaxGovernedReads {
   readonly taxRuleHistory: (
     request: TaxRuleHistoryRequest,
   ) => Effect.Effect<Option.Option<TaxRuleHistoryResponse>, PersistenceUnavailable>;
+  /**
+   * Whether the rules answering one predicate at an instant had been recorded by then: every revision whose declared
+   * period holds the instant, its confirmed corrections, and any end fact that takes it out of the instant.
+   */
+  readonly taxRulesKnownAt: (
+    request: Pick<ApplicableTaxRuleSetRequest, 'jurisdiction' | 'taxClassificationCode' | 'taxRelevantTime'>,
+  ) => Effect.Effect<boolean, PersistenceUnavailable>;
 }
 
 const basisOf = (
@@ -246,6 +253,35 @@ export const taxGovernedReadsForScope = (transaction: ScopedTransaction, scope: 
     };
   });
 
+  const taxRulesKnownAt: TaxGovernedReads['taxRulesKnownAt'] = Effect.fn('taxGovernedReads.taxRulesKnownAt')(
+    function* taxRulesKnownAtEffect(request) {
+      if (scope.legalEntityId === undefined) {
+        return yield* unavailable();
+      }
+      const { corrections, endFacts, revisions } = yield* revisionStates(
+        and(
+          eq(taxRuleRevisions.jurisdiction, request.jurisdiction),
+          eq(taxRuleRevisions.taxClassificationCode, request.taxClassificationCode),
+        ),
+      );
+      const at = DateTime.toEpochMillis(request.taxRelevantTime);
+      const covering = new Set<string>();
+      for (const { effectiveFrom, effectiveTo, taxRuleRevisionId } of revisions) {
+        if (effectiveFrom.getTime() <= at && (effectiveTo === null || at < effectiveTo.getTime())) {
+          covering.add(taxRuleRevisionId);
+        }
+      }
+      const recordedLater = [
+        ...revisions.filter((revision) => covering.has(revision.taxRuleRevisionId)),
+        ...corrections.filter((correction) => covering.has(correction.wrongRevisionId)),
+        ...endFacts.filter(
+          (endFact) => covering.has(endFact.taxRuleRevisionId) && endFact.endedEffectiveTo.getTime() <= at,
+        ),
+      ].some(({ recordedAt }) => recordedAt.getTime() > at);
+      return !recordedLater;
+    },
+  );
+
   const taxRuleHistory: TaxGovernedReads['taxRuleHistory'] = Effect.fn('taxGovernedReads.taxRuleHistory')(
     function* taxRuleHistoryEffect(request) {
       const taxRuleId = request.taxRuleRef.resourceId;
@@ -301,5 +337,5 @@ export const taxGovernedReadsForScope = (transaction: ScopedTransaction, scope: 
     },
   );
 
-  return Object.freeze({ applicableTaxRuleSet, taxRuleHistory });
+  return Object.freeze({ applicableTaxRuleSet, taxRuleHistory, taxRulesKnownAt });
 };

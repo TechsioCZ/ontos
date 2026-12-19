@@ -123,9 +123,13 @@ export const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listi
 export const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 export const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 export const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
+export const PUBLICATION_AVAILABILITY = 'commerce.availability.api.publication-availability';
 export const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
 export const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
 export const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
+export const CATALOG_TAX_CATEGORY = 'commerce.catalog.api.catalog-tax-category';
+export const PUBLIC_OFFER_PRICE = 'commerce.pricing.api.public-offer-price';
+export const PUBLIC_GROSS_PRICE = 'commerce.tax.api.public-gross-price';
 export const STOREFRONT_PRODUCT_SEARCH = 'commerce.search.api.storefront-product-search';
 export const STOREFRONT_SEARCH = 'commerce.search.api.storefront-search';
 export const STOREFRONT_SEARCH_SUGGESTIONS = 'commerce.search.api.storefront-search-suggestions';
@@ -183,6 +187,8 @@ export const retail = { actors: ['retail'], channels: ['B2C'] } as const satisfi
 export const counterparty = { actors: ['b2b'], channels: ['B2B'] } as const satisfies StorefrontAudienceFacts;
 /** An anonymous visitor of a B2C storefront. */
 export const anonymousVisitor = { actors: ['guest'], channels: ['B2C'] } as const satisfies StorefrontAudienceFacts;
+/** An anonymous visitor of a B2B storefront whose application states that Channel public. */
+export const publicB2bVisitor = { actors: ['guest'], channels: ['B2B'] } as const satisfies StorefrontAudienceFacts;
 type CustomerAudience = typeof counterparty | typeof retail;
 
 /** The owner issues a customer endpoint of this audience waits on, by whether it names a purchasing profile. */
@@ -367,3 +373,5 @@ export const waitingProductComponents = {
   availability: { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
   price: { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
 } as const satisfies Record<StorefrontWaitingComponent['component'], StorefrontWaitingComponent>;
+
+export const STOREFRONT_APPLICATION_HOSTS = 'commerce.storefront-registry.api.storefront-application-hosts';

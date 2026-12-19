@@ -20,7 +20,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
  * The application's own production server, built by `modern build` and started by `modern serve`, with the guard in
  * front of the framework as `server/modern.server.ts` registers it. Nothing of the framework is a double: the response
  * of every request below is the real server's. D24 is a loopback HTTP fixture. The same production server must
- * re-read the binding on each request, including a change made during the test.
+ * read the homepage on each request, including a withdrawal made during the test.
  */
 const APP = fileURLToPath(new URL('../../', import.meta.url));
 const SECRET = 'served-test-secret-that-never-reaches-a-client';
@@ -104,13 +104,7 @@ const serving = Effect.gen(function* start() {
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const port = servedPort();
-  const {
-    approvedHosts,
-    languages,
-    profileVersion: _version,
-    queryClasses: { measurementParameters, measurementPrefixes },
-    ...connection
-  } = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(PROFILE);
+  const connection = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(PROFILE);
   const owner = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   const address = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Int }))(owner.address);
   const base = `http://localhost:${String(address.port)}`;
@@ -120,52 +114,55 @@ const serving = Effect.gen(function* start() {
   };
   let enabled = true;
   const paths: string[] = [];
+  const collectionReply = (result: Readonly<Record<string, Schema.Json>>) =>
+    HttpServerResponse.json({
+      catalogLocale: 'cs-CZ',
+      context: {
+        channel: 'B2C',
+        choices: [{ channel: 'B2C', ...market }],
+        market: { ...market, selectionSource: 'SOLE_ELIGIBLE' },
+        status: 'RESOLVED',
+      },
+      hostRevision: 1,
+      indexable: false,
+      ...result,
+    });
   yield* owner.serve(
     HttpServerRequest.HttpServerRequest.use((request) =>
       Effect.gen(function* reply() {
         const url = new URL(request.url, base);
-        paths.push(url.pathname);
+        paths.push(url.pathname + url.search);
         if (url.pathname === '/token') {
           return yield* HttpServerResponse.json({ access_token: 'test-only', expires_in: 300, token_type: 'Bearer' });
         }
-        if (url.pathname.endsWith('/host-bindings')) {
-          return yield* HttpServerResponse.json({
-            ...connection.application,
-            hosts: approvedHosts.map(({ host }) => ({ host, revision: 1 })),
-            routing: { indexable: false, languages: enabled ? languages : [] },
-          });
-        }
-        if (url.pathname.endsWith('/context')) {
-          return yield* HttpServerResponse.json({
-            channel: 'B2C',
-            choices: [{ channel: 'B2C', ...market }],
-            market: { ...market, selectionSource: 'SOLE_ELIGIBLE' },
-            status: 'RESOLVED',
-          });
-        }
-        if (url.pathname.endsWith('/addresses')) {
+        if (url.pathname.endsWith('/contents')) {
           const path = url.searchParams.get('path');
+          if (!enabled) {
+            return yield* collectionReply({ _tag: 'UNKNOWN' });
+          }
           if (path === '/cs/outage') {
             return HttpServerResponse.empty({ status: 503 });
           }
           if (path === '/cs/gone') {
-            return yield* HttpServerResponse.json({ _tag: 'GONE' });
+            return yield* collectionReply({ _tag: 'GONE' });
           }
           if (path !== null && !['/cs', '/cs/old', '/cs/promo'].includes(path)) {
-            return yield* HttpServerResponse.json({ _tag: 'UNKNOWN' });
+            return yield* collectionReply({ _tag: 'UNKNOWN' });
           }
-          return yield* HttpServerResponse.json({
+          return yield* collectionReply({
             _tag: 'FOUND',
+            alternates: { entries: [], revision: 2, status: 'COMPLETE' },
+            canonicalUrl: `http://${HOST}/cs`,
             disposition:
               new Map([
                 ['/cs/promo', 'TEMPORARY'],
                 ['/cs/old', 'PERMANENT'],
               ]).get(path ?? '') ?? 'CANONICAL',
+            entries: [],
             host: HOST,
             language: 'cs-CZ',
             path: '/cs',
             revision: 2,
-            target: { kind: 'HOMEPAGE' },
           });
         }
         return HttpServerResponse.empty({ status: 404 });
@@ -175,7 +172,6 @@ const serving = Effect.gen(function* start() {
   const runtimeProfile = JSON.stringify({
     ...connection,
     d24: { ...connection.d24, apiBaseUrl: `${base}/api`, tokenUrl: `${base}/token` },
-    queryClasses: { measurementParameters, measurementPrefixes },
   });
   const handle = yield* spawner.spawn(
     ChildProcess.make('./node_modules/.bin/modern', ['serve'], {
@@ -282,7 +278,7 @@ it.effect(
         expect(reserved.headers.get('cache-control')).toBe('no-store');
         expect(log.join('')).not.toContain(SECRET);
         expect(log.join('')).not.toMatch(/unhandled|UnhandledPromiseRejection/iu);
-        expect(paths.some((path) => path.endsWith('/addresses'))).toBe(true);
+        expect(paths.some((path) => path.includes('/contents?') && path.includes('path='))).toBe(true);
         expect((yield* fetchOnce(port, '/cs/missing')).status).toBe(404);
         expect((yield* fetchOnce(port, '/cs/gone')).status).toBe(410);
         const promo = yield* fetchOnce(port, '/cs/promo');

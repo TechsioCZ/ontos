@@ -299,6 +299,7 @@ describe('Set composition persistence', () => {
         actionInvocationId: input.actionInvocationId,
         changeKind: 'INITIAL',
         compositionId,
+        definedBy: null,
         effectiveFrom: input.effectiveFrom,
         effectiveTo: null,
         evidenceRefs: ['catalog:verified'],

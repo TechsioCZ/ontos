@@ -102,7 +102,7 @@ const makeEndService = (transaction: Parameters<typeof endOfficialIdentifierReco
       transaction,
       tenantId,
       payload.officialIdentifierRef.resourceId,
-      DateTime.formatIso(DateTime.makeUnsafe(payload.validTo)),
+      payload.validTo.pipe(DateTime.makeUnsafe, DateTime.formatIso),
     );
     return yield* Match.value(result).pipe(
       Match.tag('not_found', () =>

@@ -29,6 +29,11 @@ Read this guide, then only the rows that govern the task.
 | Content readiness of other owners, per operation      | [Content readiness matrix](docs/architecture/CONTENT_READINESS.md)                                                  |
 | Content gaps, owners, decisions and approvals         | [Content gap register](docs/architecture/CONTENT_GAPS.md)                                                           |
 | Content consumers D24 to D28                          | [Content handoff](docs/architecture/CONTENT_HANDOFF.md)                                                             |
+| Channel Publication documents and public serving      | [Channel Publication](docs/architecture/CHANNEL_PUBLICATION.md)                                                     |
+| Channel Publication open items and owner contracts    | [Channel Publication gap register](docs/architecture/CHANNEL_PUBLICATION_GAPS.md)                                   |
+| Channel Publication operator operations               | [Channel Publication backend handoff](docs/architecture/CHANNEL_PUBLICATION_HANDOFF.md)                             |
+| Channel Publication launch and migration facts        | [Channel Publication migration handoff](docs/architecture/CHANNEL_PUBLICATION_MIGRATION_HANDOFF.md)                 |
+| Channel Publication after a database restore          | [Channel Publication restore runbook](../docs/runbooks/channel-publication-restore.md)                              |
 | Frontend work, including Figma                        | [Frontend Architecture](docs/frontend/FRONTEND.md)                                                                  |
 | ARES provider lookup and Party application            | [ARES reference](docs/integrations/ares.md) and [Party Registry](docs/architecture/PARTY_REGISTRY.md)               |
 | Resend capability limits and unresolved sends         | [Resend](docs/integrations/resend.md)                                                                               |
@@ -80,7 +85,7 @@ Then generate its MicroVertical module contract before its business artifacts. G
 
 Do not cache current versions, vertical inventory, generated fields, or package-source strategy in prose. Where source files describe the same contract, they must agree; a mismatch is a generator or validation defect, not a choice for documentation to resolve. Use the mise-managed toolchain; do not reintroduce Corepack or alternate pnpm aliases. Run `mise exec -- pnpm typecheck` for the Effect-patched tsrs build. For a single project, use `mise exec -- pnpm exec ultramodern-create ultramodern typecheck --project <tsconfig>`. `mise exec -- pnpm lint` runs Oxlint’s type-aware rules on tsrs, then runs the five project-scoped Effect diagnostic checks through the same Rust binary’s native diagnostics protocol and runs UltraModern semantic lint. Effect warnings and errors both fail these project checks.
 
-The `typescript` dependency in the root and delivery units is not a second typecheck command: the installed `@modern-js/ultramodern-app-tools` declares it as an exact peer, and `rsbuild-plugin-dts` resolves its version from the build project. Fresh UltraModern scaffolds additionally use `@typescript/native/unstable/{ast,sync}` in the generator’s architecture validation. tsrs exposes `tsrs/{ast,sync}`, not those package identities; do not alias the peer or remove the scaffold validation.
+The `typescript` dependency in the root and delivery units is not a second typecheck command: the installed `@modern-js/ultramodern-app-tools` declares it as an exact peer, and `rsbuild-plugin-dts` resolves its version from the build project. Fresh UltraModern scaffolds additionally use `@typescript/native/{ast,sync}` in the generator’s architecture validation. tsrs exposes `tsrs/{ast,sync}`, not those package identities; do not alias the peer or remove the scaffold validation.
 
 ## Private-first routes and public output
 
