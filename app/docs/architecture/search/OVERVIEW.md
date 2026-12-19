@@ -353,6 +353,44 @@ The storefront reaches Search only through the Commerce Storefront API, never di
 - Problem codes: `SEARCH_UNAVAILABLE` (`503`, retryable) and `SEARCH_RESTART_REQUIRED` (`409`, a stale
   continuation).
 
+### Filters and ordering (D26/E5)
+
+Commerce Search reuses the Core structured store for membership, counts and neutral ordering; it keeps no second index
+or rank of its own. The reuse map, the OR/AND rule and the owner boundary are:
+
+- **Core primitives reused.** A Product listing compiles its filters to `CoreSearchStructuredFilterSchema` (`terms` for
+  Category, Brand, Variant Axis and opted-in descriptive values; `range` for measured values) and asks for exact
+  prospective counts with `CoreSearchStructuredCountRequestSchema`. Core orders by relevance or by public title
+  (`kind: 'name'`, `direction: 'asc' | 'desc'`, with `resource_id` as the stable tie-break). Customer price is never a
+  Core metric: Core finds the complete answer, Pricing states the customer's prices, and the edge applies
+  `orderRetailListingByPrice` / `retailPriceBounds` (`packages/commerce-search-contracts/src/domain/retail-price-order.ts`)
+  to that complete answer. The Availability metric (`availability.listing-availability`) is not installed yet.
+- **OR within one facet, AND across facets, without changing another Core consumer.** Core's filter contract is
+  unchanged: filters are AND-ed, values inside one `terms` filter are OR-ed and distinct, and all member conditions
+  must hold on one member path (`packages/core-runtime/src/search/structured/contracts.ts`). Commerce Search's
+  adapter merges every selection of one facet into one `terms` filter and keeps different facets as separate filters
+  (`facets/model.ts` `mergeFilters`; `query/listing-facets.ts` `filtersOf`). The shopper therefore gets OR inside a
+  facet and AND across facets without a new Core operator and with no behaviour change for OntOS Search or another
+  Core consumer.
+- **Where D26 starts.** Core owns the scoped index, matching, prospective counts, neutral relevance/title order and
+  tie-break, and cursor continuation. `verticals/commerce-search` owns what a storefront may ask and see: the facet
+  selection and field policy (`configuration/policy/`), the FACET-granted facet dictionary (`facets/evidence.ts`),
+  typed filter compilation against the admitted Tenant and exact Unit revision (`facets/model.ts`,
+  `query/listing-facets.ts`), the public sort set (`configuration/policy/effective.ts`: only sorts with an installed
+  owner metric are accepted; `NEWEST`, `BEST_SELLING`, `RATING`, `AVAILABLE_FIRST` and `DISCOUNT` are refused as
+  `UNSUPPORTED_SORT`), price cohort selection from relevant Catalog selections (`query/listing.ts`
+  `retailPriceCohorts`), and release (`query/discovery-pipeline.ts`). Pricing and Catalog own the price facts;
+  `verticals/commerce-storefront-api` owns the public edge and applies the price metric to a complete priced answer
+  (`api/ingress/retail-display-prices.ts`). Core never stores or compares a customer's price.
+
+Tests: `facets.test.ts` (OR merge and exact Units), `core-query.test.ts` (sort precedence, price gated on priced
+Retail and the Price facet), `retail-price-cohorts.test.ts` (relevant selections and Price facet offer),
+`retail-listing.test.ts` (filters before paging, price order refused when not offered), `discovery-relevance.test.ts`
+(relevance tiers and explicit title order), `verticals/commerce-storefront-api/tests/unit/retail-price-order.test.ts`
+(same Product minimum for range and both price orders, unknown last), and
+`verticals/commerce-storefront-api/tests/unit/retail-pricing-alternatives.test.ts` (priced complete answer and
+declared too-large refusal).
+
 ### Release protocol (single-snapshot release of storefront reads)
 
 Owner decision 2026-12-11 (storefront fast path). The three storefront reads (`product-searches`, `searches`,
