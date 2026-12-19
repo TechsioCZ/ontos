@@ -43,6 +43,8 @@ const table = (text: string, firstHeader: string) => {
 };
 
 const cell = (row: Record<string, string>, column: string) => row[column] ?? '';
+const issueLink = /https:\/\/github\.com\/TechsioCZ\/ontos\/issues\/\d+/u;
+const e2eOrAbsence = /Journey|journeys|Unit|Absent|absent/u;
 
 const requiredColumns = [
   'Read key',
@@ -77,6 +79,8 @@ describe('Commerce Search owner input matrix', () => {
       for (const column of ['Type', 'Owner', ...requiredColumns]) {
         expect(cell(row, column), `${cell(row, 'Type') || 'type'} column ${column}`).toBeTruthy();
       }
+      expect(cell(row, 'Handoff issue'), `${cell(row, 'Type')} handoff link`).toMatch(issueLink);
+      expect(cell(row, 'E2E test or absence'), `${cell(row, 'Type')} E2E test or absence`).toMatch(e2eOrAbsence);
     }
 
     const { header: ownerHeader, rows: ownerRows } = table(matrix, 'Owner');
@@ -100,11 +104,15 @@ describe('Commerce Search owner input matrix', () => {
       for (const column of ['Owner', ...requiredColumns]) {
         expect(cell(row, column), `${cell(row, 'Owner') || 'owner'} column ${column}`).toBeTruthy();
       }
+      expect(cell(row, 'Handoff issue'), `${cell(row, 'Owner')} handoff link`).toMatch(issueLink);
+      expect(cell(row, 'E2E test or absence'), `${cell(row, 'Owner')} E2E test or absence`).toMatch(e2eOrAbsence);
     }
   });
 
   it('hands every gap to its owner module and an existing tracking issue, without claiming no issue', () => {
     const gaps = section('Gaps');
+    expect(gaps, 'no duplicate issue').toContain('no duplicate issue is opened');
+    expect(gaps, 'owner write ownership').toContain('write ownership stays with the owner');
     const { rows } = table(gaps, 'Gap');
     expect(rows.length).toBeGreaterThanOrEqual(8);
     for (const row of rows) {
@@ -114,9 +122,7 @@ describe('Commerce Search owner input matrix', () => {
       expect(cell(row, 'Owner and missing port'), `${gap} owner`).toBeTruthy();
       const handoff = cell(row, 'Handoff');
       expect(handoff, `${gap} handoff`).toBeTruthy();
-      expect(handoff, `${gap} must name an existing issue`).toMatch(
-        /https:\/\/github\.com\/TechsioCZ\/ontos\/issues\/\d+/u,
-      );
+      expect(handoff, `${gap} must name an existing issue`).toMatch(issueLink);
       expect(handoff, `${gap} must not claim no issue`).not.toMatch(/\bno issue\b/iu);
     }
   });
