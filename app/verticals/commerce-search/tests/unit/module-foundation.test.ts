@@ -2050,6 +2050,31 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
+  it.effect('refuses a second range on one definition in an unindexed Unit before any data lookup', () =>
+    Effect.gen(function* duplicateRangeUnindexedUnit() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
+      const unindexedUnit = catalogRef('unit', '9');
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: unindexedUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+      expect(failure).not.toBeInstanceOf(ReadHandlerUnavailable);
+    }),
+  );
+
   it.effect('refuses a range in a Unit that some listed value is not indexed in, instead of missing it', () =>
     Effect.gen(function* partialRange() {
       const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'partial' });

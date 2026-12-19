@@ -104,6 +104,47 @@ it('treats a listing without a query as a browse of at least one filter', () => 
   ).toBe(true);
 });
 
+it('refuses a definition ranged twice, including in a converted Unit and across Tenants', () => {
+  const listing = strict(StorefrontListingRequestSchema);
+  const definitionRef = catalogRef('commerce.catalog.attribute-definition');
+  const unitRef = catalogRef('commerce.catalog.unit');
+  const otherUnitRef = { ...unitRef, resourceId: 'ab444444-4444-4444-8444-444444444444' };
+  const range = (unit: typeof unitRef, max: string) => ({ definitionRef, range: { max, min: '1', unitRef: unit } });
+  const single = listing({ filters: { attributes: [range(unitRef, '10')] }, languageTag });
+  expect(Option.isSome(single)).toBe(true);
+  expect(
+    Option.isNone(
+      listing({ filters: { attributes: [range(unitRef, '10'), range(otherUnitRef, '100')] }, languageTag }),
+    ),
+  ).toBe(true);
+  const foreignDefinition = { ...definitionRef, tenantId: 'ab555555-5555-4555-8555-555555555555' };
+  expect(
+    Option.isNone(
+      listing({
+        filters: {
+          attributes: [
+            range(unitRef, '10'),
+            { definitionRef: foreignDefinition, range: { max: '100', min: '10', unitRef } },
+          ],
+        },
+        languageTag,
+      }),
+    ),
+  ).toBe(true);
+  // Two definitions each ranged once, or one definition ranged and another filtered by value, stay valid.
+  const otherDefinition = { ...definitionRef, resourceId: 'ab666666-6666-4666-8666-666666666666' };
+  expect(
+    Option.isSome(
+      listing({
+        filters: {
+          attributes: [range(unitRef, '10'), { ...range(otherUnitRef, '100'), definitionRef: otherDefinition }],
+        },
+        languageTag,
+      }),
+    ),
+  ).toBe(true);
+});
+
 it('keeps Retail selection on the internal listing hop, never in the public query intent', () => {
   const signedIn = { ...request, retail };
   const browse = { filters: { categories: [catalogRef('commerce.catalog.product-category')] }, languageTag, retail };
