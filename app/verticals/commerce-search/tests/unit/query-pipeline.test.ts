@@ -27,6 +27,7 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredCursorInput,
+  CoreSearchStructuredGroupPageRequestInput,
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
@@ -43,8 +44,11 @@ import {
   CommerceSearchCategoryHitSchema,
   CommerceSearchContentHitSchema,
 } from '@app/commerce-search-contracts/domain/identity';
+import type {
+  CommerceSearchCategoryHit,
+  CommerceSearchContentHit,
+} from '@app/commerce-search-contracts/domain/identity';
 import { runFullSearch } from '../../src/query/full-search.ts';
-import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import {
   CommerceSearchCapabilitiesLive,
@@ -74,9 +78,9 @@ import {
   runBoundDiscoveryQuery,
   runDiscoveryQuery,
   withPublicationRestart,
-  withBoundOptionalGroupRelease,
 } from '../../src/query/discovery-pipeline.ts';
 import type { DiscoveryQueryInput } from '../../src/query/discovery-pipeline.ts';
+import type { GroupHitChecks } from '../../src/query/group-readers.ts';
 import { resolveLaneListing } from '../../src/query/listing-facets.ts';
 import type { ReadLaneFacets } from '../../src/query/listing-facets.ts';
 import { DiscoveryResponseSchema, QueryUnavailable, mapDiscoveryOutcome } from '../../src/query/outcome.ts';
@@ -85,6 +89,13 @@ import type { DiscoveryIntent } from '../../src/query/request.ts';
 import { readBoundLane } from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import {
+  categoryIndexHit,
+  contentIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
 
 const id = (digit: string) =>
   `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
@@ -158,7 +169,6 @@ const catalogStep = 'catalog';
 const keyStep = 'key';
 const configurationStep = 'configuration';
 const revisionStep = 'revision-materialized';
-const initialGenerationStep = 'initial-generation';
 const pairStep = 'pair-complete-relation';
 const recheck = ['recheck', 'lane', 'configuration', 'generation'];
 const prefix = ['admit', 'lane', 'configuration', 'plan', 'core'];
@@ -198,7 +208,6 @@ interface Settings {
   readonly longTitle?: boolean;
   readonly noCountCandidates?: boolean;
   readonly noKeyring?: boolean;
-  readonly optionalOnly?: boolean;
   readonly ownerDelay?: number;
   readonly profileMismatch?: boolean;
   readonly proposed?: 'bindings' | 'initial-binding' | 'revision' | 'state' | 'stable';
@@ -306,7 +315,7 @@ const checkCoverageRefs = (
   pages: readonly CoreSearchStructuredPage[],
 ) => {
   if (settings.groupLimits === undefined) {
-    expect(refs).toHaveLength(settings.empty === true || settings.optionalOnly === true ? 0 : 1);
+    expect(refs).toHaveLength(settings.empty === true ? 0 : 1);
     return;
   }
   expect(refs).toEqual(pages.at(-1)?.hits.map(({ document }) => document.ref));
@@ -383,6 +392,11 @@ const fixtureDictionary = Effect.fnUntraced(function* fixtureDictionary(
   return { facetDictionaryBinding: facetMappingBinding(yield* facetOptionsOf(options)) };
 });
 
+interface OwnerGroups {
+  categories: CommerceSearchCategoryHit[];
+  content: CommerceSearchContentHit[];
+}
+
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
@@ -435,6 +449,13 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     metrics: [],
     options,
   });
+  const pointers = groupPointersOf(profile);
+  const ownerGroups: OwnerGroups = { categories: [], content: [] };
+  const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
+  const groupPages = (group: 'CATEGORIES' | 'CONTENT') =>
+    group === 'CATEGORIES'
+      ? ownerGroups.categories.map((hit) => categoryIndexHit(hit))
+      : ownerGroups.content.map(contentIndexHit);
   const selectedLaneId = fixtureLaneId(settings.proposed);
   const unit = yield* discoveryProjectionUnit({ laneId: selectedLaneId, tenantId });
   const {
@@ -778,7 +799,11 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const transactions: string[] = [];
   const emptySection = { layers: [], schemaVersion: 1 } as const;
   const standIn = makeExecutionStandIn<
-    { readonly configuration: QueryConfigurationReads; readonly directory: SliceDirectory },
+    {
+      readonly configuration: QueryConfigurationReads;
+      readonly directory: SliceDirectory;
+      readonly groupHits: GroupHitChecks;
+    },
     typeof calls
   >(calls, {
     answers: {
@@ -933,6 +958,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
               ? Option.none()
               : Option.some({
                   configurationGeneration: activeGeneration(),
+                  groupUnits: pointers,
                   lane: observed,
                   marketId: tuple.marketId,
                   sliceState: 'ACTIVE',
@@ -940,6 +966,17 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           );
         },
       },
+      groupHits: ownerGroupChecks(
+        {
+          categories: () => ownerGroups.categories,
+          content: () => ownerGroups.content,
+          observed: () =>
+            Effect.sync(() => {
+              steps.push('groups');
+            }),
+        },
+        pointers,
+      ),
     }),
   });
   const projection = CoreSearchProjectionStore.of({
@@ -951,9 +988,6 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           if (settings.recheckDelay === true) {
             yield* TestClock.setTime(expiresAt);
           }
-        }
-        if (!catalogAnswered && settings.optionalOnly === true) {
-          steps.push(initialGenerationStep);
         }
         if (catalogAnswered && settings.afterCatalog === 'generation') {
           return yield* new CoreSearchProjectionUnavailable({
@@ -1104,7 +1138,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           });
     const provided = withPlanner.pipe(
       Effect.provideService(CoreSearchProjectionStore, projection),
-      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
+      Effect.provideService(
+        DiscoveryReadStores,
+        DiscoveryReadStores.of({
+          forLane: () => Effect.succeed(withGroupPages(store, groupPages, groupRequests)),
+        }),
+      ),
       Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
     );
     return settings.noKeyring === true ? provided : provided.pipe(Effect.provideService(CursorKeyring, tracedKeys));
@@ -1163,9 +1202,13 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         if ('kind' in binding) {
           return yield* Effect.die('Expected admitted optional group binding');
         }
-        return yield* withBoundOptionalGroupRelease({ ...binding, profileMetrics: [] }, context, () =>
-          record('groups', 'optional groups'),
+        const released = yield* runBoundDiscoveryQuery(
+          { ...request, groups: { CATEGORIES: 2, CONTENT: 2 }, pageSize: 1 },
+          binding,
+          context,
         );
+        const { proof } = readVerifiedDiscoveryPage(released.verifiedPage);
+        return { proof, value: 'optional groups' };
       }),
     );
   const run = (intent: DiscoveryIntent, total = true, group: 'CATEGORIES' | 'PRODUCTS' = 'PRODUCTS') =>
@@ -1202,9 +1245,11 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     cursors,
     expiresAt,
     facetKeyReads: () => facetKeyReads,
+    groupRequests,
     intent,
     invalidate,
     makeQuery,
+    ownerGroups,
     provideQuery,
     providerPages,
     publish,
@@ -1402,27 +1447,23 @@ describe('shared discovery pipeline', () => {
     ),
   );
 
-  it.effect('verifies optional-only groups once with no Product query or cursor', () =>
-    Effect.gen(function* checkOptionalOnly() {
-      const { intent, requests, runOptional, startedAt, steps } = yield* fixture({
-        deadlineOnly: true,
-        optionalOnly: true,
-        releaseAfter: 30,
-      });
-      const { proof, value } = yield* runOptional(intent);
-      expect(value).toBe('optional groups');
-      expect(requests).toHaveLength(0);
-      expect(steps).toEqual([
-        ...prefix.slice(0, 3),
-        initialGenerationStep,
-        coverageStep,
-        catalogStep,
-        ...recheck,
-        'groups',
-      ]);
-      expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
-      expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
-    }),
+  it.effect(
+    'verifies optional-only groups once beside a one-hit Product page that is never shown, with no cursor',
+    () =>
+      Effect.gen(function* checkOptionalOnly() {
+        const { intent, requests, runOptional, startedAt, steps } = yield* fixture({
+          deadlineOnly: true,
+          releaseAfter: 30,
+        });
+        const { proof, value } = yield* runOptional(intent);
+        expect(value).toBe('optional groups');
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({ pageSize: 1 });
+        expect(requests[0]).not.toHaveProperty('after');
+        expect(steps).toEqual([...prefix, coverageStep, catalogStep, ...recheck, 'groups', keyStep]);
+        expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 29))).toBe(true);
+        expect(proof.allowsReleaseAt(DateTime.makeUnsafe(startedAt + 30))).toBe(false);
+      }),
   );
 
   it.effect('withholds optional groups when the bound profile or attribute roles do not match', () =>
@@ -1430,10 +1471,10 @@ describe('shared discovery pipeline', () => {
       [{ profileMismatch: true }, { attributeBindingsMismatch: true }],
       (settings) =>
         Effect.gen(function* checkOptionalProfile() {
-          const { intent, requests, runOptional, steps } = yield* fixture({ ...settings, optionalOnly: true });
+          const { intent, requests, runOptional, steps } = yield* fixture(settings);
           expectUnavailable(yield* Effect.flip(runOptional(intent)));
           expect(requests).toHaveLength(0);
-          expect(steps).toEqual(prefix.slice(0, 3));
+          expect(steps).toEqual(prefix.slice(0, 4));
         }),
       { discard: true },
     ),
@@ -2107,7 +2148,7 @@ describe('shared discovery pipeline', () => {
   ] as const) {
     it.effect(`UNIT_REFERENCE #1708 H5-R08 Full and autocomplete share membership with ${groupLimits} limits`, () =>
       Effect.gen(function* checkGroupLimits() {
-        const { makeQuery, provideQuery, requests } = yield* fixture({ groupLimits });
+        const { groupRequests, makeQuery, ownerGroups, provideQuery, requests } = yield* fixture({ groupLimits });
         const query = { languageTag, query: 'table' };
         const { context, request } = makeQuery(yield* decodeFullSearch(query));
         const options = { resolveTerms: request.resolveTerms };
@@ -2130,33 +2171,25 @@ describe('shared discovery pipeline', () => {
           Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
             identity: {
               contentRef: {
-                moduleId: 'content.test',
+                moduleId: 'commerce.content',
                 resourceId: id(digit),
-                resourceType: 'content.test.page',
+                resourceType: 'commerce.content.content',
                 tenantId,
               },
               kind: 'content',
               language: languageTag,
-              pageUse: 'discovery',
+              pageUse: `discovery-${digit}`,
               publicationRevision: '1',
+              publicationScope: 'TENANT',
               representationId: 'page',
             },
             title: `Table page ${digit}`,
           }),
         );
-        const limits: number[] = [];
-        const readers: OptionalGroupReaders<never, never> = {
-          categories: (_intent, _binding, limit) => {
-            limits.push(limit);
-            return Effect.succeed(categoryHits.slice(0, limit));
-          },
-          content: (_intent, _binding, limit) => {
-            limits.push(limit);
-            return Effect.succeed(contentHits.slice(0, limit));
-          },
-        };
-        const full = yield* provideQuery(runFullSearch(query, options, context, readers));
-        const suggestions = yield* provideQuery(runSuggestions(query, options, context, readers));
+        ownerGroups.categories = categoryHits;
+        ownerGroups.content = contentHits;
+        const full = yield* provideQuery(runFullSearch(query, options, context));
+        const suggestions = yield* provideQuery(runSuggestions(query, options, context));
         const hits = ['3', '4', '5', '6', '7', '8'].map((digit) =>
           expect.objectContaining({
             identity: { kind: 'product', productRef: expect.objectContaining({ resourceId: id(digit), tenantId }) },
@@ -2178,7 +2211,7 @@ describe('shared discovery pipeline', () => {
           state: 'suggestions',
         });
         expect(requests.map(({ pageSize }) => pageSize)).toEqual([24, products]);
-        expect(limits).toEqual([24, 24, categories, content]);
+        expect(groupRequests.map(({ pageSize }) => pageSize)).toEqual([24, 24, categories, content]);
       }),
     );
   }
