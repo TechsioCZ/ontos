@@ -977,7 +977,7 @@ const linkAs = (
   world: MediaWorld,
   principalId: string,
   mediaAssetRef: MediaRef,
-  change: 'END' | 'LINK',
+  change: 'END' | 'LINK' | 'RECOVER_RESTRICTION',
   key: string,
   document: { readonly resourceId?: string; readonly tenantId?: string } = {},
   hold: typeof MediaRestoreHold.Service = releasedMediaRestoreHold,
@@ -2814,7 +2814,7 @@ it.layer(suiteLayer, { excludeTestServices: true })(
         ),
     );
     suite.effect(
-      'a restore hold blocks LINK but END restores protection even when the first link postdates the backup',
+      'a restore hold blocks LINK but operator recovery restores protection even when the first link postdates the backup',
       () =>
         withMediaWorld((world) =>
           Effect.gen(function* heldTenantLinks() {
@@ -2847,8 +2847,32 @@ it.layer(suiteLayer, { excludeTestServices: true })(
 
             // No row in the snapshot: reconstruct the missing restriction, never a live link. Read helpers
             // use the released hold, so the restriction must survive the end of reconciliation.
-            yield* linkAs(world, OWNER, other, 'END', 'restore-missing', {}, held);
-            yield* linkAs(world, OWNER, other, 'END', 'restore-missing-again', {}, held);
+            yield* linkAs(world, OWNER, other, 'END', 'unmatched-held', {}, held);
+            expect(yield* bodyOf(yield* downloadAs(world, OWNER, other))).toEqual(Buffer.from(content));
+            expect(
+              Schema.is(MediaForbidden)(
+                yield* failedWith(linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'not-approved', {}, held)),
+              ),
+            ).toBe(true);
+            const recovery = makeMediaRestoreHold(
+              parseRestoreHold(
+                jsonText([
+                  {
+                    tenantId: scenario.tenantId,
+                    restrictions: [
+                      {
+                        mediaAssetId: other.resourceId,
+                        principalId: OWNER,
+                        resourceId: 'datasheet-1',
+                        resourceType: 'commerce.catalog.document-assignment',
+                      },
+                    ],
+                  },
+                ]),
+              ),
+            );
+            yield* linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'restore-missing', {}, recovery);
+            yield* linkAs(world, OWNER, other, 'RECOVER_RESTRICTION', 'restore-missing-again', {}, recovery);
             const history = yield* scenario.admin.unsafe<{ ended: boolean }>(
               `select deleted_at = created_at as ended from core.media_links
                where tenant_id = $1 and media_asset_id = $2 and link_source = 'system'`,

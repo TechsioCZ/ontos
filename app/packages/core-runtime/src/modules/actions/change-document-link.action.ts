@@ -62,13 +62,24 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
   if (payload.change === 'LINK') {
     yield* requireLinkDownload(context.decideOwnAccess, mediaAssetId);
   }
+  if (
+    payload.change === 'RECOVER_RESTRICTION' &&
+    !restoreHold.permitsRecovery(context.scope.tenantId, {
+      mediaAssetId,
+      principalId: context.scope.principalId,
+      resourceId: payload.documentRef.resourceId,
+      resourceType: payload.documentRef.resourceType,
+    })
+  ) {
+    return yield* new MediaForbidden({ code: 'media_forbidden', reason: 'No matching restore authorization' });
+  }
   // A new link holds the row until commit, so none lands after a disposal; an END stays possible afterwards.
-  const asset = yield* payload.change === 'LINK'
+  const asset = yield* payload.change !== 'END'
     ? repository.findPresentForUpdate(mediaAssetId)
     : repository.find(mediaAssetId);
   // The owner workload selects no company, so it can never read a company's own asset: a link of one would only
   // look recorded and every disclosure would then answer "unavailable".
-  if (payload.change === 'LINK' && asset.legalEntityId !== null) {
+  if (payload.change !== 'END' && asset.legalEntityId !== null) {
     return yield* new MediaForbidden({
       code: 'media_forbidden',
       reason: 'An asset owned by a company cannot be linked to a document',
@@ -83,14 +94,9 @@ const handleChangeDocumentLink = Effect.fn('ChangeDocumentLinkAction.handle')(fu
         mediaAssetId,
       }),
     ),
-    Match.when('END', () =>
-      links.end(
-        mediaAssetId,
-        payload.documentRef,
-        asset.legalEntityId === null && restoreHold.isHeld(context.scope.tenantId)
-          ? context.actionInvocationId
-          : undefined,
-      ),
+    Match.when('END', () => links.end(mediaAssetId, payload.documentRef)),
+    Match.when('RECOVER_RESTRICTION', () =>
+      links.recover(mediaAssetId, payload.documentRef, context.actionInvocationId),
     ),
     Match.exhaustive,
   );

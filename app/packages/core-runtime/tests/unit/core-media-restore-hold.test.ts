@@ -172,3 +172,21 @@ it.effect('boots with every tenant held when the key is malformed, and never fai
     expect([Exit.isFailure(invalid.a), Exit.isFailure(invalid.b)]).toEqual([true, true]);
   }),
 );
+
+it('allows recovery only for the exact operator and restriction approved in a valid tenant hold', () => {
+  const record = { mediaAssetId: B, principalId: A, resourceId: 'sheet', resourceType: 'commerce.catalog.document' };
+  const policy = parseRestoreHold(jsonText([{ restrictions: [record], tenantId: A }]));
+  const hold = makeMediaRestoreHold(policy);
+  expect(hold.permitsRecovery(A, record)).toBe(true);
+  expect(hold.permitsRecovery(B, record)).toBe(false);
+  for (const mismatch of [
+    { principalId: B },
+    { mediaAssetId: A },
+    { resourceId: 'other' },
+    { resourceType: 'commerce.catalog.other' },
+  ]) {
+    expect(hold.permitsRecovery(A, { ...record, ...mismatch })).toBe(false);
+  }
+  expect(makeMediaRestoreHold(policy, parseRestoreHold('invalid')).permitsRecovery(A, record)).toBe(false);
+  expect(makeMediaRestoreHold(parseRestoreHold(jsonText([{ tenantId: '*' }]))).permitsRecovery(A, record)).toBe(false);
+});

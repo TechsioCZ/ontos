@@ -419,9 +419,15 @@ from core.media_links where tenant_id = '<tenant uuid>' and deleted_at > '<backu
 
    Where no complete record of the public revocations exists, revoke every grant the query lists and let the owners grant again. Where none exists of the ended links and revoked permissions, keep the tenant held until their owners have confirmed what stands.
 
-   From an independent record of post-backup changes, reconcile both link creations and endings for assets present in the restored database. While held, run `core.media.change-document-link` with `END` and a fresh idempotency key for each ended link **and each link missing from the snapshot**, including those first created after the backup. Revoke again any access grants revoked since the backup. If the change history is incomplete or a restriction cannot be confirmed, **keep the tenant held**. A byte verification pass cannot establish document ownership.
+   From an independent record of post-backup changes, reconcile both link creations and endings. Run `core.media.change-document-link` with `END` for restored active links that should have ended. An unmatched `END` never writes history, even under a hold. If the record is incomplete or any restriction cannot be confirmed, **keep the tenant held**. Byte verification cannot establish ownership.
 
-   For a tenant-owned asset with no matching link history, a held `END` records an already-ended system row against the reconciliation Action. It never grants access. Outside the hold, an unmatched `END` remains a no-op. Confirm the ended rows before lifting the hold. Where a missing link should still be active, run a new authorized `LINK` **after** release; until then the restored restriction prevents the file from being treated as standalone.
+   For links missing entirely from the snapshot, the deployment operator adds `restrictions` to the specific tenant's `CORE_MEDIA_RESTORE_HOLD` entry and restarts the Shell, retaining all other holds. Copy each tenant-owned asset and Catalog document pair from the independent record and name the principal performing reconciliation:
+
+   ```json
+   {"tenantId":"<tenant uuid>","restrictions":[{"principalId":"<operator uuid>","mediaAssetId":"<asset uuid>","resourceType":"commerce.catalog.document-assignment","resourceId":"<document id>"}]}
+   ```
+
+   The named principal runs `core.media.change-document-link` with `change: RECOVER_RESTRICTION`, the matching `mediaAssetRef` and `documentRef`, and a fresh idempotency key. This requires normal link-change authority **and** that exact deployment approval. A wildcard hold or invalid configuration cannot authorize recovery. The operation inserts only missing history as an already-ended system row, never a live link. Remove `restrictions` when replacing the hold with a release reference. Confirm the ended rows before lifting the hold. Where a missing link should still be active, run a new authorized `LINK` **after** release; until then the restored restriction prevents the file from being treated as standalone.
 
    Until all of it is done, lifting the hold lets the Catalog workload and the people concerned read the asset again, and anyone with a public address that came back read the image.
 

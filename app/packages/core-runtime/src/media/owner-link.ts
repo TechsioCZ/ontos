@@ -119,7 +119,6 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
   const end = Effect.fn('MediaDocumentLinks.end')(function* end(
     mediaAssetId: MediaAssetId,
     document: DocumentLinkTarget,
-    restoreInvocationId: string | undefined,
   ) {
     const endedAt = yield* DateTime.nowAsDate;
     yield* transaction
@@ -127,9 +126,14 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
       .set({ deletedAt: endedAt })
       .where(activeLinksTo(mediaAssetId, document))
       .pipe(Effect.mapError(persistenceUnavailable));
-    if (restoreInvocationId === undefined) {
-      return;
-    }
+  });
+
+  const recover = Effect.fn('MediaDocumentLinks.recover')(function* recover(
+    mediaAssetId: MediaAssetId,
+    document: DocumentLinkTarget,
+    restoreInvocationId: string,
+  ) {
+    const endedAt = yield* DateTime.nowAsDate;
 
     // The first link may postdate the restored snapshot. Record only the restriction, never a live grant
     // or a claim that the person reconciling this restore originally linked the document.
@@ -158,5 +162,5 @@ export const mediaDocumentLinksFromTransaction = (transaction: ScopedTransaction
     }
   });
 
-  return { end, isLinked, link, requireDocumentReader };
+  return { end, isLinked, link, recover, requireDocumentReader };
 };
