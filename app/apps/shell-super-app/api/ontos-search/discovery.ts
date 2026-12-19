@@ -29,6 +29,7 @@ import {
   coreSearchStableJson,
   CoreSearchStructuredCursorSchema,
   isCoreSearchPostgresText,
+  splitCoreSearchHitTitle,
 } from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredCursorInput,
@@ -610,9 +611,13 @@ const releasedHits = (
       resourceType: ref.resourceType,
       tenantId: ref.tenantId,
     };
-    return title === ''
-      ? { kind: 'resource' as const, ref: hitRef }
-      : { kind: 'resource' as const, ref: hitRef, title };
+    if (title === '') {
+      return { kind: 'resource' as const, ref: hitRef };
+    }
+    const { context, title: hitTitle } = splitCoreSearchHitTitle(title);
+    return context === undefined
+      ? { kind: 'resource' as const, ref: hitRef, title: hitTitle }
+      : { context, kind: 'resource' as const, ref: hitRef, title: hitTitle };
   });
   const released = results.every(
     ({ ref }) => ref.tenantId === tenantId && authorizedKeys.has(`${ref.moduleId}\u0000${ref.resourceType}`),

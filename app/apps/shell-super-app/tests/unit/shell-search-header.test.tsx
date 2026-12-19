@@ -217,6 +217,57 @@ test.live('the header bar lists suggestions under their module label, each openi
   }),
 );
 
+test.live('suggestions of one title are told apart by their context and show a named type, never the raw key', () =>
+  Effect.gen(function* headerView() {
+    const taskHit = (resourceId: string, context: string): OntosSearchResult => ({
+      ...hit('work.tasks', 'work.tasks.task', 'Send the advance invoice', { kind: 'record-view' }),
+      context,
+      ref: {
+        moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('work.tasks'),
+        resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
+        resourceType: 'work.tasks.task',
+      },
+    });
+    const invoice: OntosSearchResult = {
+      ...hit('finance.billing', 'finance.billing.invoice', 'Faktura FV-2026-0003', { kind: 'record-view' }),
+      context: 'Alpha s.r.o. · Potvrzená · 12 100 Kč',
+    };
+    yield* renderBar(
+      <ShellSearchBar
+        moduleLabel={moduleLabel}
+        onDismissSuggestions={noop}
+        onSearch={noop}
+        onValueChange={noop}
+        SuggestionLink={ShellRouteLink}
+        suggestions={{
+          groups: groupShellSearchSuggestions([
+            taskHit('t-1', 'Invoice FV-2026-0003 · Alpha s.r.o. · Due 3. 11. 2026 · New'),
+            taskHit('t-2', 'Invoice FV-2026-0009 · Beta a.s. · Due 9. 11. 2026 · In progress'),
+            invoice,
+          ]),
+          query: 'faktu',
+          status: 'ready',
+        }}
+        value="faktu"
+      />,
+    );
+
+    fireEvent.focus(screen.getByRole('searchbox', { name: 'Search' }));
+    const tasks = screen.getByRole('list', { name: 'work.tasks' });
+    const rows = within(tasks).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'Send the advance invoiceInvoice FV-2026-0003 · Alpha s.r.o. · Due 3. 11. 2026 · NewTask',
+      'Send the advance invoiceInvoice FV-2026-0009 · Beta a.s. · Due 9. 11. 2026 · In progressTask',
+    ]);
+    const billing = screen.getByRole('list', { name: 'finance.billing' });
+    expect(within(billing).getByText('Alpha s.r.o. · Potvrzená · 12 100 Kč')).toBeTruthy();
+    expect(within(billing).getByText('Invoice')).toBeTruthy();
+    expect(screen.queryByText('work.tasks.task')).toBeNull();
+    expect(screen.queryByText('finance.billing.invoice')).toBeNull();
+  }),
+);
+
 test.live('Escape on a suggestion closes the panel and returns to the field', () =>
   Effect.gen(function* headerView() {
     const dismissals: true[] = [];

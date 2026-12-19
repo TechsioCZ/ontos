@@ -10,7 +10,12 @@ import {
 } from '../../../../shared/browser-api.ts';
 import type { OntosSearchReadInput, OntosSearchResponse, OntosSearchResult } from '../../../../shared/browser-api.ts';
 import { resetBrowserSessionCache } from '../../../../src/routes/[lang]/home-page-model.ts';
-import { groupSearchResults, loader, searchPageHref } from '../../../../src/routes/[lang]/search/search-page-model.ts';
+import {
+  groupSearchResults,
+  incompleteSearchNotice,
+  loader,
+  searchPageHref,
+} from '../../../../src/routes/[lang]/search/search-page-model.ts';
 import {
   adaSignedIn,
   makeShellBff,
@@ -35,15 +40,53 @@ const answered = (results: readonly OntosSearchResult[], next?: string): OntosSe
     ? { partial: false, reports: [], results, total: results.length }
     : { next, partial: false, reports: [], results, total: results.length + 1 };
 
-test('hits group by module in the order their first hit ranks, labelled by navigation or by module id', () => {
+test('hits group by kind of record in the order their first hit ranks, each named in the reader language', () => {
+  const task = (resourceId: string, title: string): OntosSearchResult => ({
+    ...hit('work.tasks', resourceId, title),
+    ref: {
+      moduleId: Schema.decodeUnknownSync(ModuleIdSchema)('work.tasks'),
+      resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
+      resourceType: 'work.tasks.task',
+    },
+  });
   const groups = groupSearchResults(
-    [hit('demo.crm', 'c-1', 'Client'), hit('work.tasks', 't-1', 'Task'), hit('demo.crm', 'c-2', 'Second client')],
-    [{ label: 'CRM', moduleId: 'demo.crm' }],
+    [
+      hit('demo.crm', 'c-1', 'Client'),
+      task('t-1', 'Task'),
+      hit('demo.crm', 'c-2', 'Second client'),
+      task('t-2', 'Next'),
+    ],
+    'cs',
   );
   expect(groups.map(({ label, results }) => [label, results.map(({ title }) => title)])).toEqual([
-    ['CRM', ['Client', 'Second client']],
-    ['work.tasks', ['Task']],
+    [undefined, ['Client', 'Second client']],
+    ['Úkol', ['Task', 'Next']],
   ]);
+  expect(groupSearchResults([task('t-1', 'Task')], 'en').map(({ label }) => label)).toEqual(['Task']);
+});
+
+const labelOf = (moduleId: string) => (moduleId === 'finance.billing' ? 'Fakturace' : undefined);
+const moduleOf = (id: string) => Schema.decodeUnknownSync(ModuleIdSchema)(id);
+
+test('an incomplete answer names the agendas it did not cover and says when they are only being prepared', () => {
+  expect(
+    incompleteSearchNotice(
+      [
+        { moduleId: moduleOf('finance.billing'), state: 'not-ready' },
+        { moduleId: moduleOf('work.tasks'), resourceType: 'work.tasks.task', state: 'not-ready' },
+        { moduleId: moduleOf('demo.crm'), state: 'nothing-to-search' },
+      ],
+      'cs',
+      labelOf,
+    ),
+  ).toEqual({ names: ['Fakturace', 'Úkol'], preparing: true });
+  expect(
+    incompleteSearchNotice(
+      [{ moduleId: moduleOf('crm.x'), resourceType: 'crm.x.y', state: 'exact-lookup-only' }],
+      'cs',
+      labelOf,
+    ),
+  ).toEqual({ names: ['crm.x'], preparing: false });
 });
 
 test('the next-page href keeps the query and carries the opaque continuation', () => {

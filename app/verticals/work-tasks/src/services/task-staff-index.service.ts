@@ -5,6 +5,7 @@ import type {
   CoreSearchStaffWriters,
 } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Option } from 'effect';
 
 import type { Task, TaskState, WorkState } from '../../shared/apis/records.ts';
@@ -53,6 +54,29 @@ const inquiryText = ({ storefrontInquiry: inquiry }: Task) =>
     ? undefined
     : nonEmpty([inquiry.subject, inquiry.name, inquiry.email, inquiry.productName]).join(' · ');
 
+/** The longest first line of a Task's description its hit shows as context. */
+const DESCRIPTION_CONTEXT_LENGTH = 70;
+
+/** A calendar date as the Task list writes it: `2026-11-12` is `12. 11. 2026`. */
+const dueDateText = (dueDate: string): string => {
+  const [year, month, day] = dueDate.split('-');
+  return year === undefined || month === undefined || day === undefined
+    ? dueDate
+    : `${Number(day)}. ${Number(month)}. ${year}`;
+};
+
+/**
+ * The one line that tells Tasks of the same title apart in a hit: the first line of the description (which names the
+ * customer, the invoice or the order the Task is about), the due date and the state. Every part is shown by the Task
+ * read to every caller it admits, like the title.
+ */
+export const taskHitContext = (task: Task): string =>
+  nonEmpty([
+    task.description?.split('\n')[0]?.slice(0, DESCRIPTION_CONTEXT_LENGTH),
+    task.dueDate === undefined ? undefined : `Termín ${dueDateText(task.dueDate)}`,
+    STATE_TEXT[task.state],
+  ]).join(' · ');
+
 /** The staff entry of one Task of the company `legalEntityId`, at the Work row revision `revision`. */
 export const taskStaffIndexEntry = (task: Task, legalEntityId: string, revision: number): TaskStaffIndexEntry => {
   const inquiry = inquiryText(task);
@@ -74,7 +98,7 @@ export const taskStaffIndexEntry = (task: Task, legalEntityId: string, revision:
       recordKey: task.ref.resourceId,
     },
     resourceId: task.ref.resourceId,
-    title: task.title,
+    title: coreSearchHitTitle(task.title, taskHitContext(task)),
     version: String(revision),
   };
   // The customer's Party is related only when the Task names one.
@@ -90,6 +114,7 @@ const indexedFacts = (task: Task) =>
     searched(task) ? 'searched' : 'hidden',
     task.title,
     task.state,
+    task.dueDate ?? '',
     task.description ?? '',
     inquiryText(task) ?? '',
     task.ownerPrincipalRef?.tenantId ?? '',

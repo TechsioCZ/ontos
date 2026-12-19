@@ -909,8 +909,13 @@ export const ShellRecordDestinationSchema = Schema.Union([
 ]);
 export type ShellRecordDestination = typeof ShellRecordDestinationSchema.Type;
 
-/** One result row: a resource reference, with its title only when the caller's field grants show it. */
+/**
+ * One result row: a resource reference, with its title only when the caller's field grants show it. `context` is the
+ * owner's one line that tells records of the same title apart (a due date, a customer, a status); it is shown with
+ * the title and hidden with it.
+ */
 export const OntosSearchResultSchema = Schema.Struct({
+  context: Schema.optionalKey(searchText),
   kind: Schema.Literal('resource'),
   /** Absent for a record kind no page opens. */
   opens: Schema.optionalKey(ShellRecordDestinationSchema),

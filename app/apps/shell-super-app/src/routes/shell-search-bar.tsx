@@ -14,6 +14,7 @@ import type {
 } from 'react';
 
 import { recordLink } from './record-link.ts';
+import { searchResourceTypeLabel } from './search-resource-type-labels.ts';
 import type { ShellSearchSuggestionsState } from './shell-search-suggestions.ts';
 
 type SuggestionLinkProps = ComponentProps<typeof LocalizedLink>;
@@ -89,7 +90,7 @@ export const ShellSearchBar = ({
   suggestions,
   value,
 }: ShellSearchBarProps) => {
-  const { t } = useModernI18n();
+  const { language, t } = useModernI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelId = useId();
@@ -225,17 +226,23 @@ export const ShellSearchBar = ({
                       className="flex items-center justify-between gap-100 px-200 py-50"
                       key={`${suggestion.ref.resourceType}:${suggestion.ref.resourceId}`}
                     >
-                      <SuggestionTarget
-                        label={suggestion.title ?? t('shell.search.name_hidden')}
-                        link={recordLink(suggestion)}
-                        onBlur={handleBlur}
-                        onClick={onDismissSuggestions}
-                        onKeyDown={handleSuggestionKeyDown}
-                        onMouseDown={keepFieldFocus}
-                        SuggestionLink={SuggestionLink}
-                      />
+                      <span className="grid min-w-0 gap-0">
+                        <SuggestionTarget
+                          label={suggestion.title ?? t('shell.search.name_hidden')}
+                          link={recordLink(suggestion)}
+                          onBlur={handleBlur}
+                          onClick={onDismissSuggestions}
+                          onKeyDown={handleSuggestionKeyDown}
+                          onMouseDown={keepFieldFocus}
+                          SuggestionLink={SuggestionLink}
+                        />
+                        {suggestion.context === undefined ? null : (
+                          <span className="truncate text-fg-secondary text-xs">{suggestion.context}</span>
+                        )}
+                      </span>
                       <Badge appearance="outline" severity="neutral" size="sm">
-                        {suggestion.ref.resourceType}
+                        {searchResourceTypeLabel(suggestion.ref.resourceType, language) ??
+                          t('shell.search.type_unknown')}
                       </Badge>
                     </li>
                   ))}
