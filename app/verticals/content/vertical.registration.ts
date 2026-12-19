@@ -10,6 +10,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'article-image': () => import('@app/content-contracts/article-image/client'),
       'content-changes': () => import('@app/content-contracts/content-changes/client'),
       'content-external-domains': () => import('@app/content-contracts/content-external-domains/client'),
       'content-history': () => import('@app/content-contracts/content-history/client'),
