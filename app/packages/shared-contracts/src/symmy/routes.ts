@@ -75,6 +75,13 @@ export const SYMMY_ROUTES = {
     selector: 'id',
     successStatus: 200,
   },
+  priceListCustomersBatch: {
+    method: 'PUT',
+    mode: 'item_results',
+    path: `${SYMMY_REST_PREFIX}/price-lists/{code}/customers/batch`,
+    selector: 'code',
+    successStatus: 200,
+  },
   priceListPricesBatch: {
     method: 'POST',
     mode: 'durable_job',

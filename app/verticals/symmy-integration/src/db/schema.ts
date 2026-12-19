@@ -84,6 +84,7 @@ const durableRoutes = [
   'adminRegions',
   'customerGroupsBatch',
   'inventoryStockBatch',
+  'priceListCustomersBatch',
   'priceLists',
   'customerGroupCustomersBatch',
   'customersBatch',
@@ -134,7 +135,7 @@ export const symmyJobRoutes = symmyIntegrationSchema.table.withRLS(
         ${table.routeKey} = 'customerGroupCustomersBatch'
         and ${table.routeCode} is not null and char_length(${table.routeCode}) between 1 and 300
       ) or (
-        ${table.routeKey} in ('customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'adminCustomers', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and ${table.routeCode} is null
+        ${table.routeKey} in ('customersBatch', 'priceListsBatchUpsert', 'productsBatch', 'customerGroupsBatch', 'inventoryStockBatch', 'priceListCustomersBatch', 'adminCustomers', 'adminProducts', 'adminRegions', 'priceLists', 'assortmentRulesFixtureBatch', 'sellerVatDeclarationsFixtureBatch') and ${table.routeCode} is null
       ) or (
         ${table.routeKey} = 'priceListPricesBatch'
         and (${table.routeCode} is null or (not ${table.active} and char_length(${table.routeCode}) between 1 and 300))
@@ -284,7 +285,9 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
     principalId: uuid('principal_id').notNull(),
     retentionReceipt: jsonb('retention_receipt').$type<typeof SyncRetentionReceiptSchema.Encoded>(),
     routeId: uuid('route_id').notNull(),
-    routeKey: text('route_key', { enum: ['customerGroupsBatch', 'inventoryStockBatch'] }).notNull(),
+    routeKey: text('route_key', {
+      enum: ['customerGroupsBatch', 'inventoryStockBatch', 'priceListCustomersBatch'],
+    }).notNull(),
     routeRevision: text('route_revision').notNull(),
     tenantId: uuid('tenant_id').notNull(),
   },
@@ -292,7 +295,7 @@ export const symmySyncAdmissions = symmyIntegrationSchema.table.withRLS(
     unique('symmy_sync_admissions_request_uq').on(table.tenantId, table.routeId, table.idempotencyDigest),
     check(
       'symmy_sync_admissions_route_key_ck',
-      sql`${table.routeKey} in ('customerGroupsBatch', 'inventoryStockBatch')`,
+      sql`${table.routeKey} in ('customerGroupsBatch', 'inventoryStockBatch', 'priceListCustomersBatch')`,
     ),
     foreignKey({
       columns: [table.tenantId, table.routeId],

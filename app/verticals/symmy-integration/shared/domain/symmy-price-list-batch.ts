@@ -56,8 +56,12 @@ export const SymmyPriceListRowsSchema = Schema.NonEmptyArray(SymmyPriceListRowSc
 );
 export type SymmyPriceListRows = typeof SymmyPriceListRowsSchema.Type;
 
-/** Compatibility the Symmy price lists declare. Nothing in Pricing names a production contract yet. */
+/**
+ * Compatibility the Symmy price lists declare. Commerce assigns a customer only to a price group that declares its
+ * assignment contract, which `PUT /price-lists/{code}/customers/batch` needs.
+ */
 export const SYMMY_PRICE_GROUP_COMPATIBILITY_CONTRACTS = [
+  { contractId: 'commerce.customer-price-group-assignment.v1', version: 1 },
   { contractId: 'internal.c14-price-group', version: 1 },
 ] as const;
 export const SYMMY_PRICE_LIST_REASON = 'Symmy price list import';

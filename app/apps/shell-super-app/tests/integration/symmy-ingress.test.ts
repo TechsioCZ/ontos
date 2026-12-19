@@ -681,8 +681,19 @@ const productsJson = (body: Schema.Json = publicProductsBody) => ({
   headers: { 'content-type': 'application/json' },
 });
 
+const priceListCode = 'VIP-CZ';
+const priceListCustomersPath = SYMMY_ROUTES.priceListCustomersBatch.path.replace('{code}', priceListCode);
+const priceListCustomers = [{ customerId: 'ABRA-1' }, { customerId: 'ABRA-2' }];
+const priceListCustomersJson = (customers: Schema.Json) => ({
+  body: JSON.stringify({ customers }),
+  headers: { 'content-type': 'application/json' },
+});
+
 /** The body each durable or synchronous POST route accepts: the public body, or an operator fixture identity. */
 const routeBody = (path: string) => {
+  if (path === priceListCustomersPath) {
+    return priceListCustomersJson(priceListCustomers);
+  }
   if (path === SYMMY_ROUTES.invoicesBatch.path) {
     return invoicesBatchJson([invoiceRow('INV-1'), invoiceRow('INV-2')]);
   }
@@ -2252,7 +2263,10 @@ it.effect('uses each approved route’s declared success status for internal fix
       (fixture) => Effect.promise(fixture.dispose),
     );
     for (const definition of Object.values(SYMMY_ROUTES)) {
-      const path = definition.path.replace('{code}', groupCode).replace('{id}', jobId);
+      const isPriceList = definition === SYMMY_ROUTES.priceListCustomersBatch;
+      const path = isPriceList
+        ? priceListCustomersPath
+        : definition.path.replace('{code}', groupCode).replace('{id}', jobId);
       const isStock = path === SYMMY_ROUTES.inventoryStockBatch.path;
       const isGroups = path === SYMMY_ROUTES.customerGroupsBatch.path;
       const isInvoices = path === SYMMY_ROUTES.invoicesBatch.path;
@@ -2263,7 +2277,7 @@ it.effect('uses each approved route’s declared success status for internal fix
           : {
               ...postBody,
               headers:
-                definition.mode === 'durable_job' || isStock || isGroups || isInvoices
+                definition.mode === 'durable_job' || isStock || isGroups || isInvoices || isPriceList
                   ? { ...fixtureJson.headers, 'idempotency-key': idempotencyKey, 'x-api-key': validKey }
                   : { ...fixtureJson.headers, 'x-api-key': validKey },
               method: definition.method,
@@ -2287,14 +2301,17 @@ it.effect('uses each approved route’s declared success status for internal fix
         },
         job_read: { items: expectedItems, jobId, status: 'indeterminate' },
       };
+      const itemBodies = isPriceList
+        ? { items: expectedItems.map((item, index) => ({ ...item, customerId: `ABRA-${index + 1}` })) }
+        : expectedBodies[definition.mode];
       expect(body).toEqual(
         isInvoices
           ? { items: ['INV-1', 'INV-2'].map((number) => expect.objectContaining(unacceptedInvoice(number))) }
-          : expectedBodies[definition.mode],
+          : itemBodies,
       );
     }
-    expect(server.authAttempts).toHaveLength(14);
-    expect(server.assertions()).toBe(14);
+    expect(server.authAttempts).toHaveLength(15);
+    expect(server.assertions()).toBe(15);
     // The orders and invoices routes are answered by the Shell and never reach the dispatch.
     expect(forwarded).toEqual([
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminCustomers' },
@@ -2316,6 +2333,7 @@ it.effect('uses each approved route’s declared success status for internal fix
         ]),
       },
       { id: jobId, route: 'job' },
+      { customers: priceListCustomers, idempotencyKey, priceListCode, route: 'priceListCustomersBatch' },
       {
         idempotencyKey,
         priceBatch: {
@@ -2328,6 +2346,68 @@ it.effect('uses each approved route’s declared success status for internal fix
       { idempotencyKey, priceLists: [canonicalPriceList], route: 'priceListsBatchUpsert' },
       { idempotencyKey, products: decodedPublicProducts, route: 'productsBatch' },
     ]);
+  }),
+);
+
+it.effect('serves the price list customers route with one keyed result per customer and rejects a bad request', () =>
+  Effect.gen(function* servesPriceListCustomers() {
+    const forwarded: SymmyIngressRequest[] = [];
+    const accepted = yield* decodeSymmyItemOutcome({
+      effects: [
+        {
+          effectId: '20000000-0000-4000-8000-000000000001',
+          owner: 'commerce.customer-context',
+          status: 'accepted_change',
+        },
+      ],
+      itemId: '30000000-0000-4000-8000-000000000001',
+    });
+    const refused = yield* decodeSymmyItemOutcome({
+      effects: [{ owner: 'commerce.customer-context', reason: 'missing_context', status: 'unsupported' }],
+      itemId: '30000000-0000-4000-8000-000000000002',
+    });
+    let results: readonly [typeof accepted, ...(typeof accepted)[]] = [accepted, refused];
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          dispatch: {
+            apply: () => Effect.succeed(results),
+            poll: () => Effect.fail(symmyUnavailableProblem),
+            read: () => Effect.fail(symmyUnavailableProblem),
+            submit: () => Effect.fail(symmyUnavailableProblem),
+          },
+          observe: (request) => {
+            forwarded.push(request);
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const put = (customers: Schema.Json, headers: Record<string, string>) =>
+      Effect.promise(() => {
+        const { body } = priceListCustomersJson(customers);
+        return server.request(priceListCustomersPath, {
+          body,
+          headers: { 'content-type': 'application/json', ...headers },
+          method: 'PUT',
+        });
+      });
+    const authorized = { 'idempotency-key': idempotencyKey, 'x-api-key': validKey };
+    const response = yield* put(priceListCustomers, authorized);
+    expect(response.status).toBe(200);
+    expect(yield* Effect.promise(() => response.json())).toEqual({
+      items: [
+        { ...accepted, customerId: 'ABRA-1', outcome: 'accepted' },
+        { ...refused, customerId: 'ABRA-2', outcome: 'not_accepted' },
+      ],
+    });
+    expect((yield* put(priceListCustomers, { 'x-api-key': validKey })).status).toBe(428);
+    expect((yield* put([{ customerId: 'ABRA-1' }, { customerId: 'ABRA-1' }], authorized)).status).toBe(400);
+    expect((yield* put([], authorized)).status).toBe(400);
+    expect((yield* put([{ customerId: 'ABRA-1', priceGroupId: 'x' }], authorized)).status).toBe(400);
+    expect(forwarded).toHaveLength(1);
+    results = [accepted];
+    expect((yield* put(priceListCustomers, authorized)).status).toBe(503);
   }),
 );
 
@@ -3513,6 +3593,7 @@ it.effect('does not dispatch wrong methods, unrecognized paths or cross-mounted 
       SYMMY_ROUTES.customerGroupsBatch,
       SYMMY_ROUTES.inventoryStockBatch,
       SYMMY_ROUTES.invoicesBatch,
+      { path: priceListCustomersPath },
     ]) {
       const posted = yield* Effect.promise(() => server.request(route.path, { method: 'POST' }));
       expect(posted.status).toBe(405);

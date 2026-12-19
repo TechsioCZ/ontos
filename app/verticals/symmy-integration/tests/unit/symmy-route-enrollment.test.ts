@@ -167,6 +167,18 @@ const selector: NonNullable<EncodedConfiguration['selector']> = {
   },
 };
 
+const customerProfileSource = operation(
+  'commerce.customer-context',
+  'commerce.customer-context.api.customer-profile-source',
+);
+const assignRetailGroup = operation(
+  'commerce.customer-context',
+  'commerce.customer-context.assign-customer-price-group',
+);
+const assignCounterpartyGroup = operation(
+  'commerce.customer-context',
+  'commerce.customer-context.assign-counterparty-price-group',
+);
 const decode = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema);
 const write = { legalEntityId, lifecyclePolicy };
 type Enrollable = Exclude<
@@ -194,6 +206,10 @@ const valid = {
   customersBatch: () => ({
     ...write,
     configuration: { items: [item('CUSTOMER', [createParty, updateParty, retailProfile])] },
+  }),
+  priceListCustomersBatch: () => ({
+    ...write,
+    configuration: { items: [item('CUSTOMER', [customerProfileSource, assignRetailGroup, assignCounterpartyGroup])] },
   }),
   priceListPricesBatch: () => ({
     ...write,
@@ -223,6 +239,7 @@ const enrollable: readonly Enrollable[] = [
   'customerGroupCustomersBatch',
   'customerGroupsBatch',
   'customersBatch',
+  'priceListCustomersBatch',
   'priceListPricesBatch',
   'priceLists',
   'priceListsBatchUpsert',

@@ -58,3 +58,6 @@ export type {
   SymmyCustomerGroupRows,
   SymmyGroupCustomerRows,
 } from './domain/symmy-customer-group-batch.ts';
+export { SymmyGroupCustomerRowSchema } from './domain/symmy-customer-group-batch.ts';
+export { SymmyPriceListCustomersFactsSchema } from './domain/symmy-price-list-customers.ts';
+export type { SymmyPriceListCustomerFact, SymmyPriceListCustomersFacts } from './domain/symmy-price-list-customers.ts';

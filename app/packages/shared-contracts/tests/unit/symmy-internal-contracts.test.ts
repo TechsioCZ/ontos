@@ -63,6 +63,7 @@ it('lists exactly the approved internal methods, paths, response modes and path 
     ['GET', '/api/symmy/v1/jobs/{id}', 'job_read', 200, 'id'],
     ['GET', '/api/symmy/v1/price-lists', 'business_read', 200, undefined],
     ['PUT', '/api/symmy/v1/customer-groups/batch', 'item_results', 200, undefined],
+    ['PUT', '/api/symmy/v1/price-lists/{code}/customers/batch', 'item_results', 200, 'code'],
     ['POST', '/api/symmy/v1/customer-groups/{code}/customers/batch', 'durable_job', 202, 'code'],
     ['POST', '/api/symmy/v1/customers/batch', 'durable_job', 202, undefined],
     ['PUT', '/api/symmy/v1/inventory/stock/batch', 'item_results', 200, undefined],

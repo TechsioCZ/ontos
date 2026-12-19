@@ -86,6 +86,7 @@ import type {
 } from './symmy-customer-group-membership-plan.ts';
 import { buildSymmyPriceBatchPlan } from './symmy-price-batch-plan.ts';
 import { buildSymmyPriceListPlan } from './symmy-price-list-plan.ts';
+import { buildSymmyPriceListCustomersPlan } from './symmy-price-list-customers-plan.ts';
 import { buildSymmyProductPlan } from './symmy-product-plan.ts';
 import { buildSymmyStockPlan } from './symmy-stock-plan.ts';
 import { decodeSymmySourceSelector, verifySymmySourceSelector } from '../../shared/domain/symmy-source-selector.ts';
@@ -125,6 +126,9 @@ export interface SymmyJobAdmissionRequest {
   readonly plan?: SymmyFixtureExecutionPlan;
   readonly priceBatch?: SymmyPriceBatch;
   readonly priceGroupFacts?: SymmyProductPriceGroupFacts;
+  /** The price list the path names, and its customers. */
+  readonly priceListCode?: string;
+  readonly priceListCustomers?: SymmyGroupCustomerRows;
   readonly priceLists?: SymmyPriceListRows;
   readonly products?: SymmyProductRows;
   readonly reviseFacts?: readonly SymmyPriceReviseFacts[];
@@ -388,6 +392,8 @@ const materializePinnedPlan = (plan: SymmyPinnedJobPlan): SymmyPinnedJobPlan => 
   }))(plan.items),
 });
 
+const SymmyPriceListCustomersIntentSchema = Schema.Tuple([Schema.String, SymmyGroupCustomerRowsSchema]);
+
 const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(function* encodeCallerPayload(
   input: SymmyJobAdmissionRequest,
 ) {
@@ -396,6 +402,13 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
       Effect.mapError(unavailable),
       Effect.map(Option.some),
     );
+  }
+  if (input.priceListCustomers !== undefined) {
+    // The list is named by the path, so it is part of what the caller asked for.
+    return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceListCustomersIntentSchema))([
+      input.priceListCode ?? '',
+      input.priceListCustomers,
+    ]).pipe(Effect.mapError(unavailable), Effect.map(Option.some));
   }
   if (input.customers !== undefined) {
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyCustomerRowsSchema))(input.customers).pipe(
@@ -998,7 +1011,8 @@ const syncIntentAllowed = (routeKey: SymmyDurableRouteKey, intent: SymmyPinnedEf
   }
   return Match.value(intent).pipe(
     Match.tag('InventoryImport', () => routeKey === 'inventoryStockBatch'),
-    Match.tag('CustomerGroupCreate', 'CustomerGroupUpdate', () => routeKey !== 'inventoryStockBatch'),
+    Match.tag('CustomerGroupCreate', 'CustomerGroupUpdate', () => routeKey === 'customerGroupsBatch'),
+    Match.tag('AssignCustomerPriceGroup', 'AssignCounterpartyPriceGroup', () => routeKey === 'priceListCustomersBatch'),
     Match.orElse(() => false),
   );
 };
@@ -1561,6 +1575,18 @@ const syncPlanSource = Effect.fn('SymmyJobStore.syncPlanSource')(function* syncP
       template,
     });
   }
+  if (input.priceListCustomers !== undefined) {
+    const { sourceMappingVersion, sourceRouteId, sourceRouteRevision } = routeSourceAuthority(route, template);
+    return yield* buildSymmyPriceListCustomersPlan({
+      authority: { mappingRevision: sourceMappingVersion, routeId: sourceRouteId, routeRevision: sourceRouteRevision },
+      digest: hash,
+      facts: input.priceListFacts,
+      idempotencyKey: input.idempotencyKey,
+      receivedAt: yield* DateTime.now,
+      rows: input.priceListCustomers,
+      template,
+    });
+  }
   if (input.stock === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
@@ -1590,6 +1616,9 @@ const prepareSyncPlan = Effect.fn('SymmyJobStore.prepareSyncPlan')(function* pre
     return yield* routeDenied();
   }
   if ((input.routeKey === 'customerGroupsBatch') !== (input.customerGroups !== undefined)) {
+    return yield* routeDenied();
+  }
+  if ((input.routeKey === 'priceListCustomersBatch') !== (input.priceListCustomers !== undefined)) {
     return yield* routeDenied();
   }
   // Public groups and stock rows are caller payload the admission retains.

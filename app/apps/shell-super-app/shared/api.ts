@@ -31,6 +31,11 @@ import { SymmyCustomerGroupsBatchRequestSchema } from '../api/symmy/customer-gro
 import { SymmyGroupCustomersRoutePayloadSchema } from '../api/symmy/group-customers-batch-request-contract.ts';
 import { SymmyInvoicesBatchResponseSchema } from '../api/symmy/invoices-batch-public-contract.ts';
 import { SymmyInvoicesBatchRequestSchema } from '../api/symmy/invoices-batch-request-contract.ts';
+import { SymmyPriceListCustomersBatchResponseSchema } from '../api/symmy/price-list-customers-batch-public-contract.ts';
+import {
+  SymmyPriceListCustomersBatchRequestSchema,
+  SymmyPriceListCustomersParamsSchema,
+} from '../api/symmy/price-list-customers-batch-request-contract.ts';
 import { SymmyOrdersResponseSchema } from '../api/symmy/orders-public-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../api/symmy/price-lists-prices-batch-request-contract.ts';
@@ -93,6 +98,16 @@ const invoicesBatchEndpoint = HttpApiEndpoint.put('invoicesBatch', SYMMY_ROUTES.
   success: SymmyInvoicesBatchResponseSchema,
 });
 const jobEndpoint = HttpApiEndpoint.get('job', nativeSymmyPath(SYMMY_ROUTES.job.path), symmyJobOptions);
+const priceListCustomersBatchEndpoint = HttpApiEndpoint.put(
+  'priceListCustomersBatch',
+  nativeSymmyPath(SYMMY_ROUTES.priceListCustomersBatch.path),
+  {
+    ...symmyWriteOptions,
+    params: SymmyPriceListCustomersParamsSchema,
+    payload: SymmyPriceListCustomersBatchRequestSchema,
+    success: SymmyPriceListCustomersBatchResponseSchema,
+  },
+);
 const priceListPricesBatchEndpoint = HttpApiEndpoint.post(
   'priceListPricesBatch',
   SYMMY_ROUTES.priceListPricesBatch.path,
@@ -137,6 +152,7 @@ type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
     | typeof customersBatchEndpoint
     | typeof inventoryStockBatchEndpoint
     | typeof invoicesBatchEndpoint
+    | typeof priceListCustomersBatchEndpoint
     | typeof jobEndpoint
     | typeof priceListPricesBatchEndpoint
     | typeof priceListsEndpoint
@@ -170,6 +186,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
     customersBatchEndpoint,
     inventoryStockBatchEndpoint,
     invoicesBatchEndpoint,
+    priceListCustomersBatchEndpoint,
     jobEndpoint,
     priceListPricesBatchEndpoint,
     priceListsEndpoint,

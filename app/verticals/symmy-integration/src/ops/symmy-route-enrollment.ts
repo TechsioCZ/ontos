@@ -53,6 +53,7 @@ import {
 } from '../persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../persistence/symmy-price-list-plan.ts';
+import { priceGroupAssignmentOperations } from '../persistence/symmy-price-list-customers-plan.ts';
 import {
   categoryAssignmentOperation,
   provisionStockItemOperation,
@@ -257,6 +258,10 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  * - customerGroupsBatch: the Customer Group create and update a synchronous admission executes (`syncIntentAllowed`);
  *   the definition read the Shell makes for each group code with the integration principal before it admits, which
  *   it makes only for a route that enrolls it and names a company (`readSymmyCustomerGroupDefinitionFacts`).
+ * - priceListCustomersBatch: the two price group assignments `buildSymmyPriceListCustomersPlan` plans; the current
+ *   profile read the Shell makes for each customer before it admits. The list's price group is read in the scope of
+ *   the priceLists route (`readSymmyPriceListCustomersFacts`). It shares the customers' source, whose Privacy
+ *   authority the owner checks on each assignment.
  * - customerGroupCustomersBatch: the membership apply of one selected Customer Group and the group definition read
  *   the adapter makes before it (`currentMembershipDefinition`).
  * - adminProducts, adminCustomers, priceLists, adminRegions: the reads `SymmyGovernedDispatch.read` and its
@@ -275,6 +280,20 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
       operations: [
         executor(stockOperation, { entityKind: 'STOCK', required: true }),
         shellRead('commerce.inventory', 'commerce.inventory.api.source-stock-position-resolution', true),
+      ],
+      uniformEntityKind: true,
+    },
+  ],
+  [
+    'priceListCustomersBatch',
+    {
+      admission: 'sync',
+      companyRequired: true,
+      family: 'customers',
+      operations: [
+        shellRead(customerModule, customerProfileSourceRead, true),
+        executor(priceGroupAssignmentOperations.retail, { required: true }),
+        executor(priceGroupAssignmentOperations.counterparty, { required: true }),
       ],
       uniformEntityKind: true,
     },

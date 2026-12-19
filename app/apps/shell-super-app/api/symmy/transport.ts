@@ -17,6 +17,7 @@ import type {
   SymmyCustomerGroupRows,
   SymmyCustomerRows,
   SymmyGroupCustomerRows,
+  SymmyPriceListRows,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { useEffectContext } from '@modern-js/bff-effect/context';
@@ -68,6 +69,9 @@ import { SymmyStockBatchResponseSchema } from './stock-batch-public-contract.ts'
 import { answerSymmyInvoicesBatch, SymmyInvoicesBatchResponseSchema } from './invoices-batch-public-contract.ts';
 import { SymmyInvoicesBatchRequestSchema } from './invoices-batch-request-contract.ts';
 import type { SymmyInvoicesBatchRequest } from './invoices-batch-request-contract.ts';
+import { SymmyPriceListCustomersBatchResponseSchema } from './price-list-customers-batch-public-contract.ts';
+import { SymmyPriceListCustomersBatchRequestSchema } from './price-list-customers-batch-request-contract.ts';
+import type { SymmyPriceListCustomersBatchRequest } from './price-list-customers-batch-request-contract.ts';
 import { emptySymmyOrdersPage, SymmyOrdersResponseSchema } from './orders-public-contract.ts';
 import { SymmyStockBatchRequestSchema } from './stock-batch-request-contract.ts';
 import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
@@ -112,7 +116,7 @@ type RouteKeyWith<Fields> = {
 type ShellAnsweredRoutes = (InvoicesApply | OrdersRead)['route'];
 type Reads = Exclude<RouteKeyWith<{ readonly mode: 'business_read' }>, ShellAnsweredRoutes>;
 type JobWrites = RouteKeyWith<{ readonly mode: 'durable_job' }> | keyof typeof SYMMY_FIXTURE_ROUTES;
-type SelectedWrites = RouteKeyWith<{ readonly selector: 'code' }>;
+type SelectedWrites = RouteKeyWith<{ readonly mode: 'durable_job'; readonly selector: 'code' }>;
 
 interface FixtureRead {
   /**
@@ -157,7 +161,14 @@ interface StockApply {
   readonly route: 'inventoryStockBatch';
   readonly stock: SymmyStockBatchRequest['stock'];
 }
-type FixtureApply = GroupApply | StockApply;
+/** The public customers of one price list. The path's code is the ERP's own, never a source selector. */
+interface PriceListCustomersApply {
+  readonly customers: SymmyPriceListCustomersBatchRequest['customers'];
+  readonly idempotencyKey?: typeof SymmyClientIdempotencyKeySchema.Type;
+  readonly priceListCode: SymmyPriceListRows[number]['code'];
+  readonly route: 'priceListCustomersBatch';
+}
+type FixtureApply = GroupApply | PriceListCustomersApply | StockApply;
 /** The public invoices. No owner stores them, so the Shell answers without a dispatch. */
 interface InvoicesApply {
   readonly idempotencyKey?: typeof SymmyClientIdempotencyKeySchema.Type;
@@ -368,17 +379,20 @@ const queryRepeatsCredential = Effect.fn('SymmyIngress.queryRepeatsCredential')(
   return encoded.includes(raw) || (read.query?.q ?? '').includes(raw);
 });
 
+/** The identifiers a request names outside its body: path values, the replay key and the fixture name. */
+const identifierRepeatsCredential = (request: SymmyIngressRequest, raw: string) =>
+  ('fixtureId' in request && request.fixtureId.includes(raw)) ||
+  ('idempotencyKey' in request && request.idempotencyKey !== undefined && request.idempotencyKey.includes(raw)) ||
+  ('code' in request && request.code.includes(raw)) ||
+  ('priceListCode' in request && request.priceListCode.includes(raw)) ||
+  ('id' in request && request.id.includes(raw));
+
 const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* credentialInRequest(
   request: SymmyIngressRequest,
   credential: Redacted.Redacted,
 ) {
   const raw = Redacted.value(credential);
-  if (
-    ('fixtureId' in request && request.fixtureId.includes(raw)) ||
-    ('idempotencyKey' in request && request.idempotencyKey !== undefined && request.idempotencyKey.includes(raw)) ||
-    ('code' in request && request.code.includes(raw)) ||
-    ('id' in request && request.id.includes(raw))
-  ) {
+  if (identifierRepeatsCredential(request, raw)) {
     return true;
   }
   if ('stock' in request) {
@@ -397,6 +411,12 @@ const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* 
     const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyOrdersReadQuerySchema))(request.query).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
     );
+    return encoded.includes(raw);
+  }
+  if ('priceListCode' in request) {
+    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceListCustomersBatchRequestSchema))({
+      customers: request.customers,
+    }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
     return encoded.includes(raw);
   }
   if ('customers' in request) {
@@ -644,6 +664,26 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
     ),
   ),
 );
+/** One result per submitted customer, in request order, each carrying the id of the customer it answers. */
+const handlePriceListCustomersApply = handle(
+  SymmyPriceListCustomersBatchResponseSchema,
+  (ingress, input: FixtureInput<PriceListCustomersApply>) =>
+    (input.request.idempotencyKey === undefined
+      ? Effect.fail(symmyIdempotencyRequiredProblem)
+      : ingress.dispatch.apply(input)
+    ).pipe(
+      Effect.flatMap((items) =>
+        items.length === input.request.customers.length
+          ? Effect.succeed({
+              items: EffectArray.zipWith(projectItems(items), input.request.customers, (item, customer) => ({
+                ...item,
+                customerId: customer.customerId,
+              })),
+            })
+          : syncItemCountMismatch,
+      ),
+    ),
+);
 /** One result per submitted row, in request order. A replay key is required although no row is stored. */
 const handleInvoicesApply = handle(SymmyInvoicesBatchResponseSchema, (_ingress, input: FixtureInput<InvoicesApply>) =>
   // Nothing is stored, so a repeated key with another body cannot be detected; the constant answer makes that safe.
@@ -700,6 +740,15 @@ const invoicesRequest = (
   idempotencyKey === undefined
     ? { invoices, route: 'invoicesBatch' }
     : { idempotencyKey, invoices, route: 'invoicesBatch' };
+
+const priceListCustomersRequest = (
+  priceListCode: PriceListCustomersApply['priceListCode'],
+  customers: SymmyPriceListCustomersBatchRequest['customers'],
+  idempotencyKey: typeof SymmyClientIdempotencyKeySchema.Type | undefined,
+): PriceListCustomersApply =>
+  idempotencyKey === undefined
+    ? { customers, priceListCode, route: 'priceListCustomersBatch' }
+    : { customers, idempotencyKey, priceListCode, route: 'priceListCustomersBatch' };
 
 const stockRequest = (
   stock: SymmyStockBatchRequest['stock'],
@@ -766,6 +815,11 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
       handleInvoicesApply(invoicesRequest(payload.invoices, headers['idempotency-key'])),
     )
     .handle('job', ({ params }) => handlePoll({ id: params.id, route: 'job' }))
+    .handle('priceListCustomersBatch', ({ headers, params, payload }) =>
+      handlePriceListCustomersApply(
+        priceListCustomersRequest(params.code, payload.customers, headers['idempotency-key']),
+      ),
+    )
     .handle('priceListPricesBatch', ({ headers, payload }) =>
       handleSubmit({
         idempotencyKey: headers['idempotency-key'],

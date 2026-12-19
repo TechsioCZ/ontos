@@ -45,6 +45,29 @@ const digest = (value: string) =>
     Effect.map((bytes) => Hex.encode(new Uint8Array(bytes))),
   );
 
+/**
+ * The governed Current source-profile read of one ERP customer, under a fresh read assertion for the route's company.
+ * Every route that names customers by their ERP id reads through here.
+ */
+export const readCurrentCustomerProfileSource = Effect.fn('SymmyMembershipIntake.currentProfileSource')(
+  function* currentProfileSource(
+    input: {
+      readonly admission: SymmyIngressAdmission;
+      readonly legalEntityId: string;
+      readonly request: typeof currentRequestSchema.Type;
+    },
+    newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
+  ) {
+    const assertion = yield* acquireSymmyReadAssertion(input.admission, commerceAudience, input.legalEntityId);
+    return yield* executeCustomerProfileSourceWithAuthorization(
+      input.request,
+      `Bearer ${Redacted.value(assertion.assertion)}`,
+      yield* newRequestIdentifier,
+      { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+    ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+  },
+);
+
 /** Current owner evidence is read before the job Action, never accepted from the public membership body. */
 export const readSymmyMembershipCustomerFacts = Effect.fn('SymmyMembershipIntake.customerFacts')(
   function* customerFacts(
@@ -106,13 +129,10 @@ export const readSymmyMembershipCustomerFacts = Effect.fn('SymmyMembershipIntake
           mode: 'CURRENT',
           recordId,
         }).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
-        const assertion = yield* acquireSymmyReadAssertion(admission, commerceAudience, legalEntityId);
-        const result = yield* executeCustomerProfileSourceWithAuthorization(
-          request,
-          `Bearer ${Redacted.value(assertion.assertion)}`,
-          yield* newRequestIdentifier,
-          { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
-        ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+        const result = yield* readCurrentCustomerProfileSource(
+          { admission, legalEntityId, request },
+          newRequestIdentifier,
+        );
         return yield* Match.value(result).pipe(
           // The owner names no profile for the record: its item is refused alone.
           Match.tag('ABSENT', () => Effect.succeed(Option.none<CustomerFact>())),

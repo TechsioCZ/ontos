@@ -320,6 +320,7 @@ it.effect(
         inventoryStockBatch: 'admit',
         invoicesBatch: 'admit',
         job: 'poll',
+        priceListCustomersBatch: 'admit',
         priceListPricesBatch: 'admit',
         priceLists: 'read',
         priceListsBatchUpsert: 'admit',

@@ -44,6 +44,7 @@ import {
 import type { SymmyIngressDispatch, SymmyIngressAdmission, SymmyOwnerAssertion } from './transport.ts';
 import { readSymmyStockBatchFacts } from './stock-batch-facts.ts';
 import { mapSymmyStockBatchRequest } from './stock-batch-public-contract.ts';
+import { readSymmyPriceListCustomersFacts } from './price-list-customers-batch-facts.ts';
 import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
 import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-public-contract.ts';
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
@@ -255,6 +256,13 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
   return { route, scoped: Option.none<SymmyOwnerAssertion>() };
 });
 
+const syncRowCount = (request: Parameters<SymmyIngressDispatch['apply']>[0]['request']) => {
+  if ('stock' in request) {
+    return request.stock.length;
+  }
+  return 'priceListCode' in request ? request.customers.length : request.customerGroups.length;
+};
+
 /**
  * What a synchronous admission carries besides its key and route. Stock and group routes send their rows and fresh public owner facts. The group route
  * sends its groups and, for a new admission, what the owner holds for each code, which the owner admission fences its
@@ -278,6 +286,19 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
     return {
       stock,
       stockFacts: yield* readSymmyStockBatchFacts({ admission, routeScope: route, rows: stock }, newRequestIdentifier),
+    };
+  }
+  if ('priceListCode' in request) {
+    const source = { priceListCode: request.priceListCode, priceListCustomers: request.customers };
+    if (route.replayIdempotencyDigest !== undefined) {
+      return source;
+    }
+    return {
+      ...source,
+      priceListFacts: yield* readSymmyPriceListCustomersFacts(
+        { admission, code: request.priceListCode, routeScope: route, rows: request.customers },
+        newRequestIdentifier,
+      ),
     };
   }
   if (route.replayIdempotencyDigest !== undefined) {
@@ -439,7 +460,7 @@ export const makeSymmyGovernedDispatch = (
       Effect.annotateLogs(annotations),
     );
     // The owner answers one outcome per row. Any other count says nothing reliable about what committed.
-    const sent = 'stock' in request ? request.stock.length : request.customerGroups.length;
+    const sent = syncRowCount(request);
     if (response.items.length !== sent) {
       return yield* failSymmyAdmissionUnresolved('item_count_mismatch').pipe(
         Effect.mapError(withSymmyCorrelation(correlationId)),
