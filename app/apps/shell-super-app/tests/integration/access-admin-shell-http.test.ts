@@ -1213,7 +1213,7 @@ const endAssignmentsOf = (accessCase: AccessAdminCase, capabilityKey: string) =>
 const managedListOf = (handler: ShellHandler) =>
   post(handler, {
     path: '/auth/identity/api-keys/managed/list',
-    payload: { limit: 100, offset: 0 },
+    payload: { limit: 100, offset: 0, scope: 'tenant-managed' },
     persona: 'member',
   });
 

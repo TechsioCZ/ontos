@@ -75,9 +75,12 @@ const readUnavailable = (reason: string, cause: unknown): ReadHandlerUnavailable
   return error;
 };
 
+/** A managed page and the caller's read decision on the name: a withheld name never orders the list (O25). */
+type ManagedListInput = typeof ManagedInput.Type & { readonly orderByDisplayName: boolean };
+
 interface IdentityReadServices {
   readonly listManaged: (
-    input: typeof ManagedInput.Type,
+    input: ManagedListInput,
   ) => Effect.Effect<Schema.Schema.Type<typeof ManagedResult>, ReadHandlerUnavailable>;
   readonly listSelf: (input: {
     readonly limit: number;
@@ -92,8 +95,8 @@ const services = (
   authenticationNamespaceId?: string,
   legalEntityId?: string,
 ): IdentityReadServices => ({
-  listManaged: Effect.fn('ManagedPrincipalsRead.listManaged')(function* listManaged(input: typeof ManagedInput.Type) {
-    const { limit, offset } = input;
+  listManaged: Effect.fn('ManagedPrincipalsRead.listManaged')(function* listManaged(input: ManagedListInput) {
+    const { limit, offset, orderByDisplayName } = input;
     if (input.scope === 'company-agent') {
       yield* validateManagedApiKeyTarget(transaction, { ...input, legalEntityId, tenantId }).pipe(
         Effect.mapError((cause) => readUnavailable('The company agent key target is unavailable', cause)),
@@ -144,7 +147,11 @@ const services = (
           isNull(principals.platformRole),
         ),
       )
-      .orderBy(asc(principals.displayName), asc(principals.principalId), asc(principalAuthBindings.createdAt))
+      .orderBy(
+        ...(orderByDisplayName ? [asc(principals.displayName)] : []),
+        asc(principals.principalId),
+        asc(principalAuthBindings.createdAt),
+      )
       .limit(limit + 1)
       .offset(offset)
       .pipe(
@@ -321,6 +328,11 @@ export const selfApiKeyBindingsRead = defineRead<
  * runs under the trusted system identity with no authentication namespace; every other caller must
  * carry the namespace of the session or key that authenticated it.
  */
+/** The gate's own field answer on the name; an absent answer is never a grant, so a withheld name orders nothing. */
+const displayNameOrders = (context: { readonly deniedFieldPaths?: readonly (readonly string[])[] }): boolean =>
+  context.deniedFieldPaths !== undefined &&
+  !context.deniedFieldPaths.some((path) => path.join('.') === 'items.displayName');
+
 const managedReadServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) => {
   if (scope.authMethod === 'system') {
     return isTrustedSystemPrincipalContext(scope)
@@ -413,7 +425,7 @@ export const managedPrincipalsRead = defineRead<
   },
   {
     load: (input, context) =>
-      context.services.listManaged(input).pipe(
+      context.services.listManaged({ ...input, orderByDisplayName: displayNameOrders(context) }).pipe(
         Effect.map((result) => ({
           evidence: { resultCount: result.items.length },
           result,
@@ -490,7 +502,7 @@ export const companyManagedPrincipalsRead = defineRead<
   },
   {
     load: (input, context) =>
-      context.services.listManaged(input).pipe(
+      context.services.listManaged({ ...input, orderByDisplayName: displayNameOrders(context) }).pipe(
         Effect.map((result) => ({
           evidence: { resultCount: result.items.length },
           result,
