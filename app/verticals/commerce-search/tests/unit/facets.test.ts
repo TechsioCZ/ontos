@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
 import { resolveLaneListing } from '../../src/query/listing-facets.ts';
+import type { DiscoveryListingTerms } from '../../src/query/core-query.ts';
 import { FacetDecimalInvalid, toCoreDecimal } from '../../src/facets/decimal.ts';
 import { facetMappingBinding, mapAuthorizedFacetValues } from '../../src/facets/evidence.ts';
 import {
@@ -765,3 +766,270 @@ describe('facet dictionary grouping', () => {
     expect(keyReads).toBe(counted.length);
   });
 });
+
+const controlledRef = (digit: string) => ref('controlled-attribute-value', digit);
+const controlledSelection = (valueRef: ReturnType<typeof controlledRef>) => ({
+  key: colorKey,
+  kind: 'terms' as const,
+  values: [{ kind: 'controlled' as const, valueRef }],
+});
+const controlledValue = (valueRef: ReturnType<typeof controlledRef>, revision = 1) => ({
+  kind: 'CONTROLLED' as const,
+  revision,
+  valueRef,
+});
+const controlledValuesOf = (mapped: Mapped) =>
+  mapped.values.flatMap(({ value }) => (value.kind === 'controlled' ? [value] : []));
+const categoryValuesOf = (mapped: Mapped) =>
+  mapped.values.flatMap(({ value }) => (value.kind === 'category' ? [value] : []));
+const attributeCountTargets = (counts: DiscoveryListingTerms['counts']) =>
+  counts === 'unavailable' ? [] : counts.filter((target) => 'facet' in target && target.facet.startsWith('attribute.'));
+const attributeFacetValues = <Value>(
+  facetValues: readonly { readonly key: { readonly kind: string }; readonly value: Value }[],
+) => facetValues.flatMap(({ key, value }) => (key.kind === 'attribute' ? [value] : []));
+const rangeTargetUnit = (targets: DiscoveryListingTerms['counts']): string | null => {
+  if (targets === 'unavailable') {
+    return null;
+  }
+  const range = targets.find(
+    (target) => 'facet' in target && target.kind === 'range' && target.facet.startsWith('attribute.'),
+  );
+  return range !== undefined && range.kind === 'range' ? range.unit : null;
+};
+const measurementTerm = (mapped: Mapped) => mapped.values.find(({ value }) => value.kind === 'measurement')?.term;
+
+it.effect(
+  'a Product value edit and an Attribute Definition revision correct inherited Variant facet buckets while an override stays',
+  () =>
+    Effect.gen(function* nonProductVariantFacets() {
+      const [original, changed, overrideValue] = [controlledRef('d'), controlledRef('e'), controlledRef('f')];
+      const inherited = (valueRef: ReturnType<typeof controlledRef>) => ({
+        ...member,
+        axes: [],
+        effectiveValues: [valueFact(controlledValue(valueRef), 'PRODUCT')],
+      });
+      const overriding = {
+        ...member,
+        axes: [],
+        effectiveValues: [valueFact(controlledValue(overrideValue), 'VARIANT')],
+        variantRef: otherVariantRef,
+      };
+      const read = (
+        productValue?: ReturnType<typeof controlledRef>,
+        variants = productValue === undefined ? [] : [inherited(productValue), overriding],
+      ) => {
+        const row = {
+          ...candidate,
+          productValues: productValue === undefined ? [] : [valueFact(controlledValue(productValue))],
+          variants,
+        };
+        return mapAuthorizedFacetValues(row, options).pipe(
+          Effect.flatMap((mapped) =>
+            resolveLaneListing(listingRequest, listingPolicy, readDictionary(mapped)).pipe(
+              Effect.map(({ facetValues, listingTerms }) => ({
+                facetValues: attributeFacetValues(facetValues),
+                mapped,
+                targets: attributeCountTargets(listingTerms.counts),
+              })),
+            ),
+          ),
+        );
+      };
+      const [originalFilter] = yield* compileDiscoveryFilters([controlledSelection(original)]);
+      const [changedFilter] = yield* compileDiscoveryFilters([controlledSelection(changed)]);
+      const [overrideFilter] = yield* compileDiscoveryFilters([controlledSelection(overrideValue)]);
+
+      const before = yield* read(original);
+      expect(controlledValuesOf(before.mapped).map((value) => value.valueRef)).toEqual([original, overrideValue]);
+      expect(
+        [originalFilter, changedFilter, overrideFilter].map((filter) =>
+          matchesTerms(before.mapped.values.length === 0 ? [] : (before.mapped.members[0]?.facets ?? []), filter),
+        ),
+      ).toEqual([true, false, false]);
+      expect(
+        [originalFilter, overrideFilter].map((filter) => matchesTerms(before.mapped.members[1]?.facets ?? [], filter)),
+      ).toEqual([false, true]);
+      expect(before.facetValues).toHaveLength(2);
+      expect(before.targets).toHaveLength(1);
+
+      // A Product-level facet value changes without a Product edit: the inheriting Variant moves, the override stays.
+      const edited = yield* read(changed);
+      expect(controlledValuesOf(edited.mapped).map((value) => value.valueRef)).toEqual([changed, overrideValue]);
+      expect(
+        [changedFilter, originalFilter].map((filter) => matchesTerms(edited.mapped.members[0]?.facets ?? [], filter)),
+      ).toEqual([true, false]);
+      expect([overrideFilter].map((filter) => matchesTerms(edited.mapped.members[1]?.facets ?? [], filter))).toEqual([
+        true,
+      ]);
+      expect(edited.facetValues).toHaveLength(2);
+      expect(edited.targets).toHaveLength(1);
+
+      // Revising the Attribute Definition so Variants may no longer inherit it removes the Variant facet buckets and counts.
+      const revised = yield* read(changed, [
+        { ...inherited(changed), effectiveValues: [] },
+        { ...overriding, effectiveValues: [] },
+      ]);
+      expect(controlledValuesOf(revised.mapped)).toEqual([]);
+      expect(revised.facetValues).toEqual([]);
+      expect(revised.targets).toEqual([]);
+    }),
+);
+
+it.effect(
+  'a controlled-value rename keeps its facet bucket identity, term and count targets while the owner revision moves',
+  () =>
+    Effect.gen(function* controlledRename() {
+      const valueRef = controlledRef('d');
+      const before = yield* mapAuthorizedFacetValues(
+        { ...memberless, productValues: [valueFact(controlledValue(valueRef, 1))] },
+        options,
+      );
+      const renamed = yield* mapAuthorizedFacetValues(
+        {
+          ...memberless,
+          productValues: [
+            valueFact({
+              ...controlledValue(valueRef, 2),
+              label: { locale: 'cs-CZ', revision: 2, text: 'Modrá', uses: ['DISPLAY'] },
+            }),
+          ],
+        },
+        options,
+      );
+      const [beforeListing, afterListing] = yield* Effect.all(
+        [
+          resolveLaneListing(listingRequest, listingPolicy, readDictionary(before)),
+          resolveLaneListing(listingRequest, listingPolicy, readDictionary(renamed)),
+        ],
+        { concurrency: 1 },
+      );
+      expect(controlledValuesOf(renamed)).toEqual(controlledValuesOf(before));
+      expect(renamed.values.map(({ term }) => term)).toEqual(before.values.map(({ term }) => term));
+      expect(renamed.facets).toEqual(before.facets);
+      expect(afterListing.listingTerms.counts).toEqual(beforeListing.listingTerms.counts);
+      expect(afterListing.facetValues).toEqual(beforeListing.facetValues);
+    }),
+);
+
+it.effect(
+  'a Unit revision and a retired Unit binding correct the measurement facet terms, range targets and counts',
+  () =>
+    Effect.gen(function* unitRevisionFacets() {
+      const oldUnit = { dimension, revision: 3, unitRef };
+      const newUnit = { dimension, revision: 4, unitRef };
+      const valueIn = (unitSpec: typeof oldUnit) => ({
+        amount: '12.5000',
+        dimension,
+        equivalents: [{ amount: '1.25', dimension, unit: { revision: oldUnit.revision, unitRef: otherUnitRef } }],
+        kind: 'MEASUREMENT' as const,
+        unit: { revision: unitSpec.revision, unitRef: unitSpec.unitRef },
+      });
+      const publicValueIn = (unitSpec: typeof oldUnit) => ({
+        amount: '12.5',
+        dimension,
+        equivalents: [{ amount: '1.25', dimension, revision: oldUnit.revision, unitRef: otherUnitRef }],
+        kind: 'measurement' as const,
+        revision: unitSpec.revision,
+        unitRef: unitSpec.unitRef,
+      });
+      const read = (input: FixtureInput) =>
+        mapAuthorizedFacetValues(input, options).pipe(
+          Effect.flatMap((mapped) =>
+            resolveLaneListing(
+              {
+                ...listingRequest,
+                filters: { attributes: [{ definitionRef, range: { max: '15', min: '10', unitRef } }] },
+              },
+              listingPolicy,
+              readDictionary(mapped),
+            ).pipe(
+              Effect.map(({ facetValues, listingTerms }) => ({
+                facetValues: attributeFacetValues(facetValues),
+                filters: listingTerms.filters,
+                mapped,
+                targets: attributeCountTargets(listingTerms.counts),
+              })),
+            ),
+          ),
+        );
+      const before = yield* read({ ...memberless, productValues: [valueFact(valueIn(oldUnit))] });
+      expect(before.facetValues).toEqual([publicValueIn(oldUnit)]);
+      expect(before.filters).toEqual([expect.objectContaining({ kind: 'range', unit: oldUnit })]);
+      expect(before.targets).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'terms' }),
+          expect.objectContaining({ kind: 'range' }),
+        ]),
+      );
+      const oldTargetUnit = rangeTargetUnit(before.targets);
+      expect(oldTargetUnit).not.toBeNull();
+      const oldTerm = measurementTerm(before.mapped);
+      expect(oldTerm).toBeDefined();
+
+      const revised = yield* read({ ...memberless, productValues: [valueFact(valueIn(newUnit))] });
+      const newTerm = measurementTerm(revised.mapped);
+      expect(newTerm).toBeDefined();
+      expect(oldTerm).not.toBe(newTerm);
+      expect(revised.mapped.values.map(({ term }) => term)).not.toContain(oldTerm);
+      expect(revised.mapped.values.map(({ term }) => term)).toContain(newTerm);
+      expect(revised.facetValues).toEqual([publicValueIn(newUnit)]);
+      expect(revised.filters).toEqual([expect.objectContaining({ kind: 'range', unit: newUnit })]);
+      expect(rangeTargetUnit(revised.targets)).not.toBeNull();
+      expect(rangeTargetUnit(revised.targets)).not.toBe(oldTargetUnit);
+
+      // A retired binding publishes no measured value: the facet bucket and its count targets disappear;
+      // asking for its old range is unavailable rather than served from the stale value.
+      const retired = yield* mapAuthorizedFacetValues({ ...memberless, productValues: [] }, options);
+      const retiredListing = yield* resolveLaneListing(listingRequest, listingPolicy, readDictionary(retired));
+      expect(attributeCountTargets(retiredListing.listingTerms.counts)).toEqual([]);
+      expect(attributeFacetValues(retiredListing.facetValues)).toEqual([]);
+      expect(
+        yield* Effect.flip(
+          resolveLaneListing(
+            {
+              ...listingRequest,
+              filters: { attributes: [{ definitionRef, range: { max: '15', min: '10', unitRef } }] },
+            },
+            listingPolicy,
+            readDictionary(retired),
+          ),
+        ),
+      ).toMatchObject({ code: 'commerce_search_unavailable' });
+    }),
+);
+
+it.effect('a subtree reparent replaces the offered ancestor Category facet without a Product edit', () =>
+  Effect.gen(function* reparentFacet() {
+    const row = (ancestor: typeof ancestorRef) => ({
+      ...memberless,
+      categories: {
+        ancestors: [{ ancestorRef: ancestor, uses: ['FACET'], viaDirectCategories: [categoryRef] }],
+        direct: [{ categoryRef, uses: ['FACET'] }],
+      },
+    });
+    const before = yield* mapAuthorizedFacetValues(row(ancestorRef), options);
+    const after = yield* mapAuthorizedFacetValues(row(ancestorOnlyRef), options);
+    expect(categoryValuesOf(before).map(({ categoryRef: category }) => category.resourceId)).toEqual([
+      categoryRef.resourceId,
+      ancestorRef.resourceId,
+    ]);
+    expect(categoryValuesOf(after).map(({ categoryRef: category }) => category.resourceId)).toEqual([
+      categoryRef.resourceId,
+      ancestorOnlyRef.resourceId,
+    ]);
+    const [beforeListing, afterListing] = yield* Effect.all(
+      [
+        resolveLaneListing(listingRequest, listingPolicy, readDictionary(before)),
+        resolveLaneListing(listingRequest, listingPolicy, readDictionary(after)),
+      ],
+      { concurrency: 1 },
+    );
+    expect(beforeListing.facetValues).not.toEqual(afterListing.facetValues);
+    expect(
+      afterListing.facetValues.some(
+        ({ value }) => value.kind === 'category' && value.categoryRef.resourceId === ancestorRef.resourceId,
+      ),
+    ).toBe(false);
+    expect(afterListing.listingTerms.counts).toEqual(beforeListing.listingTerms.counts);
+  }),
+);

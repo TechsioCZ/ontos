@@ -624,6 +624,205 @@ it.effect('requires separate authority for a retained controlled reference and i
   }),
 );
 
+const controlledValueId = (hex: string) => `c0a80101-0000-4000-8000-0000000000${hex}`;
+const controlledRefOf = (resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: 'commerce.catalog.controlled-attribute-value' as const,
+  tenantId,
+});
+const controlledItem = (resourceId: string) => ({ kind: 'CONTROLLED', valueRef: controlledRefOf(resourceId) });
+const controlledRule = { ...rule, controlledKind: 'GENERAL', valueKind: 'CONTROLLED' };
+const controlledSet = (
+  resourceId: string,
+  options: {
+    readonly definitionRevision?: number;
+    readonly revision?: number;
+    readonly setId?: string;
+    readonly variantId?: string;
+  } = {},
+) => {
+  const revision = options.revision ?? 1;
+  const definitionRevision = options.definitionRevision ?? 1;
+  return {
+    ...productSet,
+    controlledEligible: true,
+    controlledId: resourceId,
+    controlledKind: 'GENERAL',
+    controlledRevision: revision,
+    kind: 'CONTROLLED',
+    revision,
+    setId: options.setId ?? productSet.setId,
+    snapshot: {
+      ...snapshot,
+      attributeDefinitionRevision: definitionRevision,
+      sourceProductValueRevision: options.variantId === undefined ? null : 1,
+      values: [controlledItem(resourceId)],
+    },
+    special: null,
+    variantId: options.variantId ?? null,
+  };
+};
+const controlledLabel = (resourceId: string, text: string, revision: number) => ({
+  label: text,
+  labelId: firstVariant,
+  locale: page.locale,
+  resourceId,
+  resourceType: 'commerce.catalog.controlled-attribute-value' as const,
+  revision,
+  state: 'APPROVED' as const,
+  tenantId,
+});
+const controlledLabelGrant = (resourceId: string, revision = 1) => ({
+  ...grant,
+  grantId: 'c0a80101-0000-4000-8000-00000000000c',
+  revision,
+  target: {
+    field: 'CONTROLLED_VALUE_LABEL' as const,
+    language: page.locale,
+    resourceId,
+    resourceType: 'commerce.catalog.controlled-attribute-value' as const,
+    scope: grant.target.scope,
+    tenantId,
+  },
+});
+
+it.effect(
+  'publishes a controlled Product value to inheriting Variants, keeps an override and follows product, definition and controlled-value edits',
+  () =>
+    Effect.gen(function* controlledEdits() {
+      const original = controlledValueId('b1');
+      const changed = controlledValueId('b2');
+      const overrideId = controlledValueId('b3');
+      const authority = yield* profile;
+      const read = (input: CatalogSearchValueRows) => assembleCatalogSearchValues(page, input, authority);
+      const productSetOf = (resourceId: string, revision = 1) => controlledSet(resourceId, { revision });
+      const overrideSetOf = (resourceId: string) =>
+        controlledSet(resourceId, { revision: 1, setId: removal.setId, variantId: secondVariant });
+
+      const initial = yield* read({
+        ...rows,
+        rules: [controlledRule],
+        sets: [productSetOf(original), overrideSetOf(overrideId)],
+      });
+      expect(initial.productValues.get(productId)).toMatchObject([
+        { definitionRevision: 1, sourceLevel: 'PRODUCT', sourceRevision: 1, value: controlledItem(original) },
+      ]);
+      expect(initial.variantValues.get(firstVariant)).toMatchObject([
+        { definitionRevision: 1, sourceLevel: 'PRODUCT', value: controlledItem(original) },
+      ]);
+      expect(initial.variantValues.get(secondVariant)).toMatchObject([
+        { definitionRevision: 1, sourceLevel: 'VARIANT', value: controlledItem(overrideId) },
+      ]);
+
+      // A Product-level edit moves the inheriting Variant and leaves the Variant override in place.
+      const productEdited = yield* read({
+        ...rows,
+        rules: [controlledRule],
+        sets: [productSetOf(changed, 2), overrideSetOf(overrideId)],
+      });
+      expect(productEdited.productValues.get(productId)?.[0]?.value).toEqual({
+        ...controlledItem(changed),
+        revision: 2,
+      });
+      expect(productEdited.variantValues.get(firstVariant)?.[0]?.value).toEqual({
+        ...controlledItem(changed),
+        revision: 2,
+      });
+      expect(productEdited.variantValues.get(secondVariant)?.[0]?.value).toEqual({
+        ...controlledItem(overrideId),
+        revision: 1,
+      });
+
+      // Revising the Attribute Definition to PRODUCT level removes the inherited Variant facts and
+      // moves the definition revision Search records.
+      const definitionRule = {
+        ...controlledRule,
+        definitionRevision: 2,
+        levels: ['PRODUCT'],
+        verifiedDefinitionRevision: 2,
+      };
+      const definitionRevised = yield* read({
+        ...rows,
+        rules: [definitionRule],
+        sets: [controlledSet(changed, { definitionRevision: 2, revision: 2 })],
+      });
+      expect(definitionRevised.productValues.get(productId)).toMatchObject([
+        { definitionRevision: 2, value: controlledItem(changed) },
+      ]);
+      expect(definitionRevised.variantValues.size).toBe(0);
+
+      // Renaming a controlled value keeps its owner identity, advances its revision and updates the published label.
+      const labelGrants = [
+        grant,
+        variantGrant(firstVariant),
+        variantGrant(secondVariant),
+        controlledLabelGrant(changed, 2),
+      ];
+      const beforeRename = yield* readDiscoveryPublicProfile(
+        { grants: labelGrants, labels: [controlledLabel(changed, 'Modrá', 1)], tenantId },
+        pin,
+        asOf,
+      );
+      const afterRename = yield* readDiscoveryPublicProfile(
+        { grants: labelGrants, labels: [controlledLabel(changed, 'Tmavě modrá', 2)], tenantId },
+        pin,
+        asOf,
+      );
+      const renamedSet = controlledSet(changed, { definitionRevision: 2, revision: 2 });
+      const labeledBefore = yield* assembleCatalogSearchValues(
+        page,
+        { ...rows, rules: [controlledRule], sets: [renamedSet] },
+        beforeRename,
+      );
+      expect(labeledBefore.productValues.get(productId)?.[0]?.value).toEqual({
+        ...controlledItem(changed),
+        label: { locale: page.locale, revision: 1, text: 'Modrá', uses: ['FACET'] },
+        revision: 2,
+      });
+      const labeledAfter = yield* assembleCatalogSearchValues(
+        page,
+        { ...rows, rules: [controlledRule], sets: [renamedSet] },
+        afterRename,
+      );
+      expect(labeledAfter.productValues.get(productId)?.[0]?.value).toEqual({
+        ...controlledItem(changed),
+        label: { locale: page.locale, revision: 2, text: 'Tmavě modrá', uses: ['FACET'] },
+        revision: 2,
+      });
+    }),
+);
+
+it.effect('follows a measurement Unit revision and a withdrawn Unit binding in published facts', () =>
+  Effect.gen(function* measurementUnitEdits() {
+    const authority = yield* profile;
+    const [measured] = measurementRows(1);
+    if (measured === undefined) {
+      yield* Effect.die('Missing measurement fixture');
+      return;
+    }
+    const factsFor = (unitRow: typeof unit, unitSymbols: CatalogSearchValueRows['unitSymbols'] = []) =>
+      assembleCatalogSearchValues(
+        page,
+        { ...rows, rules: [rule], sets: [measured], units: [unitRow], unitSymbols },
+        authority,
+      );
+    const initial = yield* factsFor(unit);
+    expect(initial.productValues.get(productId)).toMatchObject([
+      { value: { amount: '1.00', kind: 'MEASUREMENT', unit: { revision: 2 } } },
+    ]);
+    // The same binding moved to a revised Unit revision publishes the revised Unit identity.
+    const revised = yield* factsFor({ ...unit, revision: 2, unitRevision: 3, verifiedBindingRevision: 2 });
+    expect(revised.productValues.get(productId)).toMatchObject([
+      { value: { amount: '1.00', kind: 'MEASUREMENT', unit: { revision: 3 } } },
+    ]);
+    // A binding that no longer publishes withholds the measured value entirely, never the old Unit.
+    const withdrawn = yield* factsFor({ ...unit, eligible: false });
+    expect(withdrawn.productValues.size).toBe(0);
+    expect(withdrawn.variantValues.size).toBe(0);
+  }),
+);
+
 it.effect('withholds untagged text even with exact grants', () =>
   Effect.gen(function* untagged() {
     const authority = yield* profile;
