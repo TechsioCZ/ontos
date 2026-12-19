@@ -1509,11 +1509,14 @@ the packed dimensions or actual parcel weight required by the service.
 with its own currency, explicit [Shipping amount basis](../tax/CONTEXT.md), revision and
 affected **Purchase Demand Occurrences**. The applicable tariff precedes any
 [Free-shipping Entitlement](../promotion/GLOSSARY.md). Applying the entitlement preserves its
-exact offer target and separately identifies the resulting amount. In the customer-facing offer
-and Checkout, the Shipping charge uses the same NET/GROSS basis as the merchandise. For a VAT-payer
+exact offer target and separately identifies the resulting amount. Customer-facing Delivery Offer
+and Checkout recap present Shipping on the same NET/GROSS basis as the merchandise. For a VAT-payer
 seller this is GROSS for B2C and non-VAT-payer B2B buyers, and NET for VAT-payer B2B buyers.
-A non-VAT-payer seller adds no VAT. Internal Pricing NET and TAX source bases remain explicit. A proven zero,
-a missing amount and a purchase requiring no delivery are distinct.
+A non-VAT-payer seller adds no VAT. This presentation preserves the owner-issued monetary facts:
+Checkout composes the Shipping charge in its actual NET or GROSS source basis under
+[ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md) and the **Purchase Payable
+Amount** definition. Internal Pricing remains NET, and TAX supplies the actual tax components.
+A proven zero, a missing amount and a purchase requiring no delivery are distinct.
 _Avoid_: **Carrier Cost**, **Pricing Commercial Fee**, a second merchandise discount.
 
 **Cash on Delivery** — **Payment Method** for collection by a carrier. Payment at a merchant pickup
