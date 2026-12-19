@@ -332,6 +332,7 @@ beforeEach(async () => {
     return await owners(request);
   });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");

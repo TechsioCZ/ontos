@@ -70,6 +70,7 @@ aroundEach(async (runTest) => {
   // Each proxy invocation has its own owner operation, separate from a later render.
   vi.resetModules();
   ownerUnavailable = false;
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   // Match next.config.ts: preserve the real receiving URL in NextRequest.
   vi.stubEnv("__NEXT_NO_MIDDLEWARE_URL_NORMALIZE", "1");
   try {
@@ -96,6 +97,13 @@ aroundEach(async (runTest) => {
 });
 
 describe("market routing proxy", () => {
+  it("rejects non-Czech AKROS routes even when the owner lists those markets", async () => {
+    vi.stubEnv("STOREFRONT_BRAND", "akros");
+    expect(rewrite(await run("/en"))).toBe(`${origin}/_unknown-market`);
+    expect(rewrite(await run("/sk"))).toBe(`${origin}/_unknown-market`);
+    expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
+  });
+
   it("does not start owner work for an already abandoned navigation", async () => {
     onTestFinished(expectOwnerRequests);
     const caller = new AbortController();

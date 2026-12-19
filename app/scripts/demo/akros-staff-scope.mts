@@ -51,6 +51,7 @@ import {
   shellAuthenticationApiContract,
   TenantIdSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
+import { akrosSeoRole, articleEditorCapabilities } from './permissions.mts';
 import type { PeopleListResponseSchema } from '../../apps/shell-super-app/shared/people-api.ts';
 
 export const AKROS = {
@@ -386,6 +387,8 @@ interface AccountPlan {
  * non-run, narrowed and limited cells, and the plan refuses ownership, administration and time-limited grants.
  */
 export const REVIEWED_ROLE_CONTENTS = {
+  // Owner-created only: neither reviewed login receives this preset automatically.
+  seo: { role: akrosSeoRole, tenantId: AKROS.tenantId },
   /**
    * expedice@akros.demo: the order desk and stock — the order and product pages with their navigation, search,
    * records and media, the order status change and the stock movement. Never a catalogue, price, market or image
@@ -437,27 +440,7 @@ export const REVIEWED_ROLE_CONTENTS = {
    * (`external-domain`) stays with administration.
    */
   eshopRegistry: {
-    capabilities: [
-      'commerce.storefront-registry.storefront-applications.read',
-      'commerce.content.navigation-articles.view',
-      'commerce.content.page-content-home.read',
-      'commerce.content.articles.view',
-      'commerce.content.article-new.view',
-      'commerce.content.article-editor.view',
-      'commerce.content.content.list',
-      'commerce.content.content.read',
-      'commerce.content.history.read',
-      'commerce.content.article-image.read',
-      'commerce.content.revision.preview',
-      'commerce.content.selection.read',
-      'commerce.content.content.create',
-      'commerce.content.content.rename',
-      'commerce.content.variant.create',
-      'commerce.content.revision.save',
-      'commerce.content.selection.change',
-      'commerce.content.publication.publish',
-      'commerce.content.publication.withdraw',
-    ],
+    capabilities: ['commerce.storefront-registry.storefront-applications.read', ...articleEditorCapabilities],
   },
 } as const;
 

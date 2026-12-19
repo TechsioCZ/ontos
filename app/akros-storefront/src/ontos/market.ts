@@ -12,6 +12,7 @@ import "server-only";
 import { Option, Schema } from "effect";
 import { countriesOfRegion } from "@app/commerce-storefront-api-contracts/jurisdiction-regions";
 import { isOperationError } from "@ontos/storefront-runtime";
+import { supportsMarket } from "@/brand/market-policy";
 import { getConfig } from "./config";
 import { createOperation, OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
@@ -278,7 +279,7 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
     options,
   );
   return {
-    entries: storefrontMarkets(body, now, identity),
+    entries: storefrontMarkets(body, now, identity).filter(({ locale }) => supportsMarket(locale)),
     unmarketed: !hasMarketData(body, identity),
   };
 };
@@ -400,6 +401,9 @@ export const storefrontMarketKind = async (
   locale: string,
   options: OperationOptions = {},
 ): Promise<ResolutionOutcome> => {
+  if (!supportsMarket(locale)) {
+    return "unknown";
+  }
   const operation = createMarketReadOperation(options);
   try {
     const directory = await operation.directory();

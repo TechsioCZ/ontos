@@ -311,6 +311,7 @@ describe("cart quote and order speak the market language for owner rejections", 
     );
     browserAt(network.origin);
     vi.stubEnv("ONTOS_SHELL_URL", network.origin);
+    vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
     stubStorefrontClient();
   });
 

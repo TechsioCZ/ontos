@@ -193,6 +193,7 @@ beforeAll(async () => {
   browserAt(network.origin);
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
+  vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller.resourceId);
 });

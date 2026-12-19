@@ -13,6 +13,7 @@ import { akrosDemoLegalEntityId, demoId, demoLegalEntityId, demoTenantId } from 
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
 import { policyReleaseEntries, policyRoleCellRows } from '../demo/access-policy.mts';
 import {
+  akrosSeoRole,
   crmAssignCapability,
   crmDemoRoles,
   crmReadCapability,
@@ -44,6 +45,29 @@ const retiredPurposeKeys = new Set([
   'party.registry.crm-client-party.create',
   'party.registry.crm-client-intake-review.read',
 ]);
+
+it.effect('AKROS SEO publishes content without order, customer, payment or access authority', () =>
+  Effect.gen(function* seoCells() {
+    const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+    const catalog = yield* Effect.fromResult(
+      policyReleaseEntries(modules, [...demoModuleIds, ...Object.keys(akrosSeoRole.modules)]),
+    );
+    const cells = yield* Effect.fromResult(policyRoleCellRows(akrosSeoRole, catalog));
+    expect(cells.every(({ mode, selector }) => mode === 'run' && selector === 'all')).toBe(true);
+    const keys = cells.map(({ capabilityKey }) => capabilityKey);
+    expect(keys).toContain('commerce.content.publication.publish');
+    expect(keys).toContain('commerce.content.article-image.read');
+    expect(keys).toContain('commerce.catalog.product-detail.read');
+    for (const key of keys) {
+      expect(key).not.toMatch(/order|customer|payment|access-admin/u);
+      expect(
+        key.startsWith('commerce.content.') ||
+          key === tenantModuleTargetCapability ||
+          (key.startsWith('commerce.catalog.') && (key.endsWith('.read') || key.endsWith('.view'))),
+      ).toBe(true);
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it.effect('compiles every reviewed demo assignment against the actual generated catalog', () =>
   Effect.gen(function* compiledAssignments() {
