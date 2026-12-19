@@ -425,6 +425,9 @@ Check the [binding and profile-read grant](../../../docs/runbooks/commerce-store
 on existing accounts. `search.full` and `search.suggestions` need at least 3 each (Storefront Registry, Customer
 Context proof for a business buyer on the `B2B` Channel, Commerce Search). A smaller value is an invalid limit: the
 route answers every caller `503 STOREFRONT_CONFIGURATION_UNAVAILABLE` (request record `configurationReason: route_limits`).
+A stocked Full Search (`stock`) needs 5 for `search.full` (also the storefront purchasing context and Availability
+`current-availability-set`); a stocked listing fits the listing's 8. With less, only stocked questions answer
+`503 STOREFRONT_CONFIGURATION_UNAVAILABLE`.
 Existing Retail roles other than unchanged full-access roles require [explicit adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md)
 before their holders can use signed-in discovery; existing Counterparty roles (Zástupce odběratele) require the same
 [adoption](../../../docs/runbooks/commerce-storefront-client-credentials.md#business-buyer-search) for B2B search.
