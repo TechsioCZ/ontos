@@ -74,6 +74,68 @@ contract and acceptance tests.
 | Complete a checkout step | Identity, eligibility, delivery and payment dependencies for that step | The step outcome and any genuine next user action |
 | Perform another change | Authorization, reference resolution, revision and idempotency checks, owner Action | The documented result, replay or typed refusal |
 
+## Customer-bound purchase composition
+
+**Accepted, 19 December 2026 (Q2 A, #1906).** Keep the single-hop constraint of
+[ADR-0035](0035-delegation-for-signed-in-shop-customers.md). A purchase operation may need several independent
+owners; compose their authoritative results inside the OntOS application operation using the existing gateway
+and governed contracts. Domain decisions and the final admission of a state change remain with their owners.
+
+- For signed-in Retail Customers and Counterparty Buyers, D24 uses the original verified customer session to obtain
+  a fresh audience-specific first-hop assertion for each owner that needs the customer's authority. This is not a
+  relay of the preceding owner's assertion. One additional owner-to-owner relay is allowed only on an already reviewed
+  pair for its reviewed use; no `Cart → Pricing → Customer Context` or `Availability → Assortment → owners`
+  chain of customer relays. No new pair or portal capability is authorized by this decision.
+- For buyer-independent facts, call the owner under the independently admitted workload and exact scope. A workload
+  is never the signed-in customer. For Guest, verify owner-issued continuity with Customer Context as part of the
+  first operation requiring it. Never fabricate a Principal, turn a display-only context into purchase authority,
+  or downgrade an invalid signed-in session to Guest.
+- Establish one exact prospective candidate before any Cart write, including the verified purchase context,
+  customer Principal and subject (or Guest continuity), Tenant, seller, Storefront, Market, Channel, occurrence
+  identities, selection/quantity/Unit and applicable revisions and purpose. Obtain authoritative CCC, Catalog,
+  Assortment PURCHASE, Availability, Pricing/Promotion and Tax answers as required by the intent. The application
+  may sequence or fan out these calls, but it does not calculate an owner's verdict or open another owner's database.
+- Pass owner-issued references and the minimum typed evidence through governed contracts. Each consumer verifies
+  provenance, audience/purpose, exact candidate binding, completeness, revision and Current validity through the
+  relevant owner. Use an authenticated direct owner response or an owner-verifiable reference under an explicitly
+  admitted consumer operation; do not treat a reference-shaped string, browser claim, caller-supplied boolean,
+  correlation ID, or a schema match alone as proof. A consumer workload may verify specifically admitted owner facts
+  bound to a previously authorized customer/candidate, without assuming the customer's identity. A contract must
+  explicitly define that admission and how the issuer rechecks current subject rights; an existing customer-only
+  Read cannot simply be called as a workload. Never share an owner's signing key.
+- The final owner Action (Cart, then the separate Checkout/Order steps as applicable) authenticates its actor and
+  purpose, verifies the same candidate and expected revision, and fails closed on mismatch, stale/absent evidence,
+  revoked authority or an unavailable required owner. Use the existing owner currentness/final-fence and
+  idempotency mechanisms. Nothing is committed by displaying a quote or availability; do not reserve stock in Cart.
+  Replay is scoped and authorized even when the previous Action already committed.
+
+**Feasibility checked on [main `db4ee83f`](https://github.com/TechsioCZ/ontos/tree/db4ee83fc21d32611bf5edb40cd9927ab43bf32f), 19 December 2026 (source inspection).**
+The mechanism exists; the complete purchase path does not:
+
+| Existing primitive | Required purchase adoption |
+| --- | --- |
+| [D24 `makeCustomerDelegate`](../../app/verticals/commerce-storefront-api/api/ingress/channel-gateway.ts) calls the external gateway with the verified session, token, audience and composition revision. [Retail price](../../app/verticals/commerce-storefront-api/api/ingress/retail-product-price-ingress.ts) obtains separate customer assertions for CCC and Pricing in one request. | #1974 uses that same seam for actual Cart operations and exact admitted owner calls; #1931 handles Guest internally. Extend only the required owner admission and compatible public contract. |
+| CCC [seals context references](../../app/verticals/commerce-customer-context/src/services/purchasing-context-reference.service.ts) to Tenant/seller/Storefront and Principal; [verification](../../app/verticals/commerce-customer-context/src/services/storefront-purchasing-context.service.ts) rechecks expiry, the same Principal and Current authority. | #1930 / #898 need purchase-purpose and candidate-bound evidence before a Cart exists. The existing display seal is not this contract, and `purchasing-context-resolution` does not authorize a different Principal just because it holds a reference. |
+| Assortment's [general purchase evaluator](../../app/verticals/assortment/src/services/decision-evidence.repository.ts) is wired to an unavailable source; its live storefront path accepts an anonymous plain Variant only. [Prospective evidence](../../app/verticals/assortment/shared/domain/consumer-evidence.ts) already models exact subject, context, constituents and immutable decision references. | #1952/#1953 need the actual identified/Guest purchase source (decision set, Boundary, memberships and persistable evidence), the governed buyer entry and a Current verification path for the exact decision. Read owner facts with their legitimate authority, not a second customer relay. |
+| [Availability's Current Read](../../app/verticals/availability/src/api/current-availability.read.ts) has D24 caller admission and storefront workload access; its [Assortment adapter](../../app/verticals/availability/src/services/availability-assortment-owner.service.ts) answers anonymous B2C informational use only. Inventory already has stock evidence. | #1954 / #1805 define the Cart preparation use (distinct from INFORMATIONAL, CHECKOUT_SUBMISSION and ORDER_COMMITMENT), admitted customer/Guest entry, owner-verified Assortment and purchasing-context inputs and Current exact-selection/quantity Inventory checks. Use direct first-hop calls or narrowly reviewed one-hop verification; do not ask Assortment to relay a delegated customer onward. |
+| Pricing already revalidates owner inputs and composes Promotion; Cart has its own revision and Action boundary. | #898 / #1957 / #1958 and #1972 bind whole-candidate commercial results to the same pre-write candidate and final Cart authorization. Verify owner provenance at consumption, including Tax. |
+
+This is a feasible composition of existing mechanisms with missing owner contracts/wiring, not an
+implemented or deployed path. The current #1805 signed-in Availability path remains indeterminate.
+No generic proof platform, cross-owner transaction, token exchange protocol or second delegation hop is needed.
+Before implementation, specify each missing operation's exact caller/subject admission, input binding, owner
+verification and change/replay boundary in the linked issues. Where fresh owner evidence needs revalidation,
+the application coordinates the required independent calls; an owner may make a permitted one-hop verification
+but the verification must not start a second customer relay. Any new private-data workload admission needs its
+owner's security review and least-privilege contract.
+
+Acceptance (#1997/#1998/#2000/#2004) must demonstrate the actual one-public-request Guest, Retail and Buyer
+paths against real owner endpoints, including wrong customer, company, Storefront, candidate/revision or purpose,
+expired or revoked authority, attempted second hop, owner outage and concurrent change/retry. Keep a binding
+failure distinct from owner unavailability. Run the same evidence checks at the final write and authorized replay;
+normal positive-path composition alone is insufficient. No E32 eligibility/approval capability is activated by
+this decision.
+
 ## URL and language resolution
 
 For any operation serving an addressable resource, accept the public address as business input
