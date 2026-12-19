@@ -875,9 +875,9 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
       const filters = [rangeFilterOf(length, 'cm', '20'), rangeFilterOf(weight, 'kg', '5')];
       const counts = [
         rangeCountOf(length, 'cm', 0),
-        rangeCountOf(length, 'mm', null),
+        rangeCountOf(length, 'mm', 0),
         rangeCountOf(weight, 'kg', 1),
-        rangeCountOf(weight, 'g', null),
+        rangeCountOf(weight, 'g', 1),
       ];
       const planOf = (planCounts: CompiledStructuredQuery['counts']): StructuredSqlPlan => {
         const compiled = browseOf(planCounts, filters);
@@ -891,13 +891,14 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           window: { include: { matchedMembers: 0, total: false }, pageSize: 24 },
         };
       };
-      // Before: the same page relations (the same doc, paths and summary lookups), every range count in a pass of its own as each count alone does; the unread rv0 is never executed.
+      // Before: the same page relations (the same doc, paths and summary lookups), every range count in a pass of its own as each count alone does; the unread rv relations are never executed.
       const full = planOf(counts);
       const beforeExpressions = counts.map((count) => structuredCountExpressions(planOf([count]))[0] ?? sql`null`);
       const before = countsStatement(structuredPageRelations(full), beforeExpressions);
-      // After: the counts in mm and g share an own bit (no filter of theirs is lifted) and one pass.
+      // After: each facet's two units share their filter's lifted pass, cm and mm in rv0 and kg and g in rv1.
       const after = countsStatement(structuredPageRelations(full), structuredCountExpressions(full));
       expect(after.sql).toContain('rv0 as (');
+      expect(after.sql).toContain('rv1 as (');
       expect(dialect.sqlToQuery(sql`select ${structuredSqlList(beforeExpressions)}`).sql).not.toContain('rv0');
       // The same answers, column by column.
       const [beforeRow] = yield* admin.unsafe(before.sql, before.params);
