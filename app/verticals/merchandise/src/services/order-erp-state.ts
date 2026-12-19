@@ -160,7 +160,7 @@ const offlinePayment = (order: Order, paid: PaymentReport) => {
   if (payment === undefined) {
     return refuse(
       'order_erp_payment_missing',
-      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+      'The order has no bank transfer, cash on delivery or cash at the store payment, so the ERP payment cannot be recorded.',
     );
   }
   if (payment.method === 'ONLINE_GATEWAY') {

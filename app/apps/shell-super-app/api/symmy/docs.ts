@@ -149,35 +149,48 @@ AKROS checkout records buyer-supplied company details in \`billingCompany\` when
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
 Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
 checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
-\`payment\` is the storefront payment snapshot when selected: \`method\` (\`CASH_ON_DELIVERY\` is cash on delivery,
-dobírka: the carrier collects the money when it delivers \`shipping.method\`, never payment at a store;
-\`CASH_AT_STORE\` is payment at AKROS's own store when the customer picks the order up, only with
-\`shipping.method\` \`OSOBNI_ODBER\`; \`BANK_TRANSFER_ADVANCE\` for bank transfer in advance, \`ONLINE_GATEWAY\` for the demo hosted card gateway), \`label\` and
-\`priceMinor\` (the payment fee, zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or
-\`CANCELLED\`). Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
+\`payment\` is the storefront payment snapshot when selected: \`method\`, \`label\` and \`priceMinor\` (the payment fee,
+zero for these methods) and \`status\` (\`UNPAID\`, \`PENDING\`, \`PAID\`, \`FAILED\` or \`CANCELLED\`). \`shipping.method\` and
+\`payment.method\` are text codes; \`shipping.label\` and \`payment.label\` are their display text frozen when the order
+was placed. AKROS offers these carriers and payment methods at checkout (the owner refuses any other pairing with
+\`PAYMENT_SHIPPING_MISMATCH\`):
+
+- Carriers: \`PPL\`, \`DPD\` and \`TOPTRANS\` deliver to the address; ABRA orders the pickup from the exported text.
+  \`OSOBNI_ODBER\` is personal pickup at the AKROS store. Zásilkovna (\`ZASILKOVNA\`) is not used and is never offered;
+  \`CESKA_POSTA\` and \`ZASILKOVNA\` appear only on older orders and stay readable and exportable.
+- \`BANK_TRANSFER_ADVANCE\`: invoice paid to a bank account (bank transfer in advance); with every offered shipping.
+- \`CASH_ON_DELIVERY\`: cash on delivery (dobírka); the carrier collects the money when it delivers, so only with
+  \`PPL\`, \`DPD\` or \`TOPTRANS\`, never with \`OSOBNI_ODBER\`.
+- \`CASH_AT_STORE\`: cash at the store ("hotově na prodejně"); only with \`OSOBNI_ODBER\`.
+- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where that is enabled); with
+  \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
+
+Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
 \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
 settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
-Older orders may omit it or its status; cash on delivery, cash at the store and bank transfer are not recorded as paid
-at order placement.
+Only a confirmed online payment becomes \`PAID\` by the shop. Older orders may omit the payment or its status; cash on
+delivery, cash at the store and bank transfer are recorded \`UNPAID\` at order placement and are never marked paid by
+the shop.
 They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
 reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
 Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
 a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 
-| \`shipping.method\` | ABRA \`transportationtype_id\` |
-| --- | --- |
-| \`ZASILKOVNA\` | |
-| \`PPL\` | |
-| \`DPD\` | |
-| \`TOPTRANS\` | |
-| \`CESKA_POSTA\` | |
-| \`OSOBNI_ODBER\` | |
+| \`shipping.method\` | Offered at AKROS checkout | ABRA \`transportationtype_id\` |
+| --- | --- | --- |
+| \`PPL\` | yes | |
+| \`DPD\` | yes | |
+| \`TOPTRANS\` | yes (never with \`ONLINE_GATEWAY\`) | |
+| \`OSOBNI_ODBER\` | yes (personal pickup at the store) | |
+| \`CESKA_POSTA\` | no, older orders only | |
+| \`ZASILKOVNA\` | no, never used | |
 
-| \`payment.method\` | ABRA \`paymenttype_id\` |
-| --- | --- |
-| \`BANK_TRANSFER_ADVANCE\` | |
-| \`CASH_ON_DELIVERY\` | |
-| \`CASH_AT_STORE\` | |
+| \`payment.method\` | Offered at AKROS checkout | ABRA \`paymenttype_id\` |
+| --- | --- | --- |
+| \`BANK_TRANSFER_ADVANCE\` | yes (invoice paid to a bank account) | |
+| \`CASH_ON_DELIVERY\` | yes (dobírka) | |
+| \`CASH_AT_STORE\` | yes (cash at the store, pickup only) | |
+| \`ONLINE_GATEWAY\` | yes where the card gateway is offered (never with \`TOPTRANS\`) | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
@@ -330,7 +343,8 @@ const orderErpConflicts = {
   order_erp_payment_cancelled_order:
     'A payment that would make a cancelled order paid. Settle it in ABRA (refund, credit note). `detail` names the amounts.',
   order_erp_payment_card: '`payment` on a card order: the payment gateway owns it.',
-  order_erp_payment_missing: '`payment` on an order without a bank transfer or cash on delivery payment.',
+  order_erp_payment_missing:
+    '`payment` on an order without a bank transfer, cash on delivery or cash at the store payment.',
   order_erp_status_backwards: '`status` behind the order status; status never moves back. `detail` names both.',
   order_erp_test_order: 'A status other than `CANCELLED` for a write-verification test order.',
 } satisfies Readonly<Record<OrderErpConflictCode, string>>;

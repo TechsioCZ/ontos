@@ -1738,7 +1738,7 @@ it.effect('an ERP cancel returns the order stock', () =>
     expectErpRefusal(
       paidAfterCancel,
       'order_erp_payment_cancelled_order',
-      'The ERP reports paidMinor 65701 of the 65701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
+      'The ERP reports paidMinor 70701 of the 70701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
     );
     const revived = yield* reportState(
       cancelled.state,
@@ -1801,7 +1801,7 @@ it.effect('the ERP paid amount pays a bank-transfer order only in full and never
     expectErpRefusal(
       lower,
       'order_erp_paid_amount_decreased',
-      'The ERP reports paidMinor 10000, lower than the paidMinor 65701 already reported; a paid amount never decreases.',
+      'The ERP reports paidMinor 10000, lower than the paidMinor 70701 already reported; a paid amount never decreases.',
     );
     const otherCurrency = yield* reportState(
       state,
@@ -1835,6 +1835,33 @@ it.effect('cash at the store goes only with personal pickup and cash on delivery
         outcome: 'REJECTED',
       });
       expect(refused.state.orders).toHaveLength(0);
+    }
+    // Online card payment is never offered with Toptrans; every other offered shipping accepts it.
+    const topOnline = yield* applyAkros(
+      state,
+      guestOrder({
+        clientRequestId: 'pair-online-toptrans-0001',
+        paymentMethod: 'ONLINE_GATEWAY',
+        shippingMethod: 'TOPTRANS',
+      }),
+      'pair-online-toptrans',
+    );
+    expect(topOnline.storefrontOrder).toMatchObject({
+      issues: [{ code: 'PAYMENT_SHIPPING_MISMATCH' }],
+      outcome: 'REJECTED',
+    });
+    expect(topOnline.state.orders).toHaveLength(0);
+    for (const shippingMethod of ['PPL', 'DPD', 'OSOBNI_ODBER'] as const) {
+      const online = yield* applyAkros(
+        state,
+        guestOrder({
+          clientRequestId: `online-${shippingMethod.toLowerCase()}-0001`,
+          paymentMethod: 'ONLINE_GATEWAY',
+          shippingMethod,
+        }),
+        `online-${shippingMethod.toLowerCase()}`,
+      );
+      expect(online.storefrontOrder?.outcome).toBe('PLACED');
     }
     const placed = yield* apply(
       state,
@@ -1992,12 +2019,12 @@ it.effect('the ERP never records a payment on an order without a bank transfer o
     const refused = yield* reportState(
       { ...state, orders: [unpaid] },
       order.id,
-      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 65_701 } }),
+      stateReport('2026-10-19T11:00:00Z', { payment: { currencyCode: 'CZK', paidMinor: 70_701 } }),
     ).pipe(Effect.flip);
     expectErpRefusal(
       refused,
       'order_erp_payment_missing',
-      'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+      'The order has no bank transfer, cash on delivery or cash at the store payment, so the ERP payment cannot be recorded.',
     );
   }),
 );

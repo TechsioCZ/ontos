@@ -115,6 +115,31 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.payment, payment);
 });
 
+it('names the AKROS carrier and payment method as text in the Symmy order export', () => {
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      payment: {
+        label: 'Platba v prodejně při převzetí',
+        method: 'CASH_AT_STORE',
+        priceMinor: 0,
+        status: 'UNPAID',
+      },
+      shipping: {
+        label: 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)',
+        method: 'TOPTRANS',
+        priceMinor: 59_000,
+        vatRate: 21,
+      },
+    }),
+  );
+  const encoded = Schema.encodeSync(SymmyDemoOrderSchema)(order);
+  assert.equal(encoded.shipping?.method, 'TOPTRANS');
+  assert.equal(encoded.shipping?.label, 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)');
+  assert.equal(encoded.payment?.method, 'CASH_AT_STORE');
+  assert.equal(encoded.payment?.label, 'Platba v prodejně při převzetí');
+});
+
 it('preserves persisted line units and payment fees in the Symmy demo order export', () => {
   const payment = {
     label: 'Platba kartou (demo)',

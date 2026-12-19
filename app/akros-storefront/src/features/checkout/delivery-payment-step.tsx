@@ -226,7 +226,7 @@ export const DeliveryPaymentStep = () => {
           </RadioGroup>
           <LiveText id="payment-methods-state" text={paymentState} />
           <StatusText className="sf-checkout-section-note" size="sm">
-            {paymentNoteOf(copy, paymentMethods)}
+            {paymentNoteOf(copy, shownPayments)}
           </StatusText>
         </section>
       </div>

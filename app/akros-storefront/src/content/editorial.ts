@@ -101,7 +101,7 @@ const faqCs = (inquiryEmail: string): FaqCopy => ({
       items: [
         {
           answer:
-            "Objednávku doručíme prostřednictvím PPL, DPD nebo Zásilkovny. K dispozici je také osobní odběr.",
+            "Objednávku doručíme prostřednictvím PPL, DPD nebo Toptrans. K dispozici je také osobní odběr v prodejně.",
           details: [
             "Konkrétní nabídka dopravců se řídí rozměry, hmotností a cílovou adresou zásilky. U nadrozměrného hutního materiálu se může zobrazit pouze paletová přeprava nebo individuální nacenění.",
             "Všechny dostupné možnosti, cenu a orientační termín doručení uvidíte v pokladně ještě před odesláním objednávky. Osobní odběr je možný po potvrzení připravenosti zboží.",
@@ -235,7 +235,7 @@ const faqSk = (inquiryEmail: string): FaqCopy => ({
       items: [
         {
           answer:
-            "Objednávku doručíme prostredníctvom PPL, DPD alebo Zásielkovne. K dispozícii je aj osobný odber.",
+            "Objednávku doručíme prostredníctvom PPL, DPD alebo Toptrans. K dispozícii je aj osobný odber v predajni.",
           details: [
             "Konkrétna ponuka dopravcov sa riadi rozmermi, hmotnosťou a cieľovou adresou zásielky. Pri nadrozmernom hutníckom materiáli sa môže zobraziť iba paletová preprava alebo individuálne ocenenie.",
             "Všetky dostupné možnosti, cenu a orientačný termín doručenia uvidíte v pokladni ešte pred odoslaním objednávky. Osobný odber je možný po potvrdení pripravenosti tovaru.",
@@ -368,7 +368,8 @@ const faqEn = (inquiryEmail: string): FaqCopy => ({
       id: "doprava",
       items: [
         {
-          answer: "We deliver with PPL, DPD or Zásilkovna. Collection in person is also available.",
+          answer:
+            "We deliver with PPL, DPD or Toptrans. Collection in person at the store is also available.",
           details: [
             "The carrier options depend on the size, weight and destination of the parcel. For oversized steel products, only pallet freight or an individual quote may be shown.",
             "You will see all available options, the price and an estimated delivery date at checkout before you place your order. Collection in person is possible once the goods are confirmed as ready.",

@@ -97,6 +97,27 @@ describe("checkout state with owner-supplied methods", () => {
     ).toHaveProperty("deliveryId");
     expect(selectDelivery(validDraft(), "CESKA_POSTA").deliveryId).toBe("CESKA_POSTA");
   });
+  it("keeps a payment valid only with the deliveries the owner pairs it with", () => {
+    const online = [
+      {
+        id: "ONLINE_GATEWAY",
+        priceMinor: 0,
+        shippingMethodIds: ["PPL", "DPD", "OSOBNI_ODBER"],
+        title: "Platba kartou",
+      },
+    ];
+    const withToptrans = [...methods, { id: "TOPTRANS", priceMinor: 59_000, title: "Toptrans" }];
+    expect(
+      validateMethods({ ...validDraft(), paymentMethodId: "ONLINE_GATEWAY" }, withToptrans, online),
+    ).toEqual({});
+    expect(
+      validateMethods(
+        { ...validDraft(), deliveryId: "TOPTRANS", paymentMethodId: "ONLINE_GATEWAY" },
+        withToptrans,
+        online,
+      ),
+    ).toHaveProperty("paymentMethodId");
+  });
   it("leaves payment to the shopper like delivery: nothing is pre-selected", () => {
     const draft = { ...createCheckoutDraft(), deliveryId: "PPL" };
     expect(draft.paymentMethodId).toBe("");

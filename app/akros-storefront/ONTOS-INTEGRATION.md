@@ -266,8 +266,9 @@ Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`,
 real in OntOS and order e-mails are really sent (local Mailpit inbox `http://localhost:8025`, order
 confirmation and every status change, receipts on the confirmation page). Carriers, payment,
 account/login and parcel tracking are simulated. The top banner labels this on every live page.
-Checkout offers owner-supported personal pickup (0 Kč) or Zásilkovna (79 Kč) and only the inactive
-**Nic neplatíte (DEMO)** payment. Orders use the Czech staff note **Platba se neprovádí (DEMO).**
+Checkout offers the owner's carriers PPL, DPD and Toptrans, personal pickup at the store, and the
+payment methods the owner enables (online card gateway, cash on delivery, cash at the store, bank transfer);
+Zásilkovna is not offered. Orders use the Czech staff note **Platba se neprovádí (DEMO).**
 The CTA is **Potvrdit DEMO objednávku** with the exact notice before and after confirmation:
 **E-shop je prezentační demo. Žádné zboží vám nebude doručeno a nic neplatíte.**
 HTTP errors (including non-JSON), invalid success payloads and network failures show Czech retry

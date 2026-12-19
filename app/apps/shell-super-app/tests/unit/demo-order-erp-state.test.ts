@@ -96,12 +96,12 @@ const ownerRefusals = {
     'A report observed at 2026-12-18T09:00:00.000Z is already stored with different content; send a new observedAt.',
   order_erp_order_cancelled: 'The order is CANCELLED and stays cancelled; the ERP reports status CONFIRMED.',
   order_erp_paid_amount_decreased:
-    'The ERP reports paidMinor 10000, lower than the paidMinor 65701 already reported; a paid amount never decreases.',
+    'The ERP reports paidMinor 10000, lower than the paidMinor 70701 already reported; a paid amount never decreases.',
   order_erp_payment_cancelled_order:
-    'The ERP reports paidMinor 65701 of the 65701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
+    'The ERP reports paidMinor 70701 of the 70701 order total but the order is CANCELLED; a cancelled order never becomes paid.',
   order_erp_payment_card: 'The order is paid by card through the payment gateway, so the ERP payment is not recorded.',
   order_erp_payment_missing:
-    'The order has no bank transfer or cash on delivery payment, so the ERP payment cannot be recorded.',
+    'The order has no bank transfer, cash on delivery or cash at the store payment, so the ERP payment cannot be recorded.',
   order_erp_status_backwards:
     'The ERP reports status CONFIRMED but the order is already SHIPPED; the status never moves back.',
   order_erp_test_order:

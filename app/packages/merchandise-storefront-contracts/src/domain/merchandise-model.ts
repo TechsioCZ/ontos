@@ -673,13 +673,20 @@ export const storefrontPaymentMethods = {
 
 /**
  * Which shipping a payment goes with: cash at the store only with personal pickup, cash on delivery only with a
- * carrier (the carrier collects it). Bank transfer and card go with every shipping.
+ * carrier (the carrier collects it), and online card payment never with Toptrans (AKROS restricts that pairing);
+ * online payment otherwise goes with every shipping, as does a bank-transfer invoice.
  */
 export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
   if (payment === 'CASH_AT_STORE') {
     return shipping === 'OSOBNI_ODBER';
   }
-  return payment !== 'CASH_ON_DELIVERY' || shipping !== 'OSOBNI_ODBER';
+  if (payment === 'CASH_ON_DELIVERY') {
+    return shipping !== 'OSOBNI_ODBER';
+  }
+  if (payment === 'ONLINE_GATEWAY') {
+    return shipping !== 'TOPTRANS';
+  }
+  return true;
 };
 
 export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);

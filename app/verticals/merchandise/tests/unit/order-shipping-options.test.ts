@@ -22,6 +22,7 @@ it('a staff edit offers only the shipping that goes with the order payment', () 
     'TOPTRANS',
     'OSOBNI_ODBER',
   ]);
+  expect(methodsFor({ payment: payment('ONLINE_GATEWAY') }, 'AKROS')).toEqual(['PPL', 'DPD', 'OSOBNI_ODBER']);
 });
 
 it('a staff edit offers no Česká pošta or Zásilkovna, but keeps an order that already carries one readable', () => {
