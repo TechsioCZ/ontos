@@ -85,7 +85,8 @@ const sharedStaffCapabilities = [
 ];
 const capabilityKeys = [
   ...sharedStaffCapabilities,
-  'commerce.search.search-lexicon-draft.save',
+  'commerce.search.storefront-search-lexicon-draft.save',
+  'commerce.search.tenant-search-lexicon-draft.save',
   'commerce.search.search-merchandising-draft.save',
   'commerce.search.tenant-search-configuration.activate',
   'commerce.search.search-configuration-revisions.read',

@@ -16,7 +16,7 @@ import { ValidateSearchConfigurationResultSchema } from '../../../verticals/comm
 import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/configuration/lexicon.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
-import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
+import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { isDiscoveryPreviewProof, runDiscoveryPreview } from './commerce-search-discovery-preview.mts';
 import type { DiscoveryPreviewAccess, DiscoveryPreviewProof } from './commerce-search-discovery-preview.mts';
@@ -277,12 +277,12 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   }
   let { revisionId } = saved;
   if (draft.policy === 'productsOnly') {
-    const lexicon = 'save-search-lexicon-draft';
+    const lexicon = 'save-storefront-search-lexicon-draft';
     const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(discoveryLexiconRules);
     const edited = yield* runDiscoveryOwnerAction(
       lexicon,
       SaveSearchLexiconDraftResultSchema,
-      executeSaveSearchLexiconDraftWithAuthorization(
+      executeSaveStorefrontSearchLexiconDraftWithAuthorization(
         { changes, expectedDraftVersion: saved.draftVersion, target },
         ...(yield* credentials(lexicon)),
       ),
@@ -614,12 +614,12 @@ export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(f
   const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
   const target = { kind: 'STOREFRONT', storefrontAppId } as const;
   const credentials = ownerCredentials(input);
-  const lexicon = 'save-search-lexicon-draft';
+  const lexicon = 'save-storefront-search-lexicon-draft';
   const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(raw);
   const edited = yield* runDiscoveryOwnerAction(
     lexicon,
     SaveSearchLexiconDraftResultSchema,
-    executeSaveSearchLexiconDraftWithAuthorization(
+    executeSaveStorefrontSearchLexiconDraftWithAuthorization(
       { changes, expectedDraftVersion, target },
       ...(yield* credentials(lexicon)),
     ),

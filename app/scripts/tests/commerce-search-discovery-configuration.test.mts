@@ -145,7 +145,7 @@ describe('Products-only discovery configuration', () => {
       expect(calls.slice(6).map(({ url }) => url)).toStrictEqual(
         [
           'save-storefront-search-configuration-draft',
-          'save-search-lexicon-draft',
+          'save-storefront-search-lexicon-draft',
           'validate-search-configuration',
           'activate-storefront-search-configuration',
         ].map((action) => `https://fixture.invalid/commerce-search-api/commerce-search/actions/${action}`),
@@ -219,7 +219,7 @@ describe('Products-only discovery configuration', () => {
       const refused = exercise({
         at: 7,
         patch: {
-          _tag: 'SaveSearchLexiconDraftActionConflictProblem',
+          _tag: 'SaveStorefrontSearchLexiconDraftActionConflictProblem',
           code: 'stale_draft',
           detail: 'The Action conflicts with current state.',
           status: 409,

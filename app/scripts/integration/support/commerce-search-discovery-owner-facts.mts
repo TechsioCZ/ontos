@@ -58,7 +58,8 @@ import { ActivateTenantSearchConfigurationActionApi } from '../../../verticals/c
 import { SaveStorefrontSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-configuration-draft-action.ts';
 import { SaveTenantSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-configuration-draft-action.ts';
 import { SaveSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-merchandising-draft-action.ts';
-import { SaveSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-lexicon-draft-action.ts';
+import { SaveStorefrontSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-lexicon-draft-action.ts';
+import { SaveTenantSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-lexicon-draft-action.ts';
 import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
@@ -127,10 +128,11 @@ const actionApis = {
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
-  'save-search-lexicon-draft': actionContract(SaveSearchLexiconDraftActionApi),
   'save-search-merchandising-draft': actionContract(SaveSearchMerchandisingDraftActionApi),
   'save-storefront-search-configuration-draft': actionContract(SaveStorefrontSearchConfigurationDraftActionApi),
+  'save-storefront-search-lexicon-draft': actionContract(SaveStorefrontSearchLexiconDraftActionApi),
   'save-tenant-search-configuration-draft': actionContract(SaveTenantSearchConfigurationDraftActionApi),
+  'save-tenant-search-lexicon-draft': actionContract(SaveTenantSearchLexiconDraftActionApi),
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),

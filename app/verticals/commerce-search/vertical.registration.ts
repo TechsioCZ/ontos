@@ -32,8 +32,9 @@ import { activateTenantSearchConfigurationAction } from './src/actions/activate-
 import { requestSearchProjectionWorkAction } from './src/actions/request-search-projection-work.action.ts';
 import { runSearchProjectionWorkWorker } from './src/workers/run-search-projection-work.worker.ts';
 import { saveStorefrontSearchConfigurationDraftAction } from './src/actions/save-storefront-search-configuration-draft.action.ts';
+import { saveStorefrontSearchLexiconDraftAction } from './src/actions/save-storefront-search-lexicon-draft.action.ts';
 import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-tenant-search-configuration-draft.action.ts';
-import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
+import { saveTenantSearchLexiconDraftAction } from './src/actions/save-tenant-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
 import { guestPreviewRead } from './src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from './src/api/search-configuration-activation-status.read.ts';
@@ -57,7 +58,8 @@ export const commerceSearchRegistration = defineVerticalRuntimeRegistration({
     requestSearchProjectionWorkAction,
     saveStorefrontSearchConfigurationDraftAction,
     saveTenantSearchConfigurationDraftAction,
-    saveSearchLexiconDraftAction,
+    saveStorefrontSearchLexiconDraftAction,
+    saveTenantSearchLexiconDraftAction,
     saveSearchMerchandisingDraftAction,
     validateSearchConfigurationAction,
     // </generated-module-registration-actions>
