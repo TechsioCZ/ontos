@@ -16,7 +16,10 @@ import {
   TenantIdSchema,
 } from '@app/core-runtime/access/ids';
 import type { AccessScopeId, RoleId, RoleRevisionId, TenantId } from '@app/core-runtime/access/ids';
-import { AccessCatalogSnapshotWriterLive } from '@app/core-runtime/access/intent/catalog-snapshot-writer';
+import {
+  AccessCatalogSnapshotWriter,
+  AccessCatalogSnapshotWriterLive,
+} from '@app/core-runtime/access/intent/catalog-snapshot-writer';
 import { AccessMembershipStoreLive } from '@app/core-runtime/access/intent/memberships';
 import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projection-compiler';
 import { AccessProjectionWriter, AccessProjectionWriterLive } from '@app/core-runtime/access/intent/projection-writer';
@@ -32,7 +35,7 @@ import { APP_ENV_PATH, APP_WORKSPACE_ROOT } from '@app/core-runtime/workspace-en
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { betterAuth } from 'better-auth';
 import { and, eq, inArray, ne } from 'drizzle-orm';
-import { Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
+import { Config, Context, DateTime, Effect, FileSystem, Layer, Path, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 
@@ -280,6 +283,22 @@ export const createAuthenticationFixture = Effect.fn('createAuthenticationFixtur
       });
     }
     const catalog = yield* loadAccessCatalog();
+    // Only the administrative identity publishes the access catalog, which a tenant's bootstrap does first;
+    // the runtime role reads releases and runs tenant bootstrap over its enrolled connection.
+    const adminConnectionString = Redacted.value(yield* Config.Redacted('DATABASE_ADMIN_URL'));
+    const adminClient = yield* makeTestPgClient(adminConnectionString, { connectTimeout, startupParameters });
+    const adminDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+    const adminPlatform = Layer.mergeAll(
+      Layer.succeed(CoreDatabase, { executor: adminDatabase }),
+      makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
+    );
+    const adminCatalogWriter = Context.get(
+      yield* Layer.build(
+        AccessCatalogSnapshotWriterLive.pipe(Layer.provide(AccessChangesStoreLive.pipe(Layer.provide(adminPlatform)))),
+      ),
+      AccessCatalogSnapshotWriter,
+    );
+    yield* adminCatalogWriter.ensureInitialRelease({ modules: catalog }).pipe(Effect.orDie);
     const access = yield* Layer.build(accessRuntime(coreDatabase, spiceDb));
     const { adapter, executor: authDatabase } = yield* acquireOutlivingCleanup(
       makeAuthDatabase({ connectionString, expectedRole: SHARED_RUNTIME_IDENTITY.role }),
