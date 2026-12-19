@@ -16,6 +16,7 @@ import {
   assetMetadataRead,
   makeActiveApplicationCompositionLayer,
 } from '@app/core-runtime';
+import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { ObjectStorage, unconfiguredObjectStorage } from '@app/core-runtime/media/edge';
 import { makeTestAccessGateLayers, testAccessSpecOf } from '@app/core-runtime/testing/access-gate';
@@ -34,6 +35,7 @@ import { TestClock } from 'effect/testing';
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
+import releasedCatalog from '../../../../topology/authorization-catalog.json' with { type: 'json' };
 
 import {
   authenticateHostedOperationPrincipal,
@@ -355,9 +357,22 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
   compositionRevision: string,
 ) {
   const scope = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(requester);
+  const modules = yield* Schema.decodeUnknownEffect(AccessCatalogModulesSchema)(releasedCatalog.modules);
+  const current = modules
+    .flatMap(({ descriptors }) => descriptors)
+    .find(({ accessDeclaration }) => accessDeclaration.key === 'core.media.asset-current.read');
+  if (!current) {
+    return yield* Effect.die(new Error('Missing released asset-current read'));
+  }
   const harness = yield* makeReadTestHarness({
     compositionRevision,
-    executeOwnerQuery: ({ sql }) => {
+    executeOwnerQuery: ({ params, sql }) => {
+      if (sql.includes('access_catalog_field_paths')) {
+        expect(params).toEqual([current.accessDeclaration.key]);
+        // The release left join returns a null entry for a read with no field groups.
+        expect(current.accessFieldGroups).toEqual([]);
+        return Effect.succeed([{ entry: null, snapshot: compositionRevision }]);
+      }
       expect(sql).toContain('media_assets');
       return Effect.succeed([]);
     },
@@ -427,7 +442,7 @@ it.effect('the hosted handler runs the original Current read with a fresh bindin
         expect(Result.getOrThrow(result), context).toMatchObject({
           entries: [{ kind: 'ABSENT', resourceRef: currentPayload.mediaAssetRefs[0] }],
         });
-        expect(harness.snapshot().ownerQueries).toHaveLength(1);
+        expect(harness.snapshot().ownerQueries.filter(({ sql }) => sql.includes('media_assets'))).toHaveLength(1);
       } else {
         expect(Result.isFailure(result)).toBe(true);
         const failure = Result.getOrThrow(Result.flip(result));
