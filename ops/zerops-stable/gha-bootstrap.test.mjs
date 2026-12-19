@@ -9,6 +9,7 @@ import { buildAccountsFile, loadCatalog, storefrontServiceVariables } from './bo
 import { validateStableConfig } from './config.mjs';
 import {
   REMOTE_COMPOSITION_URL,
+  accessHistoryScript,
   accessReleaseScript,
   accountsRunScript,
   accountsScript,
@@ -31,6 +32,7 @@ import {
   parsePortalBundle,
   portalOwnerSecrets,
   publishAccessRelease,
+  recordAccessHistory,
   runRemote,
   salesDataInput,
   seededId,
@@ -49,6 +51,7 @@ spec.tenants[2].legalEntity.registrationNumber = 'STABLE-N1';
 const emails = spec.tenants.flatMap(({ accounts }) => accounts.map(({ email }) => email));
 const passwords = new Map(emails.map((email) => [email, `secret-password-of-${email}`]));
 let counter = 0;
+const base64Of = (text) => Buffer.from(text, 'utf8').toString('base64');
 const newId = () => `00000000-0000-4000-8000-${String((counter += 1)).padStart(12, '0')}`;
 const accounts = buildAccountsFile(
   { schemaVersion: 1, tenants: spec.tenants.map((tenant) => ({ ...tenant, storefronts: tenant.storefronts ?? [] })) },
@@ -321,6 +324,112 @@ test('the access release publishes on the app container, then writes the ERP edi
   assert.deepEqual(ran, [applied]);
   await assert.rejects(publishAccessRelease({ apply: true, config, deps: live('STOPPED'), log: () => {} }), /must be active/u);
   assert.equal(ran.length, 1);
+});
+
+test('the historical recording sends the catalog on stdin, prints only its summary and skips a file that reproduces no release', () => {
+  const text = '{"marker":"catalog-content-marker"}';
+  const script = accessHistoryScript(text, true);
+  assert.equal(spawnSync('sh', ['-n'], { encoding: 'utf8', input: script }).status, 0);
+  assert.ok(!script.includes('catalog-content-marker'));
+  assert.ok(!script.includes('--check'));
+  assert.ok(accessHistoryScript(text, false).includes(' --check'));
+  const lines = script.split('\n');
+  const slice = lines.slice(lines.findIndex((line) => line.startsWith('base64 -d >"$private/catalog.json"')));
+  const bin = mkdtempSync(`${tmpdir()}/gha-node-`);
+  const dir = mkdtempSync(`${tmpdir()}/gha-seen-`);
+  const run = () =>
+    spawnSync('sh', ['-c', ['set -eu', 'private="$(mktemp -d)"', ...slice].join('\n')], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:${process.env.PATH}`, SEEN: dir },
+    });
+  writeFileSync(
+    `${bin}/node`,
+    [
+      '#!/bin/sh',
+      'cp "$3" "$SEEN/catalog.json"',
+      'echo "Release r1: a.b governs x.y"',
+      'echo "Recorded 1 field path(s) for release(s) r1. Releases still without paths: none."',
+      'exit 0',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const recorded = run();
+  assert.equal(recorded.status, 0);
+  assert.equal(recorded.stdout, 'Recorded 1 field path(s) for release(s) r1. Releases still without paths: none.\n');
+  assert.doesNotMatch(recorded.stdout, /governs/u);
+  assert.equal(readFileSync(`${dir}/catalog.json`, 'utf8'), text);
+  writeFileSync(
+    `${bin}/node`,
+    '#!/bin/sh\necho "Access catalog publication failed: access_catalog_release_declarations_refused: nothing" >&2\nexit 1\n',
+    { mode: 0o755 },
+  );
+  const refused = run();
+  assert.equal(refused.status, 0);
+  assert.equal(refused.stdout, 'no release reproduced\n');
+  writeFileSync(`${bin}/node`, '#!/bin/sh\necho "Access catalog publication failed: database unavailable" >&2\nexit 3\n', {
+    mode: 0o755,
+  });
+  const broken = run();
+  assert.equal(broken.status, 3);
+  assert.equal(broken.stdout, '');
+});
+
+test('historical recording covers a release once any catalog matched it and fails while one stays without paths', async () => {
+  const scripts = [];
+  const outputs = [];
+  const deps = {
+    assertServices: async () => ({ app: { status: 'ACTIVE' } }),
+    remote: (script) => {
+      scripts.push(script);
+      return outputs.shift();
+    },
+  };
+  const logs = [];
+  const log = (line) => logs.push(line);
+  const catalogs = [
+    { name: '0001.json', text: '{"catalog":"first"}' },
+    { name: '0002.json', text: '{"catalog":"second"}' },
+    { name: '0003.json', text: '{"catalog":"third"}' },
+  ];
+  outputs.push(
+    'no release reproduced',
+    'Recorded 2 field path(s) for release(s) r1. Releases still without paths: r2.',
+    'Recorded 1 field path(s) for release(s) r2. Releases still without paths: none.',
+  );
+  assert.deepEqual(await recordAccessHistory({ apply: true, catalogs, config, deps, log }), {
+    applied: true,
+    files: 3,
+    matchedFiles: ['0002.json', '0003.json'],
+    releasesWithoutPaths: [],
+  });
+  assert.equal(scripts.length, 3);
+  assert.ok(scripts[2].includes(base64Of('{"catalog":"third"}')));
+  for (const line of logs) assert.ok(!line.includes('{"catalog"'));
+  outputs.push(
+    'Would record 1 field path(s) for release(s) r1. Releases still without paths: r2.',
+    'Would record 1 field path(s) for release(s) r2. Releases still without paths: r1.',
+  );
+  assert.deepEqual(
+    (await recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 2), config, deps, log })).releasesWithoutPaths,
+    [],
+  );
+  outputs.push('Would record 1 field path(s) for release(s) r1. Releases still without paths: r2.');
+  await assert.rejects(recordAccessHistory({ apply: false, catalogs: catalogs.slice(0, 1), config, deps, log }), /r2/u);
+  outputs.push('garbage');
+  await assert.rejects(recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 1), config, deps, log }), /printed no summary/u);
+  outputs.push('no release reproduced', 'no release reproduced');
+  assert.deepEqual(
+    (await recordAccessHistory({ apply: true, catalogs: catalogs.slice(0, 2), config, deps, log })).matchedFiles,
+    [],
+  );
+  const stopped = {
+    assertServices: async () => ({ app: { status: 'STOPPED' } }),
+    remote: () => {
+      throw new Error('remote must not run');
+    },
+  };
+  await assert.rejects(recordAccessHistory({ apply: true, catalogs, config, deps: stopped, log }), /must be active/u);
 });
 
 test('the workload plan fingerprint is read from the dry run output', () => {
