@@ -16,11 +16,12 @@ import {
 } from './business-seed.mts';
 import type { BusinessProduct, BusinessRun, SeededCompany } from './business-seed.mts';
 import type { DevProofConfig } from './config.mts';
+import { leakedIn } from './disclosure.mts';
 import { BUSINESS_CUSTOMERS_NEED, portalEndpoint } from './customers.mts';
 import type { BusinessCustomers, PortalPerson, StorefrontCustomers } from './customers.mts';
 import { httpStatusField, problemOf, statusField } from './http.mts';
 import type { Exchange, JsonBody } from './http.mts';
-import { askSearch, mentions, readSearch, sameAnswer, signInPerson, signOutPerson, signedOut } from './portal.mts';
+import { askSearch, readSearch, sameAnswer, signInPerson, signOutPerson, signedOut } from './portal.mts';
 import type { EdgeCaller } from './portal.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields, ProofVerdict } from './report.mts';
@@ -85,17 +86,17 @@ export const judgeHidden = (
   guest: boolean,
 ): Judgement => {
   const reading = readSearch(route, answer);
-  const named = mentions(answer, hidden);
+  const leaked = leakedIn(answer, hidden);
   const channelRefused = guest && answer.status === 403 && problemOf(answer) === 'STOREFRONT_CHANNEL_FORBIDDEN';
   const exact = Option.exists(reading, (read) => route !== 'listing' || (read.complete && !read.facetOvercount));
   return {
     expected: 'HTTP 200 that never names the hidden Product, a listing complete and without a facet count above it',
     fields: {
       complete: Option.match(reading, { onNone: () => null, onSome: ({ complete }) => complete }),
-      named,
+      leaked: leaked.join(',') || 'none',
       problem: answer.status === 200 ? null : problemOf(answer),
     },
-    verdict: verdictOf(!named && (exact || channelRefused)),
+    verdict: verdictOf(leaked.length === 0 && (exact || channelRefused)),
   };
 };
 
@@ -122,14 +123,14 @@ export const judgeRefused = (answers: readonly Exchange[], hidden: readonly stri
     (answer) =>
       answer.status === 403 && problemOf(answer) === ACCESS_DENIED && Option.isNone(readSearch('listing', answer)),
   );
-  const named = answers.some((answer) => mentions(answer, hidden));
+  const leaked = [...new Set(answers.flatMap((answer) => leakedIn(answer, hidden)))].toSorted();
   return {
     expected: `HTTP 403 ${ACCESS_DENIED} on every request, never a Guest answer`,
     fields: {
-      named,
+      leaked: leaked.join(',') || 'none',
       problems: [...new Set(answers.map((answer) => `${String(answer.status)} ${problemOf(answer)}`))].join(','),
     },
-    verdict: verdictOf(refused && !named),
+    verdict: verdictOf(refused && leaked.length === 0),
   };
 };
 

@@ -81,8 +81,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
      its word must bring no hit and a complete listing whose total is exactly its items; no facet value may count more
      than the visible items; browsing the run Category (its only member) lists and counts nothing; full search shows
      no Product and an empty ready Category and Content group; suggestions name it in no group and bring up no
-     Category or Content. A disabled group or unavailable facets are BLOCKED, never PASS. The same questions find the
-     Product once it is published, in the checks below.
+     Category or Content. Every answer is also checked by the shared leak check (`disclosure.mts`): no internal
+     metadata, no hidden Product ID and no hidden word in its body, decoded body or headers. A disabled group or
+     unavailable facets are BLOCKED, never PASS. The same questions find the Product once it is published, in the
+     checks below.
    - **Answer outcomes** (`outcomes.mts`), on each route: a blank question must answer `empty_query`, a language tag
      the contract refuses must answer a 400 problem, and a word nothing carries (`nula<token>`) a complete HTTP 200
      answer with no hit and an explicit zero total. A declared 503 meanwhile is waited out and counted; a no-results
@@ -200,7 +202,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out /tmp/search-dev-proof
     unused (a limit of 3 or more shows no cut and is BLOCKED). With `--wide-query`, the Product suggestions for that word
     must be exactly the Product limit, each Product once, in its Full Search order; without it, or with too few
     Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
-    retires the Categories (each a `cleanup` check), and the word must then suggest none of them.
+    retires the Categories (each a `cleanup` check), and the word must then suggest and find in Full Search none of
+    them, with no hidden value or internal metadata in those answers.
 
 11. **Typo, word form and order** (`text-proof.mts`), after the suggestion groups, as demo-owner on the Storefront
     Client's storefront: three run Products are created, activated and published (`text-products.mts`):

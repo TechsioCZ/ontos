@@ -3,7 +3,7 @@ import { HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { disclosedMembers } from './disclosure.mts';
+import { disclosedMembers, leakedIn } from './disclosure.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { OTHER_WHITESPACE, QUERY_MAXIMUM, boundCases, runQuestionBoundChecks, wordsOfLength } from './questions.mts';
@@ -106,7 +106,7 @@ it('names the internal metadata of any answer and the results inside a problem, 
   // A value that only reads like a member (its quotes escaped) discloses nothing.
   expect(disclosedMembers(ok({ items: [], name: '{"partial": true, "total": 1}', total: 0 }))).toEqual([]);
   expect(disclosedMembers(json(503, { title: 'x, "items": []' }))).toEqual([]);
-  expect(disclosedMembers({ body: '<html>', elapsedMs: 1, status: 502 })).toEqual([]);
+  expect(disclosedMembers({ body: '<html>', status: 502 })).toEqual([]);
   expect(disclosedMembers(ok({ items: [], meta: { omittedCount: 4, partial: true }, total: 0 }))).toEqual([
     'omittedCount',
     'partial',
@@ -120,6 +120,26 @@ it('names the internal metadata of any answer and the results inside a problem, 
     'items',
     'products',
   ]);
+});
+
+it('reports internal metadata and any hidden value in the body, its decoded form or a header', () => {
+  const marker = 'titan-exkluziv';
+  const leaked = 'hidden-value';
+  expect(leakedIn(listingZero, [marker])).toEqual([]);
+  // A blank hidden value never matches, and member names in string values are no metadata.
+  expect(leakedIn(listingZero, [''])).toEqual([]);
+  expect(leakedIn(ok({ items: [], name: '{"partial": true}', total: 0 }), [marker])).toEqual([]);
+  // A hidden value in a value, whatever its case or Unicode form, leaks.
+  expect(leakedIn(ok({ items: [], name: 'TITAN-EXKLUZIV' }), [marker])).toEqual([leaked]);
+  expect(
+    leakedIn({ body: String.raw`{"items":[],"name":"titan\u002dexkluziv","total":0}`, status: 200 }, [marker]),
+  ).toEqual([leaked]);
+  expect(leakedIn(ok({ items: [], name: 'titan-exkluzi\u0301v' }), ['titan-exkluzív'])).toEqual([leaked]);
+  // The same value hidden in a response header leaks.
+  expect(leakedIn({ ...listingZero, headers: [['x-ontos-debug', marker]] }, [marker])).toEqual([leaked]);
+  // Internal metadata and a hidden value are both reported, never the value itself.
+  const both = ok({ items: [], meta: { partial: true }, name: marker, total: 0 });
+  expect(leakedIn(both, [marker])).toEqual(['partial', leaked]);
 });
 
 it.effect('passes each bound question only with its own outcome and an answer that discloses nothing', () =>

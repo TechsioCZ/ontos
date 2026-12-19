@@ -106,6 +106,8 @@ it('passes a hidden Product only when no answer names it and a listing is comple
   const channel = refused('STOREFRONT_CHANNEL_FORBIDDEN', 'x');
   expect(judgeHidden('listing', channel, values, true).verdict).toBe('PASS');
   expect(judgeHidden('listing', channel, values, false).verdict).toBe('FAIL');
+  // Internal metadata disclosed beside an otherwise clean answer is a leak too.
+  expect(judgeHidden('listing', listing([], { meta: { partial: true } }), values, false).verdict).toBe('FAIL');
 });
 
 it('lists exactly the expected Products, completely', () => {
@@ -120,6 +122,9 @@ it('accepts only PROFILE_ACCESS_DENIED after a revocation, never a Guest answer'
   expect(judgeRefused([denied, denied], [hidden]).verdict).toBe('PASS');
   expect(judgeRefused([denied, listing([shared])], [hidden]).verdict).toBe('FAIL');
   expect(judgeRefused([refused('CUSTOMER_SESSION_INVALID', 'a', 401)], [hidden]).verdict).toBe('FAIL');
+  // A refusal carrying internal metadata or a hidden value is no clean refusal.
+  expect(judgeRefused([answer(403, { code: 'PROFILE_ACCESS_DENIED', partial: true })], [hidden]).verdict).toBe('FAIL');
+  expect(judgeRefused([answer(403, { code: 'PROFILE_ACCESS_DENIED', detail: hidden })], [hidden]).verdict).toBe('FAIL');
 });
 
 it('refuses another company exactly like an unknown one, apart from the correlation', () => {

@@ -186,13 +186,6 @@ export const readSearch = (route: StorefrontRoute, answer: Exchange): Option.Opt
   );
 };
 
-const fold = (value: string) => value.normalize('NFC').toLowerCase();
-/** Whether a nonblank value occurs in an already folded text, whatever its case. */
-const occursIn = (text: string) => (value: string) => value.length > 0 && text.includes(fold(value));
-
-/** Whether the answer names any of these values anywhere in its body, whatever the case. */
-export const mentions = (answer: Exchange, values: readonly string[]) => values.some(occursIn(fold(answer.body)));
-
 const comparable = (answer: Exchange) =>
   answer.body.replaceAll(/"correlationId":"[^"]*"/gu, '"correlationId":"request"');
 

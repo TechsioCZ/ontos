@@ -45,6 +45,7 @@ const CATEGORY_STEP = groupStep('CATEGORIES');
 const CONTENT_STEP = groupStep('CONTENT');
 const SEEDED_STEP = `suggestions name the run Categories and Content for "${word}"`;
 const CLEARED_STEP = `retired run Categories and withdrawn run Content leave the suggestions for "${word}"`;
+const CLEARED_FULL_STEP = `retired run Categories and withdrawn run Content leave Full Search for "${word}"`;
 
 interface StorefrontOptions {
   readonly refusePublication?: boolean;
@@ -225,6 +226,7 @@ it.live('proves the default 5/2/2 groups on three seeded Categories and pages, t
       true,
     );
     expect(result.verdict(CLEARED_STEP)).toBe('PASS');
+    expect(result.verdict(CLEARED_FULL_STEP)).toBe('PASS');
     expect(result.calls.filter((call) => /^(?:retire|withdraw|unset)/u.test(call))).toHaveLength(9);
     expect(leftNothingPublic(result)).toBe(true);
   }),
