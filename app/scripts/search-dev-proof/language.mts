@@ -26,6 +26,9 @@ export const wordFormProductName = (marker: string) => `Dřevěný stůl ${marke
 export const TYPO_WORD = 'drveny';
 /** The instrumental singular of `stůl`, a form the seed lexicon lists for that lexeme. */
 export const WORD_FORM = 'stolem';
+/** The instrumental singular of `šroubovák`, a lexeme the full Czech data lists and the seed lexicon does not. */
+export const FULL_DICTIONARY_FORM = 'šroubovákem';
+const MORPHOLOGY = 'MORPHOLOGY';
 
 /** The effective switches of the storefront's active configuration that decide these questions. */
 export interface LanguageSwitches {
@@ -94,7 +97,7 @@ export const languageCases = (input: Pick<LanguageInput, 'marker' | 'switches'>)
   },
   {
     blockedBy: input.switches.pipe(Option.flatMap(morphologyBlocker)),
-    mechanism: 'MORPHOLOGY',
+    mechanism: MORPHOLOGY,
     query: `${WORD_FORM} ${input.marker}`,
     step: `the Czech word form "${WORD_FORM}" finds the run Product`,
   },
@@ -137,3 +140,17 @@ const runCase = (input: LanguageInput, languageCase: LanguageCase) =>
 /** The typo, then the word form, each on the listing, the full search and the suggestions. */
 export const runLanguageChecks = (input: LanguageInput) =>
   Effect.forEach(languageCases(input), (languageCase) => runCase(input, languageCase), { discard: true });
+
+/**
+ * The full Czech dictionary in the serving lane (#1599): the run Product titled `Šroubovák nerezový <word>` (the
+ * `PRODUCT_NAME` of `seed.mts`) must be named with a `MORPHOLOGY` match for `šroubovákem <word>` on every route. Only
+ * the full data has the lexeme, so a lane built with the seed lexicon cannot match the form. Morphology switched off
+ * makes the check BLOCKED without a question.
+ */
+export const runFullDictionaryCheck = (input: LanguageInput) =>
+  runCase(input, {
+    blockedBy: input.switches.pipe(Option.flatMap(morphologyBlocker)),
+    mechanism: MORPHOLOGY,
+    query: `${FULL_DICTIONARY_FORM} ${input.marker}`,
+    step: `the full Czech dictionary's word form "${FULL_DICTIONARY_FORM}" finds the run Product`,
+  });

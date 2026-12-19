@@ -3,7 +3,14 @@ import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import type { JsonBody } from './http.mts';
-import { TYPO_WORD, WORD_FORM, runLanguageChecks, wordFormProductName } from './language.mts';
+import {
+  FULL_DICTIONARY_FORM,
+  TYPO_WORD,
+  WORD_FORM,
+  runFullDictionaryCheck,
+  runLanguageChecks,
+  wordFormProductName,
+} from './language.mts';
 import type { LanguageSwitches } from './language.mts';
 import type { GuestRead } from './outcomes.mts';
 import { answerOf, productHit } from './product-answers.fixture.mts';
@@ -103,6 +110,55 @@ it.live('blocks each check whose switch the storefront turned off, without askin
         [formStep, 'BLOCKED'],
       ]);
     }
+    expect(asked).toEqual([]);
+  }),
+);
+
+const fullStep = `the full Czech dictionary's word form "${FULL_DICTIONARY_FORM}" finds the run Product`;
+
+const runFull = (read: GuestRead, switches: Option.Option<LanguageSwitches>) =>
+  Effect.gen(function* fullDictionary() {
+    yield* runFullDictionaryCheck({ marker, productId, read, switches, timeout: Duration.seconds(1) }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+    );
+    const checks = yield* (yield* ProofRecorder).checks;
+    return checks.map(({ step, verdict }) => [step, verdict]);
+  }).pipe(Effect.provide(ProofRecorderLive));
+
+it.live('passes the full dictionary form when every route names the run Product by morphology', () =>
+  Effect.gen(function* fullPasses() {
+    const asked: string[] = [];
+    const steps = yield* runFull(scriptedRead(truthful, asked), Option.some(on));
+    expect(steps).toEqual([
+      [`listing: ${fullStep}`, 'PASS'],
+      [`full: ${fullStep}`, 'PASS'],
+      [`suggestions: ${fullStep}`, 'PASS'],
+    ]);
+    expect(asked).toEqual([
+      `listing ${FULL_DICTIONARY_FORM} ${marker}`,
+      `full ${FULL_DICTIONARY_FORM} ${marker}`,
+      `suggestions ${FULL_DICTIONARY_FORM} ${marker}`,
+    ]);
+  }),
+);
+
+it.live('fails the full dictionary form when Search finds the run Product only by a typo, or not at all', () =>
+  Effect.gen(function* fullFails() {
+    const typoOnly = yield* runFull(
+      scriptedRead(() => 'TYPO', []),
+      Option.some(on),
+    );
+    expect(typoOnly.map(([, verdict]) => verdict)).toEqual(['FAIL', 'FAIL', 'FAIL']);
+    const missing = yield* runFull(noHits, Option.none());
+    expect(missing.map(([, verdict]) => verdict)).toEqual(['FAIL', 'FAIL', 'FAIL']);
+  }),
+);
+
+it.live('blocks the full dictionary form when morphology is switched off, without asking', () =>
+  Effect.gen(function* fullBlocked() {
+    const asked: string[] = [];
+    const steps = yield* runFull(scriptedRead(truthful, asked), Option.some({ ...on, morphologyEnabled: false }));
+    expect(steps).toEqual([[fullStep, 'BLOCKED']]);
     expect(asked).toEqual([]);
   }),
 );

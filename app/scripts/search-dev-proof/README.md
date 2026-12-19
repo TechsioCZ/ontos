@@ -248,6 +248,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
       BLOCKED without a question.
     - **Order** (`order.mts`, #1640): `kod<token>` must answer the SKU Product (current `SKU` code match) before the
       exact-title Product (`EXACT_TITLE` match) on all three routes, and the same listing asked again the same order.
+    - **Full Czech dictionary** (`language.mts`, #1599): `šroubovákem <word>` (a form of `šroubovák`, a lexeme the
+      full data has and the seed lexicon lacks) must name the SKU run Product, titled `Šroubovák nerezový <word>`, with
+      a `MORPHOLOGY` match on the listing, the full search and the suggestions; a lane built with the seed lexicon
+      cannot. Morphology switched off makes the check BLOCKED without a question.
 
 12. **No search words in DEV's logs** (`query-retention.mts`, `dev-logs.mts`, #1709 H6-F01), after the text checks
     and before the settings checks: it changes nothing. demo-owner asks staff full search and suggestions, and
@@ -273,6 +277,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
       (`COMMERCE_SEARCH_PREVIEW_KEYS`). Preview as a signed-in Retail or business customer is not built (owner decision
       DEC-PREVIEW): the read must offer no other preview scope, so it answers unavailable; a customer scope appearing
       FAILs, because this check would then have to test it.
+    - **Dictionary** (`dictionary.mts`, read-only, #1599): the capabilities read must state `morphology.cs` installed
+      with coverage `full` (the full Czech data, not the seed lexicon) and usable now for the Demo storefront; the data
+      version is reported as found, never required. Otherwise FAIL; when the coverage is not `full`, `needsOnDev` names
+      a Search build serving the full data.
     - **Sort and facets** (`sort-facets.mts`, #1768): the default sort turns to a title order the storefront allows,
       read from the `sort` of a listing no record answers (`nula<token>`); the Brand facet turns off on the first
       `--existing-query` whose listing offers one. Without such a query, or with Brand already off, the facet part is

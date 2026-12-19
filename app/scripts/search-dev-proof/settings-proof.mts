@@ -3,6 +3,7 @@ import type { Duration } from 'effect';
 
 import type { StaffSession } from '../search-local/session.mts';
 
+import { runDictionaryCheck } from './dictionary.mts';
 import { runPinCheck } from './pin.mts';
 import { runPreviewCheck } from './preview.mts';
 import { liveSettingsOwner, note } from './settings.mts';
@@ -51,6 +52,7 @@ export const runSettingsProof = (input: SettingsProofInput) =>
       token: input.token,
     };
     yield* runPreviewCheck(settings);
+    yield* runDictionaryCheck(settings);
     yield* runSortAndFacetCheck(settings);
     yield* runPinCheck(settings);
   });

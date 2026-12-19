@@ -4,7 +4,7 @@ import type { Duration } from 'effect';
 import { recordMarker } from '../search-local/seed-data.mts';
 import type { StaffSession } from '../search-local/session.mts';
 
-import { languageSwitches, runLanguageChecks, wordFormProductName } from './language.mts';
+import { languageSwitches, runFullDictionaryCheck, runLanguageChecks, wordFormProductName } from './language.mts';
 import type { LanguageSwitches } from './language.mts';
 import { liveLexiconOwner, runLexiconLifecycle } from './lexicon.mts';
 import type { LexiconOwner } from './lexicon.mts';
@@ -137,6 +137,16 @@ export const runTextChecks = (run: Option.Option<TextRun>) =>
           timeout: input.timeout,
         })
       : blocked('order checks', 'the storefront serving the exact-title and the code-matched run Products');
+    const code = Option.fromUndefinedOr(served.get('code'));
+    yield* Option.isSome(code)
+      ? runFullDictionaryCheck({
+          marker: code.value.servedBy,
+          productId: code.value.productId,
+          read: products.read,
+          switches,
+          timeout: input.timeout,
+        })
+      : blocked('full dictionary check', `the storefront serving the run Product "${PRODUCT_NAME} …"`);
   });
 
 /** demo-owner's Storefront synonym lifecycle on the served word Product: it changes the configuration and restores it. */
