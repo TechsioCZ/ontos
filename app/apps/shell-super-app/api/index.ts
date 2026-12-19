@@ -4505,10 +4505,8 @@ const defaultContextAccessLive = Layer.mergeAll(ContextAccessLive, StaffAuthenti
 const authPersistenceLive = AuthPersistenceLive.pipe(Layer.provide(AuthConfigLive));
 const betterAuthNativeAdapterLive = BetterAuthNativeAdapterLive.pipe(Layer.provide(authPersistenceLive));
 const oauthAuthenticationAuditLive = OAuthAuthenticationAuditLive.pipe(Layer.provide(corePersistenceLive));
-const oauthConnectionCompaniesLive = OAuthConnectionCompaniesLive.pipe(Layer.provide(corePersistenceLive));
 const oauthGrantRegistryLive = OAuthGrantRegistryLive.pipe(Layer.provide(corePersistenceLive));
 const oauthCredentialsLive = OAuthCredentialsLive.pipe(Layer.provide(authPersistenceLive));
-const oauthGrantOwnersLive = OAuthGrantOwnersLive.pipe(Layer.provide(oauthGrantRegistryLive));
 const oauthEndpointGuardDataLive = OAuthEndpointGuardDataLive.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -5529,6 +5527,10 @@ export { ShellAuthenticationApiRuntimeConfiguration } from './shell-authenticati
 export type ShellAuthenticationApiRuntimeDefinition = EffectBffDefinition<typeof ShellAuthenticationApi> &
   EffectBffRuntime<typeof ShellAuthenticationApi>;
 
+/** The database the live-change tail and the email operations open: the given one, else the environment's. */
+const databaseConfigLiveOf = (runtimeDatabase: DatabaseConnectionPair | undefined) =>
+  runtimeDatabase === undefined ? DatabaseConfigLive : Layer.succeed(DatabaseConfig, runtimeDatabase.runtime);
+
 export const makeShellAuthenticationApiRuntime = (
   ...args: ShellAuthenticationApiRuntimeArguments
 ): ShellAuthenticationApiRuntimeDefinition => {
@@ -5550,6 +5552,7 @@ export const makeShellAuthenticationApiRuntime = (
     runtimeDatabase === undefined
       ? corePersistenceLive
       : shellCorePersistenceLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, runtimeDatabase.runtime)));
+  const runtimeDatabaseConfigLive = databaseConfigLiveOf(runtimeDatabase);
   const runtimeAuthConfigLive =
     runtimeDatabase === undefined
       ? AuthConfigLive
@@ -5580,6 +5583,17 @@ export const makeShellAuthenticationApiRuntime = (
     runtimeDatabase === undefined
       ? apiKeyServiceLive
       : ApiKeyServiceLive.pipe(Layer.provide(runtimeAuthPersistenceLive));
+  // OAuth's stores open this runtime's databases like every other store here. One Layer build memoizes a layer by
+  // reference, so a store over the environment's persistence would build the shared Auth and Core database layers on
+  // the environment's database for the whole runtime, API key verification included.
+  const runtimeOAuthGrantRegistryLive = OAuthGrantRegistryLive.pipe(Layer.provide(runtimeCorePersistenceLive));
+  const runtimeOAuthStoresLive = Layer.mergeAll(
+    runtimeOAuthGrantRegistryLive,
+    OAuthCredentialsLive.pipe(Layer.provide(runtimeAuthPersistenceLive)),
+    OAuthAuthenticationAuditLive.pipe(Layer.provide(runtimeCorePersistenceLive)),
+    OAuthConnectionCompaniesLive.pipe(Layer.provide(runtimeCorePersistenceLive)),
+    OAuthGrantOwnersLive.pipe(Layer.provide(runtimeOAuthGrantRegistryLive)),
+  );
   const runtimeSupportRecoveryPrincipalLive =
     runtimeDatabase === undefined
       ? supportRecoveryPrincipalLive
@@ -5806,7 +5820,7 @@ export const makeShellAuthenticationApiRuntime = (
   // These factories are installed with request services, but reach the database only after the email route has
   // authorized its work. Each operation owns a fresh scope; on the Node host it borrows the shared runtime pool.
   const emailDatabaseLive = EmailRequestDatabaseLive.pipe(
-    Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+    Layer.provide(Layer.mergeAll(runtimeDatabaseConfigLive, Reactivity.layer)),
   );
   const emailDeliveryRequestsLive = Layer.succeed(EmailDeliveryRequests, {
     dispatch: Effect.scoped(
@@ -6032,11 +6046,7 @@ export const makeShellAuthenticationApiRuntime = (
     emailDeliveryRequestsLive,
     authenticationIsolateLive,
     BetterAuthPersonInvitationIdentityProviderLive,
-    oauthGrantRegistryLive,
-    oauthCredentialsLive,
-    oauthAuthenticationAuditLive,
-    oauthConnectionCompaniesLive,
-    oauthGrantOwnersLive,
+    runtimeOAuthStoresLive,
     proposalPreparationLayer,
     proposalModuleReviewLayer,
     identityDeniedAuditLayer,
@@ -6074,7 +6084,7 @@ export const makeShellAuthenticationApiRuntime = (
     runtimeObservabilityLive,
     externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(moduleCredentialEnrolmentLayer)),
     externalIdentityDeploymentLayer,
-    OAuthFlowLive.pipe(Layer.provide(authPersistenceLive)),
+    OAuthFlowLive.pipe(Layer.provide(runtimeAuthPersistenceLive)),
   ).pipe(Layer.provideMerge(Layer.mergeAll(ShellCryptoLive, accessEnforcementLive, activeApplicationCompositionLive)));
   // Built once with the API: the handlers and the Shell-owned transport routes build in one Layer and share these
   // memoized service instances. A service that cannot be built is logged, and the runtime dies with it.
@@ -6101,7 +6111,7 @@ export const makeShellAuthenticationApiRuntime = (
   );
   const liveChangesLive = Layer.mergeAll(
     liveScopeResolverLive,
-    LiveChangeHubLive.pipe(Layer.provide(LiveChangeTailLive), Layer.provide(DatabaseConfigLive)),
+    LiveChangeHubLive.pipe(Layer.provide(LiveChangeTailLive), Layer.provide(runtimeDatabaseConfigLive)),
   );
   const apiServicesLive = Layer.mergeAll(outboxMatcherLayer, liveChangesLive).pipe(
     Layer.provideMerge(handlerDependenciesLive),
