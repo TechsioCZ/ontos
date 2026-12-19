@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { expect, test } from '@playwright/test';
+import { devices, expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { PageView } from '@app/storefront-foundation/render/view';
 import { Option } from 'effect';
@@ -297,6 +297,34 @@ test('options are chosen one at a time in place, and a value no listed Variant h
   releaseSlowAnswer();
   await variant(page, 'Červená').click();
   await expect(page.getByText('90')).toBeVisible();
+});
+
+test('on a phone-sized touch screen an option applies in place without an Apply button, reload, jump or loss of focus', async ({
+  browser,
+}, info) => {
+  test.skip(info.project.name !== 'javascript', 'needs JavaScript');
+  const context = await browser.newContext({ ...devices['Pixel 7'] });
+  const page = await context.newPage();
+  const { releaseSlowAnswer } = await serve(page);
+  await page.goto(`${ORIGIN}${OPTIONS_PATH}?variant=variant-2`);
+  await page.evaluate(() => {
+    document.body.dataset['marker'] = 'kept';
+  });
+  releaseSlowAnswer();
+  const small = variant(page, '10 cm');
+  await small.focus();
+  await page.evaluate(() => globalThis.scrollTo(0, 300));
+  const scrolled = await page.evaluate(() => globalThis.scrollY);
+  expect(scrolled).toBeGreaterThan(0);
+  await small.tap();
+  await expect(page.getByText('90')).toBeVisible();
+  await expect(small).toHaveAttribute('aria-current', 'true');
+  expect(await page.evaluate(() => document.body.dataset['marker'])).toBe('kept');
+  expect(await page.evaluate(() => globalThis.scrollY)).toBe(scrolled);
+  await expect(small).toBeFocused();
+  await expect(page.getByRole('navigation', { name: 'Varianta' }).getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /apply|použít|potvrdit/iu })).toHaveCount(0);
+  await context.close();
 });
 
 test('with no script, an option is chosen by following its link to the listed Variant that has it', async ({
