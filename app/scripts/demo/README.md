@@ -640,11 +640,11 @@ Use a complete inventory: the first pass allocates ARTICLE identities for forwar
 node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
 # Cache the original non-watermarked OG images, honoring the 15-second crawl delay:
 node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --download-covers
-# Publish the text pass with ONTOS_STAFF_PASSWORD supplied through the environment:
+# Publish articles with images with ONTOS_STAFF_PASSWORD supplied through the environment:
 node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory
 ```
 
-The text pass does not upload covers and refuses to remove a media placement from an existing revision.
+The download step caches covers and inline images. Keep `uploads/` in the inventory: it records successful uploads per environment, variant and image digest so reruns reuse the asset.
 The dry run is offline. It checks every document and reports unresolved links without consulting the catalog.
 The write defaults are DEV AKROS; specify `--origin`, `--tenant`, `--company` and `--email` together for another target.
 The staff login needs catalog read and Content editor rights. The importer resolves unique exact product slugs/SKUs and category slugs.

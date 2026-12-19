@@ -13,7 +13,7 @@ const asset = {
   tenantId: '1fe914ae-6cc2-44a6-a206-92cf31195232',
 } as const;
 const fixture = (slug: string) => readFileSync(new URL(`fixtures/akros-blog/${slug}.html`, import.meta.url), 'utf-8');
-const article = (slug: string) => convertArticle(fixture(slug), slug, new Map(), asset);
+const article = (slug: string) => convertArticle(fixture(slug), slug, new Map(), () => asset);
 
 it.effect(
   'keeps the non-watermarked cover, ordered steps, list, table headings, cells and author outside body copy',
@@ -21,10 +21,11 @@ it.effect(
     Effect.gen(function* coverAndBody() {
       const { document, image, warnings } = yield* article('chemicka-nebo');
       expect(image).toBe('https://www.akros.cz/data/text_page/1024_1024/kotveni.jpeg');
-      expect(document.blocks[0]).toMatchObject({ alt: document.title, assetRef: asset, type: 'mediaPlacement' });
+      expect(document.coverImage).toEqual({ alt: document.title, assetRef: asset });
+      expect(document.ogImage).toEqual(document.coverImage);
       expect(document.attribution?.author).toBe('Jan Matějka');
       expect(document.attribution?.authorExperience).toContain('ČVUT');
-      expect(document.blocks.filter((b) => b.type === 'mediaPlacement')).toHaveLength(1);
+      expect(document.blocks.filter((b) => b.type === 'mediaPlacement')).toHaveLength(0);
       const table = document.blocks.find((b) => b.type === 'comparisonTable');
       expect(table?.firstRowIsHeader).toBe(true);
       expect(spanText(table?.rows[0]?.cells['c0'] ?? [])).toBe('Kritérium');
@@ -44,7 +45,7 @@ it.effect('retains emphasis and strong runs and rejects insecure links and execu
       '</article>',
       '<p><a href="https://example.org/">Zdroj</a><br><a href="http://example.org">text</a><script>ignored()</script><style>ignored()</style></p></article>',
     );
-    const { document } = yield* convertArticle(html, 'atest', new Map(), asset);
+    const { document } = yield* convertArticle(html, 'atest', new Map(), () => asset);
     const spans = document.blocks.flatMap((b) => (b.type === 'paragraph' ? b.spans : []));
     expect(spans).toContainEqual({ emphasis: 'emphasis', text: 'heat number', type: 'text' });
     expect(spans.some((s) => s.type === 'text' && s.emphasis === 'strong')).toBe(true);
@@ -81,7 +82,7 @@ it.effect('keeps ordinary first rows and maps only known local links inside cell
       '</article>',
       '<h3><a href="/atest">Atesty</a></h3><table><tr><td><strong>Dokument</strong></td><td><a href="/atest?ref=blog">Atest</a></td></tr></table></article>',
     );
-    const { document } = yield* convertArticle(html, 'dokument', new Map([['atest', target]]), asset);
+    const { document } = yield* convertArticle(html, 'dokument', new Map([['atest', target]]), () => asset);
     expect(document.blocks.at(-2)).toMatchObject({
       spans: [{ link: { target, text: 'Atesty' }, type: 'link' }],
       type: 'paragraph',
@@ -90,5 +91,24 @@ it.effect('keeps ordinary first rows and maps only known local links inside cell
     expect(table?.firstRowIsHeader).toBeUndefined();
     expect(table?.rows[0]?.cells['c0']?.[0]).toMatchObject({ emphasis: 'strong', text: 'Dokument' });
     expect(table?.rows[0]?.cells['c1']?.[0]).toEqual({ link: { target, text: 'Atest' }, type: 'link' });
+  }),
+);
+
+it.effect('places inline images between runs without importing banners or the author portrait', () =>
+  Effect.gen(function* images() {
+    const html = fixture('chemicka-nebo').replace(
+      '<h2>',
+      '<p>Před<a href="/detail"><img src="/data/schema.png" alt="Řez kotvou"></a>Po<img src="/data/Akros-banner-blog-3mista.jpg"></p><h2>',
+    );
+    const inline = { ...asset, resourceId: '910d3cc3-5c88-4549-86a5-840aa486b81f' };
+    const { document } = yield* convertArticle(html, 'kotvy', new Map(), (url) =>
+      url === 'https://www.akros.cz/data/schema.png' ? inline : asset,
+    );
+    expect(document.blocks.filter((b) => b.type === 'mediaPlacement')).toHaveLength(1);
+    expect(document.blocks.slice(1, 4)).toMatchObject([
+      { spans: [{ text: 'Před' }] },
+      { alt: 'Řez kotvou', assetRef: inline, type: 'mediaPlacement' },
+      { spans: [{ text: 'Po' }] },
+    ]);
   }),
 );

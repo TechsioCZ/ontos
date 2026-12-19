@@ -221,6 +221,9 @@ catalogs:
     '@tiptap/starter-kit':
       specifier: 3.35.3
       version: 3.35.3
+    image-size:
+      specifier: 2.0.2
+      version: 2.0.2
     parse5:
       specifier: 8.1.1
       version: 8.1.1
@@ -553,6 +556,9 @@ importers:
       fallow:
         specifier: 3.22.0
         version: 3.22.0
+      image-size:
+        specifier: 'catalog:'
+        version: 2.0.2
       jose:
         specifier: 6.2.5
         version: 6.2.5
@@ -13293,6 +13299,12 @@ packages:
     resolution: {integrity: sha512-YChdK5txDjwGUvgR7oCJcLGkwi3LDh8Zx8tS7ndYciLEg/oOCL26VUBSUEtgS7EjiybcBqFxh5j0rAdDX7/bbg==}
     engines: {node: '>= 4'}
 
+  image-size@2.0.2:
+    resolution: {integrity: sha512-IRqXKlaXwgSMAMtpNzZa1ZAe8m+Sa1770Dhk8VkSsP9LS+iHD62Zd8FQKs8fbPiagBE7BzoFX23cxFnwshpV6w==}
+    engines: {node: '>=16.x'}
+    deprecated: Use latest 2.x please
+    hasBin: true
+
   immutable@5.1.9:
     resolution: {integrity: sha512-m8nVez3rwrgmWxtLMt1ZYXB2Lv7OKYn/disyxAlSDYAlKSlFoPPfIAmAM/M5xqL4m4C/wAPw7S2/CNaUii1Hxg==}
 
@@ -25742,6 +25754,8 @@ snapshots:
   ignore@5.3.2: {}
 
   ignore@7.0.11: {}
+
+  image-size@2.0.2: {}
 
   immutable@5.1.9: {}
 

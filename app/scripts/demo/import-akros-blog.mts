@@ -4,11 +4,14 @@
  * Other environments must explicitly supply all three of origin, tenant and company.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { NodeServices } from '@effect/platform-node';
 import { Config, Console, Effect, Equal, Exit, FileSystem, Layer, Option, Record, Ref, Schedule, Schema } from 'effect';
 import type { Redacted } from 'effect';
+import { Base64 } from 'effect/encoding';
+import { imageSize } from 'image-size';
+import { MediaAssetRefSchema } from '../../packages/core-runtime/src/resources/media-asset.ts';
 import { Command, Flag } from 'effect/cli';
 import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
@@ -49,20 +52,18 @@ import {
   PublishRevisionResultSchema,
   SaveRevisionPayloadSchema,
   SaveRevisionResultSchema,
+  UploadArticleImagePayloadSchema,
+  UploadArticleImageResultSchema,
 } from '../../verticals/content/shared/action-contracts.ts';
 
 import { convertArticle, articleUseKey } from './import-akros-article.mts';
-import { downloadCovers } from './akros-blog-covers.mts';
+import { downloadCovers, readCover } from './akros-blog-covers.mts';
 import { blogCatalog } from './akros-blog-catalog.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 
 const TENANT_SCOPE = { kind: 'TENANT' } as const;
 const KEY_NAME = 'akros-blog-import';
 
-const isMedia = (block: { readonly type: string }) => block.type === 'mediaPlacement';
-const hasMedia = (revision: typeof ContentRevisionPreviewResponseSchema.Type.revision | undefined) =>
-  revision?.document.blocks.some(isMedia) === true;
-const isBody = (block: { readonly type: string }) => !isMedia(block);
 const transportFailure = (e: DemoSeedError) => e.reason.endsWith('HttpClientError');
 const fail = (reason: string) => new DemoSeedError({ reason });
 /** A failure's tag, never its contents (which may carry a credential). */
@@ -88,6 +89,7 @@ type ContentCall = <P extends Schema.Top, R extends Schema.Top>(
   input: P,
   payload: P['Encoded'],
   output: R,
+  key?: string,
 ) => Effect.Effect<R['Type'], DemoSeedError, P['DecodingServices'] | P['EncodingServices'] | R['DecodingServices']>;
 
 /** Sends one request with the session's cookies and keeps the cookies it sets; a non-2xx answer fails. */
@@ -145,7 +147,7 @@ const openContent = (origin: string, tenantId: string, email: string, password: 
       ).pipe(Effect.ignore),
     );
 
-    const call: ContentCall = (route, input, payload, output) =>
+    const call: ContentCall = (route, input, payload, output, key) =>
       Effect.gen(function* callContent() {
         const assertion = yield* issueApiKeyGatewayContext(
           { audience: 'content' },
@@ -156,7 +158,9 @@ const openContent = (origin: string, tenantId: string, email: string, password: 
           'x-ontos-composition-revision': assertion.compositionRevision,
         };
         // An Action is written once under its own Idempotency-Key; a read sends none.
-        const headers = route.includes('/actions/') ? { ...asserted, 'idempotency-key': randomUUID() } : asserted;
+        const headers = route.includes('/actions/')
+          ? { ...asserted, 'idempotency-key': key ?? randomUUID() }
+          : asserted;
         const request = yield* HttpClientRequest.schemaBodyJson(input)(
           HttpClientRequest.post(`${new URL(assertion.apiBaseUrl, origin).href.replace(/\/$/u, '')}${route}`, {
             headers,
@@ -265,14 +269,17 @@ const command = Command.make(
           resourceType: 'core.media.asset',
           tenantId,
         } as const;
-        const convert = (post: (typeof posts)[number], asset = placeholder) =>
-          convertArticle(post.html, post.slug, targets, asset);
+
         const covers: string[] = [];
         for (const post of posts) {
-          const { document, image, warnings } = yield* convert(post);
-          covers.push(image);
+          const { document, warnings } = yield* convertArticle(post.html, post.slug, targets, (url) => {
+            covers.push(url);
+            return placeholder;
+          });
           if (options.dryRun) {
-            yield* Console.log(`${post.slug}: ${document.blocks.length} blocks, 1 cover, ${warnings.join('; ')}`);
+            yield* Console.log(
+              `${post.slug}: ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+            );
           }
         }
         if (options.dryRun) {
@@ -281,6 +288,8 @@ const command = Command.make(
         if (options.downloadCovers) {
           return yield* downloadCovers(options.inventory, covers);
         }
+        const receipts = `${options.inventory}/uploads`;
+        yield* fs.makeDirectory(receipts, { recursive: true });
         const password = yield* Config.Redacted('ONTOS_STAFF_PASSWORD');
         const client = yield* connectSeedClient(
           { legalEntityId: options.company, shellUrl: options.origin, tenantId },
@@ -296,6 +305,53 @@ const command = Command.make(
           }
         }
         const call = yield* openContent(options.origin, tenantId, options.email, password);
+        const withImages = Effect.fn('AKROS.withImages')(function* withImages(
+          post: (typeof posts)[number],
+          contentId: string,
+          variantId: string,
+        ) {
+          const { slug } = post;
+          const assets = new Map<string, typeof MediaAssetRefSchema.Type>();
+          const urls = new Set<string>();
+          yield* convertArticle(post.html, slug, targets, (url) => {
+            urls.add(url);
+            return placeholder;
+          });
+          for (const url of urls) {
+            const { bytes, filename } = yield* readCover(options.inventory, url);
+            const key = createHash('sha256')
+              .update(`${options.origin}:${tenantId}:${contentId}:${variantId}:`)
+              .update(bytes)
+              .digest('hex');
+            const receipt = `${receipts}/${key}`;
+            const codec = Schema.fromJsonString(MediaAssetRefSchema);
+            if (yield* fs.exists(receipt)) {
+              assets.set(url, yield* Schema.decodeUnknownEffect(codec)(yield* fs.readFileString(receipt)));
+              continue;
+            }
+            const { height, width } = yield* Effect.try({
+              catch: () => fail(`${url}: invalid dimensions`),
+              try: () => imageSize(bytes),
+            });
+            const { mediaAssetRef } = yield* call(
+              actionRoute('upload-article-image'),
+              UploadArticleImagePayloadSchema,
+              {
+                contentId,
+                image: { filename, full: { contentBase64: Base64.encode(bytes), height, width } },
+                variantId,
+              },
+              UploadArticleImageResultSchema,
+              key,
+            );
+            yield* fs.writeFileString(`${receipt}.part`, yield* Schema.encodeEffect(codec)(mediaAssetRef));
+            yield* fs.rename(`${receipt}.part`, receipt);
+            assets.set(url, mediaAssetRef);
+          }
+          return yield* convertArticle(post.html, slug, targets, (url) =>
+            Option.getOrThrow(Option.fromNullishOr(assets.get(url))),
+          );
+        });
         const byName = yield* existingArticles(call);
         const articles: {
           contentId: string;
@@ -356,11 +412,7 @@ const command = Command.make(
                     { contentId, revisionId: head, variantId },
                     ContentRevisionPreviewResponseSchema,
                   )).revision;
-            const { document: source, warnings } = yield* convert(post);
-            if (hasMedia(previous)) {
-              return yield* fail(`${slug}: refusing to remove existing media in the text pass`);
-            }
-            const document = { ...source, blocks: source.blocks.filter(isBody) };
+            const { document, warnings } = yield* withImages(post, contentId, variantId);
             const revisionId =
               head !== undefined && Equal.equals(previous?.document, document)
                 ? head
@@ -399,7 +451,7 @@ const command = Command.make(
               );
             }
             return yield* Console.log(
-              `${slug}: published ${document.blocks.length} blocks, cover pending, ${warnings.join('; ')}`,
+              `${slug}: published ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }),
           { discard: true },

@@ -39,7 +39,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   html: string,
   slug: string,
   targets: ReadonlyMap<string, ContentLinkTarget>,
-  assetRef: MediaAssetRef,
+  assetFor: (url: string) => MediaAssetRef,
 ) {
   const page = parse(html);
   const [main] = find(page, 'main');
@@ -132,7 +132,33 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   ) {
     return yield* new DemoSeedError({ reason: `${slug}: missing non-watermarked cover` });
   }
-  add({ alt: (attr(hero, 'alt') ?? '') || label(heading), assetRef, purpose: 'cover', type: 'mediaPlacement' });
+  const coverImage = { alt: (attr(hero, 'alt') ?? '') || label(heading), assetRef: assetFor(image) };
+  const banners = new Set([
+    'Akros-banner-blog-3mista.jpg',
+    'FVE-_banner-horizontalni_blog-konstrukce-ceny.jpg',
+    'FVE-_banner-horizontalni_blog-spojovaci-ceny.jpg',
+  ]);
+  const place = (node: Node) => {
+    const src = attr(node, 'src');
+    if (src === undefined || src === '' || node === hero || isPortrait(node)) {
+      return;
+    }
+    const source = URL.parse(src, url);
+    if (
+      !source ||
+      source.origin !== 'https://www.akros.cz' ||
+      !source.pathname.startsWith('/data/') ||
+      banners.has(source.pathname.split('/').at(-1) ?? '')
+    ) {
+      return;
+    }
+    const alt = attr(node, 'alt');
+    add({
+      assetRef: assetFor(source.href),
+      type: 'mediaPlacement',
+      ...(alt !== undefined && alt !== '' ? { alt } : { decorative: true as const }),
+    });
+  };
   let summary = '';
   let author = false;
   const bio: string[] = [];
@@ -157,6 +183,24 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       })),
     });
   };
+  const splitParagraph = (n: Node, visit: (child: Node) => void) => {
+    let run: DefaultTreeAdapterMap['childNode'][] = [];
+    const flush = () => {
+      if (run.length && 'tagName' in n) {
+        visit({ ...n, childNodes: run });
+      }
+      run = [];
+    };
+    for (const child of children(n)) {
+      if (tag(child) === 'img' || find(child, 'img').length) {
+        flush();
+        visit(child);
+      } else {
+        run.push(child);
+      }
+    }
+    flush();
+  };
   const visit = (n: Node) => {
     const name = tag(n);
     if (name === 'h3' && find(n, 'img').some(isPortrait)) {
@@ -170,6 +214,10 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       return;
     }
     if (name === 'p') {
+      if (find(n, 'img').length) {
+        splitParagraph(n, visit);
+        return;
+      }
       const words = spans(n);
       const value = spanText(words).trim();
       if (value) {
@@ -198,6 +246,9 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
     } else if (name === 'table') {
       table(n);
     } else {
+      if (name === 'img') {
+        place(n);
+      }
       for (const child of children(n)) {
         visit(child);
       }
@@ -211,6 +262,8 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   const [seoTitle] = find(page, 'title');
   const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema)({
     blocks,
+    coverImage,
+    ogImage: coverImage,
     title: label(heading),
     ...Record.getSomes({
       attribution: author ? Option.some({ author: bio[1], authorExperience: bio.slice(2).join(' ') }) : Option.none(),

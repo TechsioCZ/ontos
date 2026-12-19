@@ -240,6 +240,7 @@
     "@types/node": "^26.4.1",
     "effect": "4.1.4",
     "effect-rstest": "1.0.0",
+    "image-size": "catalog:",
     "esbuild": "0.28.2",
     "eslint-plugin-github": "6.1.2",
     "eslint-plugin-perfectionist": "5.12.1",
