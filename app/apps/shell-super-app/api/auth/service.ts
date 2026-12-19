@@ -22,11 +22,11 @@ import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'e
 
 import { AuthConfig } from './config.ts';
 import { staffPasswordLimits } from './staff-password-policy.ts';
+import { reserveStaffSignIn } from './db/staff-sign-in-throttle.ts';
 import { observeAuthenticationPhase, withAuthenticationTimeout } from './observability.ts';
 import type { AuthenticationPhase } from './observability.ts';
 import type { AuthConfigValue } from './config.ts';
 import { AuthDatabase } from './db/client.ts';
-import type { BetterAuthDatabaseAdapter } from './db/types.ts';
 import {
   AuthenticationInternalError,
   AuthenticationUnavailableError,
@@ -40,6 +40,7 @@ import type {
   AuthenticationUnavailableFailure,
   AuthenticationUnavailableReason,
   OntosIdentityForbiddenFailure,
+  StaffSignInThrottled,
   SwitchTenantRuntimeError,
   TenantAccessForbiddenFailure,
 } from './errors.ts';
@@ -230,7 +231,7 @@ export interface AuthenticationServiceContract {
     email: string,
     authenticationSecret: AuthenticationSecretInput,
     requestHeaders: Headers,
-  ) => Effect.Effect<AuthenticationResult, AuthenticationRuntimeError>;
+  ) => Effect.Effect<AuthenticationResult, AuthenticationRuntimeError | StaffSignInThrottled>;
   readonly signOut: (requestHeaders: Headers) => Effect.Effect<SignOutResult, AuthenticationRuntimeError>;
   readonly switchLegalEntity: (
     legalEntityId: string,
@@ -418,6 +419,7 @@ const fallbackClearingCookies = (configuration: AuthConfigValue): readonly strin
         sameSite: 'lax',
         secure: configuration.secureCookies,
       },
+      ipAddress: { disableIpTracking: true },
       useSecureCookies: configuration.secureCookies,
     },
     baseURL: configuration.baseUrl,
@@ -440,9 +442,9 @@ interface AuthenticationAssemblyOptions {
 }
 
 const assembleAuthenticationService = (
-  ...[configuration, databaseAdapter, resolver, options]: readonly [
+  ...[configuration, database, resolver, options]: readonly [
     configuration: AuthConfigValue,
-    databaseAdapter: BetterAuthDatabaseAdapter,
+    database: typeof AuthDatabase.Service,
     resolver: (typeof PrincipalResolver)['Service'],
     options: AuthenticationAssemblyOptions,
   ]
@@ -466,10 +468,11 @@ const assembleAuthenticationService = (
         sameSite: 'lax',
         secure: configuration.secureCookies,
       },
+      ipAddress: { disableIpTracking: true },
       useSecureCookies: configuration.secureCookies,
     },
     baseURL: configuration.baseUrl,
-    database: databaseAdapter,
+    database: database.adapter,
     databaseHooks: {
       session: {
         create: {
@@ -959,20 +962,22 @@ const assembleAuthenticationService = (
         ),
       ),
     signIn: (email, authenticationSecret, requestHeaders) =>
-      Effect.suspend(() =>
-        runAuthOperation(
-          'sign-in.credentials',
-          requestHeaders,
-          auth.api.signInEmail({
-            body: {
-              email,
-              password: revealAuthenticationSecret(authenticationSecret),
-            },
-            headers: requestHeaders,
-            returnHeaders: true,
-          }),
+      reserveStaffSignIn(database.executor, email, Redacted.make(configuration.secret)).pipe(
+        withAuthenticationTimeout('sign-in.throttle', requestHeaders),
+        Effect.flatMap(({ release }) =>
+          runAuthOperation(
+            'sign-in.credentials',
+            requestHeaders,
+            auth.api.signInEmail({
+              body: {
+                email,
+                password: revealAuthenticationSecret(authenticationSecret),
+              },
+              headers: requestHeaders,
+              returnHeaders: true,
+            }),
+          ).pipe(Effect.tap(() => release)),
         ),
-      ).pipe(
         Effect.flatMap((result) =>
           resolver.resolveDefaultBetterAuthUser(result.response.user.id).pipe(
             Effect.mapError(mapResolverError),
@@ -1092,7 +1097,7 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
     const database = yield* AuthDatabase;
     const resolver = yield* PrincipalResolver;
     const effectContext = yield* Effect.context();
-    return assembleAuthenticationService(configuration, database.adapter, resolver, {
+    return assembleAuthenticationService(configuration, database, resolver, {
       ...options,
       runResolverEffect: Effect.runPromiseWith(effectContext),
     });

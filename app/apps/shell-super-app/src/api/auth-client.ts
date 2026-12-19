@@ -140,6 +140,7 @@ import type {
   ShellCompositionRequest,
   ShellReloadRequiredProblem,
   ShellInternalProblem,
+  ShellRateLimitedProblem,
   IdentityProblem,
   ShellContentErasedProblem,
   ApiKeyIssueResponse,
@@ -202,6 +203,7 @@ export type ShellAuthenticationClientError =
   | Schema.SchemaError;
 
 export type ShellAuthenticationClientEffect<Success> = Effect.Effect<Success, ShellAuthenticationClientError>;
+export type SignInClientError = ShellAuthenticationClientError | ShellRateLimitedProblem;
 
 export type AvailableTenantsClientError =
   | TenantAuthenticationRequiredProblem
@@ -327,7 +329,7 @@ const invokeShellAuthenticationClient = <Success, Failure>(
 export const signIn = (
   payload: SignInPayload,
   options: ShellAuthenticationClientOptions = {},
-): ShellAuthenticationClientEffect<SignInResponse> =>
+): Effect.Effect<SignInResponse, SignInClientError> =>
   invokeShellAuthenticationClient(options, (client) => client.authentication.signIn({ payload }));
 
 export const currentSession = (

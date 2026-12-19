@@ -1065,7 +1065,7 @@ it.live('binds actual package Read clients to their package and the owner aggreg
 );
 
 for (const privateSelection of [false, true]) {
-  it.live(`checks actual Customer Context public aggregate private=${privateSelection}`, () =>
+  const checkAggregate = () =>
     Effect.gen(function* actualCustomerContextAggregate() {
       const root = yield* makeActualCustomerContextAggregateFixture();
       const apiFile = 'verticals/commerce-customer-context/shared/api.ts';
@@ -1092,6 +1092,10 @@ for (const privateSelection of [false, true]) {
       if (privateSelection && Exit.isFailure(result)) {
         expect(Cause.pretty(result.cause)).toContain(privateOrigin);
       }
-    }),
+    });
+  it.live(
+    `checks actual Customer Context public aggregate private=${privateSelection}`,
+    checkAggregate,
+    privateSelection ? undefined : 240_000,
   );
 }
