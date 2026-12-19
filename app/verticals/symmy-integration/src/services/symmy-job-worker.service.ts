@@ -56,10 +56,11 @@ const membershipOrderWaitMs = 30_000;
 const maximumPriceWaitMs = 86_400_000;
 /**
  * How long one delivery starts new effects. A full job outlasts any single claim lease and a lapsed claim loses its
- * authority to call owners, so the delivery stops here and is deferred, which spends no retry budget. The minute left
- * of the worker's lease covers the last started effect and the settlement.
+ * authority to call owners, so the delivery stops here and is deferred, which spends no retry budget. The lease
+ * itself stays short, because it is also how long a crashed delivery waits to be reclaimed; the ten seconds left of
+ * it cover the last started effect and the settlement.
  */
-export const SYMMY_JOB_DELIVERY_BUDGET_MS = 240_000;
+export const SYMMY_JOB_DELIVERY_BUDGET_MS = 20_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
 const sameOperation = (left: SymmyEffectAdapter['operation'], right: SymmyEffectAdapter['operation']) =>
   left.moduleId === right.moduleId &&
