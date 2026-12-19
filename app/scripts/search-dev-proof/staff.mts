@@ -67,12 +67,14 @@ export interface StaffBrowser {
 
 const signInAccount = (shellOrigin: string, account: ProofAccount) =>
   Effect.gen(function* signInOne() {
-    const step = `${account.email} signs in`;
+    const step = `${account.key} account signs in`;
     const browser = yield* Effect.acquireRelease(openShellBrowser(shellOrigin), (opened) =>
       Effect.gen(function* signOut() {
         const reply = yield* shellPost(opened, '/auth/sign-out', {}).pipe(Effect.timeoutOption('10 seconds'));
         if (Option.isNone(reply) || Option.isNone(decodeAnswer(SignOutResponseSchema, reply.value))) {
-          yield* record(check('cleanup', `${account.email} signs out`, 'FAIL', { expected: 'confirmed sign-out' }));
+          yield* record(
+            check('cleanup', `${account.key} account signs out`, 'FAIL', { expected: 'confirmed sign-out' }),
+          );
         }
       }),
     );
