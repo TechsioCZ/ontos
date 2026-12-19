@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Schema } from 'effect';
+import { Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { saveStorefrontSearchConfigurationDraftAction } from '../../src/actions/save-storefront-search-configuration-draft.action.ts';
@@ -93,29 +93,37 @@ describe('Search configuration draft split permissions', () => {
   it('refuses a Tenant target on the Storefront payload and a Storefront target on the Tenant payload', () => {
     const draft = { expectedDraftVersion: 0, options: [] };
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchConfigurationDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveStorefrontSearchConfigurationDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchConfigurationDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveTenantSearchConfigurationDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchConfigurationDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveTenantSearchConfigurationDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchConfigurationDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveStorefrontSearchConfigurationDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -169,29 +177,37 @@ describe('Search lexicon draft split permissions', () => {
   it('refuses a Tenant target on the Storefront payload and a Storefront target on the Tenant payload', () => {
     const draft = { changes: [], expectedDraftVersion: 0 };
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchLexiconDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveStorefrontSearchLexiconDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchLexiconDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveTenantSearchLexiconDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchLexiconDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveTenantSearchLexiconDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchLexiconDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveStorefrontSearchLexiconDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -249,29 +265,37 @@ describe('Search merchandising draft split permissions', () => {
   it('refuses a Tenant target on the Storefront payload and a Storefront target on the Tenant payload', () => {
     const draft = { expectedDraftVersion: 0, rules: [] };
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchMerchandisingDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveStorefrontSearchMerchandisingDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchMerchandisingDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(SaveTenantSearchMerchandisingDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveTenantSearchMerchandisingDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveTenantSearchMerchandisingDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(SaveStorefrontSearchMerchandisingDraftPayloadSchema)({
-        ...draft,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(SaveStorefrontSearchMerchandisingDraftPayloadSchema)({
+          ...draft,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -325,28 +349,36 @@ describe('Search configuration validation split permissions', () => {
   it('refuses a Tenant target on the Storefront payload and a Storefront target on the Tenant payload', () => {
     const validation = { expectedGeneration: 0, revisionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
     expect(
-      Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
-        ...validation,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
+          ...validation,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
-        ...validation,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Failure');
+      Exit.isFailure(
+        Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
+          ...validation,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
-        ...validation,
-        target: { kind: 'TENANT' },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(ValidateTenantSearchConfigurationPayloadSchema)({
+          ...validation,
+          target: { kind: 'TENANT' },
+        }),
+      ),
+    ).toBe(true);
     expect(
-      Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
-        ...validation,
-        target: { kind: 'STOREFRONT', storefrontAppId: shopA },
-      })._tag,
-    ).toBe('Success');
+      Exit.isSuccess(
+        Schema.decodeUnknownExit(ValidateStorefrontSearchConfigurationPayloadSchema)({
+          ...validation,
+          target: { kind: 'STOREFRONT', storefrontAppId: shopA },
+        }),
+      ),
+    ).toBe(true);
   });
 });
