@@ -184,7 +184,7 @@ interface Settings {
   readonly attributeBindingsMismatch?: boolean;
   readonly axis?: 'descriptive' | 'foreign' | 'missing' | 'valid';
   readonly catalogStale?: boolean;
-  readonly categoryDictionary?: 'available' | 'outage' | 'withdrawn';
+  readonly categoryDictionary?: 'available' | 'moved' | 'outage' | 'withdrawn';
   readonly changedDeadline?: number | null;
   readonly completePlan?: 'matches' | 'different' | 'substituted';
   readonly coverageStatus?: typeof stale | 'UNVERIFIABLE';
@@ -722,7 +722,13 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             reason: 'dictionary unavailable',
           });
         }
-        return yield* memory.structuredStore.readFacetDictionary(request, requestScope);
+        const dictionary = yield* memory.structuredStore.readFacetDictionary(request, requestScope);
+        return settings.categoryDictionary === 'moved'
+          ? {
+              ...dictionary,
+              basis: { ...dictionary.basis, activeRevision: String(BigInt(dictionary.basis.activeRevision) + 1n) },
+            }
+          : dictionary;
       }),
   });
   let catalogAnswered = false;
@@ -1649,6 +1655,31 @@ describe('shared discovery pipeline', () => {
       expect(yield* replacement.run(intent)).toMatchObject({ hits: [], total: 0 });
       expect(replacement.steps).toContain('dictionary');
     }),
+  );
+
+  it.effect(
+    'names a moved facet dictionary publication as FacetDictionaryPublicationMoved on the Guest timing record',
+    () =>
+      Effect.gen(function* movedCategoryDictionary() {
+        const filters = {
+          categories: [
+            {
+              moduleId: 'commerce.catalog',
+              resourceId: id('2'),
+              resourceType: 'commerce.catalog.product-category',
+              tenantId,
+            },
+          ],
+        };
+        const intent = yield* decodeListing({ ...requestInput, filters });
+        // Without restart the context has no fast handle, so the moved publication takes the non-fast refusal path.
+        const moved = yield* fixture({ categoryDictionary: 'moved' });
+        const observed = yield* observeGuestRefusal(moved.runResult(intent));
+        expect(observed.refusal).toBe('FacetDictionaryPublicationMoved');
+        expectUnavailable(observed.failure);
+        expect(moved.steps).toContain('dictionary');
+        expect(moved.requests).toHaveLength(0);
+      }),
   );
 
   it.effect('forwards only an explicit market selection through admission and coverage', () =>
