@@ -69,6 +69,8 @@ const RestoredMediaPinSchema = Schema.Literals(['changed', 'matches', 'not_recor
 type RestoredMediaPin = typeof RestoredMediaPinSchema.Type;
 
 export interface RestoredMediaReport {
+  /** Missing provider evidence is not evidence that the object is unencrypted. */
+  readonly atRestEncryption?: 'provider_advertised' | 'unverified';
   readonly mediaAssetId: string;
   readonly pin: RestoredMediaPin;
   /**
@@ -203,7 +205,10 @@ export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.veri
       integrity_failed: () => reportOf(row, 'integrity_failed', pin),
       missing_object: () => reportOf(row, 'missing_object', pin),
       unavailable: ({ reason }) => reportOf(row, 'unavailable', pin, reason),
-      verified: () => reportOf(row, 'verified', pin),
+      verified: ({ advertisesAtRestEncryption }): RestoredMediaReport => ({
+        ...reportOf(row, 'verified', pin),
+        atRestEncryption: advertisesAtRestEncryption === true ? 'provider_advertised' : 'unverified',
+      }),
     }),
   );
 });

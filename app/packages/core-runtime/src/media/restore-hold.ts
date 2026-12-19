@@ -114,6 +114,8 @@ export interface MediaRestoreHoldService {
    * `MediaUnavailable`: retryable once the operator has lifted the hold, and never evidence about the bytes.
    */
   readonly assertReleased: (tenantId: string) => Effect.Effect<void, MediaUnavailable>;
+  /** For restoring restrictions with END, never for authorizing a read or a new link. */
+  readonly isHeld: (tenantId: string) => boolean;
 }
 
 /**
@@ -148,6 +150,7 @@ export const makeMediaRestoreHold = (...policies: readonly MediaRestoreHoldPolic
           Effect.andThen(Effect.fail(mediaUnavailable(WITHHELD))),
         );
   },
+  isHeld: (tenantId) => combinedVerdict(policies, tenantId) !== 'allowed',
 });
 
 /** The key's text in one provider: an empty or blank value is unset, so an empty environment value never hides what the root file states. */

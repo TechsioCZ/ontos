@@ -1,6 +1,9 @@
+import { CATALOG_DOCUMENT_READER } from '@app/core-runtime/media/linked-owner';
 import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem, Path } from 'effect';
 import { expect, it } from 'effect-rstest';
+
+import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 
 /*
  * The Catalog side of the Core Media boundary (#1443, ADR-0031, ratified Q-D): the hard-wired `unavailableOwner` is
@@ -20,6 +23,15 @@ const codeOf = (text: string): string =>
     .replaceAll(/\/\*[\s\S]*?\*\//gu, '')
     .replaceAll(/^\/\/.*$/gmu, '')
     .replaceAll(/\s\/\/.*$/gmu, '');
+
+it('pins the direct Media read to the same scope-wide decision as the owner document read', () => {
+  const { descriptor } = catalogDocumentCurrentRead;
+  expect(descriptor).toMatchObject(CATALOG_DOCUMENT_READER);
+  expect(descriptor.accessDeclaration).toEqual(CATALOG_DOCUMENT_READER.accessDeclaration);
+  expect(descriptor.policies).toEqual([]);
+  expect(descriptor.accessOwnerFacts).toBeUndefined();
+  expect(descriptor.accessTarget).toBeUndefined();
+});
 
 const BOUNDARY_SOURCES = [
   'src/api/catalog-document-current.read.ts',
