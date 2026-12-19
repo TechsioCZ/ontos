@@ -635,9 +635,8 @@ composition, and any explicit lifecycle state other than inactive/active. A refu
 The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICLE` selected for the use
 `blog-<slug>` (Tenant target), one variant per market language (`cs`, `sk`, `en`). Content is Tenant level and
 `inactive` by default; the release installs it for the AKROS playground because `integration.symmy` is active there,
-and the reviewed scope also allows `activate-market-stage.mts --module commerce.content` as above. Staff write the articles in the
-back office under **Články** (`/cs/obsah/clanky`: list, create, edit, publish, unpublish; all through Content's
-Actions). `seed-akros-blog.mts` writes the demo articles through the same Actions under the person's own
+and the reviewed scope also allows `activate-market-stage.mts --module commerce.content` as above. Content has no editor
+screen yet, so `seed-akros-blog.mts` writes the demo articles through Content's Actions under the person's own
 short-lived API key:
 
 ```bash

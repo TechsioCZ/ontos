@@ -102,9 +102,6 @@ const catalog = [
   entry(ROUTING),
   entry(REGISTRY_READ, 'read', 'sensitive'),
   entry(ADMINISTRATION_READ, 'read', 'sensitive'),
-  entry('commerce.content.articles.view'),
-  entry('commerce.content.publication.publish', 'action', 'sensitive'),
-  entry('commerce.content.external-domain.change', 'action', 'sensitive'),
   entry('core.access.people.manage', 'admin', 'critical'),
 ];
 
@@ -704,25 +701,6 @@ it.effect('the e-shop role needs its page dependency but never requires unrelate
     expect(result.blockers).toEqual([]);
     expect(shell.people.get(id(11))?.assignments.map(({ roleId }) => roleId)).toContain(ESHOP_ROLE);
     expect(shell.people.get(id(12))?.assignments.map(({ roleId }) => roleId)).toContain(EXPEDICE_ROLE);
-  }),
-);
-
-it.effect('the tenant role may carry the Content blog editor, but never the external-domain decision', () =>
-  Effect.gen(function* contentEditorRights() {
-    const withRegistry = (keys: readonly string[]) =>
-      fakeShell({
-        roles: reviewedRoles.map((role) => (role.id === REGISTRY_ROLE ? tenantRole(REGISTRY_ROLE, keys) : role)),
-      });
-    const editor = withRegistry([
-      REGISTRY_READ,
-      'commerce.content.articles.view',
-      'commerce.content.publication.publish',
-    ]);
-    expect((yield* runWith(editor, true)).blockers).toEqual([]);
-    expect(editor.people.get(id(11))?.assignments.map(({ roleId }) => roleId)).toContain(REGISTRY_ROLE);
-    const domains = withRegistry([REGISTRY_READ, 'commerce.content.external-domain.change']);
-    expect((yield* failureOf(domains, true)).code).toBe('unsafe_permissions');
-    expect(domains.writes).toEqual([]);
   }),
 );
 

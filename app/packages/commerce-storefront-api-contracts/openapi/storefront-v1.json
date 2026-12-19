@@ -34357,6 +34357,12 @@
                               true
                             ]
                           },
+                          "sourcePriceTiers": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -34910,6 +34916,12 @@
                                   ]
                                 },
                                 "sourceUnitOwned": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourcePriceTiers": {
                                   "type": "boolean",
                                   "enum": [
                                     true
@@ -38532,6 +38544,12 @@
                               true
                             ]
                           },
+                          "sourcePriceTiers": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "symmyLinkRefusedAt": {
                             "type": "string"
                           },
@@ -39085,6 +39103,12 @@
                                   ]
                                 },
                                 "sourceUnitOwned": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourcePriceTiers": {
                                   "type": "boolean",
                                   "enum": [
                                     true
