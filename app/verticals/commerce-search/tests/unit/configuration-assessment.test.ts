@@ -894,3 +894,21 @@ it.effect('is ready for a storefront only once the unit of each group profile it
     expect(contentOnly.basis.scopes[0]?.slices.map((entry) => 'categoryUnitId' in entry)).toEqual([false, false]);
   }),
 );
+
+it.effect('keeps an active Products group with every text field off, because exact codes still match', () =>
+  Effect.gen(function* codeOnlyProducts() {
+    const input = yield* fixture();
+    const verifiedInput = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
+    const allTextFieldsOff = {
+      autocompleteLimits: { categories: 0, content: 0 },
+      fields: discoveryDefaultsV1.options.fields.map(({ key }) => ({ enabled: false, key })),
+      fullSearch: { categories: false, content: false },
+    } satisfies SearchOptionsPatch;
+    const candidate = { ...verifiedInput, policy: policyWith(allTextFieldsOff) };
+    const changed = yield* assessConfigurationReadiness(candidate);
+    expect(changed.problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+    expect(changed.laneRequests).toHaveLength(2);
+    const ready = yield* assessConfigurationReadiness(withVerified(candidate, changed.laneRequests));
+    expect(ready).toMatchObject({ laneRequests: [], outcome: 'READY', problems: [] });
+  }),
+);

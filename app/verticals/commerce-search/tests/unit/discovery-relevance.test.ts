@@ -17,6 +17,7 @@ import type { ValidatedMerchandisingRuleSet } from '../../src/configuration/merc
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { ConfigurationScopeSchema } from '../../src/configuration/policy/schema.ts';
+import type { SearchOptions } from '../../src/configuration/policy/schema.ts';
 import { buildCoreQuery } from '../../src/query/core-query.ts';
 import { planLexical } from '../../src/query/lexical-plan.ts';
 import { decodeListing } from '../../src/query/request.ts';
@@ -67,12 +68,21 @@ interface Product {
 const search = Effect.fnUntraced(function* search(
   query: string,
   products: readonly Product[],
-  { sort, ...ranking }: { readonly merchandising?: ValidatedMerchandisingRuleSet; readonly sort?: 'TITLE_ASC' } = {},
+  {
+    fields,
+    sort,
+    ...ranking
+  }: {
+    readonly fields?: SearchOptions['fields'];
+    readonly merchandising?: ValidatedMerchandisingRuleSet;
+    readonly sort?: 'TITLE_ASC';
+  } = {},
 ) {
+  const searchPolicy = fields === undefined ? policy : { ...policy, options: { ...policy.options, fields } };
   const intent = yield* decodeListing(sort === undefined ? { languageTag, query } : { languageTag, query, sort });
   const lexicalPlan = yield* planLexical(
     query,
-    { ...policy, lexicon: [synonym], protectedIdentityTerms: [] },
+    { ...searchPolicy, lexicon: [synonym], protectedIdentityTerms: [] },
     { capability: commerceSearchCapabilityStates['morphology.cs'], identity },
   );
   const profile = yield* discoveryStructuredProfile({
@@ -80,7 +90,7 @@ const search = Effect.fnUntraced(function* search(
     group,
     language: languageTag,
     metrics: [],
-    options: policy.options,
+    options: searchPolicy.options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
   const request = yield* buildCoreQuery({
@@ -94,7 +104,7 @@ const search = Effect.fnUntraced(function* search(
     metrics: {},
     now: DateTime.makeUnsafe(1000),
     pageSize: 12,
-    policy,
+    policy: searchPolicy,
     profileFingerprint,
     unit: {
       ...owner,
@@ -111,6 +121,8 @@ const search = Effect.fnUntraced(function* search(
     profile,
     slicePin: coreSearchStableJson(lexicalScope),
   };
+  const titleRole = discoveryFieldRole({ kind: 'PRODUCT_TITLE' });
+  const indexesTitle = profile.roles.some(({ key }) => key === titleRole);
   const documents = products.map(({ code, id, title }) =>
     Result.getOrThrow(
       buildStructuredIndexDocument({
@@ -126,7 +138,7 @@ const search = Effect.fnUntraced(function* search(
           structured: {
             codes: code ? [{ ...code, state: 'current', target: id }] : [],
             facets: [],
-            fields: [{ role: discoveryFieldRole({ kind: 'PRODUCT_TITLE' }), text: title }],
+            fields: indexesTitle ? [{ role: titleRole, text: title }] : [],
             members: [],
             metrics: [],
           },
@@ -262,6 +274,19 @@ describe('Product discovery relevance', () => {
           'd',
         ]);
       }
+    }),
+  );
+  it.effect('keeps exact current codes searchable when every Product text field is off, with no text match', () =>
+    Effect.gen(function* codeOnly() {
+      const fields = discoveryDefaultsV1.options.fields.map((field) => ({ ...field, enabled: false }));
+      const products = [
+        { id: 'a', title: 'AB1234' },
+        { code: { kind: 'sku' as const, value: 'AB1234' }, id: 'z', title: 'Zinc' },
+      ];
+      expect(yield* search('AB1234', products, { fields })).toEqual([
+        { codeMatches: [{ kind: 'sku', state: 'current', target: 'z' }], id: 'z', protected: true, tier: null },
+      ]);
+      expect(yield* search('Zinc', products, { fields })).toEqual([]);
     }),
   );
 });

@@ -303,8 +303,10 @@ export type CoreSearchWeightClass = (typeof CORE_SEARCH_WEIGHT_CLASSES)[number];
 /**
  * Index-time profile. Any change needs a new generation; a read or a change whose fingerprint
  * differs from the active scope is refused. `roles` order is the position-budget order; `metrics`
- * order is the positional layout of every metric array. A morphology analyzer needs language `cs`.
- * A profile is trusted only after it decodes against this schema.
+ * order is the positional layout of every metric array. An empty `roles` list is legal: the
+ * documents of that profile index no text and are found only by their exact codes, facets and
+ * other fields outside the profile. A morphology analyzer needs language `cs`. A profile is
+ * trusted only after it decodes against this schema.
  */
 const STRUCTURED_LANGUAGES = ['cs', 'en'] as const;
 /** Only Czech has an attested inflection lexicon; every other language indexes without morphology. */
@@ -332,7 +334,7 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
    */
   leadingTitle: Schema.optionalKey(Schema.Literal(true)),
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
-  roles: Schema.NonEmptyArray(
+  roles: Schema.Array(
     Schema.Struct({
       /**
        * Each word of a connector-joined token of this role (`Mikiny/svetry`, `Hi-Fi`, `A4/A5`) is

@@ -79,7 +79,8 @@ export const discoveryStructuredProfile = Effect.fn('CommerceSearch.discoveryStr
         return group === CATEGORIES && key.kind === CATEGORY_TITLE ? { ...role, connectorWords: true } : role;
       }),
     };
-    // Core rejects empty profiles, duplicate roles (including shortened UUID collisions) and excessive roles.
+    // Core accepts an empty Product profile (every text field off, exact codes still match) and rejects
+    // duplicate roles (including shortened UUID collisions) and excessive roles.
     return yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' })(
       group !== PRODUCTS && titleOn ? { ...base, leadingTitle: true } : base,
     ).pipe(Effect.mapError((cause) => new EffectivePolicyInvalid({ cause, reason: 'INVALID_EFFECTIVE_OPTIONS' })));
