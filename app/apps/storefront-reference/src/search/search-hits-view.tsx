@@ -64,14 +64,6 @@ export const ProductHits = ({
                 ),
             )}
             {stock !== undefined && <p>{labels.search.stock[stock.state]}</p>}
-            {stock?.variants.map(
-              ({ available, variantId }) =>
-                available !== undefined && (
-                  <p key={variantId}>
-                    {available.amount} {available.unitId}
-                  </p>
-                ),
-            )}
             {prices?.length === 0 && <p>{results.noPrice}</p>}
             {prices?.map((price) => (
               <p key={`${price.variantId}:${price.packageId ?? ''}`}>
