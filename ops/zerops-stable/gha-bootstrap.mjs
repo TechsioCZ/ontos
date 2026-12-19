@@ -8,6 +8,8 @@
 //
 //   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… DEV_EXTRA_ACCOUNTS_JSON=… \
 //     node ops/zerops-stable/gha-bootstrap.mjs accounts --config DEV.json [--apply]
+//   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… \
+//     node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config DEV.json --apply
 //
 // Without --apply each phase only reads and prints what it would do. The runner must be on the project's VPN
 // (database and `ssh app`). The app workspace must be installed and checked out cleanly at TAG.
@@ -29,6 +31,8 @@
 //   plus the extra accounts of DEV_EXTRA_ACCOUNTS_JSON (mergeExtraAccounts), through the same native bootstrap on the
 //   app container: dry run, a plan check that refuses a replaced password or anybody leaving, a native db18 backup,
 //   the commit and the verifying dry run, then each extra tenant's modules, activated by its owner.
+// commerce-portal (every install of a running project, after the app install): each storefront tenant's Commerce
+//   portal as after-app leaves it (commercePortal). It replaces the token-only portal principal of earlier releases.
 // Every step is idempotent and no issued key exists only in memory, so after-app reruns until it completes (the
 // workflow runs it again on a `bootstrap-fronts` install).
 //
@@ -565,8 +569,14 @@ export const runSalesData = (input, { run = spawnSync } = {}) => {
  * the external identity provider's workload, never a storefront client (the Shell keeps a Principal that ever held
  * `commerce.storefront-client` token-only and refuses its key on every external identity endpoint).
  */
-export const COMMERCE_PORTAL_PRINCIPAL = 'commerce-portal';
+export const COMMERCE_PORTAL_PRINCIPAL = 'commerce-identity-provider';
 export const COMMERCE_PORTAL_WORKLOADS = Object.freeze(['core.identity-provider']);
+/**
+ * The portal principal of the releases that also registered it for `commerce.storefront-client`. Workload bindings are
+ * additive and the Shell keeps such a Principal token-only for good, so its key can never call the external identity
+ * endpoints again: ensureCommercePortal gives the tenant a new principal and key and revokes this one's key.
+ */
+export const TOKEN_ONLY_PORTAL_PRINCIPAL = 'commerce-portal';
 const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 /**
@@ -604,45 +614,122 @@ const readOwnerSecrets = async (store, config) => {
   }
 };
 
+/** The tenant credentials stored in COMMERCE_TENANT_CREDENTIALS; a malformed value is refused, never guessed. */
+const parseTenantCredentials = (text) => {
+  if (text === undefined) return {};
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return fail('COMMERCE_TENANT_CREDENTIALS of the app is not JSON');
+  }
+  if (!isRecord(value)) fail('COMMERCE_TENANT_CREDENTIALS of the app must be an object of tenant credentials');
+  return value;
+};
+
+/** One tenant's stored key pair, or undefined; a malformed entry is refused, never guessed. */
+const storedCredentialOf = (credentials, tenantId, slug) => {
+  const entry = credentials[tenantId];
+  if (entry === undefined) return undefined;
+  if (
+    !isRecord(entry) ||
+    typeof entry.coreIdentityApiKey !== 'string' ||
+    entry.coreIdentityApiKey.length === 0 ||
+    typeof entry.gatewayApiKey !== 'string' ||
+    entry.gatewayApiKey.length === 0
+  ) {
+    return fail(`COMMERCE_TENANT_CREDENTIALS entry of ${slug} is not a core identity and gateway key pair`);
+  }
+  return entry;
+};
+
+/**
+ * Confirms the stored key pair is the managed key the Shell lists. The list names only the key's first characters
+ * (`start`) and one key serves as both fields; no prefix or another prefix is refused, never taken as a match.
+ */
+const assertStoredMatchesKey = (stored, key, message) => {
+  if (typeof key?.start !== 'string' || key.start.length === 0) {
+    return fail(`${message}; the Shell names no key prefix to confirm it`);
+  }
+  if (!stored.coreIdentityApiKey.startsWith(key.start) || !stored.gatewayApiKey.startsWith(key.start)) {
+    return fail(message);
+  }
+};
+
 /**
  * Each storefront tenant's Commerce portal principal and managed key, issued natively through the Shell as the tenant
  * owner. One key serves as both the Core identity and the gateway key (commerce-portal.mts). A key already in the
- * app's COMMERCE_TENANT_CREDENTIALS is kept; a principal with a key that is not stored there is refused, because
- * rotating it is a deliberate act. Each new key is handed to `persist` with the whole map before the next tenant, so
- * a failure never leaves an issued key unstored. Returns the credentials map and the portal workloads.
+ * app's COMMERCE_TENANT_CREDENTIALS is kept; a principal with a key that is not stored there, or another key than the
+ * stored one, is refused, because rotating it is a deliberate act. A tenant set up by an earlier release stores the key
+ * of its token-only principal (TOKEN_ONLY_PORTAL_PRINCIPAL): it gets the new principal and key in its place, and the
+ * old principal is returned in `retired` for retireTokenOnlyPortals. Each new key is handed to `persist` with the whole
+ * map before the next tenant, so a failure never leaves an issued key unstored. Returns the credentials map, the portal
+ * workloads and whether anything is left to apply.
  */
 export const ensureCommercePortal = async ({ bundle, config, log, persist, shellClient, store }) => {
   const owners = await readOwnerSecrets(store, config);
-  const storedText = owners['commerce-customer-context']?.COMMERCE_TENANT_CREDENTIALS;
-  const credentials = storedText === undefined ? {} : JSON.parse(storedText);
+  const credentials = parseTenantCredentials(
+    owners['commerce-customer-context']?.COMMERCE_TENANT_CREDENTIALS,
+  );
   const workloads = [];
+  const retired = [];
+  let changed = false;
   for (const tenant of bundle.spec.tenants.filter(({ storefronts }) => storefronts.length > 0)) {
     const written = bundle.accounts.tenants.find(({ slug }) => slug === tenant.slug);
     const owner = written.accounts.find(({ grants }) => grants.owner);
     const cookie = await shellClient.signIn(owner.email, bundle.passwords.get(owner.email.toLowerCase()));
-    const found = (await shellClient.listManaged(cookie)).filter(({ displayName }) => displayName === COMMERCE_PORTAL_PRINCIPAL);
+    const managed = await shellClient.listManaged(cookie);
+    const found = managed.filter(({ displayName }) => displayName === COMMERCE_PORTAL_PRINCIPAL);
     if (found.length > 1) fail(`tenant ${tenant.slug} has ${found.length} principals named ${COMMERCE_PORTAL_PRINCIPAL}`);
     if (found[0] !== undefined && (found[0].kind !== 'service' || found[0].principalStatus !== 'active')) {
       fail(`${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} is not an active service principal`);
     }
-    const hasKey = found[0]?.key !== null && found[0]?.key !== undefined;
-    const stored = credentials[written.tenantId] !== undefined;
-    if (hasKey !== stored) {
-      fail(
-        hasKey
-          ? `${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} has a key that COMMERCE_TENANT_CREDENTIALS lacks; rotate it deliberately`
-          : `COMMERCE_TENANT_CREDENTIALS holds ${tenant.slug} but the Shell has no key for it`,
+    const tokenOnly = managed.filter(
+      ({ displayName, key }) =>
+        displayName === TOKEN_ONLY_PORTAL_PRINCIPAL && key !== null && key !== undefined,
+    );
+    if (tokenOnly.length > 1) fail(`tenant ${tenant.slug} has ${tokenOnly.length} keyed principals named ${TOKEN_ONLY_PORTAL_PRINCIPAL}`);
+    const current = found[0]?.key ?? null;
+    const stored = storedCredentialOf(credentials, written.tenantId, tenant.slug);
+    if (current !== null && stored === undefined) {
+      fail(`${COMMERCE_PORTAL_PRINCIPAL} of ${tenant.slug} has a key that COMMERCE_TENANT_CREDENTIALS lacks; rotate it deliberately`);
+    }
+    if (current !== null && stored !== undefined) {
+      assertStoredMatchesKey(
+        stored,
+        current,
+        `COMMERCE_TENANT_CREDENTIALS holds another key of ${tenant.slug} than ${COMMERCE_PORTAL_PRINCIPAL}'s; rotate it deliberately`,
+      );
+    }
+    if (current === null && stored !== undefined && tokenOnly.length === 0) {
+      fail(`COMMERCE_TENANT_CREDENTIALS holds ${tenant.slug} but the Shell has no key for it`);
+    }
+    if (current === null && stored !== undefined) {
+      assertStoredMatchesKey(
+        stored,
+        tokenOnly[0].key,
+        `COMMERCE_TENANT_CREDENTIALS holds another key of ${tenant.slug} than ${TOKEN_ONLY_PORTAL_PRINCIPAL}'s; rotate it deliberately`,
       );
     }
     const principalId =
       found[0]?.principalId ??
-      (await shellClient.createServicePrincipal(cookie, COMMERCE_PORTAL_PRINCIPAL, `stable-commerce-portal-${config.projectId}-${written.tenantId}`));
-    if (!hasKey) {
+      (await shellClient.createServicePrincipal(
+        cookie,
+        COMMERCE_PORTAL_PRINCIPAL,
+        `stable-${COMMERCE_PORTAL_PRINCIPAL}-${config.projectId}-${written.tenantId}`,
+      ));
+    if (current === null) {
       const key = await shellClient.issueManagedKey(cookie, principalId, COMMERCE_PORTAL_PRINCIPAL);
       credentials[written.tenantId] = { coreIdentityApiKey: key, gatewayApiKey: key };
       await persist(credentials);
-      log(`issued the Commerce portal key of ${tenant.slug} (value withheld)`);
+      changed = true;
+      log(
+        stored === undefined
+          ? `issued the Commerce portal key of ${tenant.slug} (value withheld)`
+          : `replaced the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} key of ${tenant.slug} with ${COMMERCE_PORTAL_PRINCIPAL}'s (value withheld)`,
+      );
     }
+    retired.push(...tokenOnly.map((principal) => ({ cookie, principal, slug: tenant.slug })));
     workloads.push({
       apiKeyName: COMMERCE_PORTAL_PRINCIPAL,
       displayName: COMMERCE_PORTAL_PRINCIPAL,
@@ -651,7 +738,31 @@ export const ensureCommercePortal = async ({ bundle, config, log, persist, shell
       tenantId: written.tenantId,
     });
   }
-  return { credentials, workloads };
+  return { changed: changed || retired.length > 0, credentials, retired, workloads };
+};
+
+/**
+ * Revokes the keys of the token-only portal principals ensureCommercePortal replaced. It runs only once the app runs
+ * the new key, and it is the last step: until it has run, every rerun still finds them and restarts the app again.
+ */
+export const retireTokenOnlyPortals = async ({ log, retired, shellClient }) => {
+  for (const { cookie, principal, slug } of retired) {
+    const { authBindingId, bindingStatus } = principal.key;
+    if (
+      typeof authBindingId !== 'string' ||
+      authBindingId.length === 0 ||
+      (bindingStatus !== 'active' && bindingStatus !== 'disabled')
+    ) {
+      fail(`the key of the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} of ${slug} is not an active or disabled managed key`);
+    }
+    await shellClient.revokeManagedKey(cookie, {
+      authBindingId,
+      expectedStatus: bindingStatus,
+      principalId: principal.principalId,
+      reason: `Token-only Commerce portal principal; ${COMMERCE_PORTAL_PRINCIPAL} replaces it`,
+    });
+    log(`revoked the key of the token-only ${TOKEN_ONLY_PORTAL_PRINCIPAL} of ${slug}`);
+  }
 };
 
 /** The portal's owner secrets: tenant credentials and verification grants for Commerce, the deployment for the Shell. */
@@ -694,6 +805,66 @@ export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 *
   }
 };
 
+/**
+ * ensureCommercePortal with each key stored as it is issued, then the portal's whole owner secrets (credentials,
+ * verification grants, the Shell's identity deployment). Merged per owner (secrets.mjs mergeOwnerSecrets): the stored
+ * auth secrets and every other setting stay. Returns ensureCommercePortal's answer, `changed` also when only the
+ * derived secrets changed.
+ */
+const storeCommercePortal = async ({ bundle, config, deps, log }) => {
+  const storeOwnerSecrets = (owners) =>
+    deps.applySecrets({
+      apply: true,
+      bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { [OWNER_SECRETS]: JSON.stringify(owners) } } },
+      confirmRotation: true,
+      config,
+    });
+  const portal = await ensureCommercePortal({
+    bundle,
+    config,
+    log,
+    persist: (credentials) =>
+      storeOwnerSecrets({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: JSON.stringify(credentials) } }),
+    shellClient: deps.shellClient,
+    store: deps.store,
+  });
+  const stored = await storeOwnerSecrets(portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads)));
+  return { ...portal, changed: portal.changed || stored.changes.some(({ action }) => action !== 'unchanged') };
+};
+
+/**
+ * Every install of a running project (the first install runs after-app instead): each storefront tenant's Commerce
+ * portal principal, key, secrets and workload, as after-app leaves them. A tenant whose portal is still the token-only
+ * principal of an earlier release gets its replacement here, so an upgraded project completes registrations again
+ * without an operator. The app restarts only when something changed, and the token-only keys are revoked last.
+ */
+export const commercePortal = async ({ bundle, config, deps, log }) => {
+  const services = await deps.assertServices(config);
+  if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before the Commerce portal`);
+  const portal = await storeCommercePortal({ bundle, config, deps, log });
+  const registrations = {
+    schemaVersion: 1,
+    tenants: bundle.spec.tenants
+      .filter(({ storefronts }) => storefronts.length > 0)
+      .map(({ slug }) => {
+        const written = bundle.accounts.tenants.find((tenant) => tenant.slug === slug);
+        const owner = written.accounts.find(({ grants }) => grants.owner);
+        return { ownerPrincipalId: owner.principalId, tenantId: written.tenantId, workloads: [] };
+      }),
+  };
+  log('workloads: Commerce portal registrations');
+  deps.remote(workloadsScript(withPortalWorkloads(registrations, portal.workloads), true));
+  if (!portal.changed) {
+    log('Commerce portal: unchanged');
+    return { changed: false };
+  }
+  log('restarting app so it runs the stored Commerce portal secrets');
+  await deps.restartApp();
+  await deps.waitForShell();
+  await retireTokenOnlyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
+  return { changed: true, retired: portal.retired.map(({ slug }) => slug) };
+};
+
 export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   const services = await deps.assertServices(config);
   if (services.app.status !== 'ACTIVE') fail(`app is ${services.app.status}; deploy the app before after-app`);
@@ -723,24 +894,7 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   } finally {
     rmSync(keysDir, { force: true, recursive: true });
   }
-  // Merged per owner (secrets.mjs mergeOwnerSecrets): the stored auth secrets and every other setting stay.
-  const storeOwnerSecrets = (owners) =>
-    deps.applySecrets({
-      apply: true,
-      bundle: { projectId: config.projectId, schemaVersion: 1, services: { app: { [OWNER_SECRETS]: JSON.stringify(owners) } } },
-      confirmRotation: true,
-      config,
-    });
-  const portal = await ensureCommercePortal({
-    bundle,
-    config,
-    log,
-    persist: (credentials) =>
-      storeOwnerSecrets({ 'commerce-customer-context': { COMMERCE_TENANT_CREDENTIALS: JSON.stringify(credentials) } }),
-    shellClient: deps.shellClient,
-    store: deps.store,
-  });
-  await storeOwnerSecrets(portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads)));
+  const portal = await storeCommercePortal({ bundle, config, deps, log });
   log('workloads: storefront and Commerce portal registrations');
   deps.remote(workloadsScript(withPortalWorkloads(registrations, portal.workloads), true));
   // Zerops gives a container its secret variables when it starts. A run that stored them earlier and failed before
@@ -748,6 +902,7 @@ export const afterApp = async ({ apply, bundle, config, deps, log }) => {
   log('restarting app so it runs the stored owner secrets');
   await deps.restartApp();
   await deps.waitForShell();
+  await retireTokenOnlyPortals({ log, retired: portal.retired, shellClient: deps.shellClient });
   const selling = Object.entries(bundle.modules)
     .filter(([, keys]) => keys.includes('demo.merchandise') || keys.includes('finance.billing') || keys.includes('commerce.tax'))
     .map(([slug]) => slug);
@@ -1010,17 +1165,18 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access --config DEV.json [--apply]';
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|commerce-portal --config DEV.json [--apply]';
+const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'commerce-portal'];
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
-  if (!['before-app', 'after-app', 'accounts', 'accounts-access'].includes(phase)) fail(USAGE);
+  if (!['before-app', 'after-app', ...UNTAGGED_PHASES].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
     options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
-  if (!values.config || phase.startsWith('accounts') === Boolean(values.tag)) fail(USAGE);
+  if (!values.config || UNTAGGED_PHASES.includes(phase) === Boolean(values.tag)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
@@ -1074,27 +1230,26 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
     });
   }
   const store = createSecretStore({ token: env.ZEROPS_TOKEN });
-  return afterApp({
-    apply: values.apply,
-    bundle,
-    config,
-    deps: {
-      applySecrets: (input) => applySecrets({ ...input, assertServices, store }),
-      assertServices,
-      portalDeployment: (workloads) => runPortalDeployment(workloads),
-      restartApp: async () => {
-        await client.stopService(config.services.app);
-        await client.startService(config.services.app);
-      },
-      waitForShell: () => waitForShell(config.origins.shell),
-      remote: (script) => runRemote(script),
-      salesData: (input) => runSalesData(input),
-      shellClient: makeShellIdentityClient({ origin: config.origins.shell }),
-      store,
-      taxBaseline: (input) => runTaxBaseline(input),
+  const deps = {
+    applySecrets: (input) => applySecrets({ ...input, assertServices, store }),
+    assertServices,
+    portalDeployment: (workloads) => runPortalDeployment(workloads),
+    restartApp: async () => {
+      await client.stopService(config.services.app);
+      await client.startService(config.services.app);
     },
-    log,
-  });
+    waitForShell: () => waitForShell(config.origins.shell),
+    remote: (script) => runRemote(script),
+    salesData: (input) => runSalesData(input),
+    shellClient: makeShellIdentityClient({ origin: config.origins.shell }),
+    store,
+    taxBaseline: (input) => runTaxBaseline(input),
+  };
+  if (phase === 'commerce-portal') {
+    if (!values.apply) fail('commerce-portal changes the running project; run it with --apply');
+    return commercePortal({ bundle, config, deps, log });
+  }
+  return afterApp({ apply: values.apply, bundle, config, deps, log });
 };
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

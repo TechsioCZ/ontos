@@ -330,6 +330,13 @@ export const makeShellIdentityClient = ({ fetch: request = fetch, origin }) => {
         ? body.secret
         : refuse(`No key issued for ${name}`);
     },
+    revokeManagedKey: async (cookie, { authBindingId, expectedStatus, principalId, reason }) => {
+      await post(
+        '/identity/api-keys/managed/status',
+        { authBindingId, expectedStatus, newStatus: 'revoked', principalId, reason, scope: 'tenant-managed' },
+        { cookie, 'idempotency-key': `stable-revoke-${authBindingId}` },
+      );
+    },
     listManaged: async (cookie) => {
       const items = [];
       for (let offset = 0; offset !== null;) {

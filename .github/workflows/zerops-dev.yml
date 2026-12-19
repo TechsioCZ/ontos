@@ -402,6 +402,14 @@ jobs:
             | select($install.versions[$service] != null or ($install.pushed | index($service)) != null)
             | ($c.origins[$origin] | sub("^https://"; "") | sub("[:/].*$"; "")), $c.services[$service], ($port | tostring)' "$INSTALL")
           bash app/scripts/zerops/route-stage-domains.sh "${routes[@]}"
+      # A running project's Commerce portal, as after-app leaves a fresh one: a tenant whose portal is still the
+      # token-only principal of an earlier release gets its replacement. Idempotent; restarts the app only on a change.
+      - name: Reconcile the Commerce portal
+        if: steps.plan.outputs.bootstrap != 'true'
+        env:
+          ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
+          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+        run: node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config "$STABLE_CONFIG" --apply
       # A new routing answers HTTPS only once Zerops has its certificate: up to fifteen minutes.
       - name: Wait for the Shell origin to answer HTTPS
         if: steps.plan.outputs.bootstrap == 'true'
