@@ -2,7 +2,8 @@
 # neither replaces a pending delivery nor waits behind one (a burst of demo pushes would otherwise cancel it).
 # A push to demo/sales-crm that changes ops/zerops-dev/demo-setup.request runs it with that file's request (JSON:
 # mode demo-modules|demo-storefront-client, modules, redrive_search, release_project_refresh, recipient and an optional
-# release_title_rebuild).
+# release_title_rebuild). It can also be dispatched with --ref demo/sales-crm and a `request` input holding the same
+# JSON, so that a setup runs without a push and so without a new delivery; an empty input uses the file.
 name: Zerops Dev Demo Setup
 on:
   push:
@@ -10,6 +11,13 @@ on:
       - demo/sales-crm
     paths:
       - ops/zerops-dev/demo-setup.request
+  # The same setup against whatever DEV runs now, without a push and so without a new delivery.
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Setup request JSON, as ops/zerops-dev/demo-setup.request holds it (empty = that file)
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -28,19 +36,27 @@ jobs:
       name: sales-stable
       deployment: false
     steps:
-      - name: Checkout the pushed DEV revision
+      - name: Checkout the DEV revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Read the setup request
         id: request
+        env:
+          REQUEST: ${{ inputs.request }}
         run: |
           set -euo pipefail
           request=ops/zerops-dev/demo-setup.request
+          if [[ -n "$REQUEST" ]]; then
+            umask 077
+            request="$RUNNER_TEMP/request.json"
+            printf '%s\n' "$REQUEST" >"$request"
+          fi
           jq -e '(.mode == "demo-modules" or .mode == "demo-storefront-client") and (.modules | type == "string")
             and (.redrive_search | type == "boolean") and (.release_project_refresh | type == "string")
-            and (.recipient | type == "string") and ((.release_title_rebuild // "") | type == "string")' "$request" >/dev/null
+            and (.recipient | type == "string") and ((.release_title_rebuild // "") | type == "string")
+            and ([.. | strings | test("[\\r\\n]")] | any | not)' "$request" >/dev/null
           jq -r '"mode=\(.mode)", "modules=\(.modules)", "redrive_search=\(.redrive_search)",
             "release_project_refresh=\(.release_project_refresh)", "recipient=\(.recipient)",
             "release_title_rebuild=\(.release_title_rebuild // "")"' "$request" >>"$GITHUB_OUTPUT"
