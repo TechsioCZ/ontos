@@ -221,6 +221,9 @@ catalogs:
     '@tiptap/starter-kit':
       specifier: 3.35.3
       version: 3.35.3
+    parse5:
+      specifier: 8.1.1
+      version: 8.1.1
   ultramodern:
     '@modern-js/adapter-rstest':
       specifier: npm:@bleedingdev/modern-js-adapter-rstest@3.11.3-ultramodern.18
@@ -580,6 +583,9 @@ importers:
       oxlint-plugin-react-doctor:
         specifier: 0.9.23
         version: 0.9.23(patch_hash=2ff95b769ec52d02adfaa4f47fe4686288d9773fd9ebbc16118ba0d51c7486f7)
+      parse5:
+        specifier: 'catalog:'
+        version: 8.1.1
       playwright-core:
         specifier: 1.64.0
         version: 1.64.0

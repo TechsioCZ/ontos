@@ -630,34 +630,32 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
 
-### AKROS blog articles (Content) on stage
+### Import the Czech AKROS blog into Content
 
-The AKROS storefront renders `/blog` and `/blog/<slug>` from Content: an `ARTICLE` selected for the use
-`blog-<slug>` (Tenant target), one variant per market language (`cs`, `sk`, `en`). Content is Tenant level and
-`inactive` by default; the release installs it for the AKROS playground because `integration.symmy` is active there,
-and the reviewed scope also allows `activate-market-stage.mts --module commerce.content` as above. Staff write the articles in the
-back office under **Články** (`/cs/obsah/clanky`: list, create, edit, publish, unpublish; all through Content's
-Actions). `seed-akros-blog.mts` writes the demo articles through the same Actions under the person's own
-short-lived API key:
+Run from `app`. Save `https://www.akros.cz/blog-text-100` and inventory its article links in `posts.json`
+(an array of `{ "url": "https://www.akros.cz/<slug>" }`), with each complete UTF-8 page in `html/<slug>.html`.
+Use a complete inventory: the first pass allocates ARTICLE identities for forward references and cycles.
 
 ```bash
-ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <AKROS staff e-mail>     # publish the articles
-ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --withdraw srouby-pro-venkovni-pouziti
-ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --publish srouby-pro-venkovni-pouziti
-ONTOS_STAFF_PASSWORD=… node scripts/demo/seed-akros-blog.mts --email <…> --edit srouby-pro-venkovni-pouziti \
-  --language cs --title 'Nerez A2, nebo A4? Jak vybrat šroub ven'                              # edit one article live
+node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
+# Cache the original non-watermarked OG images, honoring the 15-second crawl delay:
+node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --download-covers
+# Publish the text pass with ONTOS_STAFF_PASSWORD supplied through the environment:
+node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory
 ```
 
-The person needs Content's editor rights in the AKROS Tenant. The texts are in `akros-blog-articles.mts`. A rerun
-resumes per language: it reuses the `ARTICLE` of the same internal name and whatever variant, revision and publication
-an interrupted run left, and leaves a selected language as it is. `--edit <slug>` saves the current texts of the file
-(with `--title` for the one `--language`) as a new revision over each selected variant's head and publishes it; a
-withdrawn language keeps the edit as its head until `--publish`.
+The text pass does not upload covers and refuses to remove a media placement from an existing revision.
+The dry run is offline. It checks every document and reports unresolved links without consulting the catalog.
+The write defaults are DEV AKROS; specify `--origin`, `--tenant`, `--company` and `--email` together for another target.
+The staff login needs catalog read and Content editor rights. The importer resolves exact unique SKU/slug matches with
+UUID resource identities only. Unresolved links are reported as plain text. Reruns reuse Czech `blog-<slug>` selections
+or interrupted `AKROS blog: <slug>` items, save changed revisions over the current head and publish them. Source pages
+have no publication dates. The author and biography are attribution, not article paragraphs.
 
 Release order: `/blog` reads Content and shows the error page while Content is not reachable for the AKROS storefront.
 Before this storefront reaches a stage, Content must be active for the AKROS Tenant, the Storefront API edge must hold
 `ONTOS_GATEWAY_MODULE_API_KEY_CONTENT` and Content's entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, and the `akros-storefront`
-workload must be admitted to `contents.list` and `contents.read`; then run the seed and check `/cs/blog` shows the cards.
+workload must be admitted to `contents.list` and `contents.read`; then run the import and check `/cs/blog` shows the cards.
 
 ### VAT baseline (`commerce.tax`) on stage
 

@@ -15,6 +15,7 @@ catalog:
   '@tiptap/pm': 3.35.3
   '@tiptap/react': 3.35.3
   '@tiptap/starter-kit': 3.35.3
+  parse5: 8.1.1
 catalogMode: strict
 
 catalogs:
