@@ -18,11 +18,7 @@ import { MediaAssetRefSchema } from '../../packages/core-runtime/src/resources/m
 import { Command, Flag } from 'effect/cli';
 import { Cookies, FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
-import {
-  IssueApiKeyPayloadSchema,
-  SignInPayloadSchema,
-  SwitchTenantPayloadSchema,
-} from '../../apps/shell-super-app/shared/browser-api.ts';
+import { SignInPayloadSchema, SwitchTenantPayloadSchema } from '../../apps/shell-super-app/shared/browser-api.ts';
 import { TenantIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import {
   ContentManagementDetailRequestSchema,
@@ -43,7 +39,10 @@ import {
   ContentRevisionPreviewResponseSchema,
 } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
 import type { ContentLinkTarget } from '../../packages/content-contracts/src/document/inline.ts';
-import { issueApiKeyGatewayContext } from '../../packages/shared-contracts/src/gateway-context-api-key.ts';
+import {
+  GatewayContextRequestSchema,
+  GatewayContextResponseSchema,
+} from '../../packages/shared-contracts/src/gateway-context.ts';
 import {
   ChangeSelectionPayloadSchema,
   ChangeSelectionResultSchema,
@@ -65,7 +64,6 @@ import { blogCatalog } from './akros-blog-catalog.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 
 const TENANT_SCOPE = { kind: 'TENANT' } as const;
-const KEY_NAME = 'akros-blog-import';
 
 const transportFailure = (e: DemoSeedError) => e.reason.endsWith('HttpClientError');
 const fail = (reason: string) => new DemoSeedError({ reason });
@@ -73,18 +71,6 @@ const fail = (reason: string) => new DemoSeedError({ reason });
 const tagOf = (problem: { readonly _tag: string }) => problem._tag;
 const failedAt = (where: string) => (problem: { readonly _tag: string }) =>
   Schema.is(DemoSeedError)(problem) ? problem : fail(`${where}: ${tagOf(problem)}`);
-
-const AuthBindingIdSchema = Schema.String.pipe(Schema.brand('AuthBindingId'));
-const IssuedKeySchema = Schema.Struct({
-  authBindingId: AuthBindingIdSchema,
-  secret: Schema.RedactedFromValue(Schema.String),
-});
-const RevokeKeySchema = Schema.Struct({
-  authBindingId: AuthBindingIdSchema,
-  expectedStatus: Schema.Literal('active'),
-  newStatus: Schema.Literal('revoked'),
-  reason: Schema.String,
-});
 
 /** One Content route: an Action (`write`, with an Idempotency-Key) or a read. */
 type ContentCall = <P extends Schema.Top, R extends Schema.Top>(
@@ -113,7 +99,7 @@ const sendWith =
       return response;
     });
 
-/** Signs in, enters the tenant context and opens a Content caller under the person's own short-lived API key. */
+/** Signs in, enters the tenant context and opens a Content caller under the staff session's tenant scope. */
 const openContent = (origin: string, tenantId: string, email: string, password: Redacted.Redacted) =>
   Effect.gen(function* openContentCaller() {
     const shellApi = `${origin}/shell-super-app-api`;
@@ -130,32 +116,26 @@ const openContent = (origin: string, tenantId: string, email: string, password: 
     yield* Effect.addFinalizer(() => post('/auth/sign-out', Schema.Struct({}), {}).pipe(Effect.ignore));
     yield* post('/auth/tenant/switch', SwitchTenantPayloadSchema, { tenantId: TenantIdSchema.make(tenantId) });
     // Content is a Tenant-level module: no company is selected.
-    const issued = yield* post(
-      '/auth/identity/api-keys/self',
-      IssueApiKeyPayloadSchema,
-      { name: KEY_NAME },
-      randomUUID(),
-    ).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(IssuedKeySchema)), Effect.mapError(failedAt('api key')));
-    yield* Effect.addFinalizer(() =>
-      post(
-        '/auth/identity/api-keys/self/status',
-        RevokeKeySchema,
-        {
-          authBindingId: issued.authBindingId,
-          expectedStatus: 'active',
-          newStatus: 'revoked',
-          reason: 'AKROS blog import finished',
-        },
-        randomUUID(),
-      ).pipe(Effect.ignore),
+    const { compositionRevision } = yield* send(HttpClientRequest.get(`${shellApi}/shell/composition`)).pipe(
+      Effect.flatMap(
+        HttpClientResponse.schemaBodyJson(
+          Schema.Struct({
+            compositionRevision: GatewayContextRequestSchema.fields.compositionRevision,
+            state: Schema.Literal('available'),
+          }),
+        ),
+      ),
+      Effect.mapError(failedAt('composition')),
     );
-
     const call: ContentCall = (route, input, payload, output, key) =>
       Effect.gen(function* callContent() {
-        const assertion = yield* issueApiKeyGatewayContext(
-          { audience: 'content' },
-          { apiKey: issued.secret, baseUrl: shellApi, requestCorrelation: randomUUID() },
-        ).pipe(Effect.retry({ schedule: Schedule.spaced(1000), times: 2 }));
+        const assertion = yield* post('/auth/gateway-context', GatewayContextRequestSchema, {
+          audience: 'content',
+          compositionRevision,
+        }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(GatewayContextResponseSchema)),
+          Effect.mapError(failedAt('content context')),
+        );
         const asserted = {
           authorization: `Bearer ${assertion.token}`,
           'x-ontos-composition-revision': assertion.compositionRevision,

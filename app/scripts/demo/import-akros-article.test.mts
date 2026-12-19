@@ -112,3 +112,20 @@ it.effect('places inline images between runs without importing banners or the au
     ]);
   }),
 );
+
+it.effect('keeps the first image and address text on pages without importing the legacy contact form', () =>
+  Effect.gen(function* contacts() {
+    const html = `<main><h1>Kontakty</h1><div class="text row"><img src="/data/praha.webp" alt="Praha">
+      <address>Jan Novák</address><table><tr><td colspan="2"><p>Prodejna</p></td></tr>
+      <tr><td>Telefon</td><td>123</td></tr></table></div><form><p>Zadejte jméno</p></form></main>`;
+    const { document } = yield* convertArticle(html, 'kontakty', new Map(), () => asset, true);
+    expect(document.coverImage).toBeUndefined();
+    expect(document.blocks[0]).toMatchObject({ alt: 'Praha', assetRef: asset, type: 'mediaPlacement' });
+    expect(document.blocks.flatMap((block) => (block.type === 'paragraph' ? [spanText(block.spans)] : []))).toEqual([
+      'Jan Novák',
+      'Prodejna',
+      'Telefon',
+      '123',
+    ]);
+  }),
+);

@@ -234,7 +234,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   const paragraph = (n: Node) =>
     tag(n) === 'p' ||
     (pages &&
-      ['div', 'td', 'a', 'span', 'strong'].includes(tag(n)) &&
+      ['div', 'td', 'a', 'span', 'strong', 'address'].includes(tag(n)) &&
       label(n) !== '' &&
       !children(n).some((child) => blockTags.has(tag(child))) &&
       !find(n, 'img').length);
