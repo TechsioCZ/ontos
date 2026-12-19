@@ -174,7 +174,8 @@ export const makeTaxGovernanceAccessFixture = Effect.fn('TaxProductionRuntimeTes
         scoped();
         // The cell read narrows the revision to the asked capability and mode (run or propose) in the statement,
         // and filters the tenant's revisions by the role of the holder's assignment.
-        expect([capabilityKey, params[2], params[3]]).toEqual([capabilityKey, tenantId, roleId]);
+        expect(params).toHaveLength(4);
+        expect([params[0], params[2], params[3]]).toEqual([capabilityKey, tenantId, roleId]);
         expect(['run', 'propose']).toContain(params[1]);
         return Option.some(
           Effect.succeed([
