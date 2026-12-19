@@ -4,6 +4,7 @@ import { NodeServices } from '@effect/platform-node';
 import { Effect, FileSystem, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../../src/access/bootstrap/full-access-role.ts';
 import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
 import { itemDecisionFactsOf } from '../../src/access/changes/commands.ts';
 import { suggestRoleIds } from '../../src/access/changes/items.ts';
@@ -23,6 +24,11 @@ import {
   snapshot,
   succeeded,
 } from './access-changes-fixtures.ts';
+
+const followingFullAccess = (base: RoleWithRevision): RoleWithRevision => ({
+  ...base,
+  revision: { ...base.revision, provenance: 'template', templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY },
+});
 
 /*
  * What a later release may tell a tenant, and what adopting it may write (#1553, #1777): a same-key
@@ -113,6 +119,36 @@ it('suggests a new capability to the roles that hold the whole catalog and to it
   // Another module's row is no row of this module, and a role is not "full" by its name.
   expect(draft && suggestRoleIds(draft, roles, entries)).toEqual([]);
   expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
+});
+
+it('never suggests the unchanged Full access role for a new capability', () => {
+  const added = entry({ group: 'parties', key: KEY });
+  const foreign = entry({ group: 'parties', key: 'other.party.view', moduleKey: 'other' });
+  const [draft] = succeeded(diffCatalogSnapshots(snapshot([foreign], 1), snapshot([foreign, added], 2)));
+  const entries = new Map([added, foreign].map((value) => [value.key, value]));
+  const fullAccess = followingFullAccess(
+    roleState({ cells: [cell(foreign.key)], revisionId: fixedId(42), roleId: OTHER_ROLE }),
+  );
+  const manual = roleState({ cells: [cell(foreign.key)], roleId: ROLE });
+  const whole = new Set([manual.role.id, fullAccess.role.id]);
+  expect(draft && suggestRoleIds(draft, [manual, fullAccess], entries, whole)).toEqual([manual.role.id]);
+  const edited: RoleWithRevision = {
+    ...fullAccess,
+    revision: { ...fullAccess.revision, provenance: 'customer_changed' },
+  };
+  expect(draft && suggestRoleIds(draft, [edited], entries, whole)).toEqual([edited.role.id]);
+});
+
+it('never suggests the unchanged Full access role for a renamed capability it held', () => {
+  const renamed = entry({ key: KEY, lineage: { renamedFrom: [OTHER_KEY] } });
+  const [draft] = succeeded(diffCatalogSnapshots(snapshot([entry({ key: OTHER_KEY })], 1), snapshot([renamed], 2)));
+  const fullAccess = followingFullAccess(
+    roleState({ cells: [cell(OTHER_KEY)], revisionId: fixedId(42), roleId: OTHER_ROLE }),
+  );
+  const manual = roleState({ cells: [cell(OTHER_KEY)], roleId: ROLE });
+  expect(draft && suggestRoleIds(draft, [manual, fullAccess], new Map([[renamed.key, renamed]]))).toEqual([
+    manual.role.id,
+  ]);
 });
 
 const PREVIOUS_KINDS = ['new', 'renamed', 'split', 'removed', 'risk_changed'] as const;

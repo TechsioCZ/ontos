@@ -12,7 +12,7 @@ import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
  * Whether a role still is the Tenant-wide full-access template, unchanged by any person. The database holds the release
  * actor to the same rule (`core.require_role_revision_author`).
  */
-const followsFullAccess = (role: RoleWithRevision): boolean =>
+export const followsFullAccess = (role: RoleWithRevision): boolean =>
   role.role.legalEntityId === undefined &&
   role.revision.provenance === 'template' &&
   role.revision.templateKey === FULL_ACCESS_ROLE_TEMPLATE_KEY;
