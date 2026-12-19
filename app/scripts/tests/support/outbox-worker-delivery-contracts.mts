@@ -4,6 +4,7 @@
  */
 import type { AnyOutboxWorkerRegistration } from '../../../packages/core-runtime/src/outbox/definition.ts';
 import { outboxDeliveryContractOf } from '../../../packages/core-runtime/src/outbox/delivery-contract.ts';
+import { outboxWorkers as channelPublicationWorkers } from '../../../verticals/channel-publication/src/workers/index.ts';
 import { outboxWorkers as commerceCustomerContextWorkers } from '../../../verticals/commerce-customer-context/src/workers/index.ts';
 import { outboxWorkers as commerceOrderWorkers } from '../../../verticals/commerce-order/src/workers/index.ts';
 import { outboxWorkers as commerceSearchWorkers } from '../../../verticals/commerce-search/src/workers/index.ts';
@@ -18,6 +19,7 @@ import { outboxWorkers as symmyIntegrationWorkers } from '../../../verticals/sym
 
 /** Every owner worker registry; the pin test checks this lists each owner that has `src/workers/index.ts`. */
 export const TENANT_WORKER_REGISTRIES = {
+  'channel-publication': channelPublicationWorkers,
   'commerce-customer-context': commerceCustomerContextWorkers,
   'commerce-order': commerceOrderWorkers,
   'commerce-search': commerceSearchWorkers,

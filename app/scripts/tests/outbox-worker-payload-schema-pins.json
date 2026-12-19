@@ -1,4 +1,12 @@
 {
+  "commerce.channel-publication.build-revision": {
+    "payloadSchemaSha256": "d9c7516ad92beec85a9ddc1f2057942971378e507cee8d80834f0bd56b3bb235",
+    "topic": "commerce.channel-publication.refresh-admitted.v1"
+  },
+  "commerce.channel-publication.confirm-withdrawal": {
+    "payloadSchemaSha256": "beaef5ed4064c89e3e4e91d4e77819f1c8bd03b4db71146cfeddc1273a040027",
+    "topic": "commerce.channel-publication.withdrawal-requested.v1"
+  },
   "commerce.customer-context.execute-privacy-measure-worker": {
     "payloadSchemaSha256": "ddf4dcf6d73a3bf7d4c5646370eab4c8a252a89c306dc460953d895e196e8137",
     "topic": "privacy.measure.dispatched"
@@ -139,9 +147,49 @@
     "payloadSchemaSha256": "531870903e2f11b37b098f693b40fad123b76a67441a09b60746d9489a11896f",
     "topic": "commerce.content.selection-changed.v1"
   },
+  "commerce.search.observe-customer-context-b2b-discovery-enrolment-changed": {
+    "payloadSchemaSha256": "2e10a92f810cb92e6abde632f3b695345d46fc57ca8f4975a22b7fa8597e704a",
+    "topic": "commerce.customer-context.b2b-discovery-enrolment.changed"
+  },
   "commerce.search.observe-customer-context-market-bootstrap-policy-changed": {
     "payloadSchemaSha256": "3b68b26c91f1fe26a1124113863f76931461b8f582b8472f26c5cc7bbd141499",
     "topic": "commerce.customer-context.market-bootstrap-policy.changed"
+  },
+  "commerce.search.observe-market-catalog-market-activated": {
+    "payloadSchemaSha256": "e6663109b441f3a3ecb512004cbd1bf3c2976661cf16617251319f30b68cc70c",
+    "topic": "commerce.market-catalog.market-activated.v1"
+  },
+  "commerce.search.observe-market-catalog-market-created": {
+    "payloadSchemaSha256": "7b6033c0e962042941c2bdc5add5286fe77a00bfa797feefb6cef43b660303cc",
+    "topic": "commerce.market-catalog.market-created.v1"
+  },
+  "commerce.search.observe-market-catalog-market-definition-revised": {
+    "payloadSchemaSha256": "c28388799975b9e38f8e5308b8be7360af160ac5e8227a5713a8606df4949d35",
+    "topic": "commerce.market-catalog.market-definition-revised.v1"
+  },
+  "commerce.search.observe-market-catalog-market-retired": {
+    "payloadSchemaSha256": "276b42d7331c8a92826a8540cf8b6ab895bc9fe4c0bfa2dd7af2604dd84fb211",
+    "topic": "commerce.market-catalog.market-retired.v1"
+  },
+  "commerce.search.observe-market-catalog-market-suspended": {
+    "payloadSchemaSha256": "756c9819bd1a3e10d475258fc83b5ea48706ab56326da60fa994aa458dcc646c",
+    "topic": "commerce.market-catalog.market-suspended.v1"
+  },
+  "commerce.search.observe-market-catalog-storefront-associated": {
+    "payloadSchemaSha256": "3034d81c230d0c45c8e78f5e05ad7e3a97fad9ca49b504595e7ade75e3e90ab9",
+    "topic": "commerce.market-catalog.storefront-associated.v1"
+  },
+  "commerce.search.observe-market-catalog-storefront-association-removed": {
+    "payloadSchemaSha256": "9900ea022aafac010bc0d63201bb55cf1dc84bf8f097c3dec7f59c281f45035e",
+    "topic": "commerce.market-catalog.storefront-association-removed.v1"
+  },
+  "commerce.search.observe-market-catalog-storefront-association-revised": {
+    "payloadSchemaSha256": "bed780f83cff588a4e0f76e6bf585f7d83a525ecdd47bd3eb9c5d961f229936e",
+    "topic": "commerce.market-catalog.storefront-association-revised.v1"
+  },
+  "commerce.search.observe-storefront-registry-storefront-application-changed": {
+    "payloadSchemaSha256": "2e10a92f810cb92e6abde632f3b695345d46fc57ca8f4975a22b7fa8597e704a",
+    "topic": "commerce.storefront-registry.storefront-application-changed.v1"
   },
   "commerce.search.run-search-projection-work": {
     "payloadSchemaSha256": "6e4fb0e237694c97d5ee0a20fa2e3d3225826fb79a0514c438af537b2e1d616a",
