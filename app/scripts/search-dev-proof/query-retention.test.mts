@@ -97,6 +97,14 @@ it('blocks a read cut at its limit that starts after the first sentinel, and an 
   });
 });
 
+it('blocks an empty sink even a minute after Search answered', () => {
+  expect(judge({ _tag: 'LogLines', limit: 1000, lines: [] }, window.lastAnsweredAt + 60_000, true)).toMatchObject({
+    fields: { lines: 0 },
+    final: true,
+    verdict: 'BLOCKED',
+  });
+});
+
 it('waits for a line after the sentinels or the settle time, and keeps an unreadable sink open', () => {
   const quiet = lines([at(-60_000, 'database system is ready to accept connections')]);
   expect(judge(quiet)).toMatchObject({ fields: { coveredBy: 'none' }, final: false, verdict: 'BLOCKED' });
