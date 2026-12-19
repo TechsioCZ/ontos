@@ -1929,7 +1929,7 @@ describe('Symmy native public owner adapter transport', () => {
       }),
     );
   });
-  it.effect('rejects a persisted direct Price command without a qualified list binding before owner dispatch', () => {
+  it.effect('rejects a direct Price command to a list its source did not create before owner dispatch', () => {
     const h = harness(false, priceDefinitionEffect(priceGroupB), productId, priceGroupA, false, {
       assessment: canonicalPriceAssessment,
       receipt: originalPriceReceipt('CREATED'),
@@ -1939,7 +1939,7 @@ describe('Symmy native public owner adapter transport', () => {
         const adapter = yield* h.adapter;
         const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListsBatchUpsert' });
         expect(outcome.status).toBe('unresolved');
-        expect(h.requests).toHaveLength(0);
+        expect(h.events).not.toContain('owner-price-write');
       }),
     );
   });

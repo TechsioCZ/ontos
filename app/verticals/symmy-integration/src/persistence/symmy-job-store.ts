@@ -66,7 +66,7 @@ import type {
   SymmyMembershipCustomerAuthority,
 } from '../../shared/domain/symmy-customer-group-batch.ts';
 import { SymmyPriceBatchSchema } from '../../shared/domain/symmy-price-batch.ts';
-import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain/symmy-price-batch.ts';
+import type { SymmyPriceBatch, SymmyPriceFacts } from '../../shared/domain/symmy-price-batch.ts';
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-batch.ts';
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
@@ -125,13 +125,13 @@ export interface SymmyJobAdmissionRequest {
   readonly idempotencyKey: string;
   readonly plan?: SymmyFixtureExecutionPlan;
   readonly priceBatch?: SymmyPriceBatch;
+  readonly priceFacts?: SymmyPriceFacts;
   readonly priceGroupFacts?: SymmyProductPriceGroupFacts;
   /** The price list the path names, and its customers. */
   readonly priceListCode?: string;
   readonly priceListCustomers?: SymmyGroupCustomerRows;
   readonly priceLists?: SymmyPriceListRows;
   readonly products?: SymmyProductRows;
-  readonly reviseFacts?: readonly SymmyPriceReviseFacts[];
   readonly routeKey: SymmyDurableRouteKey;
   readonly stock?: SymmyStockRows;
 }
@@ -439,15 +439,15 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
     );
   }
   if (input.priceBatch !== undefined) {
-    // What the owner held about each REVISE price is a fence read when the request arrived, not caller intent.
+    // What the owners held about the list and its stock cards was read when the request arrived, not caller intent.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceBatchSchema))(input.priceBatch).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
     );
   }
   if (input.priceLists !== undefined) {
-    // The catalog head is a fence read when the request arrived, not caller intent: a replay after the head
-    // moved is still the same request.
+    // What the owners held about the lists and stock cards was read when the request arrived, not caller intent:
+    // a replay after it changed is still the same request.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceListRowsSchema))(input.priceLists).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
@@ -582,8 +582,13 @@ const decodeRouteTemplate = (route: typeof symmyJobRoutes.$inferSelect) =>
     ? Effect.succeed(null)
     : Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(route.fixturePlan).pipe(Effect.mapError(unavailable));
 
-const configuredEffectsAllowed = (routeKey: SymmyDurableRouteKey, plan: SymmyFixtureExecutionPlan): boolean => {
-  if (routeKey === 'priceListsBatchUpsert' && plan.selector === undefined) {
+const configuredEffectsAllowed = (
+  { priceLists, routeKey }: SymmyJobAdmissionRequest,
+  plan: SymmyFixtureExecutionPlan,
+): boolean => {
+  // A caller's own plan writes a price only under the list it creates; the plan of public rows writes to a list
+  // the source created, which the adapter proves before each owner call.
+  if (routeKey === 'priceListsBatchUpsert' && priceLists === undefined && plan.selector === undefined) {
     return plan.items.every(({ effects }) =>
       effects.every(({ intent }) =>
         Match.value(intent).pipe(
@@ -677,6 +682,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
           catalog: input.catalogFacts,
+          currentPrices: input.priceFacts?.prices ?? [],
           digest: hash,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
@@ -693,15 +699,15 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
         );
   }
   if (input.priceBatch !== undefined) {
-    return input.reviseFacts === undefined
+    return input.priceFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyPriceBatchPlan({
           batch: input.priceBatch,
           digest: hash,
+          facts: input.priceFacts,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
           receivedAt: yield* DateTime.now,
-          reviseFacts: input.reviseFacts,
           template,
           tenantId: yield* requestTenant(scope),
         });
@@ -709,8 +715,12 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
   if (input.priceLists === undefined) {
     return Option.some(input.plan ?? template);
   }
+  if (input.priceFacts === undefined) {
+    return Option.none<SymmyFixtureExecutionPlan>();
+  }
   return yield* buildSymmyPriceListPlan({
     digest: hash,
+    facts: input.priceFacts,
     idempotencyKey: input.idempotencyKey,
     legalEntityId: scope.legalEntityId,
     receivedAt: yield* DateTime.now,
@@ -937,7 +947,7 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
     return yield* routeDenied();
   }
   const configured = configuredPlan(source.value, template);
-  if (!configuredEffectsAllowed(input.routeKey, configured)) {
+  if (!configuredEffectsAllowed(input, configured)) {
     return yield* routeDenied();
   }
   return configured;

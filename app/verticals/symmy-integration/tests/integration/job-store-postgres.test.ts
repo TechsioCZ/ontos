@@ -321,6 +321,7 @@ it.effect('answers missing runtime retention configuration as unavailable and ke
     });
     const jobRequest = {
       idempotencyKey: 'retention-preflight-job',
+      priceFacts: { lists: [], prices: [], variants: [] },
       priceLists: Schema.decodeUnknownSync(SymmyPriceListRowsSchema)([
         {
           businessCode: 'WHOLESALE',

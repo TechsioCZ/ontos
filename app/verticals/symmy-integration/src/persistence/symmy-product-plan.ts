@@ -3,6 +3,7 @@ import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyPriceFacts } from '../../shared/domain/symmy-price-batch.ts';
 import { SYMMY_PRICE_REASON } from '../../shared/domain/symmy-price-list-batch.ts';
 import {
   SYMMY_PRODUCT_MAX_EFFECTS,
@@ -18,7 +19,16 @@ import type {
   SymmyProductRows,
 } from '../../shared/domain/symmy-product-batch.ts';
 import { uuidFromDigest } from './derived-identity.ts';
-import { enrolledItem, instant, priceContextOf, priceOperation } from './symmy-price-list-plan.ts';
+import {
+  buildSymmyPriceRevision,
+  enrolledItem,
+  findSymmyCurrentPrice,
+  instant,
+  priceContextOf,
+  priceOperation,
+  reviseOperation,
+  revisesTooEarly,
+} from './symmy-price-list-plan.ts';
 import type { Digest, PriceContext } from './symmy-price-list-plan.ts';
 
 const catalogModule = 'commerce.catalog';
@@ -108,6 +118,8 @@ interface Enrollment {
   readonly legalEntityId: string | undefined;
   readonly mappingRevision: string;
   readonly prices: Option.Option<PriceContext>;
+  /** The enrollment of the price revision, without which a price is only ever defined. */
+  readonly revisions: Option.Option<PriceContext>;
   readonly routeScope: string;
   readonly source: Source;
 }
@@ -211,6 +223,7 @@ const priceIdentity = (variantRecord: string, resolved: ResolvedPrice): string =
   ]);
 
 interface ProductFacts<Failure> {
+  readonly currentPrices: SymmyPriceFacts['prices'];
   readonly digest: Digest<Failure>;
   readonly enrollment: Enrollment;
   readonly groups: SymmyProductPriceGroupFacts;
@@ -437,6 +450,47 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
     sourceOccurrenceId: occurrenceId,
   };
 });
+
+/** A planned price item, defined or revised: what the plan counts of it. */
+interface PlannedPriceItem {
+  readonly effects: readonly object[];
+  readonly itemKey: string;
+}
+
+/**
+ * A price its list already holds for a variant Catalog already holds is revised, which the owner answers as
+ * unchanged for the same amount; every other price is defined. A base price has no list to be read by.
+ */
+const writtenPrice = <Failure>(
+  facts: Parameters<typeof buildPriceItem<Failure>>[0],
+): Effect.Effect<Option.Option<PlannedPriceItem>, Failure> => {
+  const { context, enrollment, importedAt, index, position, resolved, variant } = facts;
+  const { price, priceGroupRef } = resolved;
+  const current =
+    priceGroupRef === undefined || Option.isNone(variant.held)
+      ? Option.none<SymmyPriceFacts['prices'][number]>()
+      : findSymmyCurrentPrice(facts.currentPrices, {
+          channelId: resolved.channelId,
+          currencyCode: price.currencyCode,
+          marketId: resolved.marketId,
+          priceGroupId: priceGroupRef.resourceId,
+          sellingLegalEntityId: context.legalEntityId,
+          unitBasis: resolved.unitBasis,
+          variantId: variant.ref.resourceId,
+        });
+  if (Option.isNone(current) || Option.isNone(enrollment.revisions)) {
+    return buildPriceItem(facts).pipe(Effect.map(Option.some));
+  }
+  return revisesTooEarly(price, current.value, importedAt)
+    ? Effect.succeed(Option.none())
+    : buildSymmyPriceRevision({
+        ...facts,
+        context: enrollment.revisions.value,
+        current: current.value,
+        itemKey: `product-${index}-variant-${position[0]}-price-${position[1]}`,
+        row: { amount: price.amount, currencyCode: price.currencyCode, sku: variant.row.identifier.value },
+      }).pipe(Effect.map(Option.some));
+};
 
 /** The variant item: its own create when this job creates it, and one effect per localized text and GTIN. */
 const buildVariantItem = (
@@ -827,7 +881,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
               Option.match({
                 onNone: () => Effect.succeed(Option.none()),
                 onSome: (resolved) =>
-                  buildPriceItem({
+                  writtenPrice({
                     ...facts,
                     context,
                     dependsOn: priceDependencies(created),
@@ -836,7 +890,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
                     resolved,
                     variant,
                     variantParent: Option.fromNullishOr(created[0]),
-                  }).pipe(Effect.map(Option.some)),
+                  }),
               }),
             ),
           { concurrency: 1 },
@@ -902,6 +956,8 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
 export interface SymmyProductPlanInput<Failure> {
   /** What Catalog holds for the products, read from the route's own source when the request arrived. */
   readonly catalog: SymmyProductCatalogFacts | undefined;
+  /** The prices the named lists hold for variants Catalog already holds, read when the request arrived. */
+  readonly currentPrices: SymmyPriceFacts['prices'];
   readonly digest: Digest<Failure>;
   readonly idempotencyKey: string;
   /** The selling legal entity of every price. It comes from the route scope, never from the body. */
@@ -973,6 +1029,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     legalEntityId,
     mappingRevision: template.sourceMappingVersion ?? route.mappingVersion,
     prices,
+    revisions: priceContextOf(template, legalEntityId, reviseOperation),
     routeScope,
     source: source.value,
   };
@@ -980,6 +1037,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     rows,
     (row, index) =>
       buildProduct({
+        currentPrices: input.currentPrices,
         digest,
         enrollment,
         groups: priceGroups,

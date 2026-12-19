@@ -9,26 +9,11 @@ import { SymmyPriceListCodeSchema } from '@app/symmy-integration/symmy-internal-
 import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Schema } from 'effect';
 
-import {
-  SymmyPriceCommercialScopeSchema,
-  SymmyPriceUnitBasisSchema,
-  symmyPriceFields,
-} from './price-request-fields.ts';
+import { oneRowPerPrice, SymmyPublicPriceRowSchema } from './price-row-request-fields.ts';
 
 /**
- * A price in the price list of its item. The price identity needs an exact commercial scope and unit basis, and
- * the route context carries neither a channel, a market nor a unit, so a price without them is refused (400)
- * instead of being given a default.
- */
-const SymmyNewPriceSchema = Schema.Struct({
-  ...symmyPriceFields,
-  commercialScope: SymmyPriceCommercialScopeSchema,
-  unitBasis: SymmyPriceUnitBasisSchema,
-});
-
-/**
- * A price list is a native Price Group and is only ever created here. There is no end date, type, status,
- * customer group or metadata: the owner has no field for them.
+ * A price list is a native Price Group. There is no end date, type, status, customer group or metadata: the owner
+ * has no field for them.
  */
 const SymmyPriceListSchema = Schema.Struct({
   businessCode: PriceGroupCodeSchema,
@@ -36,7 +21,7 @@ const SymmyPriceListSchema = Schema.Struct({
   description: PriceGroupDescriptionSchema,
   effectiveFrom: PriceGroupInstantSchema,
   name: PriceGroupNameSchema,
-  prices: Schema.optionalKey(Schema.Array(SymmyNewPriceSchema)),
+  prices: Schema.optionalKey(Schema.Array(SymmyPublicPriceRowSchema).check(oneRowPerPrice)),
   purpose: PriceGroupPurposeSchema,
 });
 

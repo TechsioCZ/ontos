@@ -14,8 +14,8 @@
  * - the lifecycle policy is one the retention configuration names for exactly this route;
  * - an exact replay changes nothing, any other difference is refused unless the operator asks to replace the route at
  *   the change token it read, and a replacement is refused while the route has outstanding work;
- * - a route that revises prices has the price list read route of its own company, which the Shell reads a REVISE
- *   through, with its price reads.
+ * - a route that revises prices has the price list read route of its own company, which the Shell reads the current
+ *   prices through, with its price reads.
  *
  * The owner operations come from the plan builders that call them, so a builder and its route inventory never name two
  * versions of one operation.
@@ -51,8 +51,12 @@ import {
   retailProfileOperation,
   updatePartyOperation,
 } from '../persistence/symmy-customer-plan.ts';
-import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
-import { groupOperation, priceOperation } from '../persistence/symmy-price-list-plan.ts';
+import {
+  groupOperation,
+  groupRevisionOperation,
+  priceOperation,
+  reviseOperation,
+} from '../persistence/symmy-price-list-plan.ts';
 import { priceGroupAssignmentOperations } from '../persistence/symmy-price-list-customers-plan.ts';
 import {
   categoryAssignmentOperation,
@@ -95,7 +99,7 @@ const partyProfileExportRead = 'party.registry.api.source-profile-export';
 const organizationRecordFactsRead = 'party.registry.api.organization-record-facts';
 const organizationIcoRead = 'commerce.customer-context.api.organization-customer-profile-ico';
 const priceWrites: ReadonlySet<string> = new Set([priceOperation.entrypointKey, reviseOperation.entrypointKey]);
-/** The price reads `readSymmyPriceBatchFacts` requires of the price list read route before it admits a REVISE price. */
+/** The price reads `readSymmyPriceFacts` requires of the price list read route for a list that exists. */
 const revisionReads: readonly SymmyOwnerOperation[] = [
   { entrypointKey: 'commerce.pricing.api.price-schedule', moduleId: pricingModule, schemaVersion: '1' },
   { entrypointKey: 'commerce.pricing.api.price-group-source-prices', moduleId: pricingModule, schemaVersion: '1' },
@@ -243,13 +247,15 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *   each product before it admits (`readSymmyProductCatalogFacts`); the association read the Shell makes
  *   for a price that names a price group (`readSymmyProductPriceGroupFacts`). A products route enrolled without the
  *   Catalog source lookup replays what it admitted and admits nothing new until it is enrolled again.
- * - priceListsBatchUpsert: the Price Group create and Price define `buildSymmyPriceListPlan` looks up; the catalog
- *   head read before a create (`readCatalogHead`) and the association read that resolves a created list
- *   (`readCreatedPriceGroup`).
+ * - priceListsBatchUpsert: the Price Group create, definition revision, Price define and revise
+ *   `buildSymmyPriceListPlan` looks up; the catalog head read before a create (`readCatalogHead`), the association
+ *   read that resolves a created list (`readCreatedPriceGroup`) and the reads of `verifyBatchPriceGroup`.
  * - priceListPricesBatch: the define and revise `buildSymmyPriceBatchPlan` looks up; the current definition and
- *   association reads of `verifyBatchPriceGroup`; the association read the Shell requires (`requireSourcedPriceGroup`);
- *   the schedule and source price reads the Shell makes for a REVISE in the scope of the priceLists route
- *   (`readSymmyPriceBatchFacts`).
+ *   association reads of `verifyBatchPriceGroup`.
+ *   Both price routes take only ERP keys, so an operator also has to configure `priceSource.defaults` (channel,
+ *   market and unit basis), the principal's productsBatch route (its Catalog source resolves a `sku` to a variant)
+ *   and its priceLists route (with `ONTOS_SYMMY_PRICE_READ_SOURCES`), through which the Shell reads an existing
+ *   list and its current prices (`readSymmyPriceFacts`).
  * - customersBatch: the Party and Customer Context operations `buildSymmyCustomerPlan` looks up on the entity kind of
  *   its Party create, which builds no plan without the route's company and needs a person plan (Party create, Retail
  *   profile) or an organization plan (Party create, Counterparty onboarding and profile) (`enrolledSource`); the
@@ -268,7 +274,7 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *   projections require (`requireRouteRead`, `requireReadOperation`) or use when the route enrolls them
  *   (`routeAllows`). The customer page read is published for a company only (its `legalEntityScope: 'required'`)
  *   and so is the regions projection (`route.legalEntityId === undefined` answers projection_not_configured).
- *   priceLists also lends its price reads to a REVISE of priceListPricesBatch (`readSymmyPriceBatchFacts`).
+ *   priceLists also lends its reads to the two price routes (`readSymmyPriceFacts`).
  *
  * The job read (GET jobs/{id}) has no route: it is the poll workload every job route requires of its key.
  */
@@ -435,7 +441,16 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
           reads: [read('pricing.price-group-catalog.api.price-group-catalog-head')],
           required: true,
         }),
+        // Optional only so that a route of new lists can be enrolled: a list that already exists needs both
+        // revisions, and its current prices are read through the principal's priceLists route.
+        executor(groupRevisionOperation, { entityKind: 'PRICE_GROUP' }),
         executor(priceOperation, { entityKind: 'PRICE', reads: [priceGroupAssociations] }),
+        executor(reviseOperation, {
+          entityKind: 'PRICE',
+          integrationReads: revisionReads,
+          reads: [read('commerce.pricing.api.price-definition'), priceGroupAssociations],
+        }),
+        shellRead(priceGroupModule, priceGroupAssociations.entrypointKey, true),
       ],
     },
   ],
@@ -467,6 +482,9 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
           reads: [catalogSourceProducts, read('commerce.catalog.api.gtin-current')],
         }),
         executor(priceOperation, { entityKind: 'PRICE' }),
+        // A route that enrolls it changes the price of a list it already holds; its current price is read through
+        // the principal's priceLists route.
+        executor(reviseOperation, { entityKind: 'PRICE', integrationReads: revisionReads }),
         shellRead(catalogModule, catalogSourceProducts.entrypointKey, true),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey),
       ],
@@ -1066,28 +1084,33 @@ const enrolls = (configuration: SymmyFixtureExecutionPlan, operation: SymmyOwner
   enrolledOperations(configuration).some((enrolled) => sameOperation(enrolled.operation, operation));
 
 /**
- * The Shell admits a REVISE price only through the principal's active priceLists route, its price schedule and source
- * price reads and the price read source configured for its company (`readSymmyPriceBatchFacts`), which reads the
- * prices of that company: a prices route that revises needs that route in its own company with both reads, and a
- * priceLists route keeps both, in the company of every active prices route of the principal that revises.
+ * The Shell reads the current prices of a list only through the principal's active priceLists route, its price
+ * schedule and source price reads and the price read source configured for its company (`readSymmyPriceFacts`),
+ * which reads the prices of that company: a price route that revises needs that route in its own company with both
+ * reads, and a priceLists route keeps both, in the company of every active price route of the principal that revises.
  */
+const writesExistingPrices: ReadonlySet<SymmyEnrollmentRouteKey> = new Set([
+  'priceListPricesBatch',
+  'priceListsBatchUpsert',
+  'productsBatch',
+]);
 const revisionSupportRefusals = (
   request: SymmyRouteEnrollmentRequest,
   peers: readonly SymmyEnrolledSource[],
 ): readonly SymmyRouteEnrollmentRefusal[] => {
   const company = request.legalEntityId ?? null;
-  if (request.routeKey === 'priceListPricesBatch' && enrolls(request.configuration, reviseOperation)) {
+  if (writesExistingPrices.has(request.routeKey) && enrolls(request.configuration, reviseOperation)) {
     const lists = peers.filter(({ routeKey }) => routeKey === 'priceLists');
     return [
       ...refuseWhen(
         company === null,
         'company_scope_required',
-        'A REVISE price is read for one company, which this prices route does not name',
+        'A current price is read for one company, which this price route does not name',
       ),
       ...refuseWhen(
         lists.length === 0,
         'price_revision_reads_missing',
-        'A REVISE price is read through the active priceLists route of this principal, and none is enrolled',
+        'A current price is read through the active priceLists route of this principal, and none is enrolled',
       ),
       ...lists.flatMap(({ configuration, legalEntityId, routeId }) => [
         ...refuseWhen(
@@ -1099,7 +1122,7 @@ const revisionSupportRefusals = (
           refuseWhen(
             !enrolls(configuration, needed),
             'price_revision_reads_missing',
-            `Route ${routeId} (priceLists) does not enroll ${symmyOperationName(needed)}, which a REVISE price reads`,
+            `Route ${routeId} (priceLists) does not enroll ${symmyOperationName(needed)}, which a current price is read by`,
           ),
         ),
       ]),
@@ -1109,18 +1132,18 @@ const revisionSupportRefusals = (
     return [];
   }
   return peers.flatMap(({ configuration, legalEntityId, routeId, routeKey }) =>
-    routeKey === 'priceListPricesBatch' && enrolls(configuration, reviseOperation)
+    writesExistingPrices.has(routeKey) && enrolls(configuration, reviseOperation)
       ? [
           ...refuseWhen(
             legalEntityId !== company,
             'price_revision_company_differs',
-            `Route ${routeId} (priceListPricesBatch) revises the prices of company ${legalEntityId ?? 'none'}, which this route, of ${company ?? 'none'}, does not read`,
+            `Route ${routeId} (${routeKey}) revises the prices of company ${legalEntityId ?? 'none'}, which this route, of ${company ?? 'none'}, does not read`,
           ),
           ...revisionReads.flatMap((needed) =>
             refuseWhen(
               !enrolls(request.configuration, needed),
               'price_revision_reads_missing',
-              `Route ${routeId} (priceListPricesBatch) revises prices, which are read through ${symmyOperationName(needed)} of this route`,
+              `Route ${routeId} (${routeKey}) revises prices, which are read through ${symmyOperationName(needed)} of this route`,
             ),
           ),
         ]
@@ -1208,8 +1231,8 @@ type SymmyRuntimePrerequisite = typeof SymmyRuntimePrerequisiteSchema.Type;
 
 /**
  * The runtime prerequisites of one route: the regions projection (`SymmyGovernedDispatch.read`), the price read source
- * of the principal's priceLists route (`configuredPriceSource`, read for a price list page and for a REVISE price by
- * `readSymmyPriceBatchFacts`), and the retention policy every write is admitted under (`requireLifecyclePolicy`).
+ * of the principal's priceLists route (`configuredPriceSource`, read for a price list page and for an existing list
+ * by `readSymmyPriceFacts`), and the retention policy every write is admitted under (`requireLifecyclePolicy`).
  */
 export const symmyRuntimePrerequisites = (
   request: SymmyRouteEnrollmentRequest,
@@ -1235,14 +1258,15 @@ export const symmyRuntimePrerequisites = (
         } as const,
       ]
     : []),
-  ...(request.routeKey === 'priceListPricesBatch'
+  ...(writesExistingPrices.has(request.routeKey) &&
+  (request.routeKey !== 'productsBatch' || enrolls(request.configuration, reviseOperation))
     ? [
         {
           checked: 'not_checked',
           configuration: 'ONTOS_SYMMY_PRICE_READ_SOURCES',
           runtime: 'shell',
           whenMissing:
-            "A batch with a REVISE price answers 422 SymmyUnsupportedProblem projection_not_configured; the entry names the principal's priceLists route",
+            "A request that names a list that already exists answers 422 SymmyUnsupportedProblem projection_not_configured; the entry names the principal's priceLists route",
         } as const,
       ]
     : []),

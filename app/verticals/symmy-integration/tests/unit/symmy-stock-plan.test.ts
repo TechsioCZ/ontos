@@ -358,6 +358,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
         const plan = Option.getOrThrow(
           yield* buildSymmyProductPlan({
             catalog: noHeldProducts,
+            currentPrices: [],
             digest,
             idempotencyKey: 'products-key',
             legalEntityId: Option.getOrUndefined(Option.none<string>()),

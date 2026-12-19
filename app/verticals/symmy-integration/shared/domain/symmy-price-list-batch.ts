@@ -12,23 +12,27 @@ export const SymmyPriceListCodeSchema = Schema.String.check(Schema.isPattern(/^[
   Schema.brand('SymmyPriceListCode'),
 );
 
-/** One price of a price list created by the same request. The price scope and unit basis are explicit. */
-export const SymmyPriceListPriceSchema = Schema.Struct({
+/** The ERP key of a variant: the code of its stock card. */
+export const SymmyPriceSkuSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(300),
+  Schema.isTrimmed(),
+).pipe(Schema.brand('SymmyPriceSku'), Schema.decodeTo(Schema.String));
+
+/**
+ * One price as the ERP states it: the variant by its stock card code and the money. The commercial scope and the
+ * unit basis come from the route enrollment; without a date the price applies from its first admission.
+ */
+export const SymmyPriceRowSchema = Schema.Struct({
   amount: price.monetaryAmount.fields.amount,
-  commercialScope: Schema.Struct({
-    channelId: identity.commercialScope.fields.channelId,
-    marketId: identity.commercialScope.fields.marketId,
-  }),
   currencyCode: price.monetaryAmount.fields.currencyCode,
-  effectiveFrom: price.effectiveFrom,
-  productRef: identity.catalogSelection.fields.productRef,
-  unitBasis: identity.unitBasis,
-  variantRef: identity.catalogSelection.fields.variantRef,
+  effectiveFrom: Schema.optionalKey(price.effectiveFrom),
+  sku: SymmyPriceSkuSchema,
 });
-export type SymmyPriceListPrice = typeof SymmyPriceListPriceSchema.Type;
+export type SymmyPriceRow = typeof SymmyPriceRowSchema.Type;
 
 /** The tenant every ref of a request belongs to: the tenant of the route scope, never one the body names. */
-export const SymmyRequestTenantSchema = SymmyPriceListPriceSchema.fields.productRef.fields.tenantId;
+export const SymmyRequestTenantSchema = identity.catalogSelection.fields.productRef.fields.tenantId;
 export type SymmyRequestTenant = typeof SymmyRequestTenantSchema.Type;
 
 /** One public price list with its prices. There is no end date, type, status, customer group or metadata. */
@@ -38,7 +42,7 @@ export const SymmyPriceListRowSchema = Schema.Struct({
   description: group.description,
   effectiveFrom: group.effectiveFrom,
   name: group.displayName,
-  prices: Schema.optionalKey(Schema.Array(SymmyPriceListPriceSchema)),
+  prices: Schema.optionalKey(Schema.Array(SymmyPriceRowSchema)),
   purpose: group.classificationPurpose,
 });
 export type SymmyPriceListRow = typeof SymmyPriceListRowSchema.Type;
@@ -70,8 +74,8 @@ export const SYMMY_PRICE_REASON = 'Symmy price import';
 /** What the route enrolls to define prices: the grant refs a price assertion must name. */
 export const SymmyPriceSourceSchema = Schema.Struct({
   /**
-   * The one commercial scope and unit basis the route gives a price whose body names none. Only the products route
-   * reads it: a price without its own and without this default is reported unsupported, never given a guess.
+   * The one commercial scope and unit basis the route gives a price whose body names none. The price routes take only
+   * ERP data, so a route without it cannot price; the products route reports such a price unsupported.
    */
   defaults: Schema.optionalKey(
     Schema.Struct({

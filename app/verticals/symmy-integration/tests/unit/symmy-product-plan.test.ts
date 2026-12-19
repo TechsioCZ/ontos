@@ -10,6 +10,7 @@ import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
 import { mapAdmitSymmyJobBusinessProblem } from '../../shared/domain/admit-symmy-job-business-problems.ts';
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
+import { SymmyPriceFactsSchema } from '../../shared/domain/symmy-price-batch.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
@@ -58,6 +59,7 @@ const updateProduct = operation('commerce.catalog', 'commerce.catalog.update-pro
 const createVariant = operation('commerce.catalog', 'commerce.catalog.create-variant', '2');
 const variantFacts = operation('commerce.catalog', 'commerce.catalog.set-variant-localized-facts', '1');
 const priceDefine = operation('commerce.pricing', 'commerce.pricing.define-price', '2');
+const priceRevise = operation('commerce.pricing', 'commerce.pricing.revise-price', '2');
 const categoryAssignment = operation('commerce.catalog', 'commerce.catalog.add-product-category-assignment', '1');
 const priceDefaults = {
   commercialScope: { channelId: 'B2B', marketId: 'cz-market' },
@@ -131,6 +133,7 @@ const build = (
   rows: ReturnType<typeof rowsOf>,
   overrides: {
     readonly catalog?: CatalogFacts;
+    readonly currentPrices?: Parameters<typeof buildSymmyProductPlan>[0]['currentPrices'];
     readonly groups?: SymmyProductPriceGroupFacts;
     readonly idempotencyKey?: string;
     readonly legalEntityId?: string;
@@ -143,6 +146,7 @@ const build = (
 ) =>
   buildSymmyProductPlan({
     catalog: overrides.withoutCatalog === true ? undefined : (overrides.catalog ?? catalogFacts()),
+    currentPrices: overrides.currentPrices ?? [],
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'product-key-1',
     legalEntityId: overrides.withoutLegalEntity === true ? undefined : (overrides.legalEntityId ?? legalEntityId),
@@ -1360,4 +1364,84 @@ describe('Symmy product plan size', () => {
     );
     expect(() => rowsOf(...priced)).toThrow();
   });
+});
+
+const groupPricedRows = (extra: Fields = {}) =>
+  rowsOf(product(named, [{ ...identified('V-1'), prices: [price({ priceGroupCode: 'wholesale', ...extra })] }]));
+const revisingTemplate = () => {
+  const source = templateInput(priceDefaults);
+  return decodeTemplate({
+    ...source,
+    items: [
+      enroll('PRODUCT', 'enrolled-product', createProduct, updateProduct, bind, correct),
+      enroll('VARIANT', 'enrolled-variant', createVariant, variantFacts, confirmGtin),
+      enroll('PRICE', 'enrolled-price', priceDefine, priceRevise),
+    ],
+  });
+};
+
+describe('Symmy product price a list already holds', () => {
+  const currentPrices = Schema.decodeUnknownSync(SymmyPriceFactsSchema)({
+    lists: [],
+    prices: [
+      {
+        amount: '25.50',
+        channelId: 'B2B',
+        currencyCode: 'CZK',
+        currentSourceAssertionId: '55555555-5555-4555-8555-555555555555',
+        effectivePeriod: { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null },
+        marketId: 'cz-market',
+        priceGroupRef: groupRef,
+        priceRef: {
+          moduleId: 'commerce.pricing',
+          resourceId: '33333333-3333-4333-8333-000000000070',
+          resourceType: 'commerce.pricing.price',
+          tenantId,
+        },
+        revision: 1,
+        revisionId: '44444444-4444-4444-8444-444444444444',
+        scheduleRevision: 1,
+        sellingLegalEntityId: legalEntityId,
+        sourceRecordRef: 'symmy-price:existing-record',
+        unitBasis: { quantity: '1', unitRef },
+        variantRef: { ...productRef, resourceId: initialHeld.variantId, resourceType: 'commerce.catalog.variant' },
+      },
+    ],
+    variants: [],
+  }).prices;
+  const planned = (selected: ReturnType<typeof groupPricedRows>, selectedTemplate: SymmyFixtureExecutionPlan) =>
+    build(selected, {
+      catalog: heldCatalog(),
+      currentPrices,
+      groups: [{ code: 'wholesale', priceGroupRef: groupRef }],
+      template: selectedTemplate,
+    }).pipe(Effect.map(Option.getOrThrow));
+
+  it.effect('revises it instead of defining it again, so the same amount sent again changes nothing', () =>
+    Effect.gen(function* revises() {
+      const plan = yield* planned(groupPricedRows(), revisingTemplate());
+      const effect = effectOf(plan, 'product-0-variant-0-price-0', 'price-revise');
+      expect(effect.operation).toEqual(priceRevise);
+      expect(effect.intent).toMatchObject({ payload: { monetaryAmount: { amount: '25.50' } } });
+      expect(itemOf(plan, 'product-0').unsupportedBranches).toBeUndefined();
+    }),
+  );
+
+  it.effect('reports a later-dated change of its amount instead of applying it now', () =>
+    Effect.gen(function* later() {
+      const plan = yield* planned(
+        groupPricedRows({ amount: '30', effectiveFrom: '2026-06-01T00:00:00.000Z' }),
+        revisingTemplate(),
+      );
+      expect(itemKeys(plan)).not.toContain('product-0-variant-0-price-0');
+      expect(itemOf(plan, 'product-0').unsupportedBranches).toEqual([{ branchKey: 'PriceHint', kind: 'PriceHint' }]);
+    }),
+  );
+
+  it.effect('only defines on a route that enrolls no price revision', () =>
+    Effect.gen(function* defines() {
+      const plan = yield* planned(groupPricedRows(), upsertTemplate());
+      expect(effectOf(plan, 'product-0-variant-0-price-0', 'price-define').operation).toEqual(priceDefine);
+    }),
+  );
 });

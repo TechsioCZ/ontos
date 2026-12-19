@@ -523,21 +523,7 @@ const unacceptedInvoice = (invoiceNumber: string) => ({
   outcome: 'not_accepted',
 });
 
-const priceProductRef = { ...stockUnitRef, resourceType: 'commerce.catalog.product' };
-const priceVariantRef = {
-  ...stockUnitRef,
-  resourceId: '33333333-3333-4333-8333-333333333334',
-  resourceType: 'commerce.catalog.variant',
-};
-const priceRow = {
-  amount: '25.50',
-  commercialScope: { channelId: 'B2B', marketId: 'cz-market' },
-  currencyCode: 'CZK',
-  effectiveFrom: '2026-01-01T00:00:00Z',
-  productId: priceProductRef.resourceId,
-  unitBasis: { quantity: '1', unitId: stockUnitRef.resourceId },
-  variantId: priceVariantRef.resourceId,
-};
+const priceRow = { amount: '25.50', currencyCode: 'CZK', effectiveFrom: '2026-01-01T00:00:00Z', sku: 'CARD-1' };
 const priceListRow = {
   businessCode: 'CZ_WHOLESALE',
   code: 'cz-wholesale',
@@ -560,29 +546,9 @@ const canonicalPriceList = {
 
 type SymmyIngressServer = ReturnType<typeof start>;
 const definedAt = '2026-01-01T00:00:00.000Z';
-const definePriceRow = { ...priceRow, operation: 'DEFINE' };
-const revisePriceRow = {
-  amount: '30',
-  currencyCode: 'CZK',
-  expectedRevision: { revision: 1, revisionId: '44444444-4444-4444-8444-444444444444' },
-  operation: 'REVISE',
-  priceId: '33333333-3333-4333-8333-333333333340',
-};
-const priceGroupIdOfBatch = '50000000-0000-4000-8000-000000000001';
-/** The DEFINE item as the owner receives it: the same ids as references of the admitted route's tenant. */
-const ownerDefinePriceRow = (tenantId: string) => {
-  const { productId, unitBasis, variantId, ...rest } = priceRow;
-  return {
-    ...rest,
-    effectiveFrom: definedAt,
-    operation: 'DEFINE',
-    productRef: { ...priceProductRef, resourceId: productId, tenantId },
-    unitBasis: { quantity: unitBasis.quantity, unitRef: { ...stockUnitRef, resourceId: unitBasis.unitId, tenantId } },
-    variantRef: { ...priceVariantRef, resourceId: variantId, tenantId },
-  };
-};
+const priceBatchCode = 'cz-wholesale';
 const priceBatchJson = (prices: readonly unknown[]) => ({
-  body: JSON.stringify({ priceGroupId: priceGroupIdOfBatch, prices }),
+  body: JSON.stringify({ priceListCode: priceBatchCode, prices }),
   headers: { 'content-type': 'application/json' },
 });
 
@@ -701,7 +667,7 @@ const routeBody = (path: string) => {
     return stockBatchJson([stockRow('item-1'), stockRow('item-2')]);
   }
   if (path === SYMMY_ROUTES.priceListPricesBatch.path) {
-    return priceBatchJson([definePriceRow, revisePriceRow]);
+    return priceBatchJson([priceRow, { ...priceRow, currencyCode: 'EUR' }]);
   }
   if (path === SYMMY_ROUTES.productsBatch.path) {
     return productsJson();
@@ -1235,6 +1201,18 @@ it.effect('uses a privately acquired route assertion without falling back to hum
   }),
 );
 
+/** The reads the price routes borrow from the price list route for a list that exists. */
+const existingListReads = [
+  { entrypointKey: 'pricing.price-group-catalog.api.price-group-definition', moduleId: 'pricing.price-group-catalog' },
+  { entrypointKey: 'commerce.pricing.api.price-schedule', moduleId: 'commerce.pricing' },
+  { entrypointKey: 'commerce.pricing.api.price-group-source-prices', moduleId: 'commerce.pricing' },
+].map((read) => ({ ...read, schemaVersion: '1' }));
+const catalogSourceRead = {
+  entrypointKey: 'commerce.catalog.api.catalog-source-products',
+  moduleId: 'commerce.catalog',
+  schemaVersion: '1',
+};
+
 const priceBatchRoute = (logicalRouteId: string, namespace: string) => ({
   ...internalRoute,
   allowedOwnerOperations: [
@@ -1250,167 +1228,168 @@ const priceBatchRoute = (logicalRouteId: string, namespace: string) => ({
   sourceRouteId: logicalRouteId,
 });
 
-it.effect(
-  'copies the priceGroupId of GET Price Lists into POST Price Batch and refuses every other list with one answer',
-  () =>
-    Effect.gen(function* priceGroupIdRoundTrip() {
-      let sequence = 0;
-      for (const sourceRecordId of ['CZ wholesale', 'CZ/wholesale', 'Žluťoučký / 価格', 'x'.repeat(300)]) {
-        sequence += 1;
-        const logicalRouteId = '71000000-0000-4000-8000-000000000001';
-        const priceGroupNamespace = 'internal-price-groups';
-        const listRoute = {
-          ...priceBatchRoute(logicalRouteId, priceGroupNamespace),
-          allowedOwnerOperations: [
-            ...priceBatchRoute(logicalRouteId, priceGroupNamespace).allowedOwnerOperations,
-            {
-              entrypointKey: 'pricing.price-group-catalog.api.price-group-definition',
-              moduleId: 'pricing.price-group-catalog',
-              schemaVersion: '1',
-            },
-          ],
-          sourceEntityKind: 'PRICE_LIST',
-        };
-        const admitted: (typeof AdmitSymmyJobPayloadSchema.Type)[] = [];
-        const associationPages: { readonly issuer: string; readonly offset: number }[] = [];
-        const ownerFetchFor =
-          (issuerId: string): typeof fetch =>
-          async (input, init) => {
-            const request = new Request(input, init);
-            const path = new URL(request.url).pathname;
-            if (path.endsWith('/reads/symmy-route-context')) {
-              const payload = Schema.decodeUnknownSync(SymmyRouteContextRequestSchema)(await request.json());
-              expect(payload.code).toBeUndefined();
-              return Response.json(
-                payload.routeKey === 'priceLists'
-                  ? { ...listRoute, issuerId }
-                  : { ...priceBatchRoute(logicalRouteId, priceGroupNamespace), issuerId },
-              );
+it.effect('writes to the code of a list GET Price Lists answered and refuses every other code with one answer', () =>
+  Effect.gen(function* priceListCodeRoundTrip() {
+    let sequence = 0;
+    for (const sourceRecordId of ['cz-wholesale', 'CZ-wholesale_A.1', 'x'.repeat(80)]) {
+      sequence += 1;
+      const logicalRouteId = '71000000-0000-4000-8000-000000000001';
+      const priceGroupNamespace = 'internal-price-groups';
+      const listRoute = {
+        ...priceBatchRoute(logicalRouteId, priceGroupNamespace),
+        allowedOwnerOperations: [
+          ...priceBatchRoute(logicalRouteId, priceGroupNamespace).allowedOwnerOperations,
+          ...existingListReads,
+        ],
+        sourceEntityKind: 'PRICE_LIST',
+      };
+      const admitted: (typeof AdmitSymmyJobPayloadSchema.Type)[] = [];
+      const associationPages: { readonly issuer: string; readonly offset: number }[] = [];
+      const ownerFetchFor =
+        (issuerId: string): typeof fetch =>
+        async (input, init) => {
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (path.endsWith('/reads/symmy-route-context')) {
+            const payload = Schema.decodeUnknownSync(SymmyRouteContextRequestSchema)(await request.json());
+            expect(payload.code).toBeUndefined();
+            const route = priceBatchRoute(logicalRouteId, priceGroupNamespace);
+            if (payload.routeKey === 'productsBatch') {
+              return Response.json({ ...route, allowedOwnerOperations: [catalogSourceRead], issuerId });
             }
-            if (path.endsWith('/reads/price-group-source-associations')) {
-              const payload = Schema.decodeUnknownSync(PriceGroupSourceAssociationsRequestSchema)(await request.json());
-              expect(payload.routeId).toBe(logicalRouteId);
-              expect(payload.namespace).toBe(priceGroupNamespace);
-              associationPages.push({ issuer: payload.issuer, offset: payload.offset });
-              // Only the issuer that created the list holds an association for it.
-              const created = payload.issuer === internalRoute.issuerId;
-              return Response.json({
-                associations: created
-                  ? [
-                      {
-                        priceGroupRef: nativePriceGroupRef,
-                        sourceCorrelation: {
-                          issuer: issuerId,
-                          mappingVersion: internalRoute.sourceMappingVersion,
-                          namespace: priceGroupNamespace,
-                          recordKey: sourceRecordId,
-                          routeId: logicalRouteId,
-                        },
+            const selected = payload.routeKey === 'priceLists' ? listRoute : route;
+            return Response.json({ ...selected, issuerId });
+          }
+          if (path.endsWith('/reads/price-group-source-associations')) {
+            const payload = Schema.decodeUnknownSync(PriceGroupSourceAssociationsRequestSchema)(await request.json());
+            expect(payload.routeId).toBe(logicalRouteId);
+            expect(payload.namespace).toBe(priceGroupNamespace);
+            associationPages.push({ issuer: payload.issuer, offset: payload.offset });
+            // Only the issuer that created the list holds an association for it.
+            const created =
+              payload.issuer === internalRoute.issuerId &&
+              (payload.recordKey === undefined || payload.recordKey === sourceRecordId);
+            return Response.json({
+              associations: created
+                ? [
+                    {
+                      priceGroupRef: nativePriceGroupRef,
+                      sourceCorrelation: {
+                        issuer: issuerId,
+                        mappingVersion: internalRoute.sourceMappingVersion,
+                        namespace: priceGroupNamespace,
+                        recordKey: sourceRecordId,
+                        routeId: logicalRouteId,
                       },
-                    ]
-                  : [],
-                count: created ? 1 : 0,
-                limit: payload.limit,
-                offset: payload.offset,
-              });
-            }
-            if (path.endsWith('/reads/price-group-definition')) {
-              const payload = Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)(await request.json());
-              return Response.json(nativeGroupDefinition(payload.trustedOperationAt));
-            }
-            admitted.push(Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(await request.json()));
-            return Response.json({ jobId, phase: 'admitted' });
-          };
-        const startIssuer = (issuerId: string) =>
-          Effect.acquireRelease(
-            Effect.sync(() =>
-              start({
-                acquireOwnerAssertion: ({ audience }) =>
-                  Effect.succeed({
-                    apiBaseUrl: moduleReleaseApiBaseUrl(audience, 'fixture-build'),
-                    assertion: Redacted.make('fresh-owned-route-assertion'),
-                    compositionRevision: revision,
-                  }),
-                dispatch: makeSymmyGovernedDispatch(Effect.succeed('roundtrip-correlation')),
-                ownerFetch: ownerFetchFor(issuerId),
-              }),
-            ),
-            (fixture) => Effect.promise(fixture.dispose),
-          );
-        const server = yield* startIssuer(internalRoute.issuerId);
-        const get = yield* Effect.promise(() =>
-          server.request(`${SYMMY_ROUTES.priceLists.path}?limit=1`, {
-            headers: { 'x-api-key': validKey },
-            method: 'GET',
+                    },
+                  ]
+                : [],
+              count: created ? 1 : 0,
+              limit: payload.limit,
+              offset: payload.offset,
+            });
+          }
+          if (path.endsWith('/reads/price-group-definition')) {
+            const payload = Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)(await request.json());
+            return Response.json(nativeGroupDefinition(payload.trustedOperationAt));
+          }
+          if (path.endsWith('/reads/catalog-source-products')) {
+            return Response.json({ items: [], outcome: 'NOT_FOUND' });
+          }
+          admitted.push(Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(await request.json()));
+          return Response.json({ jobId, phase: 'admitted' });
+        };
+      const startIssuer = (issuerId: string) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            start({
+              acquireOwnerAssertion: ({ audience }) =>
+                Effect.succeed({
+                  apiBaseUrl: moduleReleaseApiBaseUrl(audience, 'fixture-build'),
+                  assertion: Redacted.make('fresh-owned-route-assertion'),
+                  compositionRevision: revision,
+                }),
+              dispatch: makeSymmyGovernedDispatch(Effect.succeed('roundtrip-correlation')),
+              ownerFetch: ownerFetchFor(issuerId),
+            }),
+          ),
+          (fixture) => Effect.promise(fixture.dispose),
+        );
+      const server = yield* startIssuer(internalRoute.issuerId);
+      const get = yield* Effect.promise(() =>
+        server.request(`${SYMMY_ROUTES.priceLists.path}?limit=1`, {
+          headers: { 'x-api-key': validKey },
+          method: 'GET',
+        }),
+      );
+      expect(get.status).toBe(200);
+      const publicBody = yield* Schema.decodeUnknownEffect(SymmyPriceListsResponseSchema, {
+        onExcessProperty: 'error',
+      })(yield* Effect.promise(() => get.json()));
+      const [item] = publicBody.priceLists;
+      expect(item?.code).toBe(sourceRecordId);
+      assert.isOk(item);
+      const post = (target: SymmyIngressServer, listCode: string, key: string) =>
+        Effect.promise(() =>
+          target.request(SYMMY_ROUTES.priceListPricesBatch.path, {
+            body: JSON.stringify({ priceListCode: listCode, prices: [priceRow] }),
+            headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-api-key': validKey },
+            method: 'POST',
           }),
         );
-        expect(get.status).toBe(200);
-        const publicBody = yield* Schema.decodeUnknownEffect(SymmyPriceListsResponseSchema, {
-          onExcessProperty: 'error',
-        })(yield* Effect.promise(() => get.json()));
-        const [item] = publicBody.priceLists;
-        expect(item?.code).toBe(sourceRecordId);
-        assert.isOk(item);
-        const post = (target: SymmyIngressServer, priceGroupId: string, key: string, prices = [definePriceRow]) =>
-          Effect.promise(() =>
-            target.request(SYMMY_ROUTES.priceListPricesBatch.path, {
-              body: JSON.stringify({ priceGroupId, prices }),
-              headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-api-key': validKey },
-              method: 'POST',
-            }),
-          );
-        const accepted = yield* post(server, item.priceGroupId, `roundtrip-${sequence}`);
-        expect(accepted.status).toBe(202);
-        expect(yield* Effect.promise(() => accepted.json())).toEqual({ jobId, status: 'queued' });
-        expect(admitted).toHaveLength(1);
-        const [payload] = admitted;
-        expect(payload).toMatchObject({
-          idempotencyKey: `roundtrip-${sequence}`,
-          priceBatch: {
-            priceGroupRef: nativePriceGroupRef,
-            prices: [ownerDefinePriceRow(nativePriceGroupRef.tenantId)],
-          },
-          reviseFacts: [],
-          routeKey: 'priceListPricesBatch',
-        });
-        for (const absent of ['code', 'contractVersion', 'fixtureId', 'plan', 'selector']) {
-          expect(payload).not.toHaveProperty(absent);
-        }
-
-        // A list the key may not write to and a list that does not exist answer alike, before any admission.
-        const otherList = '50000000-0000-4000-8000-0000000000ff';
-        const unknownList = yield* post(server, otherList, `roundtrip-other-${sequence}`);
-        expect(unknownList.status).toBe(403);
-        const otherIssuer = yield* startIssuer('other-authorized-issuer');
-        const crossIssuer = yield* post(otherIssuer, item.priceGroupId, `roundtrip-cross-${sequence}`);
-        expect(crossIssuer.status).toBe(403);
-        expect(yield* Effect.promise(() => crossIssuer.json())).toEqual(
-          yield* Effect.promise(() => unknownList.json()),
-        );
-        expect(admitted).toHaveLength(1);
-        expect(associationPages.every(({ offset }) => offset === 0)).toBe(true);
+      const accepted = yield* post(server, item.code, `roundtrip-${sequence}`);
+      expect(accepted.status).toBe(202);
+      expect(yield* Effect.promise(() => accepted.json())).toEqual({ jobId, status: 'queued' });
+      expect(admitted).toHaveLength(1);
+      const [payload] = admitted;
+      expect(payload).toMatchObject({
+        idempotencyKey: `roundtrip-${sequence}`,
+        priceBatch: { priceListCode: sourceRecordId, prices: [{ ...priceRow, effectiveFrom: definedAt }] },
+        priceFacts: {
+          lists: [{ code: sourceRecordId, priceGroupRef: nativePriceGroupRef }],
+          prices: [],
+          variants: [],
+        },
+        routeKey: 'priceListPricesBatch',
+      });
+      for (const absent of ['code', 'contractVersion', 'fixtureId', 'plan', 'selector']) {
+        expect(payload).not.toHaveProperty(absent);
       }
-    }),
+
+      // A list the key may not write to and a list that does not exist answer alike, before any admission.
+      const unknownList = yield* post(server, 'unknown-list', `roundtrip-other-${sequence}`);
+      expect(unknownList.status).toBe(403);
+      const otherIssuer = yield* startIssuer('other-authorized-issuer');
+      const crossIssuer = yield* post(otherIssuer, item.code, `roundtrip-cross-${sequence}`);
+      expect(crossIssuer.status).toBe(403);
+      expect(yield* Effect.promise(() => crossIssuer.json())).toEqual(yield* Effect.promise(() => unknownList.json()));
+      expect(admitted).toHaveLength(1);
+      expect(associationPages.every(({ offset }) => offset === 0)).toBe(true);
+    }
+  }),
 );
 
-it.effect('refuses a REVISE item with 422 when the route has no price read source configured', () =>
-  Effect.gen(function* reviseNeedsPriceSource() {
+it.effect('refuses prices of an existing list with 422 when no price read source is configured', () =>
+  Effect.gen(function* existingPricesNeedPriceSource() {
     const logicalRouteId = '71000000-0000-4000-8000-000000000001';
+    const route = priceBatchRoute(logicalRouteId, 'internal-price-groups');
+    const productRef = { ...stockUnitRef, resourceType: 'commerce.catalog.product', tenantId: route.tenantId };
+    const variantId = '33333333-3333-4333-8333-333333333334';
+    const variantRef = { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' };
+    const source = {
+      issuerId: route.issuerId,
+      mappingRevision: 'v1',
+      recordId: 'variant:sku:CARD-1',
+      recordNamespace: route.sourceNamespace,
+      routeScope: logicalRouteId,
+    };
     const ownerFetch: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
       if (path.endsWith('/reads/symmy-route-context')) {
         return Response.json({
-          ...priceBatchRoute(logicalRouteId, 'internal-price-groups'),
-          allowedOwnerOperations: [
-            ...priceBatchRoute(logicalRouteId, 'internal-price-groups').allowedOwnerOperations,
-            { entrypointKey: 'commerce.pricing.api.price-schedule', moduleId: 'commerce.pricing', schemaVersion: '1' },
-            {
-              entrypointKey: 'commerce.pricing.api.price-group-source-prices',
-              moduleId: 'commerce.pricing',
-              schemaVersion: '1',
-            },
-          ],
+          ...route,
+          allowedOwnerOperations: [...route.allowedOwnerOperations, ...existingListReads, catalogSourceRead],
         });
       }
       if (path.endsWith('/reads/price-group-source-associations')) {
@@ -1419,17 +1398,44 @@ it.effect('refuses a REVISE item with 422 when the route has no price read sourc
             {
               priceGroupRef: nativePriceGroupRef,
               sourceCorrelation: {
-                issuer: internalRoute.issuerId,
+                issuer: route.issuerId,
                 mappingVersion: internalRoute.sourceMappingVersion,
                 namespace: 'internal-price-groups',
-                recordKey: 'CZ wholesale',
+                recordKey: priceBatchCode,
                 routeId: logicalRouteId,
               },
             },
           ],
           count: 1,
-          limit: 100,
+          limit: 2,
           offset: 0,
+        });
+      }
+      if (path.endsWith('/reads/price-group-definition')) {
+        const payload = Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)(await request.json());
+        return Response.json(nativeGroupDefinition(payload.trustedOperationAt));
+      }
+      if (path.endsWith('/reads/catalog-source-products')) {
+        return Response.json({
+          items: [
+            {
+              entityKind: 'VARIANT',
+              originalActionInvocationId: jobId,
+              product: {
+                catalogReady: true,
+                createdAt: definedAt,
+                lifecycle: 'ACTIVE',
+                productRef,
+                revision: 1,
+                updatedAt: definedAt,
+                variants: [{ lifecycle: 'ACTIVE', productRef, variantId, variantRef }],
+              },
+              source,
+              variantId,
+              variantSources: [{ source, variantId }],
+            },
+          ],
+          outcome: 'FOUND',
         });
       }
       return Response.json({ jobId, phase: 'admitted' });
@@ -1451,7 +1457,7 @@ it.effect('refuses a REVISE item with 422 when the route has no price read sourc
     );
     const response = yield* Effect.promise(() =>
       server.request(SYMMY_ROUTES.priceListPricesBatch.path, {
-        body: JSON.stringify({ priceGroupId: nativePriceGroupRef.resourceId, prices: [revisePriceRow] }),
+        ...priceBatchJson([priceRow]),
         headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
         method: 'POST',
       }),
@@ -2337,8 +2343,11 @@ it.effect('uses each approved route’s declared success status for internal fix
       {
         idempotencyKey,
         priceBatch: {
-          priceGroupId: priceGroupIdOfBatch,
-          prices: [{ ...definePriceRow, effectiveFrom: definedAt }, revisePriceRow],
+          priceListCode: priceBatchCode,
+          prices: [
+            { ...priceRow, effectiveFrom: definedAt },
+            { ...priceRow, currencyCode: 'EUR', effectiveFrom: definedAt },
+          ],
         },
         route: 'priceListPricesBatch',
       },
@@ -2690,8 +2699,7 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
     expect((yield* post(valid, { ...authorized, 'idempotency-key': 'not a key' })).status).toBe(400);
     expect((yield* post(valid, authorized, '?limit=1')).status).toBe(400);
     const { code: _code, ...withoutCode } = priceListRow;
-    const { commercialScope: _scope, ...withoutScope } = priceRow;
-    const { unitBasis: _basis, ...withoutBasis } = priceRow;
+    const { sku: _sku, ...withoutSku } = priceRow;
     const rejected = [
       ['an internal plan', { contractVersion: 'INTERNAL_C14', plan: { items: [] } }],
       ['a fixture identity', { fixtureId: 'internal-c14-fixture' }],
@@ -2707,7 +2715,7 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
         {
           priceLists: Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) + 1 }, () => ({
             ...priceListRow,
-            prices: Array.from({ length: 10 }, () => priceRow),
+            prices: Array.from({ length: 10 }, (_, index) => ({ ...priceRow, sku: `CARD-${index}` })),
           })),
         },
       ],
@@ -2720,12 +2728,9 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
       ['a customerGroupCode', { priceLists: [{ ...priceListRow, customerGroupCode: 'g' }] }],
       ['a metadata property', { priceLists: [{ ...priceListRow, metadata: {} }] }],
       ['a negative amount', { priceLists: [{ ...priceListRow, prices: [{ ...priceRow, amount: '-1' }] }] }],
-      ['a price without a scope', { priceLists: [{ ...priceListRow, prices: [withoutScope] }] }],
-      ['a price without a unit basis', { priceLists: [{ ...priceListRow, prices: [withoutBasis] }] }],
-      [
-        'a scope without a market',
-        { priceLists: [{ ...priceListRow, prices: [{ ...priceRow, commercialScope: { channelId: 'B2B' } }] }] },
-      ],
+      ['a price without a stock card code', { priceLists: [{ ...priceListRow, prices: [withoutSku] }] }],
+      ['a price with an OntOS id', { priceLists: [{ ...priceListRow, prices: [{ ...priceRow, variantId: 'x' }] }] }],
+      ['two prices for one card and currency', { priceLists: [{ ...priceListRow, prices: [priceRow, priceRow] }] }],
       ['an unknown property', { priceLists: [priceListRow], unknown: true }],
     ] as const;
     for (const [name, rejectedBody] of rejected) {
@@ -2773,8 +2778,9 @@ it.effect('serves the public price batch route at its own path with 202 queued a
       );
     const authorized = { 'idempotency-key': idempotencyKey, 'x-api-key': validKey };
     const batch = (prices: readonly Schema.Json[], extra: Readonly<Record<string, Schema.Json>> = {}) =>
-      JSON.stringify({ priceGroupId: priceGroupIdOfBatch, prices, ...extra });
-    const accepted = yield* post(batch([definePriceRow, revisePriceRow]), authorized);
+      JSON.stringify({ priceListCode: priceBatchCode, prices, ...extra });
+    const euro = { ...priceRow, currencyCode: 'EUR' };
+    const accepted = yield* post(batch([priceRow, euro]), authorized);
     expect(accepted.status).toBe(202);
     const body = yield* Effect.promise(() => accepted.json());
     expect(body).toEqual({ jobId, status: 'queued' });
@@ -2786,67 +2792,57 @@ it.effect('serves the public price batch route at its own path with 202 queued a
       {
         idempotencyKey,
         priceBatch: {
-          priceGroupId: priceGroupIdOfBatch,
-          prices: [{ ...definePriceRow, effectiveFrom: definedAt }, revisePriceRow],
+          priceListCode: priceBatchCode,
+          prices: [
+            { ...priceRow, effectiveFrom: definedAt },
+            { ...euro, effectiveFrom: definedAt },
+          ],
         },
         route: 'priceListPricesBatch',
       },
     ]);
     // The old path with a code segment finds no route.
     const oldPath = `${SYMMY_REST_PREFIX}/price-lists/some-code/prices/batch`;
-    expect((yield* post(batch([definePriceRow]), authorized, '', oldPath)).status).toBe(404);
+    expect((yield* post(batch([priceRow]), authorized, '', oldPath)).status).toBe(404);
 
     const before = forwarded.length;
-    const valid = batch([definePriceRow]);
+    const valid = batch([priceRow]);
     expect((yield* post(valid, { 'x-api-key': validKey })).status).toBe(400);
     expect((yield* post(valid, { 'idempotency-key': idempotencyKey })).status).toBe(401);
     expect((yield* post(valid, { ...authorized, 'idempotency-key': 'not a key' })).status).toBe(400);
     expect((yield* post(valid, authorized, '?limit=1')).status).toBe(400);
-    const { commercialScope: _scope, ...withoutScope } = definePriceRow;
-    const { unitBasis: _basis, ...withoutBasis } = definePriceRow;
-    const { operation: _operation, ...withoutOperation } = definePriceRow;
-    const { priceId: _priceId, ...reviseWithoutId } = revisePriceRow;
-    const { expectedRevision: _revision, ...reviseWithoutRevision } = revisePriceRow;
-    const { priceGroupId: _group, ...withoutGroup } = JSON.parse(valid);
+    const { sku: _sku, ...withoutSku } = priceRow;
+    const { priceListCode: _code, ...withoutCode } = JSON.parse(valid);
     const rejected = [
       ['an internal plan', { contractVersion: 'INTERNAL_C14', plan: { items: [] } }],
       ['a fixture identity', { fixtureId: 'internal-c14-fixture' }],
-      ['a contractVersion property', JSON.parse(batch([definePriceRow], { contractVersion: 'INTERNAL_C14' }))],
-      ['no priceGroupId', withoutGroup],
-      ['a reference object as the priceGroupId', JSON.parse(batch([definePriceRow], { priceGroupId: stockUnitRef }))],
-      ['a priceListCode', JSON.parse(batch([definePriceRow], { priceListCode: 'cz' }))],
-      ['a code', JSON.parse(batch([definePriceRow], { code: 'cz' }))],
-      ['a reason', JSON.parse(batch([{ ...definePriceRow, reason: 'free text' }]))],
-      ['a sourceAssertion', JSON.parse(batch([{ ...definePriceRow, sourceAssertion: {} }]))],
-      ['no prices', { priceGroupId: priceGroupIdOfBatch }],
+      ['a contractVersion property', JSON.parse(batch([priceRow], { contractVersion: 'INTERNAL_C14' }))],
+      ['no priceListCode', withoutCode],
+      ['a priceGroupId', JSON.parse(batch([priceRow], { priceGroupId: stockUnitRef.resourceId }))],
+      ['a code', JSON.parse(batch([priceRow], { code: 'cz' }))],
+      ['a reason', JSON.parse(batch([{ ...priceRow, reason: 'free text' }]))],
+      ['no prices', { priceListCode: priceBatchCode }],
       ['an empty prices array', JSON.parse(batch([]))],
       [
         'more prices than one plan holds',
-        JSON.parse(batch(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => definePriceRow))),
+        JSON.parse(
+          batch(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, i) => ({ ...priceRow, sku: `C-${i}` }))),
+        ),
       ],
-      ['no operation', JSON.parse(batch([withoutOperation]))],
-      ['another operation', JSON.parse(batch([{ ...definePriceRow, operation: 'RETIRE' }]))],
-      ['a DEFINE without a scope', JSON.parse(batch([withoutScope]))],
-      ['a DEFINE without a unit basis', JSON.parse(batch([withoutBasis]))],
-      ['a DEFINE with a priceId', JSON.parse(batch([{ ...definePriceRow, priceId: revisePriceRow.priceId }]))],
-      ['a REVISE without a priceId', JSON.parse(batch([reviseWithoutId]))],
-      ['a REVISE without an expectedRevision', JSON.parse(batch([reviseWithoutRevision]))],
-      [
-        'a REVISE with a commercialScope',
-        JSON.parse(batch([{ ...revisePriceRow, commercialScope: definePriceRow.commercialScope }])),
-      ],
-      ['a negative amount', JSON.parse(batch([{ ...definePriceRow, amount: '-1' }]))],
-      ['a numeric amount', JSON.parse(batch([{ ...definePriceRow, amount: 25 }]))],
-      ['a lower-case currency', JSON.parse(batch([{ ...definePriceRow, currencyCode: 'czk' }]))],
-      ['a reference object as the productId', JSON.parse(batch([{ ...definePriceRow, productId: priceVariantRef }]))],
-      ['two items for the same price', JSON.parse(batch([definePriceRow, definePriceRow]))],
-      ['two REVISE items for the same price', JSON.parse(batch([revisePriceRow, revisePriceRow]))],
-      ['an unknown property', JSON.parse(batch([definePriceRow], { unknown: true }))],
+      ['an operation', JSON.parse(batch([{ ...priceRow, operation: 'DEFINE' }]))],
+      ['no stock card code', JSON.parse(batch([withoutSku]))],
+      ['an OntOS variant id', JSON.parse(batch([{ ...priceRow, variantId: stockUnitRef.resourceId }]))],
+      ['a commercialScope', JSON.parse(batch([{ ...priceRow, commercialScope: {} }]))],
+      ['a negative amount', JSON.parse(batch([{ ...priceRow, amount: '-1' }]))],
+      ['a numeric amount', JSON.parse(batch([{ ...priceRow, amount: 25 }]))],
+      ['a lower-case currency', JSON.parse(batch([{ ...priceRow, currencyCode: 'czk' }]))],
+      ['two items for the same price', JSON.parse(batch([priceRow, priceRow]))],
+      ['an unknown property', JSON.parse(batch([priceRow], { unknown: true }))],
     ] as const;
     for (const [name, rejectedBody] of rejected) {
       expect((yield* post(JSON.stringify(rejectedBody), authorized)).status, name).toBe(400);
     }
-    const reflected = yield* post(batch([{ ...definePriceRow, amount: validKey }]), authorized);
+    const reflected = yield* post(batch([{ ...priceRow, amount: validKey }]), authorized);
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);
     expect(forwarded).toHaveLength(before);

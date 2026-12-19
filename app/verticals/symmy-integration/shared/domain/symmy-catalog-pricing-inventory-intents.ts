@@ -75,6 +75,10 @@ const variantFromProductEffectPayload = Schema.Struct({
 const { expectedCatalogRevision: _resolvedAtExecution, ...priceGroupAtHeadFields } =
   CreatePriceGroupPayloadSchema.fields;
 
+/** A definition revision whose start is not known when the request is admitted: the adapter dates it at execution. */
+const { effectiveFrom: _datedAtExecution, ...priceGroupRevisionAtExecutionFields } =
+  CreatePriceGroupDefinitionRevisionPayloadSchema.fields;
+
 const definePriceFromGroupEffectPayload = Schema.Struct({
   ...DefinePricePayloadSchema.fields,
   identityKey: Schema.Struct({
@@ -238,5 +242,15 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
   Schema.TaggedStruct('CatalogReadinessUntyped', { payload: DecideProductTypeUnnecessaryPayloadSchema }),
   Schema.TaggedStruct('CatalogAddProductCategoryAssignment', { payload: AddProductCategoryAssignmentPayloadSchema }),
   Schema.TaggedStruct('CatalogConfirmGtin', { payload: ConfirmGtinPayloadSchema, productRef: ProductRefSchema }),
+  Schema.TaggedStruct('PriceGroupReviseAtCurrent', { payload: Schema.Struct(priceGroupRevisionAtExecutionFields) }),
+  /**
+   * A price list the source already created that nothing is written to: it already reads as sent, or the request
+   * cannot be an edit of it (another business code, or a retired list). No owner is called.
+   */
+  Schema.TaggedStruct('PriceGroupKeep', {
+    priceGroupRef: SymmyPriceGroupRefSchema,
+    sourceCorrelation: CreatePriceGroupPayloadSchema.fields.sourceCorrelation,
+    verdict: Schema.Literals(['CONFLICT', 'UNCHANGED']),
+  }),
 ]);
 export type SymmyCatalogPricingInventoryIntent = typeof SymmyCatalogPricingInventoryIntentSchema.Type;

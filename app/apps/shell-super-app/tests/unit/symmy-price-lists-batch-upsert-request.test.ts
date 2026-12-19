@@ -2,18 +2,7 @@ import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { mapSymmyPriceListsBatchRequest } from '../../api/symmy/price-lists-batch-upsert-public-contract.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
-import {
-  commercialScope,
-  priceGroupId,
-  productId,
-  productRef,
-  unitBasis,
-  unitRef,
-  variantId,
-  variantRef,
-} from './symmy-price-requests.fixtures.ts';
 import type { Json } from './symmy-price-requests.fixtures.ts';
 
 // The HTTP layer decodes with excess properties rejected; the schema must hold under the same options.
@@ -28,19 +17,11 @@ const list = {
   name: 'CZ wholesale',
   purpose: 'Wholesale customers',
 };
-const price = {
-  amount: '25.50',
-  commercialScope,
-  currencyCode: 'CZK',
-  effectiveFrom: '2026-01-01T00:00:00Z',
-  productId,
-  unitBasis,
-  variantId,
-};
+const price = { amount: '25.50', currencyCode: 'CZK', sku: 'CARD-1' };
 const withList = (extra: Readonly<Record<string, Json>>) => ({ priceLists: [{ ...list, ...extra }] });
 const withPrices = (prices: Json) => withList({ prices });
 
-const prices = (count: number) => Array.from({ length: count }, () => price);
+const prices = (count: number) => Array.from({ length: count }, (_, index) => ({ ...price, sku: `CARD-${index}` }));
 
 describe('Symmy price lists batch upsert request', () => {
   it('accepts a list without prices, and a list with a price', () => {
@@ -116,85 +97,29 @@ describe('Symmy price lists batch upsert request', () => {
     expect(accepts({ fixtureId: 'x', priceLists: [list] })).toBe(false);
   });
 
-  it('requires the product, variant, amount, currency and time of a price', () => {
+  it('takes a price by its stock card code and no OntOS id or state', () => {
     for (const key of Object.keys(price)) {
       const rest = Object.fromEntries(Object.entries(price).filter(([name]) => name !== key));
       expect(accepts(withPrices([rest])), key).toBe(false);
     }
-  });
-
-  it('checks amounts, currencies and references of a price', () => {
     for (const extra of [
+      { productId: 'x' },
+      { variantId: 'x' },
+      { commercialScope: {} },
+      { unitBasis: {} },
       { amount: '-1' },
-      { amount: 25 },
-      { amount: '1e3' },
-      { amount: '1.1234567891' },
-      { amount: '' },
-      { currencyCode: 'czk' },
-      { currencyCode: 'CZ' },
       { currencyCode: 'QQQ' },
-      { productId: productRef },
-      { productId: 'product-1' },
-      { variantId: 'variant-1' },
-      { productRef },
       { effectiveFrom: 'soon' },
-      { priceRef: { ...productRef } },
-      { reason: 'x' },
-      { sourceAssertion: {} },
     ]) {
       expect(accepts(withPrices([{ ...price, ...extra }])), JSON.stringify(extra)).toBe(false);
     }
-    expect(accepts(withPrices([{ ...price, amount: '0' }]))).toBe(true);
-    expect(accepts(withPrices([{ ...price, amount: '123456789012345678901234567890' }]))).toBe(false);
-  });
-
-  it('requires a commercial scope and a unit basis on every price instead of defaulting them', () => {
-    const { commercialScope: _scope, ...withoutScope } = price;
-    const { unitBasis: _basis, ...withoutBasis } = price;
-    expect(accepts(withPrices([withoutScope]))).toBe(false);
-    expect(accepts(withPrices([withoutBasis]))).toBe(false);
-  });
-
-  it('requires both parts of a commercial scope and a positive unit basis', () => {
-    expect(accepts(withPrices([{ ...price, commercialScope: { channelId: 'B2B' } }]))).toBe(false);
-    expect(accepts(withPrices([{ ...price, commercialScope: { marketId: 'm' } }]))).toBe(false);
-    expect(accepts(withPrices([{ ...price, commercialScope: { channelId: 'B2X', marketId: 'm' } }]))).toBe(false);
-    expect(accepts(withPrices([{ ...price, commercialScope: { channelId: 'B2B', marketId: '*' } }]))).toBe(false);
-    expect(
-      accepts(withPrices([{ ...price, commercialScope: { ...commercialScope, sellingLegalEntityId: 'x' } }])),
-    ).toBe(false);
-    expect(accepts(withPrices([{ ...price, unitBasis: { quantity: '0', unitId: unitBasis.unitId } }]))).toBe(false);
-    expect(accepts(withPrices([{ ...price, unitBasis: { quantity: '1' } }]))).toBe(false);
-    expect(accepts(withPrices([{ ...price, unitBasis: { unitId: unitBasis.unitId } }]))).toBe(false);
-    expect(
-      accepts(withPrices([{ ...price, unitBasis: { quantity: '1', unitRef: { resourceId: priceGroupId } } }])),
-    ).toBe(false);
-  });
-
-  it('builds the owner references of each price with the tenant of the route', () => {
-    const routeTenant = '99999999-9999-4999-8999-999999999999';
-    const inRoute = <Ref>(ref: Ref) => ({ ...ref, tenantId: routeTenant });
-    const body = Schema.decodeUnknownSync(SymmyPriceListsBatchRequestSchema)({
-      priceLists: [{ ...list, prices: [price] }, list],
-    });
-    const [priced, bare] = mapSymmyPriceListsBatchRequest(body, routeTenant);
-    expect(priced?.prices).toEqual([
-      {
-        amount: price.amount,
-        commercialScope,
-        currencyCode: price.currencyCode,
-        effectiveFrom: '2026-01-01T00:00:00.000Z',
-        productRef: inRoute(productRef),
-        unitBasis: { quantity: unitBasis.quantity, unitRef: inRoute(unitRef) },
-        variantRef: inRoute(variantRef),
-      },
-    ]);
-    expect(bare).toEqual(body.priceLists[1]);
+    expect(accepts(withPrices([{ ...price, effectiveFrom: '2026-01-01T00:00:00Z' }]))).toBe(true);
+    expect(accepts(withPrices([price, { ...price, amount: '30' }]))).toBe(false);
   });
 
   it('refuses null in any field', () => {
     expect(accepts(withList({ description: null }))).toBe(false);
-    expect(accepts(withPrices([{ ...price, commercialScope: null }]))).toBe(false);
+    expect(accepts(withPrices([{ ...price, amount: null }]))).toBe(false);
     expect(accepts(withPrices(null))).toBe(false);
   });
 });

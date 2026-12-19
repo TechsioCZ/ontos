@@ -18,6 +18,7 @@ import { bootstrapInternalC14PricingRouteInputs } from './support/symmy-c14-pric
 import {
   decodeInternalC14CapturedPriceGrant,
   decodeInternalC14PriceGrantFor,
+  internalPricingCardSku,
 } from './support/symmy-c14-pricing-routes-plan.mts';
 import { assertInternalC14PriceRecovery } from './support/symmy-c14-pricing-routes-recovery.mts';
 import {
@@ -96,22 +97,12 @@ const publicList = (list: {
   prices: list.prices,
   purpose: list.purpose,
 });
-const publicPrice = (input: {
-  readonly at: string;
-  readonly marketId: string;
-  readonly selection: {
-    readonly productRef: { readonly resourceId: string };
-    readonly variantRef: { readonly resourceId: string };
-  };
-  readonly unitRef: { readonly resourceId: string };
-}) => ({
+/** One public price: the ERP's stock card code and money; the route gives it its scope and unit. */
+const publicPrice = (at: string, sku: string = internalPricingCardSku) => ({
   amount: '25',
-  commercialScope: { channelId: 'B2C', marketId: input.marketId },
   currencyCode: 'CZK',
-  effectiveFrom: input.at,
-  productId: input.selection.productRef.resourceId,
-  unitBasis: { quantity: '1', unitId: input.unitRef.resourceId },
-  variantId: input.selection.variantRef.resourceId,
+  effectiveFrom: at,
+  sku,
 });
 const pricesPath = '/api/symmy/v1/price-lists/prices/batch';
 const outcomesOf = (job: typeof statusSchema.Type) =>
@@ -128,7 +119,7 @@ const currentRevisionOf = (price: ReturnType<typeof firstListedPrice>) =>
 /** A refused request reaches no owner: no job is admitted and no Price is written. */
 const assertPriceBatchRefusals = Effect.fn('InternalC14PricingRoutes.priceBatchRefusals')(function* batchRefusals(
   fixture: PricingFixture,
-  priceGroupId: typeof PriceGroupRefSchema.fields.resourceId.Type,
+  priceListCode: string,
   price: ReturnType<typeof publicPrice>,
 ) {
   const client = yield* HttpClient.HttpClient;
@@ -148,9 +139,9 @@ const assertPriceBatchRefusals = Effect.fn('InternalC14PricingRoutes.priceBatchR
         headers: refusedHeaders,
       });
     });
-  const body = { priceGroupId, prices: [{ ...price, operation: 'DEFINE' }] };
+  const body = { priceListCode, prices: [price] };
   // A list that does not exist.
-  const unknown = yield* send({ ...body, priceGroupId: randomUUID() });
+  const unknown = yield* send({ ...body, priceListCode: 'INTERNAL_C14_UNKNOWN_LIST' });
   expect(unknown.status).toBe(403);
   // A list that exists but that this route's source did not create: the same answer, so no list is revealed.
   const [configured] = yield* fixture.admin<{ plan: string }>`select fixture_plan::text as plan
@@ -206,7 +197,7 @@ const assertExistingListDoesNotBlockNewOne = Effect.fn('InternalC14PricingRoutes
     expect(
       outcomesOf(settled),
       `Mixed lists starting ${startsAt}; native Group: ${yield* fixture.groupOwner.diagnostic}`,
-    ).toEqual(['conflict', 'accepted_change']);
+    ).toEqual(['accepted_no_change', 'accepted_change']);
     expect((yield* groupCount)[0]?.count).toBe((before?.count ?? 0) + 1);
     // A list is readable once its definition starts, so the projections that follow wait for it.
     yield* waitUntil(DateTime.makeUnsafe(startsAt));
@@ -214,14 +205,13 @@ const assertExistingListDoesNotBlockNewOne = Effect.fn('InternalC14PricingRoutes
 );
 
 /**
- * A refused price neither fails its request nor holds back the next price list. Here the price names a product
- * nobody holds: no source authority covers its identity, so Pricing holds it and writes nothing.
+ * A price that cannot be written neither fails its request nor holds back the next price list. Here the price
+ * names a stock card nothing is bound to, so it has no variant and no owner is called for it.
  */
 const assertRefusedPriceDoesNotBlockNextList = Effect.fn('InternalC14PricingRoutes.refusedPriceThenNextList')(
   function* refusedPriceThenNextList<E, R>(
     fixture: PricingFixture,
     input: {
-      readonly priceFacts: Omit<Parameters<typeof publicPrice>[0], 'at'>;
       readonly settleLists: (key: string, lists: readonly unknown[]) => Effect.Effect<typeof statusSchema.Type, E, R>;
     },
   ) {
@@ -234,8 +224,8 @@ const assertRefusedPriceDoesNotBlockNextList = Effect.fn('InternalC14PricingRout
         businessCode: 'INTERNAL_C14_PRICE_GROUP_REFUSED',
         code: 'INTERNAL_C14_REFUSED_PRICE_LIST',
         effectiveFrom: startsAt,
-        prices: [{ ...publicPrice({ ...input.priceFacts, at: startsAt }), productId: randomUUID() }],
-        purpose: 'Explicit INTERNAL_C14 price of an unknown product',
+        prices: [publicPrice(startsAt, 'INTERNAL_C14_UNKNOWN_CARD')],
+        purpose: 'Explicit INTERNAL_C14 price of an unknown stock card',
       }),
       publicList({
         businessCode: 'INTERNAL_C14_PRICE_GROUP_AFTER_REFUSED',
@@ -249,7 +239,7 @@ const assertRefusedPriceDoesNotBlockNextList = Effect.fn('InternalC14PricingRout
     expect(
       outcomesOf(settled),
       `Refused price lists starting ${startsAt}; native Group: ${yield* fixture.groupOwner.diagnostic}`,
-    ).toEqual(['accepted_change', 'unresolved', 'accepted_change']);
+    ).toEqual(['accepted_change', 'unsupported', 'accepted_change']);
     expect(yield* priceCount).toEqual(before);
     yield* waitUntil(DateTime.makeUnsafe(startsAt));
   },
@@ -475,7 +465,7 @@ it.live(
           count: number;
         }>`select count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and (action_key like 'commerce.customer-context.%' or action_key like '%promotion%' or action_key like 'commerce.tax.%' or action_key like 'commerce.assortment.%')`;
         expect(forbidden?.count).toBe(0);
-        // A create-only body never changes an existing price list: its business code is already owned.
+        // The same lists under a new key already read as sent, so nothing is written.
         const retry = yield* submit(`INTERNAL_C14_PRICE_GROUPS_RETRY_${randomUUID()}`, groupLists);
         const replayed = yield* observe(
           'Actual Price Group replay did not settle',
@@ -483,8 +473,8 @@ it.live(
           (value) =>
             value.status.startsWith('completed_') || value.status === 'blocked' || value.status === 'indeterminate',
         );
-        // Every list answers for itself: both business codes are owned, so both end conflict.
-        expect(outcomesOf(replayed)).toEqual(['conflict', 'conflict']);
+        // Every list answers for itself.
+        expect(outcomesOf(replayed)).toEqual(['accepted_no_change', 'accepted_no_change']);
         const replayProjectionResponse = yield* get('limit=2&offset=0');
         expect(replayProjectionResponse.status).toBe(200);
         const replayProjection = yield* replayProjectionResponse.json.pipe(
@@ -504,17 +494,12 @@ it.live(
           tenantId: fixture.tenantId,
         });
         const heldEffectiveAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, groupScheduleLeadTime));
-        const priceFacts = {
-          marketId: inputs.market.marketRef.resourceId,
-          selection: inputs.readiness.selection,
-          unitRef: inputs.unit.unit,
-        };
         const missingAuthority = [
           publicList({
             businessCode: 'INTERNAL_C14_PRICE_GROUP_HELD',
             code: 'INTERNAL_C14_HELD_PRICE_LIST',
             effectiveFrom: heldEffectiveAt,
-            prices: [publicPrice({ ...priceFacts, at: heldEffectiveAt })],
+            prices: [publicPrice(heldEffectiveAt)],
             purpose: 'Explicit INTERNAL_C14 held source group pricing',
           }),
         ];
@@ -555,7 +540,7 @@ it.live(
             businessCode: 'INTERNAL_C14_PRICE_GROUP_C',
             code: 'INTERNAL_C14_NEW_PRICE_LIST_C',
             effectiveFrom: DateTime.formatIso(groupEffectiveAt),
-            prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(groupEffectiveAt) })],
+            prices: [publicPrice(DateTime.formatIso(groupEffectiveAt))],
             purpose: 'Explicit INTERNAL_C14 API exclusive source group pricing',
           }),
         ];
@@ -720,7 +705,7 @@ it.live(
         expect(yield* fixture.priceBarrier.sourceReceiptReads).toBeGreaterThanOrEqual(1);
         yield* Effect.logInfo({ phase: 'pricing-committed-price-recovered' });
 
-        // An existing business code ends conflict for its list and its price is not accepted, nothing is written.
+        // A rerun under a new key: the list reads as sent and its price is current at the same amount.
         const duplicateJob = yield* submit('INTERNAL_C14_EXISTING_LIST_WITH_PRICE', deferred);
         const duplicated = yield* observe(
           'The existing price list did not settle',
@@ -728,8 +713,8 @@ it.live(
           (value) => value.status.startsWith('completed_') || value.status === 'indeterminate',
         );
         expect((duplicated.items ?? []).flatMap((item) => item.effects).map(({ status }) => status)).toEqual([
-          'conflict',
-          'unsupported',
+          'accepted_no_change',
+          'accepted_no_change',
         ]);
         const [afterDuplicate] = yield* fixture.admin<{
           count: number;
@@ -747,22 +732,16 @@ it.live(
             ),
           );
         yield* assertExistingListDoesNotBlockNewOne(fixture, groupLists[0], settleLists);
-        yield* assertRefusedPriceDoesNotBlockNextList(fixture, { priceFacts, settleLists });
+        yield* assertRefusedPriceDoesNotBlockNextList(fixture, { settleLists });
 
         const selectedAt = DateTime.formatIso(yield* DateTime.now);
-        const batchPrice = { ...publicPrice({ ...priceFacts, at: selectedAt }), operation: 'DEFINE' };
-        const otherGroup = all.find(({ code }) => code === fixture.secondRecordId);
-        assert.isOk(otherGroup);
-        yield* assertPriceBatchRefusals(fixture, originalGroupId, batchPrice);
+        const batchPrice = publicPrice(selectedAt);
+        yield* assertPriceBatchRefusals(fixture, fixture.firstRecordId, batchPrice);
         yield* Effect.logInfo({ phase: 'pricing-independent-list-controls-accepted' });
-        const submitPrices = (
-          idempotencyKey: string,
-          priceGroupId: typeof originalGroupId,
-          prices: readonly Schema.Json[],
-        ) =>
+        const submitPrices = (idempotencyKey: string, priceListCode: string, prices: readonly Schema.Json[]) =>
           Effect.gen(function* submitPriceBatch() {
             const response = yield* client.post(`${fixture.shell.baseUrl}${pricesPath}`, {
-              body: yield* HttpBody.json({ priceGroupId, prices }),
+              body: yield* HttpBody.json({ priceListCode, prices }),
               headers: { ...headers, 'idempotency-key': idempotencyKey },
             });
             if (response.status !== 202) {
@@ -808,12 +787,14 @@ it.live(
             tenantId: fixture.tenantId,
           }),
         ).toEqual({ outcome: 'STORED' });
-        const selectedJob = yield* submitPrices('INTERNAL_C14_SELECTED_PRICE', originalGroupId, [batchPrice]);
+        const selectedJob = yield* submitPrices('INTERNAL_C14_SELECTED_PRICE', fixture.firstRecordId, [batchPrice]);
         // The same key and body replays the job, and the same key with another body is refused.
-        expect(yield* submitPrices('INTERNAL_C14_SELECTED_PRICE', originalGroupId, [batchPrice])).toEqual(selectedJob);
+        expect(yield* submitPrices('INTERNAL_C14_SELECTED_PRICE', fixture.firstRecordId, [batchPrice])).toEqual(
+          selectedJob,
+        );
         const reused = yield* client.post(`${fixture.shell.baseUrl}${pricesPath}`, {
           body: yield* HttpBody.json({
-            priceGroupId: originalGroupId,
+            priceListCode: fixture.firstRecordId,
             prices: [{ ...batchPrice, amount: '26' }],
           }),
           headers: { ...headers, 'idempotency-key': 'INTERNAL_C14_SELECTED_PRICE' },
@@ -862,48 +843,33 @@ it.live(
           offset: 1,
           prices: [],
         });
-        // REVISE copies the priceId and the revision GET /price-lists returned, unchanged.
         const { definition: listed } = nativePrice.price;
-        const reviseOf = (amount: string, revisionId = listed.revision.revisionId) => ({
-          amount,
-          currencyCode: 'CZK',
-          expectedRevision: { revision: listed.revision.revision, revisionId },
-          operation: 'REVISE',
-          priceId: listed.priceId,
-        });
         const listedPrice = () =>
           get('limit=100&offset=0&priceLimit=1&priceOffset=0').pipe(
             Effect.flatMap((response) => response.json),
             Effect.flatMap(Schema.decodeUnknownEffect(projectionSchema)),
             Effect.map((lists) => firstListedPrice(lists, fixture.firstRecordId)),
           );
-        const beforeRevise = yield* priceCounts;
-        // A price of another list than the one the body names is refused for its item, and nothing is written.
+        const beforeResend = yield* priceCounts;
+        // A price nobody granted source authority for, here the other list's, is held and writes nothing.
         const otherList = yield* settle(
-          yield* submitPrices('INTERNAL_C14_REVISE_OTHER_LIST', otherGroup.priceGroupId, [reviseOf('30')]),
+          yield* submitPrices('INTERNAL_C14_PRICE_OTHER_LIST', fixture.secondRecordId, [batchPrice]),
         );
         expect(otherList.status).toBe('completed_none');
         expect(outcomesOf(otherList)).toEqual(['unresolved']);
-        expect(yield* priceCounts).toEqual(beforeRevise);
-        // Items are independent. A price without a source authority grant for its exact identity is held, and a
-        // revision that is no longer the current one ends conflict. Neither writes anything.
-        const ungrantedPrice = { ...batchPrice, unitBasis: { ...batchPrice.unitBasis, quantity: '2' } };
-        const stale = yield* settle(
-          yield* submitPrices('INTERNAL_C14_REVISE_STALE', originalGroupId, [
-            ungrantedPrice,
-            reviseOf('30', randomUUID()),
-          ]),
+        expect((yield* priceCounts).map(tableCounts)).toEqual(beforeResend.map(tableCounts));
+        // The same price under a new key is current at the same amount: nothing changes.
+        const resent = yield* settle(
+          yield* submitPrices('INTERNAL_C14_PRICE_RESENT', fixture.firstRecordId, [batchPrice]),
         );
-        expect(stale.status).toBe('completed_none');
-        expect(outcomesOf(stale)).toEqual(['unresolved', 'conflict']);
-        expect((yield* priceCounts).map(tableCounts)).toEqual(beforeRevise.map(tableCounts));
+        expect(outcomesOf(resent)).toEqual(['accepted_no_change']);
+        expect((yield* priceCounts).map(tableCounts)).toEqual(beforeResend.map(tableCounts));
         expect(currentRevisionOf(yield* listedPrice())).toEqual(listed.revision);
-        // The revision the caller read is the current one: the amount changes and the revision number rises. The
-        // grant of the DEFINE covers it although Pricing reads the unit quantity back with nine decimals, and the
-        // revision starts at the time the source asserts (the admission time), not at the owner clock.
+        // A changed amount revises the current price. The grant of the DEFINE covers it although Pricing reads the
+        // unit quantity back with nine decimals, and the revision starts at the admission time.
         const beforeCurrentRevise = yield* priceCounts;
         const current = yield* settle(
-          yield* submitPrices('INTERNAL_C14_REVISE_CURRENT', originalGroupId, [reviseOf('30')]),
+          yield* submitPrices('INTERNAL_C14_REVISE_CURRENT', fixture.firstRecordId, [{ ...batchPrice, amount: '30' }]),
         );
         expect(current.status).toBe('completed_all');
         expect(outcomesOf(current)).toEqual(['accepted_change']);
@@ -915,11 +881,11 @@ it.live(
           monetaryAmount: { amount: '30.000000000' },
           revision: listed.revision.revision + 1,
         });
-        // The revision the caller read is now stale: a second revision of it ends conflict and writes nothing.
-        const staleNow = yield* settle(
-          yield* submitPrices('INTERNAL_C14_REVISE_AFTER_REVISION', originalGroupId, [reviseOf('31')]),
+        // A rerun of the change is again no change.
+        const again = yield* settle(
+          yield* submitPrices('INTERNAL_C14_REVISE_AGAIN', fixture.firstRecordId, [{ ...batchPrice, amount: '30' }]),
         );
-        expect(outcomesOf(staleNow)).toEqual(['conflict']);
+        expect(outcomesOf(again)).toEqual(['accepted_no_change']);
         expect((yield* priceCounts).map(tableCounts)).toEqual(after.map(tableCounts));
         const [actualPrices] = yield* fixture.admin<{
           count: number;
@@ -936,7 +902,7 @@ it.live(
             businessCode: 'INTERNAL_C14_PRICE_GROUP_REVOKED',
             code: 'INTERNAL_C14_REVOKED_PRICE_LIST',
             effectiveFrom: DateTime.formatIso(revokedGroupEffectiveAt),
-            prices: [publicPrice({ ...priceFacts, at: DateTime.formatIso(revokedGroupEffectiveAt) })],
+            prices: [publicPrice(DateTime.formatIso(revokedGroupEffectiveAt))],
             purpose: 'Explicit INTERNAL_C14 route deactivation race',
           }),
         ];

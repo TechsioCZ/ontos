@@ -190,6 +190,10 @@ export const makeInternalSyncListEnrollment = (sourceRouteId: string) =>
             effectKey: 'list-create-authority',
             operation: operation('pricing.price-group-catalog.create-price-group', groupModule, '1'),
           },
+          {
+            effectKey: 'list-association-read',
+            operation: operation('pricing.price-group-catalog.api.price-group-source-associations', groupModule, '1'),
+          },
         ],
         itemKey: 'list-enrollment',
         source: source('PRICE_GROUP'),

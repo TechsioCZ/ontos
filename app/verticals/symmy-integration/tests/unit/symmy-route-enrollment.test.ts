@@ -12,8 +12,12 @@ import {
   retailProfileOperation,
   updatePartyOperation,
 } from '../../src/persistence/symmy-customer-plan.ts';
-import { reviseOperation } from '../../src/persistence/symmy-price-batch-plan.ts';
-import { groupOperation, priceOperation } from '../../src/persistence/symmy-price-list-plan.ts';
+import {
+  groupOperation,
+  groupRevisionOperation,
+  priceOperation,
+  reviseOperation,
+} from '../../src/persistence/symmy-price-list-plan.ts';
 import {
   confirmGtinOperation,
   bindInitialVariantOperation,
@@ -91,6 +95,11 @@ const groupDefinition = operation(
   'pricing.price-group-catalog.api.price-group-definition',
 );
 const createPriceGroup = operation('pricing.price-group-catalog', 'pricing.price-group-catalog.create-price-group');
+const reviseDefinition = operation(
+  'pricing.price-group-catalog',
+  'pricing.price-group-catalog.create-price-group-definition-revision',
+);
+
 const createParty = operation('party.registry', 'party.registry.create-party');
 const updateParty = operation('party.registry', 'party.registry.update-party');
 const onboard = operation('party.registry', 'party.registry.counterparty-customer-onboard');
@@ -218,7 +227,13 @@ const valid = {
   priceLists: () => ({ configuration: { items: [item('PRICE_GROUP', [associations, groupDefinition])] } }),
   priceListsBatchUpsert: () => ({
     ...write,
-    configuration: { items: [item('PRICE_GROUP', [createPriceGroup]), item('PRICE', [definePrice])], ...priceSource },
+    configuration: {
+      items: [
+        item('PRICE_GROUP', [createPriceGroup, reviseDefinition, associations]),
+        item('PRICE', [definePrice, revisePrice]),
+      ],
+      ...priceSource,
+    },
   }),
   productsBatch: () => ({
     ...write,
@@ -454,8 +469,11 @@ describe('Symmy route inventories', () => {
       ['productsBatch', variantFactsOperation, 'VARIANT'],
       ['productsBatch', confirmGtinOperation, 'VARIANT'],
       ['productsBatch', priceOperation, 'PRICE'],
+      ['productsBatch', reviseOperation, 'PRICE'],
       ['priceListsBatchUpsert', groupOperation, 'PRICE_GROUP'],
+      ['priceListsBatchUpsert', groupRevisionOperation, 'PRICE_GROUP'],
       ['priceListsBatchUpsert', priceOperation, 'PRICE'],
+      ['priceListsBatchUpsert', reviseOperation, 'PRICE'],
       ['priceListPricesBatch', priceOperation, 'PRICE'],
       ['priceListPricesBatch', reviseOperation, 'PRICE'],
       ['customersBatch', createPartyOperation, undefined],
@@ -907,6 +925,12 @@ describe('Symmy route state refusals', () => {
     ]);
   });
 
+  it('requires the same priceLists route of a price list upsert that revises', () => {
+    expect(relatedRefusals(withConfiguration('priceListsBatchUpsert', { sourceRouteId }), [])).toEqual([
+      'price_revision_reads_missing: A current price is read through the active priceLists route of this principal, and none is enrolled',
+    ]);
+  });
+
   it('requires the active priceLists route of its company and its price reads of a prices route that revises, both ways', () => {
     const revising = withConfiguration('priceListPricesBatch', { sourceRouteId });
     const priceReads: readonly [Operation, ...Operation[]] = [
@@ -929,12 +953,12 @@ describe('Symmy route state refusals', () => {
     const lists = (operations: readonly [Operation, ...Operation[]], listsCompany: Partial<EncodedRequest>) =>
       storedRow(listsOf(operations, listsCompany, { routeId: peerRouteId }));
     expect(relatedRefusals(revising, [])).toEqual([
-      'price_revision_reads_missing: A REVISE price is read through the active priceLists route of this principal, and none is enrolled',
+      'price_revision_reads_missing: A current price is read through the active priceLists route of this principal, and none is enrolled',
     ]);
     const withoutPrices = lists([associations, groupDefinition], company);
     expect(relatedRefusals(revising, [withoutPrices])).toEqual([
-      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-schedule@1, which a REVISE price reads`,
-      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-group-source-prices@1, which a REVISE price reads`,
+      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-schedule@1, which a current price is read by`,
+      `price_revision_reads_missing: Route ${peerRouteId} (priceLists) does not enroll commerce.pricing.api.price-group-source-prices@1, which a current price is read by`,
     ]);
     expect(relatedRefusals(revising, [lists(priceReads, company)])).toEqual([]);
     // The REVISE reads the prices of the priceLists route's company, so a Tenant-only one or another company's is refused.
@@ -950,7 +974,7 @@ describe('Symmy route state refusals', () => {
       ['legalEntityId'],
     );
     expect(relatedRefusals(tenantOnly, [lists(priceReads, {})])).toEqual([
-      'company_scope_required: A REVISE price is read for one company, which this prices route does not name',
+      'company_scope_required: A current price is read for one company, which this price route does not name',
     ]);
     expect(
       relatedRefusals(
