@@ -220,8 +220,11 @@ every existing one, never by editing a folder: Core's `20261218090000_access-wri
 `20261218090000_guest_purchase_decision_routines`, and Customer Context's `20261218090000_guest-sessions` and
 `20261218090100_guest-session-routines`. Main's `20261216173000_access-same-release-follow` replaces
 `core.require_role_revision_author()` after demo's `20261213062941_access-release-follow-adds-cells`, so main's
-stricter rule holds on DEV. Content's `20261214095946_determination-storefront-registration` adds a check with no
-backfill: three read-only counts on DEV must be 0 before the deploy.
+stricter rule holds on DEV. On the demo line, Content's `20261214095946_determination-storefront-registration` binds
+existing Storefront-scoped rows to their Registry application, binds rows without one to the nil UUID, and only then
+adds the checks, deleting nothing. Main's text of the same file adds the checks without binding existing rows and fails
+on any database holding Storefront-scoped rows. This demo text is a carried divergence: once DEV has applied it, a
+later main → demo merge must keep the demo text, and the identical text belongs on main.
 
 **Deleted files restored, and why.** A file demo deleted and main left unchanged merges as deleted without a
 conflict, so each was restored from `79ba5ad119` where merged main-line code imports or tests it:
