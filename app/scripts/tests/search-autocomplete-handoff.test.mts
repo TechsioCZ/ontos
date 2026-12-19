@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
+import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 import { expect, it } from 'effect-rstest';
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
@@ -39,6 +41,17 @@ const D25_STOREFRONT_APPLICATION = 'D25 Storefront Application';
 
 const read = (file: string) => readFileSync(file, 'utf-8');
 const flatten = (markdown: string) => markdown.replaceAll(/\s+/gu, ' ');
+
+const SUGGESTION_OPERATION = 'search.suggestions';
+
+/** The error codes the Search contract declares for the suggestion operation. */
+const declaredSuggestionCodes = (): ReadonlySet<string> => {
+  const { endpoints, gaps } = readStorefrontEndpoints(SearchChannelApi);
+  expect(gaps, 'search contract gaps').toStrictEqual([]);
+  const suggestion = endpoints.find(({ operationId }) => operationId === SUGGESTION_OPERATION);
+  expect(suggestion, SUGGESTION_OPERATION).toBeDefined();
+  return new Set(suggestion?.annotations.errorCodes);
+};
 
 interface Table {
   readonly header: readonly string[];
@@ -279,8 +292,6 @@ it('hands off data, safe read, D25 UI, current URL, reload/race, errors, rebuild
       [
         'SEARCH_UNAVAILABLE',
         '503',
-        'SEARCH_RESTART_REQUIRED',
-        '409',
         'PROFILE_ACCESS_DENIED',
         'never a Guest fallback',
         'REQUEST_INVALID',
@@ -340,6 +351,22 @@ it('hands off data, safe read, D25 UI, current URL, reload/race, errors, rebuild
       expectAll(row.owner, owners.get(area) ?? [], `${area} owner`);
       expectAll(flatten(`${row.what} ${row.refs}`), contents.get(area) ?? [], `${area} handoff`);
     }
+  }
+});
+
+it('names only problem codes the suggestion operation declares in the Errors handoff row', () => {
+  const handoff = read(HANDOFF_PAGE);
+  const map = table(handoff, '## Handoff map');
+  const errors = map.rows.find(([area]) => area === ERRORS);
+  expect(errors, ERRORS).toBeDefined();
+  const declared = declaredSuggestionCodes();
+  const stated = [...(errors?.[1] ?? '').matchAll(/`(?<code>[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)`/gu)].flatMap((match) => {
+    const code = match.groups?.['code'];
+    return code === undefined ? [] : [code];
+  });
+  expect(stated.length, 'Errors row problem codes').toBeGreaterThan(0);
+  for (const code of stated) {
+    expect(declared.has(code), `${code} is declared for ${SUGGESTION_OPERATION}`).toBe(true);
   }
 });
 
