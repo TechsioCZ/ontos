@@ -12,8 +12,8 @@ import type { ProofVerdict } from './report.mts';
  * G6 #1702 and H4 #1707 on DEV: lose the storefront index and recover it, with recorded verdicts. A RECOVER fences the
  * Demo seller: Search closes every serving lane of the seller (the index is lost to every Guest of it) and rebuilds
  * every slice from the owners' Current inventory and its own stored configuration, never from a list of IDs. Before
- * the loss each probe question is answered once: the run Product, the run Category, each Demo article and each word a
- * Demo Lexicon synonym makes find something (`--synonym-query`), and the run's no-results word. While Search recovers,
+ * the loss each probe question is answered once: the run Product, the run Category, each Demo article, the run's own
+ * synonym (activated just before by lexicon.mts) and the run's no-results word. While Search recovers,
  * every Guest answer must be honest (H4 lost index): the Product, a lane catching up or a declared 503, never a
  * complete answer without the published Product, never an undeclared 5xx, never a problem with results. Afterwards
  * every slice of the seller serves again from a run begun after the loss, and every probe answers as before: the
@@ -94,7 +94,7 @@ export const runRecoveryDrill = (input: RecoveryInput) =>
       if (input.synonyms.length === 0) {
         yield* record(
           check('storefront', `${RECOVERY}: Lexicon synonyms answer as before`, 'BLOCKED', {
-            expected: '--synonym-query: a word that only a Demo Lexicon synonym makes find Products',
+            expected: 'the run synonym active and naming the run Product with a SYNONYM match before the loss',
           }),
         );
       }

@@ -82,7 +82,6 @@ interface ProofOptions {
   readonly sealAgeSeconds: number;
   readonly storefrontApi: Option.Option<string>;
   readonly storefrontClient: string;
-  readonly synonymQueries: readonly string[];
   readonly wideQuery: Option.Option<string>;
   readonly zcli: string;
 }
@@ -264,7 +263,8 @@ const measuredProof = (
       token,
     });
     // The synonym lifecycle changes and restores the configuration, so it follows the settings checks; then the text
-    // Products are retired, before the drills (#1766).
+    // Products are retired, before the drills (#1766). It needs a storefront Lexicon without rules, so it runs before
+    // the G6 recovery, which activates its own run synonym and restores the empty Lexicon afterwards.
     enter('configuration');
     yield* runSynonymLifecycle(text);
     yield* Scope.close(textProducts, Exit.void);
@@ -279,7 +279,6 @@ const measuredProof = (
       renameCategory: staff.pipe(Option.flatMap(({ renameCategory }) => renameCategory)),
       runId,
       storefront,
-      synonymQueries: options.synonymQueries,
       timeout: Duration.seconds(options.drillTimeoutSeconds),
       token,
     });
@@ -490,10 +489,6 @@ const cli = Command.make(
       ),
       Flag.optional,
     ),
-    synonymQueries: Flag.String('synonym-query').pipe(
-      Flag.withDescription('A word that only a Demo Lexicon synonym makes find Products; repeat for each'),
-      Flag.atLeast(0),
-    ),
     wideQuery: Flag.String('wide-query').pipe(
       Flag.withDescription('A word that finds more published Demo Products than the Product suggestion limit'),
       Flag.optional,
@@ -521,7 +516,6 @@ const cli = Command.make(
         sealAgeSeconds: Math.max(0, flags.sealAgeSeconds),
         storefrontApi: flags.storefrontApi,
         storefrontClient: yield* orHome(flags.storefrontClient, '.config/ontos-dev/storefront-search-client.json'),
-        synonymQueries: flags.synonymQueries,
         wideQuery: flags.wideQuery,
         zcli: yield* orHome(flags.zcli, '.config/ontos-zerops/zcli'),
       });

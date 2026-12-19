@@ -10,12 +10,13 @@ import { runColdFill } from './cold-fill.mts';
 import { liveConfigurationOwner, runConfigurationLifecycle } from './configuration.mts';
 import { awaitTargets } from './drill.mts';
 import type { DrillProbe, DrillProduct } from './drill.mts';
+import { liveLexiconOwner, withRunSynonym } from './lexicon.mts';
 import { noResultsWord } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
 import { liveProjectionOperator } from './projection.mts';
 import type { ProjectionOperator, ProjectionTuple } from './projection.mts';
 import { runRebuildActivation } from './rebuild-activation.mts';
-import { runRecoveryDrill } from './recovery.mts';
+import { RECOVERY, runRecoveryDrill } from './recovery.mts';
 import { check, record } from './report.mts';
 import { STOREFRONT_LOCALE, ownerStep } from './seed.mts';
 import type { PinnedConfig, StorefrontProofResult } from './storefront.mts';
@@ -41,13 +42,22 @@ export interface IndexDrills {
   readonly operator: ProjectionOperator;
   readonly product: DrillProduct;
   readonly read: GuestRead;
-  readonly synonyms: readonly DrillProbe[];
   readonly timeout: Duration.Duration;
   readonly tuple: ProjectionTuple;
 }
 
-/** The three drills in order, each starting from a storefront that serves; `activate` is G5's configuration change. */
-export const runDrills = <E, R>(drills: IndexDrills, activate: Effect.Effect<void, E, R>) =>
+/** G6's recovery, asking the given synonym probes before and after the loss. */
+type Recover = (synonyms: readonly DrillProbe[]) => ReturnType<typeof runRecoveryDrill>;
+
+/**
+ * The three drills in order, each starting from a storefront that serves; `activate` is G5's configuration change and
+ * `withSynonym` runs G6's recovery with the run's own synonym active around it (no synonym probe when it is not).
+ */
+export const runDrills = <E, R, SE, SR>(
+  drills: IndexDrills,
+  activate: Effect.Effect<void, E, R>,
+  withSynonym: (recover: Recover) => Effect.Effect<void, SE, SR>,
+) =>
   Effect.gen(function* allDrills() {
     const { operator, product, read, timeout, tuple } = drills;
     yield* runColdFill({
@@ -60,16 +70,18 @@ export const runDrills = <E, R>(drills: IndexDrills, activate: Effect.Effect<voi
       tuple,
     });
     yield* runRebuildActivation({ activate, operator, product, read, timeout, tuple });
-    yield* runRecoveryDrill({
-      articles: drills.articles,
-      category: drills.category,
-      noResults: drills.noResults,
-      operator,
-      product,
-      read,
-      synonyms: drills.synonyms,
-      timeout,
-    });
+    yield* withSynonym((synonyms) =>
+      runRecoveryDrill({
+        articles: drills.articles,
+        category: drills.category,
+        noResults: drills.noResults,
+        operator,
+        product,
+        read,
+        synonyms,
+        timeout,
+      }),
+    );
   });
 
 export interface IndexDrillsInput {
@@ -84,8 +96,6 @@ export interface IndexDrillsInput {
   >;
   readonly runId: string;
   readonly storefront: Option.Option<StorefrontProofResult>;
-  /** Words a Demo Lexicon synonym makes find Products (`--synonym-query`). */
-  readonly synonymQueries: readonly string[];
   readonly timeout: Duration.Duration;
   readonly token: string;
 }
@@ -187,6 +197,17 @@ export const runIndexDrills = (input: IndexDrillsInput) =>
       tenantId: session.tenantId,
       timeout: input.timeout,
     });
+    const runSynonym = {
+      // Its own idempotency keys and alias: the synonym lifecycle earlier in the run used the run's.
+      owner: liveLexiconOwner(session, `${input.runId}:g6`, client.storefrontAppId),
+      principalId: session.principalId,
+      read: read.value,
+      storefrontAppId: client.storefrontAppId,
+      target: { marker: served.query, productId: served.productId },
+      tenantId: session.tenantId,
+      timeout: input.timeout,
+      token: `${input.token}obnova`,
+    };
     yield* runDrills(
       {
         articles: probesOf('article', input.articleQueries),
@@ -201,10 +222,10 @@ export const runIndexDrills = (input: IndexDrillsInput) =>
         }),
         product,
         read: read.value,
-        synonyms: probesOf('synonym', input.synonymQueries),
         timeout: input.timeout,
         tuple,
       },
       activate,
+      (recover) => withRunSynonym(runSynonym, RECOVERY, recover),
     );
   });

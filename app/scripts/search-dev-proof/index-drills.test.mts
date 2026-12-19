@@ -457,7 +457,7 @@ it.effect('fails an undeclared 5xx or a problem carrying results while the index
   }),
 );
 
-it.effect('blocks the synonym check without a synonym word and still reports the owner outage as blocked', () =>
+it.effect('blocks the synonym check without an active run synonym and still reports the owner outage as blocked', () =>
   Effect.gen(function* noSynonyms() {
     const { steps } = yield* recover({}, []);
     expect(recoveryVerdict(steps, `${RECOVERY}: Lexicon synonyms answer as before`)).toBe('BLOCKED');
@@ -487,13 +487,13 @@ it.effect('runs fill from empty, activation during a rebuild and recovery in ord
           operator: world.operator,
           product,
           read: world.read,
-          synonyms: [synonymProbe],
           timeout: TIMEOUT,
           tuple,
         },
         Effect.sync(() => {
           activations += 1;
         }),
+        (runRecovery) => runRecovery([synonymProbe]),
       ),
     );
     expect(world.requests).toEqual(['REBUILD', 'REBUILD', 'RECOVER']);
@@ -505,5 +505,6 @@ it.effect('runs fill from empty, activation during a rebuild and recovery in ord
       steps.filter(([step]) => step.startsWith(REBUILD_ACTIVATION)).every(([, verdict]) => verdict === 'PASS'),
     ).toBe(true);
     expect(steps.filter(([step]) => step.startsWith(LOST_INDEX)).every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(recoveryVerdict(steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('PASS');
   }),
 );

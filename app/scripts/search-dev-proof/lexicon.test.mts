@@ -15,8 +15,9 @@ import {
 } from '../../verticals/commerce-search/src/configuration/policy/defaults.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { layerFingerprint } from './configuration.mts';
+import type { DrillProbe } from './drill.mts';
 import type { JsonBody } from './http.mts';
-import { runLexiconLifecycle, synonymAlias } from './lexicon.mts';
+import { runLexiconLifecycle, synonymAlias, withRunSynonym } from './lexicon.mts';
 import type { LexiconOwner, SaveLexiconCandidate } from './lexicon.mts';
 import type { GuestRead } from './outcomes.mts';
 import { answerOf, productHit } from './product-answers.fixture.mts';
@@ -246,6 +247,7 @@ const leftAsFound = (result: Effect.Success<ReturnType<typeof lifecycle>>) => {
 
 const READ_STEP = 'lexicon: read the active storefront configuration with no Lexicon rule';
 const LEFT_STEP = 'lexicon: configuration left exactly as found';
+const ALIAS_STEP = 'lexicon: listing: the alias finds nothing before its rule';
 const ADD = `adds the synonym "${alias}" → "${marker}"`;
 const RETIRE = `retires the synonym "${alias}"`;
 
@@ -254,7 +256,7 @@ it.live('adds, observes, retires and observes the synonym, then leaves the confi
     const result = yield* lifecycle(Scenario.WellBehaved);
     expect(result.steps).toEqual([
       [READ_STEP, 'PASS'],
-      ['lexicon: listing: the alias finds nothing before its rule', 'PASS'],
+      [ALIAS_STEP, 'PASS'],
       [`lexicon: save a draft that ${ADD}`, 'PASS'],
       [`lexicon: validate the draft that ${ADD}`, 'PASS'],
       [`lexicon: activate the draft that ${ADD}`, 'PASS'],
@@ -310,7 +312,7 @@ it.live('changes nothing when the alias already finds the run Product', () =>
     const result = yield* lifecycle(Scenario.AliasTaken);
     expect(result.steps).toEqual([
       [READ_STEP, 'PASS'],
-      ['lexicon: listing: the alias finds nothing before its rule', 'FAIL'],
+      [ALIAS_STEP, 'FAIL'],
     ]);
     expect(result.calls).toEqual([]);
   }),
@@ -321,5 +323,96 @@ it.live('reports a refused rollback as a configuration not left as found', () =>
     const result = yield* lifecycle(Scenario.RollbackRefused);
     expect(result.steps.at(-1)).toEqual([LEFT_STEP, 'FAIL']);
     expect(leftAsFound(result)).toBe(false);
+  }),
+);
+
+/*
+ * The run's own synonym around a drill (G6): the drill gets the alias as a probe of the run Product only once full
+ * search names it by the synonym, the alias must still do so after the drill, and the configuration is left as found
+ * whatever happened. A synonym that never reaches the storefront or that the drill loses FAILs; over a baseline the
+ * proof may not change, the drill runs without a probe and nothing is changed.
+ */
+
+const DRILL = 'G6 recovery after a lost index';
+const BEFORE_DRILL = `lexicon: full: the run synonym finds the run Product before ${DRILL}`;
+const AFTER_DRILL = `lexicon: full: the run synonym still finds the run Product after ${DRILL}`;
+
+const aroundDrill = (scenario: ScenarioName, loseSynonym = false) =>
+  Effect.gen(function* run() {
+    const search = yield* scriptedSearch(scenario);
+    const before = search.view();
+    const given: (readonly DrillProbe[])[] = [];
+    yield* withRunSynonym(
+      {
+        owner: search.owner,
+        principalId,
+        read: search.read,
+        storefrontAppId,
+        target: { marker, productId },
+        tenantId,
+        timeout: Duration.seconds(1),
+        token,
+      },
+      DRILL,
+      (probes) =>
+        Effect.sync(() => {
+          given.push(probes);
+          if (loseSynonym) {
+            search.state.served = search.firstRevision;
+          }
+        }),
+    ).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    const checks = yield* (yield* ProofRecorder).checks;
+    return { ...search, before, given, steps: checks.map(({ step, verdict }) => [step, verdict]) };
+  }).pipe(Effect.provide(ProofRecorderLive));
+
+it.live('hands the drill the active run synonym, requires it after the drill and leaves the configuration', () =>
+  Effect.gen(function* wellBehaved() {
+    const result = yield* aroundDrill(Scenario.WellBehaved);
+    expect(result.steps).toEqual([
+      [READ_STEP, 'PASS'],
+      [ALIAS_STEP, 'PASS'],
+      [`lexicon: save a draft that ${ADD}`, 'PASS'],
+      [`lexicon: validate the draft that ${ADD}`, 'PASS'],
+      [`lexicon: activate the draft that ${ADD}`, 'PASS'],
+      [BEFORE_DRILL, 'PASS'],
+      [AFTER_DRILL, 'PASS'],
+      [LEFT_STEP, 'PASS'],
+    ]);
+    expect(result.given).toEqual([
+      [{ label: `run synonym ${alias}`, query: alias, target: { id: productId, kind: 'product' } }],
+    ]);
+    expect(result.calls.at(-1)).toBe('ROLLBACK lexicon restore: roll back to the original activation');
+    expect(leftAsFound(result)).toBe(true);
+  }),
+);
+
+it.live('fails a run synonym that never reaches the storefront or that the drill loses, and restores', () =>
+  Effect.gen(function* notServed() {
+    const unserved = yield* aroundDrill(Scenario.NotServed);
+    expect(unserved.steps.slice(-2)).toEqual([
+      [BEFORE_DRILL, 'FAIL'],
+      [LEFT_STEP, 'PASS'],
+    ]);
+    expect(unserved.given).toEqual([[]]);
+    expect(leftAsFound(unserved)).toBe(true);
+    const lost = yield* aroundDrill(Scenario.WellBehaved, true);
+    expect(lost.steps.slice(-3)).toEqual([
+      [BEFORE_DRILL, 'PASS'],
+      [AFTER_DRILL, 'FAIL'],
+      [LEFT_STEP, 'PASS'],
+    ]);
+    expect(leftAsFound(lost)).toBe(true);
+  }),
+);
+
+it.live('runs the drill without a probe and changes nothing over a pending draft or with synonyms off', () =>
+  Effect.gen(function* untouched() {
+    for (const scenario of [Scenario.Pending, Scenario.SynonymsOff]) {
+      const result = yield* aroundDrill(scenario);
+      expect(result.steps).toEqual([[READ_STEP, 'BLOCKED']]);
+      expect(result.given).toEqual([[]]);
+      expect(result.calls).toEqual([]);
+    }
   }),
 );

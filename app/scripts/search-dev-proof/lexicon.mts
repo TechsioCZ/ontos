@@ -12,6 +12,7 @@ import { governedAction } from '../search-local/owner-call.mts';
 import type { StaffSession } from '../search-local/session.mts';
 import { layerFingerprint, liveConfigurationOwner, storefrontLayer } from './configuration.mts';
 import type { ConfigurationOwner } from './configuration.mts';
+import type { DrillProbe } from './drill.mts';
 import { httpStatusField } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
 import { pollPage, questionFor, textMechanisms } from './product-hits.mts';
@@ -437,15 +438,12 @@ const restore = (input: LexiconInput, { head, view }: Baseline) =>
     });
   });
 
-/**
- * The lifecycle. Before anything changes, the alias must find nothing; the restore then runs once anything may have
- * changed, also when a step failed, was refused or the run was interrupted; it cannot itself be interrupted.
- */
-export const runLexiconLifecycle = (input: LexiconInput) =>
-  Effect.gen(function* lifecycle() {
+/** The baseline the proof may change, once the run's alias finds nothing before its rule; none otherwise. */
+const changeableBaseline = (input: LexiconInput) =>
+  Effect.gen(function* changeable() {
     const baseline = yield* readBaseline(input);
     if (Option.isNone(baseline)) {
-      return;
+      return baseline;
     }
     const unknown = yield* observe(
       input,
@@ -455,12 +453,84 @@ export const runLexiconLifecycle = (input: LexiconInput) =>
       judgeAliasUnknown(input.target.productId),
       input.timeout,
     );
-    if (!unknown) {
+    return unknown ? baseline : Option.none<Baseline>();
+  });
+
+/**
+ * The lifecycle. Before anything changes, the alias must find nothing; the restore then runs once anything may have
+ * changed, also when a step failed, was refused or the run was interrupted; it cannot itself be interrupted.
+ */
+export const runLexiconLifecycle = (input: LexiconInput) =>
+  Effect.gen(function* lifecycle() {
+    const baseline = yield* changeableBaseline(input);
+    if (Option.isNone(baseline)) {
       return;
     }
     yield* Effect.acquireUseRelease(
       Effect.succeed(baseline.value),
       (found) => change(input, found),
+      (found) => restore(input, found),
+    );
+  });
+
+/**
+ * The run's own synonym around a drill (G6 #1702): over the baseline the lifecycle needs, and once the alias finds
+ * nothing, a ONE_WAY rule alias → the target's word is saved, validated and activated; full search must then name the
+ * target with a SYNONYM match before the drill and again after it. The drill gets the alias as a probe of the target,
+ * or no probe when the synonym never became active. The restore leaves the configuration as found whatever happened.
+ */
+export const withRunSynonym = <A, E, R>(
+  input: LexiconInput,
+  label: string,
+  drill: (probes: readonly DrillProbe[]) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* runSynonym() {
+    const baseline = yield* changeableBaseline(input);
+    if (Option.isNone(baseline)) {
+      return yield* drill([]);
+    }
+    return yield* Effect.acquireUseRelease(
+      Effect.succeed(baseline.value),
+      ({ view }) =>
+        Effect.gen(function* aroundDrill() {
+          const rule = ruleOf(input);
+          const added = yield* activateEdit(
+            input,
+            { changes: [{ kind: 'ADD', rule }], draftVersion: view.draftVersion, generation: view.generation },
+            `adds the synonym "${rule.from}" → "${input.target.marker}"`,
+          );
+          if (Option.isNone(added)) {
+            return yield* drill([]);
+          }
+          const synonym = judgeSynonymHit(input.target.productId);
+          const expectedHit = `${input.target.productId} among the hits with a SYNONYM match`;
+          const served = yield* observe(
+            input,
+            'full',
+            `the run synonym finds the run Product before ${label}`,
+            expectedHit,
+            synonym,
+            input.timeout,
+          );
+          if (!served) {
+            return yield* drill([]);
+          }
+          const probe: DrillProbe = {
+            label: `run synonym ${rule.from}`,
+            query: rule.from,
+            target: { id: input.target.productId, kind: 'product' },
+          };
+          const drilled = yield* drill([probe]);
+          yield* observe(
+            input,
+            'full',
+            `the run synonym still finds the run Product after ${label}`,
+            expectedHit,
+            synonym,
+            input.timeout,
+          );
+          return drilled;
+        }),
       (found) => restore(input, found),
     );
   });

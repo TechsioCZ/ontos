@@ -36,7 +36,6 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
 | `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.                       |
 | `--projection-key`            | `~/.config/ontos-dev/search-projection-key.json`    | `{apiKey}` (mode 600) of the integration Principal bound to `commerce.search.discovery-projection`.                  |
 | `--article-query`             | none                                                | A word that finds a published Demo article in storefront full search; repeat for each.                               |
-| `--synonym-query`             | none                                                | A word that only a Demo Lexicon synonym makes find Products; repeat for each.                                        |
 | `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                                |
 | `--zcli`                      | `~/.config/ontos-zerops/zcli`                       | The zcli wrapper with its own Zerops session; reads DEV's logs (`services` app, storefront, db18 of `--dev-config`). |
 
@@ -324,7 +323,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
     serving the lane that a run begun after the request (a run id the status did not name before) ACTIVATED, with no
     run open. First the run Category gets its own word (`omega<token>ob`) and the drills wait until full search finds
     the run Product and the Category as a Category. Every drill asks its probe questions (run Product, run Category,
-    each `--article-query`, for G6 also each `--synonym-query` and the no-results word) before and after, and requires
+    each `--article-query`, for G6 also the run synonym and the no-results word) before and after, and requires
     every Product, Category and Content found before, the probe's own record, and no Product a complete answer did not
     have; a probe that found nothing before is BLOCKED. Meanwhile the three Guest routes are asked for the published
     Product every second: only the Product, a lane catching up or a declared retryable 503/504 is honest; a complete
@@ -336,9 +335,14 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
       activation). The Category group of the answers must follow the activation and its rollback in order; a rebuild
       that ended first leaves the overlap BLOCKED.
     - **G6 recovery after a lost index / H4 lost index** (`recovery.mts`): RECOVER fences the Demo seller, closing every
-      serving lane; every slice of the seller must serve again, synonyms must answer as before (Search's own Lexicon,
-      nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
-      listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
+      serving lane; every slice of the seller must serve again, the run synonym must answer as before (Search's own
+      Lexicon, nothing retired revived) and the no-results word must still find nothing. Just before the loss,
+      demo-owner activates the run's own synonym with the Lexicon steps of 14 (alias `sopka<token>obnova` → the run
+      Product's word, its own idempotency keys, over the same baseline, else BLOCKED); full search must name the run
+      Product with a `SYNONYM` match before the loss and again after it, and the storefront Lexicon is then restored as
+      found whatever happened. So the synonym lifecycle (14) and G6 both pass in one run, with no standing synonym. The
+      H4 owner outage is BLOCKED and listed in `needsOnDev`: the proof cannot take an owner out of service through the
+      product's API.
 
 16. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
     run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
