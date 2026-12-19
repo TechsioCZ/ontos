@@ -430,34 +430,8 @@ export const REVIEWED_ROLE_CONTENTS = {
   },
   /** Both logins, tenant-wide: the Shell's module routing, nothing else. */
   routing: { capabilities: ['core.shell.tenant-module-target.resolve'] },
-  /**
-   * Tenant-owned registration metadata and the blog editor of Content ('Články': list, create, edit, publish and
-   * unpublish an article), held by the e-shop operator only, never the order desk. Content is a Tenant-level module
-   * and refuses a company, so its cells cannot sit in the company role. Which external hosts an article may link to
-   * (`external-domain`) stays with administration.
-   */
-  eshopRegistry: {
-    capabilities: [
-      'commerce.storefront-registry.storefront-applications.read',
-      'commerce.content.navigation-articles.view',
-      'commerce.content.page-content-home.read',
-      'commerce.content.articles.view',
-      'commerce.content.article-new.view',
-      'commerce.content.article-editor.view',
-      'commerce.content.content.list',
-      'commerce.content.content.read',
-      'commerce.content.history.read',
-      'commerce.content.revision.preview',
-      'commerce.content.selection.read',
-      'commerce.content.content.create',
-      'commerce.content.content.rename',
-      'commerce.content.variant.create',
-      'commerce.content.revision.save',
-      'commerce.content.selection.change',
-      'commerce.content.publication.publish',
-      'commerce.content.publication.withdraw',
-    ],
-  },
+  /** Tenant-owned registration metadata, held by the e-shop operator only, never the order desk. */
+  eshopRegistry: { capabilities: ['commerce.storefront-registry.storefront-applications.read'] },
 } as const;
 
 const cellAllowed = (holder: Holder, key: string) =>
