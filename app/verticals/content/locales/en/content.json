@@ -9,13 +9,155 @@
       "home": "Home"
     },
     "seo": {
-      "description": "Route-owned UltraModern surface with localized SSR and framework-owned public metadata."
+      "description": "Blog article management in OntOS."
     },
     "federatedSurface": "Federated surface owned by this vertical.",
     "remoteUnavailable": "Remote vertical unavailable",
     "role": "content",
     "routeSurface": "Route surface owned by this vertical.",
-    "title": "Content Vertical",
-    "widgetBody": "Owns a vertical route surface."
+    "title": "Content",
+    "widgetBody": "Owns a vertical route surface.",
+    "pages": {
+      "articles": {
+        "title": "Articles",
+        "description": "Blog articles shown in the storefront. A new article starts as a draft and reaches the storefront after publishing.",
+        "newArticle": "New article",
+        "loading": "Loading articles…",
+        "columns": {
+          "title": "Title",
+          "status": "Status",
+          "slug": "Address",
+          "lastChange": "Last change",
+          "actions": "Actions"
+        },
+        "status": {
+          "published": "Published",
+          "withdrawn": "Withdrawn",
+          "draft": "Draft"
+        },
+        "emptyTitle": "No articles yet",
+        "emptyDescription": "Create the first blog article.",
+        "forbidden": "You do not have access to articles.",
+        "unavailable": "Articles could not be loaded. Please try again.",
+        "retry": "Try again",
+        "edit": "Edit",
+        "publish": "Publish",
+        "unpublish": "Unpublish",
+        "publishing": "Publishing…",
+        "withdrawing": "Withdrawing…",
+        "publishUnavailable": "The article has no saved text yet, so there is nothing to publish.",
+        "saved": "Article was saved.",
+        "published": "Article was published.",
+        "withdrawn": "Article was withdrawn from the storefront.",
+        "noSlug": "—"
+      },
+      "articleEditor": {
+        "title": "Edit article",
+        "newTitle": "New article",
+        "description": "Edit the title, perex and body of the article. Save with the Save button; the article reaches the storefront after publishing.",
+        "backToList": "Back to articles",
+        "loading": "Loading article…",
+        "forbidden": "You do not have access to edit articles.",
+        "unavailable": "The article could not be loaded. Please try again.",
+        "notFound": "Article was not found.",
+        "retry": "Try again",
+        "language": "Article language",
+        "fields": {
+          "title": "Title",
+          "slug": "Article address (slug)",
+          "perex": "Perex",
+          "seoTitle": "SEO title",
+          "seoDescription": "SEO description"
+        },
+        "placeholders": {
+          "title": "For example: How to choose the right screw",
+          "slug": "for example: how-to-choose-the-right-screw",
+          "perex": "Short introduction shown in the list and under the title.",
+          "seoTitle": "Optional title for search engines and sharing",
+          "seoDescription": "Optional description for search engines and sharing"
+        },
+        "help": {
+          "slug": "Used as the storefront address /blog/{{slug}}. Lowercase letters, digits and hyphens only.",
+          "perex": "The perex is the first paragraph of the article."
+        },
+        "body": {
+          "title": "Article body",
+          "addHeading": "Add heading",
+          "addParagraph": "Add paragraph",
+          "addBulletList": "Add list",
+          "headingLevel": "Heading level",
+          "paragraph": "Paragraph",
+          "bulletList": "List",
+          "itemsHelp": "Put each list item on its own line.",
+          "remove": "Remove block",
+          "empty": "No content yet. Add a heading, paragraph or list.",
+          "preserved": "The „{{type}}“ block cannot be edited here and will be kept when saving.",
+          "paragraphPlaceholder": "Paragraph text",
+          "headingPlaceholder": "Heading text",
+          "listPlaceholder": "First item\nSecond item",
+          "headingLevelOption": "Heading {{level}}"
+        },
+        "metadata": {
+          "title": "Article information",
+          "status": "Status",
+          "language": "Language",
+          "lastPublished": "Publication date",
+          "lastChange": "Last change",
+          "neverPublished": "Not published yet",
+          "slugPreview": "Storefront address",
+          "slugPreviewEmpty": "The address appears after saving."
+        },
+        "actions": {
+          "save": "Save",
+          "saving": "Saving…",
+          "saved": "Article was saved.",
+          "publish": "Publish",
+          "publishing": "Publishing…",
+          "published": "Article was published.",
+          "unpublish": "Unpublish",
+          "withdrawing": "Withdrawing…",
+          "withdrawn": "Article was withdrawn from the storefront."
+        },
+        "errors": {
+          "forbidden": "You do not have permission for this action.",
+          "conflict": "Someone else changed the article in the meantime. Load the current state and try again.",
+          "invalid": "Check the filled-in fields and try again.",
+          "notFound": "Article was not found.",
+          "unavailable": "Content is temporarily unavailable. Please try again."
+        },
+        "validation": {
+          "title": {
+            "required": "Enter the article title.",
+            "tooLong": "The title is too long (at most 300 characters)."
+          },
+          "slug": {
+            "required": "Enter the article address.",
+            "invalid": "The address may contain only lowercase letters, digits and hyphens (at most 115 characters)."
+          },
+          "perex": {
+            "required": "Enter the article perex.",
+            "tooLong": "The perex is too long."
+          },
+          "seoTitle": {
+            "tooLong": "The SEO title is too long (at most 1,000 characters)."
+          },
+          "seoDescription": {
+            "tooLong": "The SEO description is too long (at most 1,000 characters)."
+          },
+          "block": {
+            "required": "A block cannot be empty.",
+            "tooLong": "The block text is too long."
+          },
+          "list": {
+            "required": "A list must contain at least one item."
+          }
+        }
+      }
+    },
+    "languages": {
+      "cs": "Czech",
+      "en": "English",
+      "sk": "Slovak"
+    }
   }
 }

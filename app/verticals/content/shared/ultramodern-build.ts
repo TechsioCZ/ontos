@@ -10,4 +10,9 @@ const ultramodernBuildArtifact = resolveUltramodernBuildArtifact(buildArtifact, 
 });
 
 export const ultramodernDeliveryUnit = ultramodernBuildArtifact.deliveryUnit;
+const ultramodernUiSurface = ultramodernBuildArtifact.surfaces.ui;
+if (ultramodernUiSurface === undefined) {
+  throw new Error('Application content requires a UI build identity.');
+}
+export const ultramodernUiMarker = ultramodernUiSurface;
 export const ultramodernApiMarker = ultramodernBuildArtifact.surfaces.api;

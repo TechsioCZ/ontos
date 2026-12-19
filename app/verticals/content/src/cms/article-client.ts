@@ -1,0 +1,521 @@
+import type { ContentDocument } from '@app/content-contracts/document';
+import { executeContentHistory } from '@app/content-contracts/content-history/client';
+import { executeContentManagementDetail } from '@app/content-contracts/content-management-detail/client';
+import type { ContentManagementDetailResponse } from '@app/content-contracts/content-management-detail';
+import { executeContentManagementList } from '@app/content-contracts/content-management-list/client';
+import type { ContentManagementListResponse } from '@app/content-contracts/content-management-list';
+import { executeContentRevisionPreview } from '@app/content-contracts/content-revision-preview/client';
+import { executeContentSelectionList } from '@app/content-contracts/content-selection-list/client';
+import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
+import type { ActionProposalAccepted } from '@app/core-runtime/http/action-proposal';
+import { Array as Arr, DateTime, Effect, Option, Predicate, Random, Record, Result, Schema, Stream } from 'effect';
+
+import { executeChangeSelection } from '../api/change-selection-action-client.ts';
+import { executeCreateContent } from '../api/create-content-action-client.ts';
+import { executeCreateVariant } from '../api/create-variant-action-client.ts';
+import { executePublishRevision } from '../api/publish-revision-action-client.ts';
+import { executeRenameContent } from '../api/rename-content-action-client.ts';
+import { executeSaveRevision } from '../api/save-revision-action-client.ts';
+import { executeWithdrawPublication } from '../api/withdraw-publication-action-client.ts';
+import {
+  ARTICLE_KIND,
+  articleSlugForVariant,
+  articleSlugOfSelections,
+  articleStatusOf,
+  articleUseKey,
+  BLOG_USE_PREFIX,
+  documentFromDraft,
+  latestInstant,
+} from './article-model.ts';
+import type { ArticleDraft, ArticleSelectionState, ArticleStatus, ArticleVariantState } from './article-model.ts';
+
+const TENANT_TARGET = { kind: 'TENANT' } as const;
+
+export const ArticleFailureSchema = Schema.Literals(['forbidden', 'conflict', 'invalid', 'notFound', 'unavailable']);
+/** What staff need to know about a failed call: never the raw transport or problem. */
+export type ArticleFailure = typeof ArticleFailureSchema.Type;
+
+const DENIED_CODES = new Set([
+  'action_permission_denied',
+  'content_context_forbidden',
+  'module_state_denied',
+  'operation_context_denied',
+  'operation_context_invalid',
+]);
+const CONFLICT_CODES = new Set(['stale_revision', 'stale_version']);
+
+/** The HTTP status and owner code a Content problem carries; transport failures carry neither. */
+const statusAndCodeOf = <E extends object>(error: E) => ({
+  code: Predicate.hasProperty(error, 'code') && Predicate.isString(error.code) ? error.code : '',
+  status: Predicate.hasProperty(error, 'status') && Predicate.isNumber(error.status) ? error.status : 0,
+});
+
+const failureOf = <E extends object>(error: E): ArticleFailure => {
+  const { code, status } = statusAndCodeOf(error);
+  if (status === 401 || status === 403 || DENIED_CODES.has(code)) {
+    return 'forbidden';
+  }
+  if (status === 409 || CONFLICT_CODES.has(code)) {
+    return 'conflict';
+  }
+  if (status === 404) {
+    return 'notFound';
+  }
+  return status === 400 || status === 422 ? 'invalid' : 'unavailable';
+};
+
+/** An Action result that was applied. A parked proposal is never asked for here, so one is a failure, not a save. */
+const committed = <Applied extends object>(result: Applied | ActionProposalAccepted) =>
+  Schema.is(ActionProposalAcceptedSchema)(result) ? Effect.fail(result) : Effect.succeed(result);
+
+const token = Effect.fn('ArticleClient.token')(function* tokenOf(scope: string) {
+  const [first, second] = yield* Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 });
+  return `${scope}:${first}:${second}`;
+});
+
+/** The correlation and idempotency key one Action call carries; a retry of the same call is a new call. */
+const actionAuth = Effect.fn('ArticleClient.actionAuth')(function* actionAuthOf(scope: string) {
+  return yield* Effect.all(
+    { idempotencyKey: token(`${scope}:key`), requestCorrelation: token(`${scope}:call`) },
+    { concurrency: 1 },
+  );
+});
+
+type DetailVariant = ContentManagementDetailResponse['variants'][number];
+type ListedContent = ContentManagementListResponse['contents'][number];
+
+const variantOfDetail = (variant: DetailVariant): ArticleVariantState => ({
+  headRevisionId: variant.headRevisionId ?? null,
+  language: variant.language,
+  publication: {
+    publishedRevisionId: variant.publication.publishedRevisionId ?? null,
+    state: variant.publication.state,
+    version: variant.publication.version,
+  },
+  scope: variant.scope,
+  variantId: variant.variantId,
+});
+
+/** The article's Tenant variants; a variant for a company or market is not part of a blog article. */
+const tenantVariants = (detail: ContentManagementDetailResponse): readonly ArticleVariantState[] =>
+  Arr.filterMap(detail.variants, (variant) =>
+    variant.scope.kind === 'TENANT' ? Result.succeed(variantOfDetail(variant)) : Result.failVoid,
+  );
+
+const tenantSelections = (detail: ContentManagementDetailResponse): readonly ArticleSelectionState[] =>
+  Arr.filterMap(detail.selections, (selection) =>
+    selection.target.kind === 'TENANT'
+      ? Result.succeed({
+          language: selection.language,
+          target: selection.target,
+          useKey: selection.use.useKey,
+          variantId: selection.variantId,
+          version: selection.version,
+        })
+      : Result.failVoid,
+  );
+
+const loadDetail = Effect.fn('ArticleClient.loadDetail')(function* loadDetailOf(contentId: string) {
+  const requestCorrelation = yield* token('content:article-detail');
+  return yield* executeContentManagementDetail({ contentId }, requestCorrelation);
+});
+
+const loadHistory = Effect.fn('ArticleClient.loadHistory')(function* loadHistoryOf(contentId: string) {
+  const requestCorrelation = yield* token('content:article-history');
+  return yield* executeContentHistory({ contentId }, requestCorrelation);
+});
+
+const loadPreview = Effect.fn('ArticleClient.loadPreview')(function* loadPreviewOf(
+  contentId: string,
+  variantId: string,
+  revisionId: string,
+) {
+  const requestCorrelation = yield* token('content:article-preview');
+  return yield* executeContentRevisionPreview({ contentId, revisionId, variantId }, requestCorrelation);
+});
+
+/** One article's saved texts: the head revision of each Tenant variant that has one, with its activity. */
+interface ArticleRead {
+  readonly documents: ReadonlyMap<string, ContentDocument>;
+  readonly internalName: string;
+  readonly lastChange: Option.Option<DateTime.Utc>;
+  readonly lastPublishedAt: Option.Option<DateTime.Utc>;
+  readonly selections: readonly ArticleSelectionState[];
+  readonly variants: readonly ArticleVariantState[];
+  readonly version: number;
+}
+
+const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticleOf(contentId: string) {
+  const [detail, history] = yield* Effect.all([loadDetail(contentId), loadHistory(contentId)], { concurrency: 2 });
+  const variants = tenantVariants(detail);
+  const previews = yield* Effect.forEach(
+    variants,
+    (variant) =>
+      variant.headRevisionId === null
+        ? Effect.succeed(Option.none())
+        : loadPreview(contentId, variant.variantId, variant.headRevisionId).pipe(
+            Effect.map((preview) => Option.some({ preview, variantId: variant.variantId })),
+          ),
+    { concurrency: 4 },
+  );
+  const found = Arr.getSomes(previews);
+  const publishedAt = history.events.flatMap((event) =>
+    event.type === 'PUBLICATION' && event.kind === 'PUBLISHED' ? [event.recordedAt] : [],
+  );
+  return {
+    documents: new Map(found.map(({ preview, variantId }) => [variantId, preview.revision.document])),
+    internalName: detail.internalName,
+    lastChange: latestInstant([
+      detail.createdAt,
+      ...found.map(({ preview }) => preview.revision.createdAt),
+      ...history.events.map((event) => event.recordedAt),
+    ]),
+    lastPublishedAt: latestInstant(publishedAt),
+    selections: tenantSelections(detail),
+    variants,
+    version: detail.version,
+  } satisfies ArticleRead;
+});
+
+export interface ArticleSummary {
+  readonly contentId: string;
+  readonly lastChange: Option.Option<DateTime.Utc>;
+  readonly slug: Option.Option<string>;
+  readonly status: ArticleStatus;
+  readonly title: string;
+  readonly variants: readonly ArticleVariantState[];
+}
+
+const summaryOf = Effect.fn('ArticleClient.summaryOf')(function* summaryOfContent(content: ListedContent) {
+  const read = yield* readArticle(content.contentId);
+  const primary = Arr.findFirst(read.variants, (variant) => variant.language === 'cs').pipe(
+    Option.orElse(() => Arr.head(read.variants)),
+  );
+  const title = Option.flatMapNullishOr(primary, (variant) => read.documents.get(variant.variantId)?.title);
+  const language = Option.match(primary, { onNone: () => 'cs', onSome: (variant) => variant.language });
+  return {
+    contentId: content.contentId,
+    lastChange: read.lastChange,
+    slug: articleSlugOfSelections(read.selections, language),
+    status: articleStatusOf(read.variants),
+    title: Option.getOrElse(title, () => read.internalName),
+    variants: read.variants,
+  } satisfies ArticleSummary;
+});
+
+const firstPage: string | null = null;
+
+const loadListPage = Effect.fn('ArticleClient.loadListPage')(function* loadListPageAfter(
+  afterContentId: string | null,
+) {
+  const requestCorrelation = yield* token('content:article-list');
+  const page = yield* executeContentManagementList(
+    afterContentId === null ? {} : { afterContentId },
+    requestCorrelation,
+  );
+  return [page.contents, Option.fromNullishOr(page.nextAfterContentId)] as const;
+});
+
+/** The Tenant's articles: every page of its Content read, the ARTICLEs summarised. */
+export const listArticles = Stream.paginate(firstPage, loadListPage).pipe(
+  Stream.filter((content) => content.kind === ARTICLE_KIND),
+  Stream.mapEffect(summaryOf, { concurrency: 4 }),
+  Stream.runCollect,
+  Effect.mapError(failureOf),
+);
+
+/** What the editor knows about the article it works on; a new article has no Content yet. */
+export interface ArticleWorkspace {
+  readonly contentId: string | null;
+  readonly contentVersion: number;
+  readonly internalName: string | null;
+  readonly selections: readonly ArticleSelectionState[];
+  readonly variants: readonly ArticleVariantState[];
+}
+
+export const newArticleWorkspace: ArticleWorkspace = {
+  contentId: null,
+  contentVersion: 0,
+  internalName: null,
+  selections: [],
+  variants: [],
+};
+
+/** The article as the editor opens it: one Content with its Tenant variants, their texts and blog addresses. */
+export interface EditorData {
+  readonly documents: ReadonlyMap<string, ContentDocument>;
+  readonly lastChange: Option.Option<DateTime.Utc>;
+  readonly lastPublishedAt: Option.Option<DateTime.Utc>;
+  readonly workspace: ArticleWorkspace;
+}
+
+export const loadArticleEditor = (contentId: string) =>
+  readArticle(contentId).pipe(
+    Effect.map(
+      (read) =>
+        ({
+          documents: read.documents,
+          lastChange: read.lastChange,
+          lastPublishedAt: read.lastPublishedAt,
+          workspace: {
+            contentId,
+            contentVersion: read.version,
+            internalName: read.internalName,
+            selections: read.selections,
+            variants: read.variants,
+          },
+        }) satisfies EditorData,
+    ),
+    Effect.mapError(failureOf),
+  );
+
+/** The slug an opened variant is addressed by, none when it has no blog use yet. */
+export const slugOfVariant = (workspace: ArticleWorkspace, variant: ArticleVariantState): Option.Option<string> =>
+  articleSlugForVariant(workspace.selections, variant.variantId, variant.language);
+
+const findSelection = Effect.fn('ArticleClient.findSelection')(function* findSelectionOf(
+  useKey: string,
+  language: string,
+) {
+  const requestCorrelation = yield* token('content:selection-read');
+  const response = yield* executeContentSelectionList({ language, target: TENANT_TARGET, useKey }, requestCorrelation);
+  return Arr.findFirst(
+    response.selections,
+    (selection) =>
+      selection.use.useKey === useKey && selection.language === language && selection.target.kind === 'TENANT',
+  );
+});
+
+export interface SaveArticleDraftInput {
+  readonly draft: ArticleDraft;
+  readonly language: string;
+  readonly workspace: ArticleWorkspace;
+}
+
+export interface SavedArticle {
+  readonly savedAt: DateTime.Utc;
+  readonly variant: ArticleVariantState;
+  readonly workspace: ArticleWorkspace & { readonly contentId: string };
+}
+
+const ensureContent = Effect.fn('ArticleClient.ensureContent')(function* ensureContentOf(
+  workspace: ArticleWorkspace,
+  title: string,
+) {
+  const { contentId, contentVersion, internalName } = workspace;
+  if (contentId === null) {
+    const auth = yield* actionAuth('create-content');
+    const created = yield* executeCreateContent({ internalName: title, kind: ARTICLE_KIND }, auth.requestCorrelation, {
+      idempotencyKey: auth.idempotencyKey,
+    }).pipe(Effect.flatMap(committed));
+    return { contentId: created.contentId, contentVersion: created.version };
+  }
+  if (internalName === title) {
+    return { contentId, contentVersion };
+  }
+  const auth = yield* actionAuth('rename-content');
+  const renamed = yield* executeRenameContent(
+    { contentId, expectedVersion: contentVersion, internalName: title },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+  return { contentId, contentVersion: renamed.version };
+});
+
+const ensureVariant = Effect.fn('ArticleClient.ensureVariant')(function* ensureVariantOf(
+  contentId: string,
+  language: string,
+  existing: ArticleVariantState | null,
+) {
+  if (existing !== null) {
+    return existing;
+  }
+  const auth = yield* actionAuth('create-variant');
+  const created = yield* executeCreateVariant({ contentId, language, scope: TENANT_TARGET }, auth.requestCorrelation, {
+    idempotencyKey: auth.idempotencyKey,
+  }).pipe(Effect.flatMap(committed));
+  return {
+    headRevisionId: null,
+    language,
+    publication: { publishedRevisionId: null, state: 'NEVER_PUBLISHED', version: created.publicationVersion },
+    scope: TENANT_TARGET,
+    variantId: created.variantId,
+  } satisfies ArticleVariantState;
+});
+
+const saveRevision = Effect.fn('ArticleClient.saveRevision')(function* saveRevisionOf(
+  contentId: string,
+  variant: ArticleVariantState,
+  document: ContentDocument,
+) {
+  const auth = yield* actionAuth('save-revision');
+  const saved = yield* executeSaveRevision(
+    {
+      contentId,
+      document,
+      ...Record.getSomes({ expectedHeadRevisionId: Option.fromNullOr(variant.headRevisionId) }),
+      variantId: variant.variantId,
+    },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+  return { ...variant, headRevisionId: saved.revisionId } satisfies ArticleVariantState;
+});
+
+const unsetSelection = Effect.fn('ArticleClient.unsetSelection')(function* unsetSelectionOf(
+  selection: ArticleSelectionState,
+) {
+  const auth = yield* actionAuth('unset-selection');
+  return yield* executeChangeSelection(
+    {
+      choice: 'UNSET',
+      expectedVersion: selection.version,
+      language: selection.language,
+      target: TENANT_TARGET,
+      use: { useKey: selection.useKey },
+    },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+});
+
+/** The article's blog use in this language names this variant, and no other blog use of it does. */
+const selectBlogUse = Effect.fn('ArticleClient.selectBlogUse')(function* selectBlogUseOf(
+  workspace: ArticleWorkspace,
+  variant: ArticleVariantState,
+  slug: string,
+) {
+  const useKey = articleUseKey(slug);
+  const stale = workspace.selections.filter(
+    (selection) =>
+      selection.language === variant.language &&
+      selection.target.kind === 'TENANT' &&
+      selection.useKey.startsWith(BLOG_USE_PREFIX) &&
+      selection.useKey !== useKey,
+  );
+  yield* Effect.forEach(stale, unsetSelection, { concurrency: 1, discard: true });
+  const existing = yield* findSelection(useKey, variant.language);
+  const base = {
+    language: variant.language,
+    target: TENANT_TARGET,
+    useKey,
+    variantId: variant.variantId,
+  } as const;
+  if (
+    Option.isSome(existing) &&
+    existing.value.choice === 'VARIANT' &&
+    existing.value.variantId === variant.variantId
+  ) {
+    return { ...base, version: existing.value.version } satisfies ArticleSelectionState;
+  }
+  const auth = yield* actionAuth('change-selection');
+  const changed = yield* executeChangeSelection(
+    {
+      choice: 'VARIANT',
+      expectedVersion: Option.match(existing, { onNone: () => 0, onSome: (found) => found.version }),
+      language: variant.language,
+      target: TENANT_TARGET,
+      use: { useKey },
+      variantId: variant.variantId,
+    },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+  return { ...base, version: changed.version } satisfies ArticleSelectionState;
+});
+
+const upsertBy = <A>(items: readonly A[], next: A, same: (item: A) => boolean): readonly A[] =>
+  items.some(same) ? items.map((item) => (same(item) ? next : item)) : [...items, next];
+
+/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision and the blog use. */
+export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(function* saveArticleDraftOf(
+  input: SaveArticleDraftInput,
+) {
+  const { draft, language, workspace } = input;
+  const title = draft.title.trim();
+  const content = yield* ensureContent(workspace, title);
+  const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
+  const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
+  const variant = yield* saveRevision(content.contentId, created, documentFromDraft(draft));
+  const selection = yield* selectBlogUse(workspace, variant, draft.slug.trim());
+  const savedAt = yield* DateTime.now;
+  return {
+    savedAt,
+    variant,
+    workspace: {
+      contentId: content.contentId,
+      contentVersion: content.contentVersion,
+      internalName: title,
+      selections: upsertBy(
+        workspace.selections,
+        selection,
+        (item) => item.language === language && item.useKey.startsWith(BLOG_USE_PREFIX),
+      ),
+      variants: upsertBy(workspace.variants, variant, (item) => item.variantId === variant.variantId),
+    },
+  } satisfies SavedArticle;
+}, Effect.mapError(failureOf));
+
+/** Publishes the variant's head revision; already published as it is, nothing is sent. */
+export const publishVariant = Effect.fn('ArticleClient.publishVariant')(function* publishVariantOf(
+  contentId: string,
+  variant: ArticleVariantState,
+) {
+  const { headRevisionId, publication } = variant;
+  if (
+    headRevisionId === null ||
+    (publication.state === 'PUBLISHED' && publication.publishedRevisionId === headRevisionId)
+  ) {
+    return variant;
+  }
+  const auth = yield* actionAuth('publish-revision');
+  const published = yield* executePublishRevision(
+    {
+      contentId,
+      expectedPublicationVersion: publication.version,
+      revisionId: headRevisionId,
+      variantId: variant.variantId,
+    },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+  return {
+    ...variant,
+    publication: {
+      publishedRevisionId: published.revisionId,
+      state: 'PUBLISHED',
+      version: published.publicationVersion,
+    },
+  } satisfies ArticleVariantState;
+}, Effect.mapError(failureOf));
+
+/** Withdraws the variant from the shop; a variant that is not published is left as it is. */
+export const withdrawVariant = Effect.fn('ArticleClient.withdrawVariant')(function* withdrawVariantOf(
+  contentId: string,
+  variant: ArticleVariantState,
+) {
+  if (variant.publication.state !== 'PUBLISHED') {
+    return variant;
+  }
+  const auth = yield* actionAuth('withdraw-publication');
+  const withdrawn = yield* executeWithdrawPublication(
+    { contentId, expectedPublicationVersion: variant.publication.version, variantId: variant.variantId },
+    auth.requestCorrelation,
+    { idempotencyKey: auth.idempotencyKey },
+  ).pipe(Effect.flatMap(committed));
+  return {
+    ...variant,
+    publication: { publishedRevisionId: null, state: 'WITHDRAWN', version: withdrawn.publicationVersion },
+  } satisfies ArticleVariantState;
+}, Effect.mapError(failureOf));
+
+/** The list's one button: a published article leaves the shop in every language, any other is published in all. */
+export const toggleArticlePublication = (article: ArticleSummary) =>
+  Effect.forEach(
+    article.variants,
+    (variant) =>
+      article.status === 'published'
+        ? withdrawVariant(article.contentId, variant)
+        : publishVariant(article.contentId, variant),
+    { concurrency: 1 },
+  );

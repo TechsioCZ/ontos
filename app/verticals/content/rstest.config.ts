@@ -43,13 +43,18 @@ const ownerBuildRules =
       ];
 const tools = {
   rspack: { module: { rules: ownerBuildRules } },
-  swc: { jsc: { parser: { syntax: 'typescript' } } },
+  swc: {
+    jsc: {
+      parser: { disallowAmbiguousJsxLike: false, syntax: 'typescript', tsx: true },
+      transform: { react: { runtime: 'automatic' } },
+    },
+  },
 } as const;
 
 export default defineConfig({
   projects: [
     {
-      include: ['tests/unit/**/*.test.ts'],
+      include: ['tests/unit/**/*.test.{ts,tsx}'],
       name: 'unit',
       root: new URL('.', import.meta.url).pathname,
       testEnvironment: 'node',
