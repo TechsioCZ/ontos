@@ -526,9 +526,9 @@ it.live('a late answer for an older text never reaches the current suggestions p
     const user = userEvent.setup();
     yield* renderHome(authenticatedModel());
     const input = screen.getByRole('searchbox', { name: 'Search' });
-    yield* Effect.promise(() => user.type(input, 'Uni'));
+    yield* Effect.promise(() => user.type(input, 'Un'));
     yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
-    yield* Effect.promise(() => user.type(input, 't'));
+    yield* Effect.promise(() => user.type(input, 'i'));
     yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
     yield* Deferred.succeed(newer, suggestionAnswer('unit-new', 'Unit new'));
     yield* Effect.promise(() => screen.findByText('Unit new'));
