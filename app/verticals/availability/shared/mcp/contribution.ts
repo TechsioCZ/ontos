@@ -12,6 +12,10 @@ export const availabilityMcpContribution = defineOntosMcpContribution({
     cs: 'Dostupnost zboží',
     en: 'Product availability',
   },
-  // The requests carry references only a consuming application or publication can issue, so neither is an agent tool.
-  reads: { 'current-availability': OntosMcpHidden, 'publication-availability': OntosMcpHidden },
+  // The requests carry references only a consuming application or publication can issue, so none is an agent tool.
+  reads: {
+    'current-availability': OntosMcpHidden,
+    'current-availability-set': OntosMcpHidden,
+    'publication-availability': OntosMcpHidden,
+  },
 });
