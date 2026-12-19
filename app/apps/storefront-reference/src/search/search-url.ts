@@ -71,7 +71,12 @@ export const searchStateOf = (search: string): SearchUrlRead => {
   }
   const encodedFilters = params.get('filters');
   const filters = encodedFilters === null ? Result.succeed<StorefrontSearchFilters>({}) : decodeFilters(encodedFilters);
-  if (Result.isFailure(filters) || filters.success.price !== undefined) {
+  if (
+    Result.isFailure(filters) ||
+    filters.success.price !== undefined ||
+    (filters.success.stock !== undefined &&
+      (filters.success.stock.inStock !== true || filters.success.stock.minimum !== undefined))
+  ) {
     return invalid;
   }
   const cursor = params.get('after');

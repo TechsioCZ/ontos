@@ -104,6 +104,8 @@ for (const [name, invalid] of [
   ['ascending price order', { ...firstPageOf(state), sort: 'PRICE_ASC' }],
   ['descending price order', { ...firstPageOf(state), sort: 'PRICE_DESC' }],
   ['price filter', { ...firstPageOf(state), filters: { price: { min: '1' } } }],
+  ['stock minimum', { ...firstPageOf(state), filters: { stock: { minimum: '2' } } }],
+  ['in stock with minimum', { ...firstPageOf(state), filters: { stock: { inStock: true, minimum: '2' } } }],
   ['stock with a cursor', { ...state, filters: { stock: { inStock: true } } }],
 ] as const) {
   it(`rejects ${name}`, () => {
