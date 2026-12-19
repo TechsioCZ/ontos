@@ -1602,8 +1602,11 @@ it.live(
             Effect.map((rows) => rows[0]),
           );
         const originalTuple = yield* invocationTuple(originalInvocationId);
-        const replayTuple = yield* invocationTuple(replayInvocationId);
-        const replayDeliveryId = yield* deliveryFor(semanticReplay.jobId);
+        // A product sent again is bound, not created again, so the other create of this proof is the one of the
+        // separately prepared product.
+        const otherCreateInvocationId = Option.getOrThrow(readyCreationEffect.owner_invocation_id);
+        const otherCreateTuple = yield* invocationTuple(otherCreateInvocationId);
+        const otherCreateDeliveryId = yield* deliveryFor(readyPreparationJob.jobId);
         const supportedPriceInvocationId = Option.getOrThrow(supportedPriceEffect.owner_invocation_id);
         const supportedPriceTuple = yield* invocationTuple(supportedPriceInvocationId);
         const supportedDeliveryId = yield* deliveryFor(supportedJob.jobId);
@@ -1769,11 +1772,11 @@ it.live(
               },
             });
           });
-        const honestWrongInvocation = yield* issueRecovery(originalTuple, originalDeliveryId, replayInvocationId);
-        expect((yield* readRecovery(honestWrongInvocation, replayInvocationId)).status).toBe(404);
-        const honestReplay = yield* issueRecovery(replayTuple, replayDeliveryId, replayInvocationId);
+        const honestWrongInvocation = yield* issueRecovery(originalTuple, originalDeliveryId, otherCreateInvocationId);
+        expect((yield* readRecovery(honestWrongInvocation, otherCreateInvocationId)).status).toBe(404);
+        const honestReplay = yield* issueRecovery(originalTuple, originalDeliveryId, originalInvocationId);
         expect(honestReplay.machineContext?.principalId).toBe(recoveryReaderId);
-        const recoveredReplay = yield* readRecovery(honestReplay, replayInvocationId);
+        const recoveredReplay = yield* readRecovery(honestReplay, originalInvocationId);
         expect(recoveredReplay.status).toBe(200);
         const immutableReplay = yield* recoveredReplay.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(CreateProductRecoveryResponseSchema)),
@@ -1793,7 +1796,7 @@ it.live(
           ),
           Effect.map((rows) => rows[0].payload),
         );
-        const freshReadOnlyAssertion = yield* issueRecovery(replayTuple, replayDeliveryId, replayInvocationId);
+        const freshReadOnlyAssertion = yield* issueRecovery(originalTuple, originalDeliveryId, originalInvocationId);
         const refusedWrite = yield* client.post(
           `${new URL(freshReadOnlyAssertion.apiBaseUrl, shell.baseUrl)}/catalog/actions/create-product`,
           {
@@ -1818,8 +1821,8 @@ it.live(
           count: number;
         }>`select count(*)::integer as count from core.action_invocations where tenant_id=${tenantId} and idempotency_key=${recoveryWriteKey}`;
         expect(refusedInvocation?.count).toBe(0);
-        const honestWrongHash = yield* issueRecovery(replayTuple, replayDeliveryId, originalInvocationId);
-        const refusedHash = yield* readRecovery(honestWrongHash, replayInvocationId);
+        const honestWrongHash = yield* issueRecovery(otherCreateTuple, otherCreateDeliveryId, originalInvocationId);
+        const refusedHash = yield* readRecovery(honestWrongHash, otherCreateInvocationId);
         expect(refusedHash.status).toBe(400);
         yield* refusedHash.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(CreateProductRecoveryInvalidProblemSchema)),

@@ -1071,7 +1071,8 @@ it.live(
         // A new key is a distinct adoption admission, not the exact-key replay above.
         const adoptionJobId = yield* runSourceJob({
           body: makeInternalSyncProducts(internalStockItemKeys, priceEffectiveFrom),
-          effectCount: 22,
+          // Both products are held now: each is bound, assigned, provisioned and priced again, and nothing changes.
+          effectCount: 10,
           interrupted: false,
           key: 'INTERNAL_C14_REPLAY_STOCK_PRODUCTS',
           path: productsPath,
@@ -1079,25 +1080,19 @@ it.live(
         expect(yield* sourceAssignments).toEqual(assigned);
         expect(adoptionJobId).not.toBe(firstProductJobId);
         expect(adoptionJobId).not.toBe(secondProductJobId);
-        const adoptedCatalog = yield* assertInternalSyncCatalog({
-          ...catalogEvidence,
-          adoption: true,
-          jobId: adoptionJobId,
-          keys: internalStockItemKeys,
-        });
-        // Fresh native no-change results must retain the original Products, Variants, readiness revisions and sources.
-        expect(adoptedCatalog.map(({ key, state }) => ({ key, state }))).toEqual(
-          originalCatalog.map(({ key, state }) => ({ key, state })),
+        // A product Catalog already holds is bound, not created again, and does not repeat its readiness steps:
+        // every effect of the run answers that nothing changed.
+        const resentEffects = yield* admin`select effect_key,outcome->>'status' as status
+          from symmy_integration.job_effects where tenant_id=${tenantId} and job_id=${adoptionJobId}`.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Array(Schema.Struct({ effect_key: Schema.String, status: Schema.String })),
+            ),
+          ),
         );
-        const originalReadinessInvocations = new Set(
-          originalCatalog.flatMap(({ invocations }) => invocations.map(({ invocationId }) => invocationId)),
-        );
-        expect(originalReadinessInvocations.size).toBe(12);
-        const adoptionInvocations = adoptedCatalog.flatMap(({ invocations }) =>
-          invocations.map(({ invocationId }) => invocationId),
-        );
-        expect(new Set(adoptionInvocations).size).toBe(12);
-        expect(adoptionInvocations.some((invocationId) => originalReadinessInvocations.has(invocationId))).toBe(false);
+        expect(resentEffects.filter(({ effect_key }) => effect_key.startsWith('readiness-'))).toEqual([]);
+        expect(resentEffects.filter(({ effect_key }) => effect_key === 'product-bind')).toHaveLength(2);
+        expect(new Set(resentEffects.map(({ status }) => status))).toEqual(new Set(['accepted_no_change']));
         expect(yield* assertInternalSyncPrices(pricedCatalog)).toEqual(originalPrices);
         expect(yield* configuredRoutes).toEqual(initialRoutes);
         expect(yield* provisioningCount).toBe(2);
