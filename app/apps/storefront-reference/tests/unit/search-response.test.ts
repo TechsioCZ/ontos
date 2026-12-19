@@ -80,6 +80,14 @@ it.effect('refuses unsupported languages and missing sessions before reading', (
   Effect.gen(function* check() {
     const invalid = yield* run(request('', JSON.stringify({ ...question, language: 'de-DE' })));
     const anonymous = yield* run(request(), 'B2B');
+    const noMarket = yield* run(
+      request(
+        '',
+        JSON.stringify({ ...question, filters: { stock: { inStock: true } }, kind: 'list', sort: 'RELEVANCE' }),
+      ),
+    );
+    expect(noMarket.body).toMatchObject({ outcome: 'REFUSED', reason: 'REQUEST_INVALID' });
+    expect(noMarket.calls).toEqual([]);
     expect(invalid.body).toMatchObject({ outcome: 'REFUSED', reason: 'REQUEST_INVALID' });
     expect(anonymous.body).toMatchObject({ outcome: 'REFUSED', reason: 'SIGN_IN_REQUIRED' });
     expect([...invalid.calls, ...anonymous.calls]).toEqual([]);
@@ -249,6 +257,15 @@ it.effect('cancels an oversized stream on the first excess chunk', () =>
     expect(response.status).toBe(413);
     expect(pulls).toBe(5);
     expect(cancelled).toBe(true);
+    expect(calls).toEqual([]);
+  }),
+);
+it.effect('rejects invalid UTF-8 inside a query before searching', () =>
+  Effect.gen(function* check() {
+    const bytes = new TextEncoder().encode(JSON.stringify(question));
+    bytes[bytes.length - 3] = 0xff;
+    const { calls, response } = yield* run(streamed(new Blob([bytes]).stream()));
+    expect(response.status).toBe(400);
     expect(calls).toEqual([]);
   }),
 );

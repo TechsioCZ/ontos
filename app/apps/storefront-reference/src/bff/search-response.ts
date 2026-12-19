@@ -124,7 +124,11 @@ export const answerSearch = Effect.fn('StorefrontBff.answerSearch')(function* re
   if (bytes.value === null) {
     return answer('POST', 413, {}, security);
   }
-  const question = decode(new TextDecoder().decode(bytes.value));
+  const payload = bytes.value;
+  const text = yield* Effect.try(() => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(payload)).pipe(
+    Effect.option,
+  );
+  const question = text.pipe(Option.flatMap(decode));
   if (Option.isNone(question)) {
     return answer('POST', 400, {}, security);
   }
