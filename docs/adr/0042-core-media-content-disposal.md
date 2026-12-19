@@ -7,7 +7,8 @@ status: accepted
 Approved by the person directing this delivery, 2026-12-18, for
 [#1558](https://github.com/TechsioCZ/ontos/issues/1558). It amends
 [ADR-0031](0031-core-media-launch-single-version-current.md) on deletion only: one Media Asset still
-has exactly one logical version, and there is still no version history.
+has exactly one logical version, and there is still no version history. No Privacy and retention
+owner has accepted the rules below.
 
 ## Context
 
@@ -20,12 +21,15 @@ the stored bytes, so the effect has to be Core Media's.
 
 1. Core Media sets no retention period and runs no timer, expiry or purge. Content stays until an
    explicit disposal of that exact asset. Periods per kind of content are Privacy Retention Rules over
-   Record Content Scopes; Core Media stores no content kind.
+   Record Content Scopes; Core Media stores no content kind. No such period is defined here: how long
+   each kind of content is kept (question 1 of #1558) waits for the Privacy and retention owner.
 2. Only `DELETE` is executed. A retention expiry is a `DELETE` decision that arrives the same way.
    `ANONYMIZE` and `RESTRICT` are not offered.
 3. A disposal is requested by a principal holding `core.media.asset.dispose` (critical; run, propose,
    approve). Recording its outcome needs `core.media.asset.disposal.record`; the two are granted
-   together, and nothing is erased for a caller without both. The request names the decision reference and revision and a blocker assessment. No
+   together. The request asks the gate for the second permission before it writes anything: a caller
+   without both gets `403` and nothing changes. A permission revoked between the two Actions leaves the
+   request accepted and nothing erased. The request names the decision reference and revision and a blocker assessment. No
    assessment, or any blocker in it, refuses the request. Core Media records these references and does
    not verify them with Privacy.
 4. From the moment the request is accepted the content is withheld from every reader, public delivery
@@ -37,11 +41,15 @@ the stored bytes, so the effect has to be Core Media's.
 6. The object storage port gains one erase of one derived key. It runs with no database transaction
    open, between the request and the Action that records its proven outcome. The outcome is
    `succeeded`, `partial`, `blocked` (Object Lock or a provider refusal), `technical_failed` or
-   `indeterminate`. `succeeded` requires a read back that finds nothing under the key.
+   `indeterminate`. `succeeded` requires a read back that finds nothing under the key. A byte write
+   that was on its way is erased by the upload edge; a status other than `succeeded` of that erasure is
+   recorded through the confirm Action, under the uploader's confirm permission, and can only replace
+   the record with a non-success. This is best effort: a recorded `succeeded` can still be wrong in the
+   cases [CORE_MEDIA.md](../../app/docs/architecture/CORE_MEDIA.md#content-disposal) lists.
 7. Core Media covers the primary object only, and every outcome says copies are not covered. It writes
    a disposal marker to the object store before erasing, so that a restored database or a restored
-   object store can be reconciled: the restore verification reports content that came back, and the
-   disposal is executed again.
+   object store can be reconciled: the restore verification reports content that came back and a
+   recorded disposal whose marker is missing, and the disposal is executed again.
 8. Any asset may carry personal data. Core Media does not inspect or classify content; Privacy and the
    business owner that uses the asset decide.
 
@@ -53,10 +61,13 @@ the stored bytes, so the effect has to be Core Media's.
 - Privacy does not dispatch measures to Core Media. An operator requests the disposal with the
   decision reference; a document Privacy adapter remains unplanned (#1441).
 - The file names and the external source reference are cleared from the asset and from the saved
-  rename reply; audit, access and disposal evidence never held them. The Action Invocations of the
-  reserve and of each rename keep their request hash, a SHA-256 that covers those values: whoever
-  holds the database can test a guessed name against it. It stays so that a reused idempotency key
-  stays a conflict, and it is minimal personal evidence like the content digest.
+  rename reply, and the saved confirm and public grant replies of the asset are cleared too. Audit,
+  access and disposal evidence hold none of the values in clear text. Two hashes derived from them are
+  kept. The Action Invocations of the reserve and of each rename keep their request hash, a SHA-256
+  that covers those values, so that a reused idempotency key stays a conflict. The audit evidence of
+  each rename keeps the hash of its result, which covers the asset ref and the new name, both already
+  covered by the request hash, so removing it would protect nothing. Whoever holds the database can
+  test a guessed name against either: both are minimal personal evidence like the content digest.
 - No host parks a proposal of a Core Media Action, so no append-only frozen command holds a name. A
   host that starts to park a rename has to decide that first. Where else a copy can or cannot exist
   is listed in [CORE_MEDIA.md](../../app/docs/architecture/CORE_MEDIA.md#copies-of-the-file-names-and-external-source-reference).
