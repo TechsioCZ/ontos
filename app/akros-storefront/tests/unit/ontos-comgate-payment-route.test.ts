@@ -333,10 +333,8 @@ beforeEach(async () => {
   comgateStatusRequests = [];
   comgateStatuses = new Map();
   nextTransId = 0;
-  ({ startComgatePayment: startRoute } =
-    await import("@/app/api/ontos/payments/comgate/start/route"));
-  ({ handleComgateNotification: notifyRoute } =
-    await import("@/app/api/ontos/payments/comgate/notify/route"));
+  ({ startComgatePayment: startRoute } = await import("@/ontos/comgate-start"));
+  ({ handleComgateNotification: notifyRoute } = await import("@/ontos/comgate-notify"));
   const createPayment: typeof createComgatePayment = (config, input) =>
     createComgatePayment(config, input, network.origin);
   const readStatus: typeof readComgateStatus = (config, transId) =>
