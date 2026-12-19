@@ -31,6 +31,8 @@ export {
 } from './search.ts';
 export type {
   StorefrontProductSearchResponse,
+  StorefrontSearchFacetKey,
+  StorefrontSearchFacetValue,
   StorefrontSearchFilters,
   StorefrontSearchResponse,
   StorefrontSearchSort,
