@@ -49,7 +49,7 @@ export const createPartyDomainEvents = {
   'party.registry.party-created.v1': PartyCreatedEventSchema,
 } as const;
 
-interface Services {
+export interface Services {
   readonly createOrMatch: (
     candidate: PartyCandidate,
     actionInvocationId: string,

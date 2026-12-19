@@ -64,7 +64,7 @@ const ErrorSchema = Schema.Union([
 const domainEvents = {
   'party.registry.official-identifier-added.v1': AddPartyOfficialIdentifierResultSchema,
 } as const;
-interface Services {
+export interface Services {
   readonly add: (
     payload: AddPartyOfficialIdentifierPayload,
     actionInvocationId: string,
