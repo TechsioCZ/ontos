@@ -1484,7 +1484,7 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   under a stock filter; otherwise a complete faceted answer adds one
   `{ count, key: { kind: "stock" }, kind: "in_stock" }` group. When Availability is down the answer states
   `stock: { state: "unavailable" }` without item stock, or answers `PRODUCT_DATA_UNAVAILABLE` under a stock filter.
-  Owner attempts are unchanged at 8 for `search.list` and 5 for `search.full`; below that a stocked question answers
+  Owner attempts stay at 8 for `search.list` and rise from 3 to 5 for `search.full`; below that a stocked question answers
   `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Nothing is cached.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
