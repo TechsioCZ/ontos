@@ -137,6 +137,11 @@ const dimensions = [
   'Indirect disclosure',
 ] as const;
 
+interface Row {
+  readonly answer: string;
+  readonly evidence: string;
+}
+
 const section = (heading: string) => {
   const start = matrix.indexOf(heading);
   expect(start, heading).toBeGreaterThanOrEqual(0);
@@ -145,17 +150,41 @@ const section = (heading: string) => {
   return next === -1 ? rest : rest.slice(0, next);
 };
 
+const rowsOf = (heading: string) => {
+  const rows = new Map<string, Row>();
+  const parsed = section(heading)
+    .split('\n')
+    .filter((line) => line.startsWith('|'))
+    .map((line) => line.split('|').map((part) => part.trim()))
+    .flatMap(([, dimension, answer, evidence]) =>
+      dimension === undefined || dimension === '' || dimension === 'Dimension' || /^-+$/u.test(dimension)
+        ? []
+        : [{ answer, dimension, evidence }],
+    );
+  for (const { answer, dimension, evidence } of parsed) {
+    expect(answer, `${heading}: ${dimension} answer`).toBeTruthy();
+    expect(evidence, `${heading}: ${dimension} evidence`).toBeTruthy();
+    expect(rows.has(dimension), `${heading}: ${dimension} twice`).toBe(false);
+    rows.set(dimension, { answer: answer ?? '', evidence: evidence ?? '' });
+  }
+  return rows;
+};
+
 it('separates Price and Availability across display, range, sort, filter, exact basis, unavailable, missing and indirect disclosure', () => {
   expect(matrix).not.toBe('');
-  for (const heading of ['### Price', '### Availability'] as const) {
-    const table = section(heading);
-    const rows = table
-      .split('\n')
-      .filter((line) => line.startsWith('|'))
-      .map((line) => line.split('|')[1]?.trim());
-    for (const dimension of dimensions) {
-      expect(rows, `${heading}: ${dimension}`).toContain(dimension);
-    }
+  const price = rowsOf('### Price');
+  const availability = rowsOf('### Availability');
+  expect(price.size).toBe(dimensions.length);
+  expect(availability.size).toBe(dimensions.length);
+  for (const dimension of dimensions) {
+    const priceRow = price.get(dimension);
+    const availabilityRow = availability.get(dimension);
+    expect(priceRow, `### Price: ${dimension}`).toBeDefined();
+    expect(availabilityRow, `### Availability: ${dimension}`).toBeDefined();
+    expect(priceRow?.answer, `${dimension} Price answer differs from Availability`).not.toBe(availabilityRow?.answer);
+    expect(priceRow?.evidence, `${dimension} Price evidence differs from Availability`).not.toBe(
+      availabilityRow?.evidence,
+    );
   }
   for (const issue of ['#895', '#1422', '#874'] as const) {
     expect(matrix, issue).toContain(issue);
