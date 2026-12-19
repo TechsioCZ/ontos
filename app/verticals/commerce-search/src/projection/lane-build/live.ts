@@ -40,7 +40,7 @@ import type { RunnerSteps } from '../runner/run.ts';
 import { chooseLane, laneUnavailable } from './build.ts';
 import type { ClaimedLane, LaneBuildPorts, LaneClaim, LanePromotion, LaneTarget } from './build.ts';
 import type { DiscoveryLaneStores } from './core-store.ts';
-import { decodeLaneWork, laneFacetBinding, resolveLaneDescriptor } from './descriptor.ts';
+import { decodeLaneWork, laneFacetBinding, laneMerchandisingHorizons, resolveLaneDescriptor } from './descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from './descriptor.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
@@ -371,11 +371,11 @@ const rebuildPorts = (
   delivery: DeliveryLanes,
   lease: Lease,
   core: DiscoveryRebuildPorts['core'],
-  slice: DiscoveryCoverageSlice,
+  descriptor: LaneDescriptor,
 ): DiscoveryRebuildPorts => ({
   core,
   isLaneSealed: (seal) => readWork(lease).pipe(Effect.map((work) => sealMatches(findLane(work, seal.laneId), seal))),
-  owners: laneOwners(delivery, slice),
+  owners: laneOwners(delivery, descriptor.slice),
   pinBase: (run, evidence) =>
     encodeBase(evidence).pipe(
       Effect.mapError((cause) => laneUnavailable('Discovery base cannot be encoded', cause)),
@@ -389,8 +389,19 @@ const rebuildPorts = (
   readClaimStatus: (run) => readClaimStatus(lease, run),
   readPages: (runId) => lease((state) => state.readRunPages({ runId })),
   readPublication: (run) => readPublication(lease, run),
-  // No merchandising edge is published to the build yet; the Assortment seal interval bounds the lane.
-  readReleaseHorizons: () => Effect.succeed([]),
+  readReleaseHorizons: Effect.fn('CommerceSearch.readLaneReleaseHorizons')(function* readLaneReleaseHorizons(run) {
+    const now = yield* Clock.currentTimeMillis;
+    const work = yield* readWork(lease);
+    if (work.activeGeneration !== descriptor.configurationGeneration) {
+      return yield* laneUnavailable('The active configuration moved during the lane build');
+    }
+    return yield* laneMerchandisingHorizons({
+      now,
+      slice: run.slice,
+      tenantId: delivery.seller.tenantId,
+      work,
+    });
+  }),
   state: {
     finishRun: (input) => lease((state) => state.finishRun(input)),
     recordRunPage: (input) => lease((state) => state.recordRunPage(input)),
@@ -479,7 +490,7 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     shouldDefer: Clock.currentTimeMillis.pipe(Effect.map((now) => now >= turn.deadlineMs)),
     slice: descriptor.slice,
   };
-  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor.slice)).pipe(
+  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor)).pipe(
     Effect.mapError(asUnavailable('Discovery lane build failed')),
   );
 });

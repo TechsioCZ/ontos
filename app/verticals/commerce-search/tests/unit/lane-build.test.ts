@@ -17,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Deferred, Effect, Fiber, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -38,8 +38,9 @@ import type {
   LanePromotion,
   LaneTarget,
 } from '../../src/projection/lane-build/build.ts';
+import { BUSINESS_DEFAULTS_VERSION } from '../../src/configuration/policy/defaults.ts';
 import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
-import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
+import { decodeLaneWork, laneMerchandisingHorizons } from '../../src/projection/lane-build/descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
 import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
@@ -722,6 +723,73 @@ const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
     );
     return { ports, routines };
   });
+
+it.effect('the lane release horizons carry the earliest future merchandising edge of its storefront and language', () =>
+  Effect.gen(function* laneHorizons() {
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    } as const;
+    const rule = (id: string, extra: Readonly<Record<string, Schema.Json>> = {}) => ({
+      amount: 10,
+      id,
+      kind: 'BOOST',
+      priority: 0,
+      revision: '1',
+      selector: { kind: 'PRODUCT', ref: productRef },
+      ...extra,
+    });
+    const work = yield* decodeLaneWork({
+      activeGeneration: 1,
+      configuration: {
+        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+        merchandising: {
+          layers: [
+            {
+              kind: 'TENANT',
+              rules: [
+                rule('tenant-end', { endsAt: 4000 }),
+                rule('tenant-start', { startsAt: 5000 }),
+                rule('tenant-past', { endsAt: 500 }),
+                rule('tenant-always'),
+              ],
+            },
+            {
+              kind: 'STOREFRONT',
+              rules: [
+                rule('shop-start', { startsAt: 3000 }),
+                rule('shop-other-language', {
+                  condition: { languageTag: 'en', manuallyAuthoredText: 'vrtacka' },
+                  startsAt: 2500,
+                }),
+                rule('shop-past-condition', {
+                  condition: { languageTag: 'cs-CZ', manuallyAuthoredText: 'vrtacka' },
+                  endsAt: 600,
+                  startsAt: 100,
+                }),
+              ],
+              storefrontAppId: 'cz-shop',
+            },
+            { kind: 'STOREFRONT', rules: [rule('other-shop', { startsAt: 2000 })], storefrontAppId: 'other-shop' },
+          ],
+          schemaVersion: 1,
+        },
+        options: { layers: [], schemaVersion: 1 },
+        revisionId: 'revision-1',
+      },
+      slices: [],
+    });
+    const horizons = yield* laneMerchandisingHorizons({
+      now: 1000,
+      slice: { languageTag: tuple.languageTag, storefrontAppId: tuple.storefrontAppId },
+      tenantId,
+      work,
+    });
+    expect(horizons.map((edge) => DateTime.toEpochMillis(edge))).toEqual([3000, 4000, 5000]);
+  }),
+);
 
 it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
   Effect.gen(function* claimsAFreshRun() {

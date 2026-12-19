@@ -526,7 +526,12 @@ export const runRoutines = {
       'activeGeneration', coalesce(h.active_generation, 0),
       'configuration', (
         SELECT jsonb_build_object(
-          'businessDefaultsVersion', rv.business_defaults_version, 'options', sec.body, 'revisionId', rv.revision_id
+          'businessDefaultsVersion', rv.business_defaults_version, 'options', sec.body, 'revisionId', rv.revision_id,
+          'merchandising', (
+            SELECT msec.body FROM commerce_search.configuration_sections msec
+            WHERE msec.tenant_id = rv.tenant_id AND msec.kind = rv.merchandising_kind
+              AND msec.fingerprint = rv.merchandising_fingerprint
+          )
         )
         FROM commerce_search.configuration_activations a
         JOIN commerce_search.configuration_revisions rv ON rv.tenant_id = a.tenant_id AND rv.revision_id = a.revision_id
@@ -1117,21 +1122,6 @@ export const CLAIM_SLICE_RUN_REPLACEMENT_SQL = renderRoutine(runRoutines.claimSl
 export const RECOVER_SELLER_SQL = renderRoutine(runRoutines.recoverSeller);
 
 /**
- * The company slice: the plan names its Counterparty, the slice reads, the lane work and the reconciled lanes carry
- * it, and a lane rebuild names its exact slice. Two routines change their signature and are recreated with their
- * grants; the others keep theirs.
- */
-export const COUNTERPARTY_SLICE_ROUTINE_SQL = [
-  'DROP FUNCTION commerce_search.commerce_search_upsert_slice_plan(uuid, uuid, uuid, text, text, text, jsonb);',
-  renderRoutine(runRoutines.upsertSlicePlan),
-  'DROP FUNCTION commerce_search.commerce_search_read_reconcile_lanes(uuid, uuid);',
-  renderRoutine(runRoutines.readReconcileLanes),
-  ...[runRoutines.readLaneWork, runRoutines.readSlices, runRoutines.requestLaneRebuild].map((definition) =>
-    renderRoutine(definition, replaceKeepAcl),
-  ),
-].join(statementBreakpoint);
-
-/**
  * The enrolled tuples of each seller. Every slice stored so far was planned from an acknowledged ENROLL of its tuple,
  * so those tuples are the seller's enrolled tuples until now; from here on each acknowledged ENROLL records its own.
  */
@@ -1148,6 +1138,9 @@ SET discovery_tuples = coalesce((
 
 /** The successor publication a runner stages before its Core commit, created once after the lane build. */
 export const LANE_SUCCESSOR_ROUTINE_SQL = renderRoutine(runRoutines.stageLaneSuccessor);
+
+/** The lane work carries the active merchandising section so the build can bound release at its schedule edges. */
+export const LANE_WORK_MERCHANDISING_SQL = renderRoutine(runRoutines.readLaneWork, replaceKeepAcl);
 
 /** The group units of each seller (D26) and the runner routines that alone write them. */
 export const GROUP_UNIT_ROUTINE_SQL = [
