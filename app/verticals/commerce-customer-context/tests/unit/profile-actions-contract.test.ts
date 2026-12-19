@@ -1,3 +1,4 @@
+import { RECONCILIATION_REQUIRED_OWNERS } from '../../shared/domain/profile-contracts.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -195,40 +196,172 @@ describe('customer profile Actions', () => {
     expect(failure.retryable).toBe(true);
   });
 
-  it('requires explicit canonicalization authority and never derives a target from member order', () => {
-    const profileRef = (resourceId: string) => ({
-      kind: 'COUNTERPARTY' as const,
-      moduleId: 'commerce.customer-context' as const,
-      resourceId,
-      resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
-      tenantId,
-    });
-    const base = {
-      canonicalizationEvidence: {
-        decisionRef: 'operator-decision-1',
-        evidenceKind: 'AUTHORIZED_OPERATOR_DECISION' as const,
-        observedAt: '2026-09-09T09:59:00.000Z',
-        policyVersion: 'profile-reconciliation-operator-v1',
-      },
-      detectedAt: '2026-09-09T10:00:00.000Z',
-      evidenceRef: 'collision-evidence-1',
-      profileRefs: [profileRef('profile-1'), profileRef('profile-2')],
-      reason: 'Authorized import collision decision',
-      targetSubject: {
-        counterpartyRef: {
-          moduleId: 'party.registry' as const,
-          resourceId: 'counterparty-canonical',
-          resourceType: 'party.registry.counterparty' as const,
+  it.effect('requires explicit canonicalization authority and never derives a target from member order', () =>
+    Effect.gen(function* reconciliationNotices() {
+      const profileRef = (resourceId: string) => ({
+        kind: 'COUNTERPARTY' as const,
+        moduleId: 'commerce.customer-context' as const,
+        resourceId,
+        resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
+        tenantId,
+      });
+      const base = {
+        canonicalizationEvidence: {
+          decisionRef: 'operator-decision-1',
+          evidenceKind: 'AUTHORIZED_OPERATOR_DECISION' as const,
+          observedAt: '2026-09-09T09:59:00.000Z',
+          policyVersion: 'profile-reconciliation-operator-v1',
+        },
+        detectedAt: '2026-09-09T10:00:00.000Z',
+        evidenceRef: 'collision-evidence-1',
+        profileRefs: [profileRef('profile-1'), profileRef('profile-2')],
+        reason: 'Authorized import collision decision',
+        targetSubject: {
+          counterpartyRef: {
+            moduleId: 'party.registry' as const,
+            resourceId: 'counterparty-canonical',
+            resourceType: 'party.registry.counterparty' as const,
+            tenantId,
+          },
+          kind: 'COUNTERPARTY' as const,
+        },
+        trigger: 'IMPORT_CORRELATION' as const,
+      };
+
+      expect(Schema.is(OpenProfileReconciliationPayloadSchema)(base)).toBe(true);
+      expect(Schema.is(OpenProfileReconciliationPayloadSchema)({ ...base, trigger: 'COUNTERPARTY_ALIAS' })).toBe(false);
+      const legalEntityId = '22222222-2222-4222-8222-222222222222';
+      const caseRef = {
+        moduleId: 'commerce.customer-context',
+        resourceId: 'reconciliation-case-1',
+        resourceType: 'commerce.customer-context.profile-reconciliation-case',
+        tenantId,
+      } as const;
+      const common = {
+        actionInvocationId: '55555555-5555-4555-8555-555555555555',
+        compositionRevision: originalCompositionRevision,
+        scope: {
+          authMethod: 'system',
+          correlationId: 'reconciliation-test',
+          legalEntityId,
+          principalId: '33333333-3333-4333-8333-333333333333',
           tenantId,
         },
-        kind: 'COUNTERPARTY' as const,
-      },
-      trigger: 'IMPORT_CORRELATION' as const,
-    };
-
-    expect(Schema.is(OpenProfileReconciliationPayloadSchema)(base)).toBe(true);
-    expect(Schema.is(OpenProfileReconciliationPayloadSchema)({ ...base, trigger: 'COUNTERPARTY_ALIAS' })).toBe(false);
-  });
+      } as const;
+      const notice = 'commerce.customer-context.b2b-discovery-enrolment.changed';
+      for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
+        const payload = Schema.decodeUnknownSync(OpenProfileReconciliationPayloadSchema)(
+          kind === 'COUNTERPARTY'
+            ? base
+            : {
+                ...base,
+                profileRefs: base.profileRefs.map((ref) => ({
+                  ...ref,
+                  kind,
+                  resourceType: 'commerce.customer-context.retail-customer-profile',
+                })),
+                targetSubject: {
+                  kind,
+                  partyRef: {
+                    moduleId: 'party.registry',
+                    resourceId: 'party-canonical',
+                    resourceType: 'party.registry.party',
+                    tenantId,
+                  },
+                  sellingLegalEntityRef: {
+                    moduleId: 'core.identity',
+                    resourceId: legalEntityId,
+                    resourceType: 'core.identity.legal-entity',
+                    tenantId,
+                  },
+                },
+              },
+        );
+        const registration = openProfileReconciliationAction.descriptor;
+        const collector = createActionCollector(
+          registration.domainEvents,
+          'commerce.customer-context',
+          registration.accessEvidencePolicy,
+          registration.auditEvidenceSchema,
+        );
+        yield* getActionHandler(openProfileReconciliationAction)(payload, {
+          ...common,
+          ...collector,
+          services: {
+            open: () =>
+              Effect.succeed({
+                caseRef,
+                outcome: 'RECONCILIATION_OPENED' as const,
+                revision: 1,
+                state: 'OPEN' as const,
+              }),
+          },
+        });
+        const opened = 'commerce.customer-context.profile-reconciliation-opened.v1';
+        expect(
+          collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
+        ).toEqual(
+          kind === 'COUNTERPARTY'
+            ? [
+                [0, opened],
+                [0, notice],
+              ]
+            : [[0, opened]],
+        );
+      }
+      const registration = resolveProfileReconciliationAction.descriptor;
+      const collector = createActionCollector(
+        registration.domainEvents,
+        'commerce.customer-context',
+        registration.accessEvidencePolicy,
+        registration.auditEvidenceSchema,
+      );
+      const ownerOutcomes = RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'RESOLVED' as const }));
+      const survivorProfileRef = profileRef('profile-1');
+      const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
+        caseRef,
+        effectiveAt: base.detectedAt,
+        expectedEventVersion: '3',
+        expectedRevision: 1,
+        ownerOutcomes,
+        reason: base.reason,
+        resultingState: 'ACTIVE',
+        survivorProfileRef,
+      });
+      yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
+        ...common,
+        ...collector,
+        services: {
+          ownerReconciler: {
+            finalize: () =>
+              Effect.succeed({
+                caseRef,
+                outcome: 'RECONCILIATION_RESOLVED' as const,
+                revision: 2,
+                state: 'COMPLETED' as const,
+                survivorProfileRef,
+              }),
+            load: () =>
+              Effect.succeed({
+                caseRef,
+                lastProcessedEventVersion: payload.expectedEventVersion,
+                ownerOutcomes: ownerOutcomes.map((outcome) => ({ ...outcome, evidenceRef: `proof:${outcome.owner}` })),
+                revision: 1,
+                state: 'OPEN' as const,
+              }),
+            record: () => Effect.die('already recorded'),
+          },
+          ownerVerifier: { verify: () => Effect.die('already verified') },
+        },
+      });
+      expect(
+        collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
+      ).toEqual([
+        [0, 'commerce.customer-context.profile-reconciliation-completed.v1'],
+        [0, notice],
+      ]);
+    }).pipe(Effect.provide(profileTestLayer), Effect.provide(nodeCryptoLayer)),
+  );
 
   it.effect('rejects a payload legal entity that differs from the trusted operational scope', () =>
     // @ts-expect-error -- This test supplies the exact action-local service double and exercises the pre-dependency rejection branch, so ambient production factories are intentionally absent.
