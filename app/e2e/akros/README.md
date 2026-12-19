@@ -50,6 +50,16 @@ from the environment.
 | `tests/checkout.e2e.ts` | a guest order through shipping, payment, delivery details and recap to the confirmation; the order then appears in the back office, stored and in its detail page, with customer, company (name, IČO, DIČ), billing and delivery addresses, note and amounts                 |
 | `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                                   |
 
+The `akros-next` tag covers ERP minimum and multiple rounding, carrier/payment compatibility, the blog and product XML
+(`tests/requirements.e2e.ts`), plus CSV/XLSX round trips and unknown-code previews (`tests/files.e2e.ts`). DEV runs it
+by default. The STABLE job passes `--exclude-tag akros-next`; remove that exclusion and the tags when the release carries
+these features. To run just these guest checks without credentials:
+
+```sh
+AKROS_URL=https://ontos-akros.web-revolution.cz AKROS_STAFF_URL=https://ontos.web-revolution.cz \
+  npx e2e run tests/requirements.e2e.ts tests/files.e2e.ts --target desktop
+```
+
 Both targets run every test. The mobile target is a 390×844 viewport with an iPhone user agent (the web engine has no
 touch emulation): it checks the narrow layout, not touch.
 

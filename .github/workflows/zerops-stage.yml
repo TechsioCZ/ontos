@@ -439,7 +439,7 @@ jobs:
           AKROS_STAFF_PASSWORD: ${{ secrets.AKROS_E2E_STAFF_PASSWORD }}
           AKROS_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
           AKROS_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
-        run: npm run run
+        run: npm run run -- --exclude-tag akros-next
 
       - name: Upload the HTML report
         if: ${{ !cancelled() }}
