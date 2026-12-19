@@ -321,10 +321,15 @@ it.live(
         expect(yield* scenario.revisionCount).toBe(0);
 
         const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a', 0);
-        expect(Result.isFailure(granted) && Schema.is(ActionPermissionDenied)(granted.failure)).toBe(false);
-        expect(yield* scenario.decisionsOf(restrictedId)).toEqual(
+        // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log keeps only the three refusals.
+        assert(Result.isSuccess(granted));
+        expect(yield* scenario.revisionCount).toBe(1);
+        const decisions = yield* scenario.decisionsOf(restrictedId);
+        expect(decisions).toHaveLength(3);
+        expect(decisions).toEqual(
           expect.arrayContaining([
-            { capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-a' },
+            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-b' },
+            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-missing' },
             { capabilityKey: tenantKey, outcome: 'DENIED', target: null },
           ]),
         );
@@ -365,15 +370,9 @@ it.live('a scope-wide Search grant still reaches every Storefront and the Tenant
 
       const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing', 2);
       expect(Result.isSuccess(shopMissing)).toBe(true);
-
-      expect(yield* scenario.decisionsOf(broadId)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-b' }),
-          expect.objectContaining({ capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-missing' }),
-          expect.objectContaining({ capabilityKey: tenantKey, outcome: 'ALLOWED' }),
-        ]),
-      );
-      expect((yield* scenario.decisionsOf(broadId)).some((row) => row.outcome === 'DENIED')).toBe(false);
+      // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log stays empty.
+      expect(yield* scenario.revisionCount).toBe(stored + 1);
+      expect(yield* scenario.decisionsOf(broadId)).toEqual([]);
     }),
   ).pipe(Effect.provide(searchNodeLayer)),
 );
