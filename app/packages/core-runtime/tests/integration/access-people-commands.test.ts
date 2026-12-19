@@ -676,7 +676,11 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             publishedAt: nextReleaseAt,
           }),
         ).pipe(Effect.orDie);
-        expect((yield* tenant.changes.publishCatalog({ snapshot: next }).pipe(Effect.orDie)).inserted).toBe(true);
+        expect(
+          (yield* tenant.changes
+            .publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next })
+            .pipe(Effect.orDie)).inserted,
+        ).toBe(true);
 
         // Both releases carry the capabilities they share, so the newest one is read without the first's entries.
         const newest = Option.getOrThrow(
@@ -726,7 +730,7 @@ it.layer(nativeServices, { excludeTestServices: true })('people commands on the 
             publishedAt: nextReleaseAt,
           }),
         );
-        yield* tenant.changes.publishCatalog({ snapshot: next });
+        yield* tenant.changes.publishCatalog({ expectedCurrentId: tenant.release.id, snapshot: next });
         // A newer release is current at once: the header is read every time, only its decoded content is kept.
         const newest = Option.getOrThrow(yield* tenant.peopleStore.loadCatalogSnapshot(tenant.owner));
         expect(newest.id).toBe(next.id);
