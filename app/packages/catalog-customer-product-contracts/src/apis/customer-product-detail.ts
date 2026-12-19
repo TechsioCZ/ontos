@@ -6,7 +6,9 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
   CustomerAttributeValueIdSchema,
+  CustomerContentRevisionIdSchema,
   CustomerMeasurementUnitIdSchema,
+  CustomerPackageDefinitionIdSchema,
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
   CustomerUnitIdSchema,
@@ -86,6 +88,27 @@ const customerVariantAxisSchema = Schema.Struct({
     }),
   ).check(Schema.isMinLength(2), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM)),
 });
+/** The most Package Options one Variant lists. */
+export const CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM = 100;
+
+/**
+ * One ACTIVE Package Option of the Variant that holds no Set: a whole pack sold as itself. `contentRevision` is the
+ * content in force, which with the id names the exact pack, and `contentRevisionId` the Catalog's one id of both, as
+ * its publication read issues it; `unitId` is the ACTIVE Unit the pack is counted in, absent
+ * when none is Current.
+ */
+const customerPackageOptionSchema = Schema.Struct({
+  contentRevision: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 })),
+  contentRevisionId: CustomerContentRevisionIdSchema,
+  /** The pack's own stated name in exactly the requested locale, absent when an operator states none there. */
+  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+  packageDefinitionId: CustomerPackageDefinitionIdSchema,
+  unitId: Schema.optionalKey(CustomerUnitIdSchema),
+  unitLabel: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+  ),
+});
+export type CustomerPackageOption = typeof customerPackageOptionSchema.Type;
 
 /**
  * Every ACTIVE Variant whose recorded combination Catalog verifies Current; none when Catalog verifies that no
@@ -103,6 +126,13 @@ const customerProductVariantsSchema = Schema.Array(
       ).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM)),
     ),
     name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+    /** Absent when the Variant is sold in no whole pack. */
+    packageOptions: Schema.optionalKey(
+      Schema.Array(customerPackageOptionSchema).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM),
+      ),
+    ),
     unitId: Schema.optionalKey(CustomerUnitIdSchema),
     unitLabel: Schema.optionalKey(
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),

@@ -5,6 +5,7 @@ import {
   resolveExternalSubjectRead,
 } from '../auth/external-identity/read.ts';
 import { assetCurrentRead } from '../generated-reads/asset-current.ts';
+import { assetPublicUseRead } from '../generated-reads/asset-public-use.ts';
 import { assetByteSourceRead } from '../generated-reads/asset-byte-source.ts';
 import { assetDownloadRead } from '../generated-reads/asset-download.ts';
 import { assetMetadataRead } from '../generated-reads/asset-metadata.ts';
@@ -202,6 +203,7 @@ export interface CoreOperationRegistration {
  * Core's in-process route (`execution/core-route.ts`) answers each through its read.
  */
 export const coreOperationRegistrations: readonly CoreOperationRegistration[] = Object.freeze([
+  Object.freeze({ operation: coreOperations.assetPublicUse, registration: assetPublicUseRead }),
   Object.freeze({ operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead }),
   Object.freeze({
     bindsCaller: true,
@@ -338,6 +340,7 @@ const coreReads = Object.freeze([
   tenantThemeRead,
   assetDownloadRead,
   assetCurrentRead,
+  assetPublicUseRead,
   readPrincipalBinding,
   bindingSubjectRead,
   resolveExternalSubjectRead,

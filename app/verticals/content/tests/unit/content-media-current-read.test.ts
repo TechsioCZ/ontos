@@ -92,6 +92,7 @@ const queries = (stored: Stored): ContentMediaQueries => {
   const block = stored.block ?? published(blockRevision);
   const positions = [...(stored.positions ?? [1])];
   return {
+    admittedMachines: Effect.succeed({ publicationWorkload: false, storefrontClient: false }),
     blockVariants: () => Effect.succeed([{ bytes: 1, contentId, publication: block, variantId: blockVariantId }]),
     documents: (revisionIds) =>
       Effect.succeed(
@@ -121,7 +122,6 @@ const queries = (stored: Stored): ContentMediaQueries => {
         subjectKey: '',
       }),
     position: () => Effect.sync(() => (positions.length > 1 ? (positions.shift() ?? 1) : (positions[0] ?? 1))),
-    storefrontClient: Effect.succeed(false),
   };
 };
 

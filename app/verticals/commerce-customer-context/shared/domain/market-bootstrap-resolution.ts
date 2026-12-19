@@ -1,13 +1,13 @@
+import { EligibleMarketTuplesResponseSchema } from '@app/commerce-market-catalog/api/client';
 import {
-  EligibleMarketTuplesResponseSchema,
   ResolveCommerceMarketRequestSchema,
   ResolveCommerceMarketResponseSchema,
-} from '@app/commerce-market-catalog/api/client';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
+import type { EligibleMarketTuplesResponse } from '@app/commerce-market-catalog/api/client';
 import type {
-  EligibleMarketTuplesResponse,
   ResolveCommerceMarketRequest,
   ResolveCommerceMarketResponse,
-} from '@app/commerce-market-catalog/api/client';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 import { DateTime, Option, Schema } from 'effect';
 

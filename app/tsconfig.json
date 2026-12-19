@@ -62,6 +62,9 @@
       "path": "packages/price-group-catalog-contracts"
     },
     {
+      "path": "packages/tax-contracts"
+    },
+    {
       "path": "packages/promotion-contracts"
     },
     {
@@ -165,6 +168,12 @@
     },
     {
       "path": "apps/storefront-reference"
+    },
+    {
+      "path": "packages/channel-publication-contracts"
+    },
+    {
+      "path": "verticals/channel-publication"
     }
   ]
 }

@@ -95,7 +95,7 @@ const sameContext = (
 const askAvailability = Effect.fn('ProductsIngress.availability')(function* askAvailability(
   channel: StorefrontChannelRequestContext,
   view: IssuedView,
-  { marketId, productId, quantity, unitId, variantId }: VisibleQuestion,
+  { marketId, packageOption, productId, quantity, unitId, variantId }: VisibleQuestion,
   started: number,
   finishBy: number,
 ) {
@@ -117,16 +117,22 @@ const askAvailability = Effect.fn('ProductsIngress.availability')(function* askA
     return Option.none();
   }
   const { tenantId } = channel;
+  const loose = {
+    productRef: catalogRef('commerce.catalog.product', productId, tenantId),
+    variantRef: catalogRef('commerce.catalog.variant', variantId, tenantId),
+  };
+  // Availability asks the Catalog about a pack by the id the Catalog itself gives that content revision.
+  const packOf = ({ packageDefinitionId, revision, revisionId }: NonNullable<typeof packageOption>) => {
+    const optionRef = catalogRef('commerce.catalog.package-definition', packageDefinitionId, tenantId);
+    return { contentRevision: { resourceRef: optionRef, revision, revisionId }, optionRef };
+  };
   const payload = yield* Schema.decodeUnknownEffect(CurrentAvailabilityRequestSchema)({
     // Availability resolves the reference with Customer Context; it states no context fact of its own.
     contextResolutionRef: issued.contextRef,
     quantity: { amount: quantity, unitRef: catalogRef('commerce.catalog.product-unit', unitId, tenantId) },
     representedInBundle: false,
     requestedUse: 'INFORMATIONAL',
-    selection: {
-      productRef: catalogRef('commerce.catalog.product', productId, tenantId),
-      variantRef: catalogRef('commerce.catalog.variant', variantId, tenantId),
-    },
+    selection: packageOption === undefined ? loose : { ...loose, packageOption: packOf(packageOption) },
   });
   const delegation = yield* channel.delegate('availability');
   const sent = yield* Clock.currentTimeMillis;

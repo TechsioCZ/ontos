@@ -75,8 +75,10 @@ const axisValueKeyringFor = Effect.fn('Storefront.axisValueKeyring')(function* a
 });
 
 /** The public detail of a Product the storefront's visibility shows. */
-const publicDetail = (channel: StorefrontChannelRequestContext, product: Parameters<typeof projectProductDetail>[0]) =>
-  projectProductDetail(product, axisValueKeyringFor(channel), channel.tenantId);
+export const publicDetail = (
+  channel: StorefrontChannelRequestContext,
+  product: Parameters<typeof projectProductDetail>[0],
+) => projectProductDetail(product, axisValueKeyringFor(channel), channel.tenantId);
 
 /** Hosts are ordered by code unit, never by locale: the order is the same on every host the edge runs on. */
 const hostOrder = (left: string, right: string): number => {

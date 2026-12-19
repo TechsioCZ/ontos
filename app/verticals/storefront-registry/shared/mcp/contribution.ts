@@ -25,6 +25,8 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
     },
     'revoke-storefront-client-binding': 'hidden',
     'transfer-storefront-host': 'hidden',
+    // What it states is published to anyone in the storefront's feeds; a person states it.
+    'set-storefront-dispatch-time': 'hidden',
   },
   approvals: false,
   description: {
@@ -51,6 +53,7 @@ export const storefrontRegistryMcpContribution = defineOntosMcpContribution({
         en: 'Registered storefront applications',
       },
     },
+    'storefront-dispatch-time': 'hidden',
     'verify-current-storefront-application-v1': 'hidden',
   },
 });

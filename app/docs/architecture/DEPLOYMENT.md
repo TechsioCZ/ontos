@@ -366,6 +366,38 @@ Privacy operation reads the variable. `zerops.yaml` passes it as
 `privacy-worker` and `outbox-worker-host`, generated from `scripts/ops/owner-runtime-configuration.mts`), and
 `.env.example` documents it with no value.
 
+`ONTOS_PRIVACY_RETENTION_RULE_APPROVALS` (not secret; a JSON array of at most 4096 `{ tenantId, legalEntityId, rule }`)
+is wired the same way and read by the `privacy.core.upsert-retention-rule` Action only. It states the Retention Rule
+versions the Controller and its Retention Rule Authority approved (#586, #587): the operator adds an entry, then staff
+records that version with the Action, which refuses a request that differs from the entry in any term. Without an entry,
+with a value that does not decode or with two entries for one version the Action is refused. Retroactive applicability
+has no approval source and is refused. No rule ships with the release.
+
+Channel Publication reads the values below. `zerops.yaml` passes each as a `migrator` reference, generated from
+`scripts/ops/owner-runtime-configuration.mts`; operators set them on `migrator`.
+
+| Variable (`ONTOS_CHANNEL_PUBLICATION_` +)      | Services                                                                  | Value and effect when missing                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_BASE_URL`                              | `channel-publication`, `channel-publication-worker`, `outbox-worker-host` | The unit's public API base, `https://<host>/channel-publication-api`. Without it no publication has a public address                                                                                                                                                                                                                                                                                 |
+| `PUBLIC_KEY_SECRET` (sensitive service secret) | the same three                                                            | At least 32 bytes; public document keys are derived from it. Without it no new publication gets a key and no public address is named or observed; published documents stay served, because serving reads only the stored digest (withdrawal or a restore hold stops serving). Changing it leaves the old addresses served and no longer names them, so it is set once and not rotated in v1          |
+| `RESTORE_HOLD`                                 | the same three                                                            | Optional JSON list of per-Tenant holds for a database restore, read at boot; unset means no hold, an unreadable value holds every Tenant ([restore runbook](../../../docs/runbooks/channel-publication-restore.md)). It must be set before a restore: an unannounced restore is not detected                                                                                                         |
+| `RECORD_CONTROLLERS`                           | the same three                                                            | A JSON array `[{ "tenantId": <uuid>, "legalEntityId": <uuid> }]`, one entry per Tenant: the Legal Entity that is the Controller of what its sitemaps leave behind. A sitemap refresh is admitted in it, so the integration needs its access there. Without one entry no sitemap is built, because no retention rule can be asked ([retention](CHANNEL_PUBLICATION.md#evidence-and-retention-dev-06)) |
+| `SCHEDULER_TENANTS`                            | `channel-publication-worker`, `outbox-worker-host`                        | A JSON array of Tenant ids; without it nothing is refreshed on a schedule                                                                                                                                                                                                                                                                                                                            |
+
+Image addresses in a feed are built under `ONTOS_CORE_MEDIA_PUBLIC_BASE_URL` (the same three services), the Shell's
+public origin that serves the [anonymous media route](CORE_MEDIA.md#public-use-and-the-anonymous-route). Without it no
+feed is built.
+
+A feed that asks owners also needs `ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS` on `channel-publication-worker` and
+`outbox-worker-host` (sensitive): a JSON array `[{ "tenantId": <uuid>, "apiKey": <managed API key> }]`, one entry per Tenant,
+of the integration Principal that admits its refreshes, and the unit's module credential. Without them nothing is built from
+owners. Provisioning that Principal is described in [Channel Publication](CHANNEL_PUBLICATION.md#owner-reads-in-production-1722).
+
+Public addresses are the OntOS Registry's ([#2244](https://github.com/TechsioCZ/ontos/issues/2244)); no address credential is configured for Channel Publication until D25 delivers the Registry address Reads, and without them nothing that needs an address is verified or built.
+
+Each scheduled or built Tenant also needs its system Principals enrolled
+([Channel Publication](CHANNEL_PUBLICATION.md#refresh-workers-and-recovery-1738-to-1741)). The worker logs what it misses.
+
 A release that adds edge routes needs their keys in `ONTOS_STOREFRONT_ROUTE_LIMITS` before or with
 it, because a route without its key answers 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (the other routes keep serving). The
 REST release adds the Variant price and availability, Content, invitation revoke and payment term preference clear
@@ -717,6 +749,7 @@ privacy.core.organization-ico-check
 privacy.core.organization-profile-ico-check
 privacy.core.organization-business-check
 privacy.core.pre-verification-subject-source
+privacy.core.retention-classification-check
 privacy.core.communications-pre-verification-check
 privacy.core.communications-source-processing-check
 commerce.market-catalog.source-read
@@ -738,6 +771,11 @@ commerce.customer-context.communications-protected-release
 commerce.customer-context.communications-invitation-assessment
 commerce.customer-context.communications-invitation-release
 communications.core.handoff-relay
+commerce.channel-publication.refresh-scheduler
+commerce.channel-publication.signal-intake
+commerce.channel-publication.revision-builder
+commerce.channel-publication.withdrawal-worker
+commerce.channel-publication.owner-reads
 commerce.catalog.communications-document-disclosure
 ```
 

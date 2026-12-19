@@ -2,7 +2,7 @@
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/eligible-market-tuples';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';

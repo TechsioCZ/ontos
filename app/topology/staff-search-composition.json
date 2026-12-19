@@ -732,6 +732,80 @@
       ]
     },
     {
+      "moduleId": "commerce.channel-publication",
+      "staffSearch": [
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "revision-id"
+          },
+          "unit": {
+            "moduleId": "commerce.channel-publication",
+            "resourceType": "commerce.channel-publication.publication-revision",
+            "writerModuleKey": "commerce.channel-publication"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "target-id"
+          },
+          "unit": {
+            "moduleId": "commerce.channel-publication",
+            "resourceType": "commerce.channel-publication.publication-target",
+            "writerModuleKey": "commerce.channel-publication"
+          }
+        },
+        {
+          "declaration": {
+            "dimensions": [
+              "legal-entity",
+              "record-key"
+            ],
+            "exactLookup": false,
+            "fieldGrantsInexpressible": false,
+            "legalEntityScope": "required",
+            "searchable": false
+          },
+          "fields": {
+            "body": [],
+            "identifiers": [],
+            "secondary": [],
+            "title": "registration-id"
+          },
+          "unit": {
+            "moduleId": "commerce.channel-publication",
+            "resourceType": "commerce.channel-publication.recipient-registration",
+            "writerModuleKey": "commerce.channel-publication"
+          }
+        }
+      ]
+    },
+    {
       "moduleId": "commerce.customer-context",
       "staffSearch": [
         {

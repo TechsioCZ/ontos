@@ -212,6 +212,41 @@ describe('Anonymous Product projection', () => {
     expect(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(told))._tag).toBe('Success');
   });
 
+  it.effect(
+    "lists a Variant's whole packs by their own ids, without the content revision the owners are asked with",
+    () =>
+      Effect.gen(function* listedPacks() {
+        const packageDefinitionId = '5c2a1d0e-7f64-4a0b-8d3c-2b9f1e6a7c45';
+        const listedVariantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
+        const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+          locale: 'cs-CZ',
+          name: 'Židle',
+          productId: shown,
+          translationStatus: 'PRESENT',
+          variants: [
+            {
+              packageOptions: [
+                {
+                  contentRevision: 2,
+                  contentRevisionId: packageDefinitionId,
+                  packageDefinitionId,
+                  unitId: listedVariantId,
+                  unitLabel: 'karton',
+                },
+              ],
+              variantId: listedVariantId,
+            },
+          ],
+        });
+        expect((yield* projectProductDetail(view, Effect.die('no key is needed'), tenantId)).variants).toStrictEqual([
+          {
+            packageOptions: [{ packageOptionId: packageDefinitionId, unitId: listedVariantId, unitLabel: 'karton' }],
+            variantId: listedVariantId,
+          },
+        ]);
+      }).pipe(Effect.provide(keyed)),
+  );
+
   it.effect('passes on every Catalog answer at its limits of axes and of items per value', () =>
     Effect.gen(function* atTheLimits() {
       const keys = ['a'.repeat(64), 'b'.repeat(64)];

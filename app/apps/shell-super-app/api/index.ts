@@ -74,6 +74,8 @@ import {
   saveTenantThemeAction,
   attachTenantThemeAction,
   changeDocumentLinkAction,
+  grantPublicUseAction,
+  revokePublicUseAction,
 } from '@app/core-runtime';
 import { TenantThemeKitLive } from '@app/core-runtime/themes/kit';
 import {
@@ -325,6 +327,12 @@ import { ApiKeyService, ApiKeyServiceLive } from './auth/api-key-service.ts';
 
 // @ontos-core-action change-document-link
 // changeDocumentLinkAction is imported once by the host root
+
+// @ontos-core-action grant-public-use
+// grantPublicUseAction is imported once by the host root
+
+// @ontos-core-action revoke-public-use
+// revokePublicUseAction is imported once by the host root
 // @ontos-codesmith-core-action-server-imports:end
 import type { ApiKeyProviderError } from './auth/api-key-service.ts';
 import { StaffAuthenticationNamespaceRegistryLive } from './auth/authentication-namespace-registry.ts';
@@ -378,6 +386,7 @@ import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-rea
 import { SHELL_HOST_APP_ID } from '@app/core-runtime/sdk/core';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
 import { authenticateHostedOperation, hostedOperationProblems } from './core-hosted-operations.ts';
+import { publicMediaGroupLive } from './public-media-server.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
 import {
   StorefrontAdmissionRequest,
@@ -3301,6 +3310,104 @@ const coreActionChangeDocumentLinkGroupLive = HttpApiBuilder.group(
       ),
     ),
 );
+
+// @ontos-core-action grant-public-use
+const coreActionGrantPublicUseProblem = (
+  error: ActionCoreError | typeof grantPublicUseAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(grantPublicUseAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaNotReady: shellPolicyConflictProblem,
+          MediaTypeNotPublic: shellPolicyUnprocessableProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+const coreActionGrantPublicUseGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreActionGrantPublicUse',
+  (handlers) =>
+    handlers.handle('executeGrantPublicUse', ({ headers, payload, request }) =>
+      Effect.gen(function* executeGrantPublicUseCoreAction() {
+        const authentication = yield* AuthenticationService;
+        const resolved = yield* authentication
+          .resolveTenantContext(requestHeaders(request.headers))
+          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+        if (resolved.state !== 'authenticated') {
+          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+        }
+        const idempotencyKey = yield* requiredIdempotencyKey(headers);
+        const correlationId = correlationFromRequest(request);
+        const runtime = yield* ActionRuntime;
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: resolved.principal,
+            registration: grantPublicUseAction,
+            savedReply: 'answer',
+            transport: { correlationId, idempotencyKey },
+          })
+          .pipe(Effect.catch((error) => pipe(error, coreActionGrantPublicUseProblem, failIdentityProblem)));
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell Core Action defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
+
+// @ontos-core-action revoke-public-use
+const coreActionRevokePublicUseProblem = (
+  error: ActionCoreError | typeof revokePublicUseAction.descriptor.domainErrorSchema.Type,
+): IdentityProblem =>
+  Schema.is(revokePublicUseAction.descriptor.domainErrorSchema)(error)
+    ? Match.value(error).pipe(
+        Match.tags({
+          MediaAssetNotFound: shellTargetNotFoundProblem,
+          MediaUnavailable: shellCapabilityUnavailableProblem,
+        }),
+        Match.exhaustive,
+      )
+    : identityProblem(error);
+
+const coreActionRevokePublicUseGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'coreActionRevokePublicUse',
+  (handlers) =>
+    handlers.handle('executeRevokePublicUse', ({ headers, payload, request }) =>
+      Effect.gen(function* executeRevokePublicUseCoreAction() {
+        const authentication = yield* AuthenticationService;
+        const resolved = yield* authentication
+          .resolveTenantContext(requestHeaders(request.headers))
+          .pipe(Effect.catch((error) => pipe(error, identityProblem, failIdentityProblem)));
+        yield* forwardSetCookieHeaders(resolved.setCookieHeaders);
+        if (resolved.state !== 'authenticated') {
+          return yield* failIdentityProblem(shellAuthenticationRequiredProblem());
+        }
+        const idempotencyKey = yield* requiredIdempotencyKey(headers);
+        const correlationId = correlationFromRequest(request);
+        const runtime = yield* ActionRuntime;
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: resolved.principal,
+            registration: revokePublicUseAction,
+            savedReply: 'answer',
+            transport: { correlationId, idempotencyKey },
+          })
+          .pipe(Effect.catch((error) => pipe(error, coreActionRevokePublicUseProblem, failIdentityProblem)));
+      }).pipe(
+        recoverUnexpectedDefect(request, 'Unexpected Shell Core Action defect', () =>
+          failIdentityProblem(shellInternalProblem()),
+        ),
+      ),
+    ),
+);
 // @ontos-codesmith-core-action-server-groups:end
 
 /**
@@ -3759,6 +3866,7 @@ const coreMediaDocumentDownloadHandlersLive = coreMediaDocumentDownloadGroupLive
 const processConfigurationLive = Layer.effectDiscard(Effect.void);
 /** The upload route with its composed dependency: the object store. The confirm Action runs under the caller. */
 const coreMediaUploadHandlersLive = coreMediaUploadGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
+const publicMediaHandlersLive = publicMediaGroupLive.pipe(Layer.provide(coreMediaObjectStorageLive));
 
 // @ontos-codesmith-core-action-server-handlers:start
 
@@ -4207,7 +4315,8 @@ export const makeShellAuthenticationApiRuntime = (
   const accessAdminBffsLive = Layer.mergeAll(
     AccessAdminRolesBffLive,
     AccessApprovalsBffLive,
-    AccessChangesBffLive,
+    // Novinky decisions are proven by the real-gate suite; the people and team writes are not.
+    AccessChangesBffLive.pipe(Layer.provide(AccessChangesWritesProvenLive)),
     AccessExplainBffWithMembershipsLive,
     AccessPeopleBffLive,
   ).pipe(
@@ -4391,10 +4500,17 @@ export const makeShellAuthenticationApiRuntime = (
 
     // @ontos-core-action change-document-link
     coreActionChangeDocumentLinkHeldGroupLive,
+
+    // @ontos-core-action grant-public-use
+    coreActionGrantPublicUseGroupLive,
+
+    // @ontos-core-action revoke-public-use
+    coreActionRevokePublicUseGroupLive,
     // @ontos-codesmith-core-action-server-layers:end
     coreMediaDownloadHandlersLive,
     documentDownloadHandlersLive,
     coreMediaUploadHandlersLive,
+    publicMediaHandlersLive,
     coreHostedOperationsHandlersLive,
     externalIdentityGroupLive,
     accessAdminHandlersLive,

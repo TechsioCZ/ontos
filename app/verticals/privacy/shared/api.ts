@@ -64,6 +64,7 @@ import { RecordPrivacyRepresentationActionApi } from './apis/record-privacy-repr
 import { RecordProcessingInterventionActionApi } from './apis/record-processing-intervention-action.ts';
 import { RecordRetentionExceptionActionApi } from './apis/record-retention-exception-action.ts';
 import { ResponsibilityAssignmentsApi } from './apis/responsibility-assignments.ts';
+import { RetentionClassificationApi } from '@app/privacy-contracts/retention-classification';
 import { RetentionRulesApi } from './apis/retention-rules.ts';
 import { SourceProcessingEligibilityApi } from '@app/privacy-contracts/source-processing-eligibility';
 import { TransitionProcessingActivityActionApi } from './apis/transition-processing-activity-action.ts';
@@ -326,6 +327,7 @@ export const privacyApi = HttpApi.make('PrivacyApi')
   .addHttpApi(RecordProcessingInterventionActionApi)
   .addHttpApi(RecordRetentionExceptionActionApi)
   .addHttpApi(ResponsibilityAssignmentsApi)
+  .addHttpApi(RetentionClassificationApi)
   .addHttpApi(RetentionRulesApi)
   .addHttpApi(SourceProcessingEligibilityApi)
   .addHttpApi(TransitionProcessingActivityActionApi)

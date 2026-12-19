@@ -14,14 +14,15 @@ const observe = (productIds: readonly string[]) =>
     request: { effectiveAt: '2030-01-01T00:00:00.000Z', operation: 'OBSERVE', productIds },
   });
 
-it('admits only Assortment, relaying the storefront workload, at Tenant scope', () => {
+it('admits only Assortment, relaying the storefront or the publication builder workload, at Tenant scope', () => {
   const { descriptor } = assortmentProductClassificationBatchV1Read;
   expect(descriptor.legalEntityScope).toBe('forbidden');
   expect(descriptor.accessActor).toMatchObject({
     callers: ['assortment'],
     subject: 'rights',
-    subjectWorkloads: ['commerce.storefront-client'],
+    subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
   });
+  expect(descriptor).toMatchObject({ accessWorkload: { workloads: ['commerce.channel-publication.owner-reads'] } });
 });
 
 it('bounds one batch to distinct Product ids', () => {

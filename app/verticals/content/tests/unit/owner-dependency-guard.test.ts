@@ -203,8 +203,21 @@ describe('Content owner dependency guard', () => {
         ['commerce.content.api.published-content', 'published-content'],
         ['commerce.content.api.published-content-set', 'published-content-set'],
       ].map(([entrypointKey, name]) => ({
-        // The requester themselves, with no company: Content's records carry none.
-        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        // The requester themselves, with no company: Content's records carry none. The reads Channel Publication's build
+        // is admitted to also ask as that registered build.
+        callers: [
+          { kind: 'person', legalEntityScope: 'tenant' },
+          ...(['content-changes', 'published-content', 'published-content-set'].includes(name ?? '')
+            ? [
+                {
+                  declarationKey: 'commerce.storefront-registry.storefront-application.read-current',
+                  kind: 'registered',
+                  legalEntityScope: 'tenant',
+                  pinPrincipal: false,
+                },
+              ]
+            : []),
+        ],
         entrypointKey,
         key: `commerce.content.requirement.${name}-storefront-current`,
         provider: {

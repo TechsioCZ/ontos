@@ -280,11 +280,12 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
       yield* Effect.logWarning('A recorded Variant Axis value has no customer form', { axisIds: unreadable });
     }
     // One transaction connection: the reads stay sequential.
-    const [units, facts, axes] = yield* Effect.all(
+    const [units, facts, axes, packs] = yield* Effect.all(
       [
         services.variantUnits(variantIds),
         services.variantFacts(input.productId, variantIds, input.locale),
         disclosedAxesOf(services, candidates, variantIds, input.locale),
+        services.variantPackageOptions(variantIds, input.locale),
       ],
       { concurrency: 1 },
     ).pipe(Effect.mapError(unavailable));
@@ -301,7 +302,9 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
                 axisValues.flatMap((value) => (value.axisId === axisId ? [{ axisId, key: value.key }] : [])),
               ),
             };
-      return unit === undefined ? described : { ...described, unitId: unit.unitId, unitLabel: unit.label };
+      const measured = unit === undefined ? described : { ...described, unitId: unit.unitId, unitLabel: unit.label };
+      const packageOptions = packs.get(variantId);
+      return packageOptions === undefined ? measured : { ...measured, packageOptions };
     });
     return axes.length === 0 ? { ...summary, variants } : { ...summary, variantAxes: axes, variants };
   },

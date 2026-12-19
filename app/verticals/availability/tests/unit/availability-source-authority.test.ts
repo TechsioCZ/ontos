@@ -5,6 +5,7 @@ import {
   AvailabilityInventoryPositionEvidenceSchema,
   AvailabilityStockInputSchema,
 } from '../../shared/domain/availability-source-authority.ts';
+import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subject.ts';
 import { validateAvailabilitySourceAuthority } from '../../src/domain/availability-source-authority.ts';
 import {
   configuration,
@@ -27,6 +28,15 @@ const expectRejection = (value: typeof AvailabilityStockInputSchema.Encoded, rea
     const result = yield* validate(value).pipe(Effect.flip);
     expect(result.reason).toBe(reason);
   });
+
+const validatePack = (bound: typeof subject, asked: typeof subject) =>
+  validateAvailabilitySourceAuthority(
+    Schema.decodeUnknownSync(AvailabilityStockInputSchema)({
+      ...stockInput,
+      positions: [{ ...position, binding: { ...position.binding, catalogSelection: bound.selection } }],
+    }),
+    { configuration, subject: asked },
+  );
 
 describe('Inventory source authority', () => {
   it.effect('preserves current zero without publishing a business negative', () =>
@@ -97,6 +107,40 @@ describe('Inventory source authority', () => {
         },
         'EVIDENCE_SCOPE_MISMATCH',
       );
+    }),
+  );
+  it.effect('identifies the content of a pack by its revision, with or without a stated revision id', () =>
+    Effect.gen(function* verifyPackContent() {
+      const optionRef = {
+        moduleId: 'commerce.catalog',
+        resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        resourceType: 'commerce.catalog.package-definition',
+        tenantId,
+      };
+      const contentRevision = { resourceRef: optionRef, revision: 2 };
+      const revisionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const packed = (content: typeof contentRevision & { readonly revisionId?: string }) =>
+        Schema.decodeUnknownSync(AvailabilitySubjectSchema)({
+          ...subject,
+          selection: { ...subject.selection, packageOption: { contentRevision: content, optionRef } },
+        });
+      const named = packed({ ...contentRevision, revisionId });
+      const unnamed = packed(contentRevision);
+      for (const [bound, asked] of [
+        [unnamed, named],
+        [named, unnamed],
+      ] as const) {
+        const result = yield* validatePack(bound, asked);
+        expect(result.positions).toHaveLength(1);
+      }
+      for (const [bound, asked] of [
+        [named, packed({ ...contentRevision, revisionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' })],
+        [packed({ ...contentRevision, revision: 1 }), named],
+        [subject, unnamed],
+      ] as const) {
+        const rejected = yield* validatePack(bound, asked).pipe(Effect.flip);
+        expect(rejected.reason).toBe('EVIDENCE_SCOPE_MISMATCH');
+      }
     }),
   );
   it.effect('preserves unknown, missing, stale and conflict uncertainty', () =>

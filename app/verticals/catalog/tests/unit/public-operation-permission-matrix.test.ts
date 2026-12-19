@@ -17,6 +17,9 @@ import { expect, it } from 'effect-rstest';
 
 import { catalogAuthorityBundles, catalogPublicOperationContracts } from '../../shared/api.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
+import { catalogTaxCategoryRead } from '../../src/api/catalog-tax-category.read.ts';
+import { setPackageOptionTaxCategoryRecoveryRead } from '../../src/api/set-package-option-tax-category-recovery.read.ts';
+import { setPackageOptionNameRecoveryRead } from '../../src/api/set-package-option-name-recovery.read.ts';
 import { activatePackageDefinitionRecoveryRead } from '../../src/api/activate-package-definition-recovery.read.ts';
 import { activatePackageOptionRecoveryRead } from '../../src/api/activate-package-option-recovery.read.ts';
 import { activateLocalOverrideRecoveryRead } from '../../src/api/activate-local-override-recovery.read.ts';
@@ -95,6 +98,7 @@ import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-curre
 import { catalogDocumentDisclosureRead } from '../../src/api/catalog-document-disclosure.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
 import { catalogProductInventoryRead } from '../../src/api/catalog-product-inventory.read.ts';
+import { catalogPublicationSourceRead } from '../../src/api/catalog-publication-source.read.ts';
 import { catalogSearchCurrentnessRead } from '../../src/api/catalog-search-currentness.read.ts';
 import { catalogRetailSearchPricingRead } from '../../src/api/catalog-retail-search-pricing.read.ts';
 import { catalogSearchPricingRead } from '../../src/api/catalog-search-pricing.read.ts';
@@ -243,7 +247,9 @@ const reads = [
   catalogDocumentCurrentRead,
   catalogDocumentDisclosureRead,
   catalogSourceResolutionRead,
+  catalogTaxCategoryRead,
   catalogProductInventoryRead,
+  catalogPublicationSourceRead,
   catalogSearchCurrentnessRead,
   catalogRetailSearchPricingRead,
   catalogSearchPricingRead,
@@ -303,6 +309,8 @@ const reads = [
   setProductManufacturerRecoveryRead,
   setProductTypeRecoveryRead,
   setProductUnitTargetDivisibilityRecoveryRead,
+  setPackageOptionTaxCategoryRecoveryRead,
+  setPackageOptionNameRecoveryRead,
   setVariantAttributeOverrideRecoveryRead,
   setVariantLocalizedFactsRecoveryRead,
   setCompositionCurrentRead,

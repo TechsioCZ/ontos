@@ -8280,6 +8280,337 @@
           ]
         }
       }
+    },
+    {
+      "id": "channel-publication",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "channel-publication",
+      "package": "@app/channel-publication",
+      "path": "verticals/channel-publication",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalChannelPublicationBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/channel-publication",
+          "packageName": "@app/channel-publication",
+          "version": "0.1.0",
+          "buildMarker": "4504cf492df49a68",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/channel-publication/shared/api.ts",
+            "runtime": "verticals/channel-publication/api/index.ts",
+            "client": "verticals/channel-publication/shared/channel-publication-client.ts",
+            "openapi": "/channel-publication-api/openapi.json",
+            "readiness": "/channel-publication-api/channel-publication/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/channel-publication",
+          "api": {
+            "readiness": "/channel-publication-api/channel-publication/readiness",
+            "buildMarker": "verticals/channel-publication/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-channel-publication",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_CHANNEL_PUBLICATION_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_CHANNEL_PUBLICATION_WORKER",
+              "serviceBindingEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_CHANNEL_PUBLICATION_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalChannelPublicationBackend",
+            "manifestEnv": "VERTICAL_CHANNEL_PUBLICATION_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4124/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4124/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/channel-publication",
+              "buildMarker": "4504cf492df49a68"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/channel-publication",
+          "effectVersion": "4.1.4",
+          "moduleFederationVersion": "2.9.3"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/channel-publication",
+        "packageName": "@app/channel-publication",
+        "version": "0.1.0",
+        "buildMarker": "4504cf492df49a68",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/channel-publication-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/channel-publication/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/channel-publication/shared/channel-publication-client.ts"
+        },
+        "serverEntry": "verticals/channel-publication/api/index.ts",
+        "basePath": "/channel-publication-api/channel-publication",
+        "consumedBy": [
+          "shell-super-app",
+          "channel-publication"
+        ],
+        "readiness": {
+          "endpoint": "/channel-publication/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {
+          "workspaceFeed": {
+            "client": "listChannelPublication",
+            "method": "GET",
+            "path": "/channel-publication",
+            "resource": "workspace-items",
+            "owner": "channel-publication"
+          },
+          "workspaceDetail": {
+            "client": "getChannelPublication",
+            "method": "GET",
+            "path": "/channel-publication/:id",
+            "resource": "workspace-item",
+            "owner": "channel-publication"
+          },
+          "workspaceCreate": {
+            "client": "createChannelPublication",
+            "method": "POST",
+            "path": "/channel-publication",
+            "resource": "channelPublication",
+            "owner": "channel-publication"
+          }
+        }
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-channel-publication",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/channel-publication-api/channel-publication/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "channel-publication-readiness-smoke",
+            "route": "/channel-publication-api/channel-publication/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/channel-publication.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#channel-publication",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#channel-publication"
+          ]
+        }
+      }
     }
   ],
   "sharedPackages": [
@@ -8326,6 +8657,12 @@
       "description": "Customer-owned public Market affected-use and retirement reservation contracts."
     },
     {
+      "id": "commerce-market-catalog-contracts",
+      "package": "@app/commerce-market-catalog-contracts",
+      "path": "packages/commerce-market-catalog-contracts",
+      "description": "Market Catalog-owned public Market resolution contract and generated Effect client."
+    },
+    {
       "id": "email-delivery",
       "package": "@app/email-delivery",
       "path": "packages/email-delivery",
@@ -8342,6 +8679,12 @@
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
       "description": "Pricing-owned browser-safe Price Group Catalog resource, domain, evidence, and failure contracts."
+    },
+    {
+      "id": "tax-contracts",
+      "package": "@app/tax-contracts",
+      "path": "packages/tax-contracts",
+      "description": "Tax-owned public contracts of the gross amount Tax states of a public price."
     },
     {
       "id": "pricing-contracts",
@@ -8468,6 +8811,12 @@
       "package": "@app/counterparty-invitation-contracts",
       "path": "packages/counterparty-invitation-contracts",
       "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
+    },
+    {
+      "id": "channel-publication-contracts",
+      "package": "@app/channel-publication-contracts",
+      "path": "packages/channel-publication-contracts",
+      "description": "Channel Publication-owned public contracts that consumers of a published document address import."
     },
     {
       "id": "storefront-url-contracts",

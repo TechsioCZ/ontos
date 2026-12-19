@@ -84,6 +84,7 @@ import {
   channelRouteLimits,
   channelRoutes,
   isChangeForm,
+  PUBLISHED_CHANNEL_ROUTES,
 } from './channel-routes.ts';
 import type {
   ChangeRouteKey,
@@ -1081,6 +1082,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
+      if (
+        PUBLISHED_CHANNEL_ROUTES.has(routeKey) &&
+        registration.publicPublicationChannels?.includes(channel) !== true
+      ) {
+        return yield* fail({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+      }
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
@@ -1113,6 +1120,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
               ...('guestSessionRef' in admittedHeaders
                 ? { guestSessionRef: admittedHeaders.guestSessionRef }
                 : undefined),
+              storefrontApplicationId: registration.storefrontApplicationId,
             }),
           ),
         ),

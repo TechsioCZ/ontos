@@ -2,8 +2,13 @@ import { Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  decidePublicationIntegrationRegistration,
+  decidePublicationIntegrationRevocation,
   decideStorefrontClientRegistration,
   decideStorefrontClientRevocation,
+  PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD,
+  PUBLICATION_INTEGRATION_RETENTION_WORKLOAD,
+  PUBLICATION_INTEGRATION_WORKLOAD,
 } from '../../src/access/workloads/storefront-client-enrollment.ts';
 import type { OperatorEnrollmentFacts } from '../../src/access/workloads/operator-enrollment.ts';
 
@@ -225,5 +230,65 @@ describe('Storefront Client workload revocation', () => {
         ),
       ),
     ).toEqual(['principal_not_service']);
+  });
+});
+
+/** The integration reads the owners and asks Privacy about the records, each under the key its receiver admits. */
+const integrationWorkloads = [
+  PUBLICATION_INTEGRATION_WORKLOAD,
+  PUBLICATION_INTEGRATION_RETENTION_WORKLOAD,
+  PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD,
+];
+
+const integration = (overrides: Partial<OperatorEnrollmentFacts> = {}) =>
+  facts({ principal: { kind: 'integration', status: 'active' }, ...overrides });
+
+describe('publication integration workload', () => {
+  const request = { rebindRevoked: false };
+
+  it('binds both its workloads to an integration Principal that already has its API key', () => {
+    expect(decidePublicationIntegrationRegistration(request, integration({ hasApiKey: true }))).toEqual(
+      Result.succeed(integrationWorkloads),
+    );
+  });
+
+  it('adds the missing workload to an integration registered before it was needed', () => {
+    const earlier = integration({ bindings: [held(PUBLICATION_INTEGRATION_WORKLOAD, 'active')] });
+    expect(decidePublicationIntegrationRegistration(request, earlier)).toEqual(
+      Result.succeed([PUBLICATION_INTEGRATION_RETENTION_WORKLOAD, PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD]),
+    );
+  });
+
+  it('refuses every other kind of Principal and one that already runs another workload', () => {
+    expect(codesOf(decidePublicationIntegrationRegistration(request, facts()))).toEqual(['principal_not_integration']);
+    expect(
+      codesOf(
+        decidePublicationIntegrationRegistration(
+          request,
+          integration({ bindings: [held('payment.source-ingress', 'active')] }),
+        ),
+      ),
+    ).toEqual(['conflicting_workload']);
+  });
+
+  it('ends an active binding of a disabled integration and binds it again only when told to', () => {
+    const active = held(PUBLICATION_INTEGRATION_WORKLOAD, 'active');
+    expect(
+      decidePublicationIntegrationRevocation(
+        integration({
+          bindings: [active],
+          principal: { kind: 'integration', status: 'disabled' },
+          tenantStatus: 'disabled',
+        }),
+      ),
+    ).toEqual(Result.succeed([active]));
+    const revoked = integration({ bindings: [held(PUBLICATION_INTEGRATION_WORKLOAD, 'revoked')] });
+    expect(codesOf(decidePublicationIntegrationRegistration(request, revoked))).toEqual([
+      'revoked_binding_not_confirmed',
+    ]);
+    expect(decidePublicationIntegrationRegistration({ rebindRevoked: true }, revoked)).toEqual(
+      Result.succeed(integrationWorkloads),
+    );
+    expect(codesOf(decidePublicationIntegrationRevocation(integration()))).toEqual(['not_a_publication_integration']);
   });
 });

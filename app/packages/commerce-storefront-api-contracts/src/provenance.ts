@@ -43,3 +43,25 @@ export const StorefrontAvailabilityProvenanceSchema = Schema.Struct({
   visibility,
 });
 export type StorefrontAvailabilityProvenance = typeof StorefrontAvailabilityProvenanceSchema.Type;
+
+/**
+ * The owners of the anonymous answers of a public B2B Channel (ADR-0038, proposed amendment): the price Pricing states
+ * to anyone and the availability Availability states of the public offer. No buyer's decision takes part.
+ */
+export const STOREFRONT_PUBLIC_B2B_OWNER_CAPABILITIES = {
+  availability: 'commerce.availability.api.publication-availability',
+  price: 'commerce.pricing.api.public-offer-price',
+} as const;
+
+export const StorefrontPublicB2bPriceProvenanceSchema = Schema.Struct({
+  price: Schema.optionalKey(
+    Schema.Literals([STOREFRONT_PUBLIC_B2B_OWNER_CAPABILITIES.price, STOREFRONT_OWNER_CAPABILITIES.priceQuantity]),
+  ),
+  visibility,
+});
+export type StorefrontPublicB2bPriceProvenance = typeof StorefrontPublicB2bPriceProvenanceSchema.Type;
+
+export const StorefrontPublicB2bAvailabilityProvenanceSchema = Schema.Struct({
+  availability: Schema.optionalKey(Schema.Literal(STOREFRONT_PUBLIC_B2B_OWNER_CAPABILITIES.availability)),
+  visibility,
+});

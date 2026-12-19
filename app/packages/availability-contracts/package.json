@@ -7,7 +7,9 @@
   "exports": {
     "./current-availability-values": "./src/domain/current-availability.ts",
     "./current-availability": "./src/apis/current-availability.ts",
-    "./current-availability/client": "./src/api/current-availability-client.ts"
+    "./current-availability/client": "./src/api/current-availability-client.ts",
+    "./publication-availability": "./src/apis/publication-availability.ts",
+    "./publication-availability/client": "./src/api/publication-availability-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -27,7 +29,8 @@
   "ontosContractOwner": {
     "appId": "availability",
     "moduleApis": [
-      "current-availability"
+      "current-availability",
+      "publication-availability"
     ],
     "moduleId": "commerce.availability",
     "packageName": "@app/availability"

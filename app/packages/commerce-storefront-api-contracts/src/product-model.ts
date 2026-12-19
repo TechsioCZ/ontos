@@ -20,6 +20,8 @@ export const STOREFRONT_PRODUCT_VARIANT_MAXIMUM = 200;
 const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const marketSelector = Schema.toEncoded(selector.pipe(Schema.brand('MarketId')));
 const productSelector = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
+const packageOptionSelector = Schema.toEncoded(selector.pipe(Schema.brand('PackageOptionId')));
+export const STOREFRONT_PACKAGE_OPTION_MAXIMUM = 100;
 const variantSelector = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
 /** Matched exactly against stored Product texts; no fallback language is substituted. */
 const locale = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64), Schema.isTrimmed());
@@ -32,6 +34,7 @@ const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 export const storefrontPurchaseSelectors = {
   locale,
   marketId: marketSelector,
+  packageOptionId: packageOptionSelector,
   productId: productSelector,
   quantity,
   unitId: unitSelector,
@@ -228,6 +231,16 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
         ),
       ),
       name: Schema.optionalKey(text(240)),
+      packageOptions: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            name: Schema.optionalKey(text(240)),
+            packageOptionId: packageOptionSelector,
+            unitId: Schema.optionalKey(unitSelector),
+            unitLabel: Schema.optionalKey(text(240)),
+          }),
+        ).check(Schema.isMaxLength(STOREFRONT_PACKAGE_OPTION_MAXIMUM)),
+      ),
       unitId: Schema.optionalKey(unitSelector),
       unitLabel: Schema.optionalKey(text(240)),
       variantId: variantSelector,
@@ -248,6 +261,7 @@ export const StorefrontProductVariantParamsSchema = Schema.Struct({
 export const StorefrontProductVariantPurchaseQuerySchema = Schema.Struct({
   locale,
   marketId: Schema.optionalKey(marketSelector),
+  packageOptionId: Schema.optionalKey(packageOptionSelector),
   quantity,
   unitId: unitSelector,
 });
@@ -260,7 +274,9 @@ export type StorefrontProductVariantPurchaseQuery = typeof StorefrontProductVari
 const availability = Schema.Struct({
   authority: Schema.Literal('INFORMATIONAL_ONLY'),
   evaluatedAt: Schema.optionalKey(instant),
+  informationalOutcome: Schema.optionalKey(Schema.Literal('UNAVAILABLE')),
   outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']),
+  packageOptionId: Schema.optionalKey(packageOptionSelector),
   quantity,
   reservationProof: Schema.Literal('NOT_PROVIDED'),
   unitId: unitSelector,

@@ -8730,6 +8730,49 @@
                                 "minLength": 1,
                                 "maxLength": 240
                               },
+                              "packageOptions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "name": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 240
+                                    },
+                                    "packageOptionId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "unitId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
+                                    "unitLabel": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 240
+                                    }
+                                  },
+                                  "required": [
+                                    "packageOptionId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 100
+                              },
                               "unitId": {
                                 "type": "string",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -10181,6 +10224,49 @@
                                     "minLength": 1,
                                     "maxLength": 240
                                   },
+                                  "packageOptions": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        },
+                                        "packageOptionId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        },
+                                        "unitId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        },
+                                        "unitLabel": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 240
+                                        }
+                                      },
+                                      "required": [
+                                        "packageOptionId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 100
+                                  },
                                   "unitId": {
                                     "type": "string",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -10250,12 +10336,28 @@
                                     "evaluatedAt": {
                                       "type": "string"
                                     },
+                                    "informationalOutcome": {
+                                      "type": "string",
+                                      "enum": [
+                                        "UNAVAILABLE"
+                                      ]
+                                    },
                                     "outcome": {
                                       "type": "string",
                                       "enum": [
                                         "AVAILABLE",
                                         "UNAVAILABLE",
                                         "INDETERMINATE"
+                                      ]
+                                    },
+                                    "packageOptionId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
                                       ]
                                     },
                                     "quantity": {
@@ -11250,6 +11352,16 @@
                                             "DISPLAY_ONLY"
                                           ]
                                         },
+                                        "packageOptionId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        },
                                         "quantity": {
                                           "type": "string",
                                           "maxLength": 40,
@@ -11298,6 +11410,51 @@
                                           "enum": [
                                             "PRE_TAX"
                                           ]
+                                        },
+                                        "taxInclusive": {
+                                          "type": "object",
+                                          "properties": {
+                                            "amount": {
+                                              "type": "string",
+                                              "maxLength": 80,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                            },
+                                            "currencyCode": {
+                                              "type": "string",
+                                              "pattern": "^[A-Z]{3}$"
+                                            },
+                                            "reduction": {
+                                              "type": "object",
+                                              "properties": {
+                                                "endsAt": {
+                                                  "type": "string"
+                                                },
+                                                "referenceAmount": {
+                                                  "type": "string",
+                                                  "maxLength": 80,
+                                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                                },
+                                                "startedAt": {
+                                                  "type": "string"
+                                                }
+                                              },
+                                              "required": [
+                                                "referenceAmount",
+                                                "startedAt"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "vatRatePercent": {
+                                              "type": "string",
+                                              "maxLength": 80,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                            }
+                                          },
+                                          "required": [
+                                            "amount",
+                                            "currencyCode"
+                                          ],
+                                          "additionalProperties": false
                                         }
                                       },
                                       "required": [
@@ -11320,6 +11477,16 @@
                                           "type": "string",
                                           "enum": [
                                             "DISPLAY_ONLY"
+                                          ]
+                                        },
+                                        "packageOptionId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
                                           ]
                                         },
                                         "quantity": {
@@ -11840,6 +12007,21 @@
             "required": false
           },
           {
+            "name": "packageOptionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
             "name": "quantity",
             "in": "query",
             "schema": {
@@ -12333,6 +12515,16 @@
                                 "DISPLAY_ONLY"
                               ]
                             },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "type": "string",
                               "maxLength": 40,
@@ -12381,6 +12573,51 @@
                               "enum": [
                                 "PRE_TAX"
                               ]
+                            },
+                            "taxInclusive": {
+                              "type": "object",
+                              "properties": {
+                                "amount": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                },
+                                "currencyCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "reduction": {
+                                  "type": "object",
+                                  "properties": {
+                                    "endsAt": {
+                                      "type": "string"
+                                    },
+                                    "referenceAmount": {
+                                      "type": "string",
+                                      "maxLength": 80,
+                                      "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                    },
+                                    "startedAt": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "referenceAmount",
+                                    "startedAt"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "vatRatePercent": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                }
+                              },
+                              "required": [
+                                "amount",
+                                "currencyCode"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -12403,6 +12640,16 @@
                               "type": "string",
                               "enum": [
                                 "DISPLAY_ONLY"
+                              ]
+                            },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
                               ]
                             },
                             "quantity": {
@@ -12726,14 +12973,17 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
-        "x-ontos-owner-attempt-budget": 6,
+        "x-ontos-owner-attempt-budget": 9,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.assortment.api.storefront-product-visibility",
           "commerce.catalog.api.customer-product-detail",
           "commerce.customer-context.api.storefront-purchasing-context",
           "commerce.catalog.api.quantity-preparation",
-          "commerce.pricing.api.current-pricing-decision"
+          "commerce.pricing.api.current-pricing-decision",
+          "commerce.catalog.api.catalog-tax-category",
+          "commerce.pricing.api.public-offer-price",
+          "commerce.tax.api.public-gross-price"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -12846,6 +13096,21 @@
             "required": false
           },
           {
+            "name": "packageOptionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
             "name": "quantity",
             "in": "query",
             "schema": {
@@ -12896,12 +13161,28 @@
                         "evaluatedAt": {
                           "type": "string"
                         },
+                        "informationalOutcome": {
+                          "type": "string",
+                          "enum": [
+                            "UNAVAILABLE"
+                          ]
+                        },
                         "outcome": {
                           "type": "string",
                           "enum": [
                             "AVAILABLE",
                             "UNAVAILABLE",
                             "INDETERMINATE"
+                          ]
+                        },
+                        "packageOptionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
                           ]
                         },
                         "quantity": {
@@ -13669,6 +13950,3121 @@
           "commerce.catalog.api.customer-product-detail",
           "commerce.customer-context.api.storefront-purchasing-context",
           "commerce.availability.api.current-availability"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/b2b-products/{productId}": {
+      "get": {
+        "tags": [
+          "products"
+        ],
+        "operationId": "products.b2b-detail",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+            },
+            "required": true
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "B2B"
+                      ]
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "locale": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 240
+                    },
+                    "notices": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "AVAILABILITY_INDETERMINATE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.indeterminate"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "INVITATION_DELIVERY_UNCONFIRMED"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "invitation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.invitation.deliveryUnconfirmed"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "OPTIONAL_CONTENT_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "content"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.content.unavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONFIGURATION_ERROR"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.configurationError"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONTEXT_CONFLICT"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.contextConflict"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_NOT_APPLICABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.notApplicable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_STALE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.stale"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_TEMPORARILY_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.temporarilyUnavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_NOT_AVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.notAvailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_TRANSLATION_MISSING"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "translation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.product.translationMissing"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "maxItems": 10
+                    },
+                    "productId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    },
+                    "provenance": {
+                      "type": "object",
+                      "properties": {
+                        "product": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.catalog.api.customer-product-detail"
+                          ]
+                        },
+                        "visibility": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.assortment.api.storefront-product-visibility"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "product",
+                        "visibility"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "variantAxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "axisId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4000
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "controlled"
+                                            ]
+                                          },
+                                          "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 4000
+                                          },
+                                          "valueId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "valueId"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "amount": {
+                                            "type": "string",
+                                            "maxLength": 128,
+                                            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "measurement"
+                                            ]
+                                          },
+                                          "unitId": {
+                                            "type": "string",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                            "format": "uuid",
+                                            "allOf": [
+                                              {
+                                                "pattern": "^[^A-Z]*$"
+                                              }
+                                            ]
+                                          },
+                                          "unitLabel": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 4000
+                                          }
+                                        },
+                                        "required": [
+                                          "amount",
+                                          "kind",
+                                          "unitId"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "special"
+                                            ]
+                                          },
+                                          "state": {
+                                            "type": "string",
+                                            "enum": [
+                                              "NONE",
+                                              "NOT_APPLICABLE",
+                                              "UNKNOWN"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "state"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    ]
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 1000
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "items",
+                                "key"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 2,
+                            "maxItems": 200
+                          }
+                        },
+                        "required": [
+                          "axisId",
+                          "values"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 32
+                    },
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "axisValues": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "axisId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                }
+                              },
+                              "required": [
+                                "axisId",
+                                "key"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1,
+                            "maxItems": 32
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 240
+                          },
+                          "packageOptions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 240
+                                },
+                                "packageOptionId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "unitId": {
+                                  "type": "string",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                  "format": "uuid",
+                                  "allOf": [
+                                    {
+                                      "pattern": "^[^A-Z]*$"
+                                    }
+                                  ]
+                                },
+                                "unitLabel": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 240
+                                }
+                              },
+                              "required": [
+                                "packageOptionId"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "maxItems": 100
+                          },
+                          "unitId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          },
+                          "unitLabel": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 240
+                          },
+                          "variantId": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid",
+                            "allOf": [
+                              {
+                                "pattern": "^[^A-Z]*$"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "variantId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 200
+                    },
+                    "visibilityContext": {
+                      "type": "string",
+                      "enum": [
+                        "PUBLIC"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "channel",
+                    "locale",
+                    "notices",
+                    "productId",
+                    "provenance",
+                    "variants",
+                    "visibilityContext"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "One Product anyone may see on a B2B Channel the Storefront Registry states public, with its recorded Variants. An application that does not state the Channel public is refused.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/product-projection.test.ts",
+              "rows": [
+                "RD-02"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PRODUCT_NOT_FOUND_OR_VISIBLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 3,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-visibility",
+          "commerce.catalog.api.customer-product-detail"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/b2b-products/{productId}/variants/{variantId}/price": {
+      "get": {
+        "tags": [
+          "products"
+        ],
+        "operationId": "products.b2b-price",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "variantId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+            },
+            "required": true
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "packageOptionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "quantity",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 40,
+              "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+            },
+            "required": true
+          },
+          {
+            "name": "unitId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "B2B"
+                      ]
+                    },
+                    "notices": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "AVAILABILITY_INDETERMINATE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.indeterminate"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "INVITATION_DELIVERY_UNCONFIRMED"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "invitation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.invitation.deliveryUnconfirmed"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "OPTIONAL_CONTENT_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "content"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.content.unavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONFIGURATION_ERROR"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.configurationError"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONTEXT_CONFLICT"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.contextConflict"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_NOT_APPLICABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.notApplicable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_STALE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.stale"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_TEMPORARILY_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.temporarilyUnavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_NOT_AVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.notAvailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_TRANSLATION_MISSING"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "translation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.product.translationMissing"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "maxItems": 10
+                    },
+                    "price": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "authority": {
+                              "type": "string",
+                              "enum": [
+                                "DISPLAY_ONLY"
+                              ]
+                            },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "quantity": {
+                              "type": "string",
+                              "maxLength": 40,
+                              "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                            },
+                            "unitId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "variantId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "amount": {
+                              "type": "string",
+                              "maxLength": 80,
+                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                            },
+                            "currencyCode": {
+                              "type": "string",
+                              "pattern": "^[A-Z]{3}$"
+                            },
+                            "evaluatedAt": {
+                              "type": "string"
+                            },
+                            "outcome": {
+                              "type": "string",
+                              "enum": [
+                                "PRICED"
+                              ]
+                            },
+                            "taxBasis": {
+                              "type": "string",
+                              "enum": [
+                                "PRE_TAX"
+                              ]
+                            },
+                            "taxInclusive": {
+                              "type": "object",
+                              "properties": {
+                                "amount": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                },
+                                "currencyCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "reduction": {
+                                  "type": "object",
+                                  "properties": {
+                                    "endsAt": {
+                                      "type": "string"
+                                    },
+                                    "referenceAmount": {
+                                      "type": "string",
+                                      "maxLength": 80,
+                                      "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                    },
+                                    "startedAt": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "referenceAmount",
+                                    "startedAt"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "vatRatePercent": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                }
+                              },
+                              "required": [
+                                "amount",
+                                "currencyCode"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "authority",
+                            "quantity",
+                            "unitId",
+                            "variantId",
+                            "amount",
+                            "currencyCode",
+                            "evaluatedAt",
+                            "outcome",
+                            "taxBasis"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "authority": {
+                              "type": "string",
+                              "enum": [
+                                "DISPLAY_ONLY"
+                              ]
+                            },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "quantity": {
+                              "type": "string",
+                              "maxLength": 40,
+                              "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                            },
+                            "unitId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "variantId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
+                            "outcome": {
+                              "type": "string",
+                              "enum": [
+                                "NO_PRICE",
+                                "INDETERMINATE",
+                                "STALE",
+                                "CONFIGURATION_ERROR",
+                                "CONFLICT"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "authority",
+                            "quantity",
+                            "unitId",
+                            "variantId",
+                            "outcome"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "productId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    },
+                    "provenance": {
+                      "type": "object",
+                      "properties": {
+                        "price": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.pricing.api.public-offer-price",
+                            "commerce.catalog.api.quantity-preparation"
+                          ]
+                        },
+                        "visibility": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.assortment.api.storefront-product-visibility"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "visibility"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "visibilityContext": {
+                      "type": "string",
+                      "enum": [
+                        "PUBLIC"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "channel",
+                    "notices",
+                    "price",
+                    "productId",
+                    "provenance",
+                    "visibilityContext"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The price Pricing states to anyone for one exact offer on a B2B Channel the Storefront Registry states public, with its price with Tax. No Price Group, contractual or promotional price is shown.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/public-b2b-price.test.ts",
+              "rows": [
+                "RD-04"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PRODUCT_NOT_FOUND_OR_VISIBLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 8,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-visibility",
+          "commerce.catalog.api.customer-product-detail",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.catalog.api.quantity-preparation",
+          "commerce.pricing.api.public-offer-price",
+          "commerce.catalog.api.catalog-tax-category",
+          "commerce.tax.api.public-gross-price"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/b2b-products/{productId}/variants/{variantId}/availability": {
+      "get": {
+        "tags": [
+          "products"
+        ],
+        "operationId": "products.b2b-availability",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "variantId",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          },
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "locale",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+            },
+            "required": true
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "packageOptionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "quantity",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 40,
+              "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+            },
+            "required": true
+          },
+          {
+            "name": "unitId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "availability": {
+                      "type": "object",
+                      "properties": {
+                        "authority": {
+                          "type": "string",
+                          "enum": [
+                            "INFORMATIONAL_ONLY"
+                          ]
+                        },
+                        "evaluatedAt": {
+                          "type": "string"
+                        },
+                        "informationalOutcome": {
+                          "type": "string",
+                          "enum": [
+                            "UNAVAILABLE"
+                          ]
+                        },
+                        "outcome": {
+                          "type": "string",
+                          "enum": [
+                            "AVAILABLE",
+                            "UNAVAILABLE",
+                            "INDETERMINATE"
+                          ]
+                        },
+                        "packageOptionId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "quantity": {
+                          "type": "string",
+                          "maxLength": 40,
+                          "pattern": "^(?=.*[1-9])(?:0|[1-9]\\d{0,17})(?:\\.\\d{1,9})?$"
+                        },
+                        "reservationProof": {
+                          "type": "string",
+                          "enum": [
+                            "NOT_PROVIDED"
+                          ]
+                        },
+                        "unitId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        },
+                        "variantId": {
+                          "type": "string",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                          "format": "uuid",
+                          "allOf": [
+                            {
+                              "pattern": "^[^A-Z]*$"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "authority",
+                        "outcome",
+                        "quantity",
+                        "reservationProof",
+                        "unitId",
+                        "variantId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "B2B"
+                      ]
+                    },
+                    "notices": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "AVAILABILITY_INDETERMINATE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.indeterminate"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "INVITATION_DELIVERY_UNCONFIRMED"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "invitation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.invitation.deliveryUnconfirmed"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "OPTIONAL_CONTENT_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "content"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.content.unavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONFIGURATION_ERROR"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.configurationError"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_CONTEXT_CONFLICT"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.contextConflict"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_NOT_APPLICABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.notApplicable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_STALE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.stale"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRICE_TEMPORARILY_UNAVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "price"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.price.temporarilyUnavailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "warning"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_NOT_AVAILABLE"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "availability"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.availability.notAvailable"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "code": {
+                                "type": "string",
+                                "enum": [
+                                  "PRODUCT_TRANSLATION_MISSING"
+                                ]
+                              },
+                              "component": {
+                                "type": "string",
+                                "enum": [
+                                  "translation"
+                                ]
+                              },
+                              "messageKey": {
+                                "type": "string",
+                                "enum": [
+                                  "storefront.product.translationMissing"
+                                ]
+                              },
+                              "retryable": {
+                                "type": "boolean",
+                                "enum": [
+                                  false
+                                ]
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "info"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "code",
+                              "component",
+                              "messageKey",
+                              "retryable",
+                              "severity"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "maxItems": 10
+                    },
+                    "productId": {
+                      "type": "string",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                      "format": "uuid",
+                      "allOf": [
+                        {
+                          "pattern": "^[^A-Z]*$"
+                        }
+                      ]
+                    },
+                    "provenance": {
+                      "type": "object",
+                      "properties": {
+                        "availability": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.availability.api.publication-availability"
+                          ]
+                        },
+                        "visibility": {
+                          "type": "string",
+                          "enum": [
+                            "commerce.assortment.api.storefront-product-visibility"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "visibility"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "visibilityContext": {
+                      "type": "string",
+                      "enum": [
+                        "PUBLIC"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "availability",
+                    "channel",
+                    "notices",
+                    "productId",
+                    "provenance",
+                    "visibilityContext"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The availability of one exact public offer on a B2B Channel the Storefront Registry states public, answered without any buyer. It reserves nothing; an availability no owner could verify is INDETERMINATE with a notice.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "apps/shell-super-app/tests/integration/commerce-storefront-refusals.test.ts",
+              "rows": [
+                "ID-03",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/product-availability.test.ts",
+              "rows": [
+                "RD-05"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "MARKET_SELECTION_REQUIRED",
+          "MARKET_UNAVAILABLE_FOR_SELECTION",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "PRODUCT_NOT_FOUND_OR_VISIBLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 4,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.assortment.api.storefront-product-visibility",
+          "commerce.catalog.api.customer-product-detail",
+          "commerce.availability.api.publication-availability"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
       }
@@ -17976,6 +21372,21 @@
             "required": false
           },
           {
+            "name": "packageOptionId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid",
+              "allOf": [
+                {
+                  "pattern": "^[^A-Z]*$"
+                }
+              ]
+            },
+            "required": false
+          },
+          {
             "name": "quantity",
             "in": "query",
             "schema": {
@@ -18469,6 +21880,16 @@
                                 "DISPLAY_ONLY"
                               ]
                             },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "type": "string",
                               "maxLength": 40,
@@ -18517,6 +21938,51 @@
                               "enum": [
                                 "PRE_TAX"
                               ]
+                            },
+                            "taxInclusive": {
+                              "type": "object",
+                              "properties": {
+                                "amount": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                },
+                                "currencyCode": {
+                                  "type": "string",
+                                  "pattern": "^[A-Z]{3}$"
+                                },
+                                "reduction": {
+                                  "type": "object",
+                                  "properties": {
+                                    "endsAt": {
+                                      "type": "string"
+                                    },
+                                    "referenceAmount": {
+                                      "type": "string",
+                                      "maxLength": 80,
+                                      "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                    },
+                                    "startedAt": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "referenceAmount",
+                                    "startedAt"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "vatRatePercent": {
+                                  "type": "string",
+                                  "maxLength": 80,
+                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                }
+                              },
+                              "required": [
+                                "amount",
+                                "currencyCode"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -18539,6 +22005,16 @@
                               "type": "string",
                               "enum": [
                                 "DISPLAY_ONLY"
+                              ]
+                            },
+                            "packageOptionId": {
+                              "type": "string",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                              "format": "uuid",
+                              "allOf": [
+                                {
+                                  "pattern": "^[^A-Z]*$"
+                                }
                               ]
                             },
                             "quantity": {
@@ -29573,6 +33049,16 @@
                                         "DISPLAY_ONLY"
                                       ]
                                     },
+                                    "packageOptionId": {
+                                      "type": "string",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                      "format": "uuid",
+                                      "allOf": [
+                                        {
+                                          "pattern": "^[^A-Z]*$"
+                                        }
+                                      ]
+                                    },
                                     "quantity": {
                                       "type": "string",
                                       "enum": [
@@ -29622,6 +33108,51 @@
                                       "enum": [
                                         "PRE_TAX"
                                       ]
+                                    },
+                                    "taxInclusive": {
+                                      "type": "object",
+                                      "properties": {
+                                        "amount": {
+                                          "type": "string",
+                                          "maxLength": 80,
+                                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                        },
+                                        "currencyCode": {
+                                          "type": "string",
+                                          "pattern": "^[A-Z]{3}$"
+                                        },
+                                        "reduction": {
+                                          "type": "object",
+                                          "properties": {
+                                            "endsAt": {
+                                              "type": "string"
+                                            },
+                                            "referenceAmount": {
+                                              "type": "string",
+                                              "maxLength": 80,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                            },
+                                            "startedAt": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "referenceAmount",
+                                            "startedAt"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "vatRatePercent": {
+                                          "type": "string",
+                                          "maxLength": 80,
+                                          "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d+)?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "amount",
+                                        "currencyCode"
+                                      ],
+                                      "additionalProperties": false
                                     },
                                     "packageId": {
                                       "type": "string",

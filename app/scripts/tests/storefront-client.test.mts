@@ -4,6 +4,11 @@ import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { StorefrontClientCore } from '../storefront-client-core.mts';
+import {
+  changeDedicatedWorkload,
+  DedicatedWorkloadCore,
+  decodeDedicatedArguments,
+} from '../dedicated-workload-command.mts';
 import { StorefrontClientCommandError } from '../storefront-client-error.mts';
 import {
   decodeRegisterArguments,
@@ -280,6 +285,37 @@ describe('storefront client operator commands', () => {
         expectedRevision: 1,
         reason: revoke.reason,
       });
+    }),
+  );
+});
+
+describe('dedicated workload operator command', () => {
+  it.effect('binds the dedicated workload as the Principal of the operator key, and writes nothing without one', () =>
+    Effect.gen(function* workloadAsOperator() {
+      const commands: string[] = [];
+      const enrollments = Layer.succeed(DedicatedWorkloadCore, {
+        change: (command) =>
+          Effect.sync(() => {
+            commands.push(`${command.action}:${command.operator}:${command.principalId}`);
+            return { activeWorkloads: [], changedWorkloads: [] };
+          }),
+      });
+      const input = yield* decodeDedicatedArguments({
+        principalId,
+        reason: 'D27 reads addresses.',
+        shellOrigin,
+        tenantId,
+      });
+      const { layer } = world({});
+      yield* changeDedicatedWorkload(input, { action: 'revoke' }).pipe(Effect.provide(Layer.merge(layer, enrollments)));
+      expect(commands).toEqual([`revoke:${operatorId}:${principalId}`]);
+      const keyless = world({ environment: {} });
+      const refused = yield* changeDedicatedWorkload(input, { action: 'register', rebindRevoked: false }).pipe(
+        Effect.provide(Layer.merge(keyless.layer, enrollments)),
+        Effect.flip,
+      );
+      expect(Schema.is(StorefrontClientCommandError)(refused)).toBe(true);
+      expect(commands).toHaveLength(1);
     }),
   );
 });

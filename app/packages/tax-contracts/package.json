@@ -1,0 +1,30 @@
+{
+  "name": "@app/tax-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tax-owned public contracts of the gross amount Tax states of a public price.",
+  "type": "module",
+  "exports": {
+    "./public-gross-price": "./src/apis/public-gross-price.ts",
+    "./public-gross-price/client": "./src/api/public-gross-price-client.ts"
+  },
+  "scripts": {
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.1.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6"
+  },
+  "ontosContractOwner": {
+    "appId": "tax",
+    "moduleApis": [
+      "public-gross-price"
+    ],
+    "moduleId": "commerce.tax",
+    "packageName": "@app/tax"
+  }
+}

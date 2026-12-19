@@ -35,7 +35,8 @@ import { GatewaySearchCursorKeys, GatewaySearchCursorKeysLive } from '@app/share
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { FetchHttpClient, HttpRouter, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpRouter } from 'effect/http';
+import { HttpApiError } from 'effect/http-api';
 import { Reactivity } from 'effect/reactivity';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Context, Effect, Layer, Layer as GovernedReadLayer, Logger, Option, References, Tracer } from 'effect';
@@ -189,23 +190,20 @@ const commerceSearchHttpCapabilities = HttpRouter.middleware<{ provides: Commerc
           commerceSearchRequestContext.pipe(
             Effect.provideService(CommerceSearchCapabilities, service),
             Effect.provideService(GatewaySearchCursorKeys, cursorKeys),
-            Effect.catchTag('CursorKeyringUnavailable', () =>
-              Effect.succeed(HttpServerResponse.empty({ status: 503 })),
-            ),
+            // Fail closed with the framework's empty 503: this middleware only adds request context.
+            Effect.catchTag('CursorKeyringUnavailable', () => Effect.die(new HttpApiError.ServiceUnavailable())),
             Effect.flatMap((context) =>
-              HttpServerResponse.isHttpServerResponse(context)
-                ? Effect.succeed(context)
-                : request.pipe(
-                    Effect.provideContext(
-                      Option.isSome(addresses)
-                        ? Context.add(context, StorefrontAddressesLookupService, addresses.value)
-                        : context,
-                    ),
-                    Effect.provideService(EffectiveConfigurationCache, configurationCache),
-                    Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
-                    Effect.provideService(DiscoveryReadStores, readStores),
-                    Effect.provideService(CoreSearchProjectionStore, generations),
-                  ),
+              request.pipe(
+                Effect.provideContext(
+                  Option.isSome(addresses)
+                    ? Context.add(context, StorefrontAddressesLookupService, addresses.value)
+                    : context,
+                ),
+                Effect.provideService(EffectiveConfigurationCache, configurationCache),
+                Effect.provideService(StorefrontFastPathMemo, fastPathMemo),
+                Effect.provideService(DiscoveryReadStores, readStores),
+                Effect.provideService(CoreSearchProjectionStore, generations),
+              ),
             ),
           ),
     ),

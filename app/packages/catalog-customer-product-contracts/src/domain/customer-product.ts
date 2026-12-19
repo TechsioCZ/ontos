@@ -36,6 +36,17 @@ export const CustomerMeasurementUnitIdSchema = Schema.String.check(Schema.isUUID
 );
 export type CustomerMeasurementUnitId = typeof CustomerMeasurementUnitIdSchema.Type;
 
+/** The Catalog Package Definition `resourceId` of a Package Option. */
+export const CustomerPackageDefinitionIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerPackageDefinitionId'),
+);
+export type CustomerPackageDefinitionId = typeof CustomerPackageDefinitionIdSchema.Type;
+
+/** The id the Catalog gives one content revision of a Package Option, as its publication read issues it. */
+export const CustomerContentRevisionIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerContentRevisionId'),
+);
+
 /** Matched exactly against stored Catalog locales; no fallback language is ever substituted. */
 export const CustomerProductLocaleSchema = Schema.String.check(
   Schema.isMinLength(2),

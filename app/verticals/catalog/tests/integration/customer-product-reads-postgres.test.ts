@@ -364,16 +364,23 @@ it.live(
         Order.String,
       );
       const english = yield* detail({ locale: 'en', productId });
+      const pack = {
+        contentRevision: expect.any(Number),
+        contentRevisionId: expect.any(String),
+        packageDefinitionId: expect.any(String),
+      };
       expect(english).toEqual({
         locale: 'en',
         name: 'Observed sample',
         productId,
         translationStatus: 'PRESENT',
-        variants: variantIds.map((variantId) => ({
-          unitId: expect.any(String),
-          unitLabel: expect.any(String),
-          variantId,
-        })),
+        // Only the pack's own Variant lists it, with the content in force and the Unit the pack is counted in.
+        variants: variantIds.map((variantId) => {
+          const listed = { unitId: expect.any(String), unitLabel: expect.any(String), variantId };
+          return variantId === first.selected.variantRef.resourceId
+            ? { ...listed, packageOptions: [{ ...pack, unitId: expect.any(String), unitLabel: expect.any(String) }] }
+            : listed;
+        }),
       });
       // The two Variants differ only by a text finish, which has no label Catalog could approve: although its axis is
       // labelled and granted, the finish is not stated in any locale and the Product keeps the whole-Variant choice.

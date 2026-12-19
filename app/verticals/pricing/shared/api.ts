@@ -24,6 +24,7 @@ import { ExternalPriceSourcePolicyApi } from './apis/external-price-source-polic
 import { ManageCommitmentConfirmationActionApi } from './apis/manage-commitment-confirmation-action.ts';
 import { ManageContractualDiscountActionApi } from './apis/manage-contractual-discount-action.ts';
 import { ManageExternalPriceSourcePolicyActionApi } from './apis/manage-external-price-source-policy-action.ts';
+import { ManagePriceReductionActionApi } from './apis/manage-price-reduction-action.ts';
 import { ManageProductCommercialFeesBulkActionApi } from './apis/manage-product-commercial-fees-bulk-action.ts';
 import { ManageProductPricesBulkActionApi } from './apis/manage-product-prices-bulk-action.ts';
 import { ManageQuantityTierActionApi } from './apis/manage-quantity-tier-action.ts';
@@ -34,6 +35,7 @@ import { PriceGroupSourcePricesApi } from './apis/price-group-source-prices.ts';
 import { PriceResultLookupApi } from './apis/price-result-lookup.ts';
 import { PriceScheduleApi } from './apis/price-schedule.ts';
 import { PriceSourceResultLookupApi } from './apis/price-source-result-lookup.ts';
+import { PublicOfferPriceApi } from '@app/pricing-contracts/public-offer-price';
 import { QuantityTierResultLookupApi } from './apis/quantity-tier-result-lookup.ts';
 import { QuotationResultLookupApi } from './apis/quotation-result-lookup.ts';
 import { QuotationVerificationApi } from '@app/pricing-contracts/quotation-verification';
@@ -86,6 +88,7 @@ export const pricingApi = HttpApi.make('PricingApi')
   .addHttpApi(ManageCommitmentConfirmationActionApi)
   .addHttpApi(ManageContractualDiscountActionApi)
   .addHttpApi(ManageExternalPriceSourcePolicyActionApi)
+  .addHttpApi(ManagePriceReductionActionApi)
   .addHttpApi(ManageProductCommercialFeesBulkActionApi)
   .addHttpApi(ManageProductPricesBulkActionApi)
   .addHttpApi(ManageQuantityTierActionApi)
@@ -96,6 +99,7 @@ export const pricingApi = HttpApi.make('PricingApi')
   .addHttpApi(PriceResultLookupApi)
   .addHttpApi(PriceScheduleApi)
   .addHttpApi(PriceSourceResultLookupApi)
+  .addHttpApi(PublicOfferPriceApi)
   .addHttpApi(QuantityTierResultLookupApi)
   .addHttpApi(QuotationResultLookupApi)
   .addHttpApi(QuotationVerificationApi)

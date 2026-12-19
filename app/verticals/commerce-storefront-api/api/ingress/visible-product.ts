@@ -46,14 +46,53 @@ export const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, sch
 export const finishByOf = (routeKey: ChannelRouteKey, startedAtMillis: number) =>
   channelRouteLimits(routeKey).pipe(Effect.map(({ deadlineMillis }) => startedAtMillis + (deadlineMillis * 3) / 4));
 
+/** The exact offer whose public sale is asked about beside the Product's visibility. */
+interface AskedPurchase {
+  readonly packageOptionId?: string | undefined;
+  readonly variantId: string;
+}
+
+/**
+ * Assortment answers anonymous B2C browsing unless it is asked about the public B2B Channel, and only there also
+ * whether anyone may buy the asked offer.
+ */
+const withPublicChannel = <Question>(
+  { channel }: StorefrontChannelRequestContext,
+  question: Question,
+  purchase: AskedPurchase | undefined,
+) => {
+  if (channel !== 'B2B') {
+    return question;
+  }
+  if (purchase === undefined) {
+    return { ...question, channel };
+  }
+  const { packageOptionId, variantId } = purchase;
+  return {
+    ...question,
+    channel,
+    purchase: packageOptionId === undefined ? { variantId } : { packageOptionId, variantId },
+  };
+};
+
 export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(function* readVisible(
   channel: StorefrontChannelRequestContext,
-  { locale, marketId, productId }: { readonly locale: string; readonly marketId?: string; readonly productId: string },
+  {
+    locale,
+    marketId,
+    productId,
+    purchase,
+  }: {
+    readonly locale: string;
+    readonly marketId?: string;
+    readonly productId: string;
+    readonly purchase?: AskedPurchase | undefined;
+  },
 ) {
   const visibilityPayload = yield* ownerRequest(
     channel,
     StorefrontProductVisibilityRequestSchema,
-    marketId === undefined ? { productId } : { marketId, productId },
+    withPublicChannel(channel, marketId === undefined ? { productId } : { marketId, productId }, purchase),
   );
   const [assortment, assortmentOptions] = ownerCall(yield* assortmentCredential(channel));
   const visibility = yield* callStorefrontOwner(
@@ -69,6 +108,10 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
   if (visibility.outcome !== 'DISCLOSABLE') {
     return yield* channel.refuse(productVisibilityRefusals[visibility.outcome]);
   }
+  // An answer about another Channel than the asked one says nothing about this request.
+  if (visibility.channel !== channel.channel) {
+    return yield* channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+  }
   const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
   const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
   const product = yield* callStorefrontOwner(
@@ -77,5 +120,5 @@ export const readVisibleProduct = Effect.fn('StorefrontProduct.readVisible')(fun
     mapCatalogProductDetailFailure,
   );
   /** `marketId` is the Market Assortment decided, which anything asked about the Product is asked in. */
-  return { marketId: visibility.marketId, product };
+  return { marketId: visibility.marketId, product, purchaseEligibility: visibility.purchase };
 });

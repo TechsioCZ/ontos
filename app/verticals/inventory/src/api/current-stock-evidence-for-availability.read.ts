@@ -14,6 +14,7 @@ import {
 import { currentStockEvidenceForAvailabilityDependenciesForScope } from '../persistence/current-stock-evidence-for-availability-repository.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- Core invokes this generated transaction-scoped owner factory only after the governed Read scope gate; expires: 2027-03-31.
 import { makeCurrentStockEvidenceForAvailabilityService } from '../services/current-stock-evidence-for-availability.service.ts';
+import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 type CurrentStockEvidenceForAvailabilityService = ReturnType<typeof makeCurrentStockEvidenceForAvailabilityService>;
 
@@ -51,7 +52,7 @@ export const currentStockEvidenceForAvailabilityRead = defineRead(
       callers: ['availability'],
       reason: 'Availability reads stock evidence of each candidate Stock Position and discloses only its own decision',
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
     accessDeclaration: {
       key: 'commerce.inventory.stock-position.read-availability-evidence',
@@ -62,6 +63,10 @@ export const currentStockEvidenceForAvailabilityRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
+      workloads: ['commerce.channel-publication.owner-reads'],
+    },
     domainErrorSchema: CurrentStockEvidenceForAvailabilityDomainErrorSchema,
     entrypoint: currentStockEvidenceForAvailabilityEntrypoint,
     evidencePolicy: {
@@ -80,15 +85,16 @@ export const currentStockEvidenceForAvailabilityRead = defineRead(
     load: (
       input: CurrentStockEvidenceForAvailabilityRequest,
       context: ReadLoadContext<CurrentStockEvidenceForAvailabilityService>,
-    ) => {
-      if (input.positionRef.tenantId !== context.scope.tenantId) {
-        return Effect.fail(notFound());
-      }
-      return context.services.read(input.positionRef).pipe(
-        Effect.mapError(mapReadFailure),
-        Effect.map((evidence) => ({ evidence: { resultCount: 1 }, result: { evidence } })),
-      );
-    },
+    ) =>
+      onlyThroughAvailability(context.scope, () => {
+        if (input.positionRef.tenantId !== context.scope.tenantId) {
+          return Effect.fail(notFound());
+        }
+        return context.services.read(input.positionRef).pipe(
+          Effect.mapError(mapReadFailure),
+          Effect.map((evidence) => ({ evidence: { resultCount: 1 }, result: { evidence } })),
+        );
+      }),
   },
   (transaction, scope) =>
     Effect.succeed(

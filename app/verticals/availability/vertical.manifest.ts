@@ -5,50 +5,102 @@ import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY 
 // <generated-module-manifest-imports>
 import { CurrentAvailabilityApi } from '@app/availability-contracts/current-availability';
 import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
+import { PublicationAvailabilityApi } from '@app/availability-contracts/publication-availability';
+import { publicationAvailabilityRead } from './src/api/publication-availability.read.ts';
 // </generated-module-manifest-imports>
+import { availabilityRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { availabilityMcpContribution } from './shared/mcp/contribution.ts';
 
 /**
  * One decision relays the caller's own assertion to each published read it rests on: under its Selling Legal Entity
  * where the read takes one, and at Tenant scope for the reads that forbid it.
  */
+interface AvailabilityRead {
+  readonly condition: string;
+  readonly entrypointKey: string;
+  readonly name: string;
+  /** The Channel Publication builder asks too, so its registered workload is relayed to the owner. */
+  readonly relaysBuilder: boolean;
+}
+
 const requirement = (
+  read: AvailabilityRead,
   name: string,
   provider: { readonly api: string; readonly moduleId: string },
   legalEntityScope: 'subject' | 'tenant',
   evidence: string,
-) => ({
-  callers: [{ kind: 'person' as const, legalEntityScope }],
+) => {
+  const person = { kind: 'person' as const, legalEntityScope };
+  const builder = { declarationKey: evidence, kind: 'registered' as const, legalEntityScope, pinPrincipal: false };
+  return {
+    callers: read.relaysBuilder ? [builder, person] : [person],
+    condition: read.condition,
+    entrypointKey: read.entrypointKey,
+    evidence: [evidence],
+    key: `commerce.availability.requirement.${read.name}-${name}`,
+    provider: {
+      entrypointKey: `${provider.moduleId}.api.${provider.api}`,
+      moduleId: provider.moduleId,
+      schemaVersion: '1',
+    },
+  };
+};
+
+const currentRead: AvailabilityRead = {
   condition: 'commerce.availability.condition.current-availability-decision',
   entrypointKey: currentAvailabilityRead.descriptor.entrypoint.entrypointKey,
-  evidence: [evidence],
-  key: `commerce.availability.requirement.current-availability-${name}`,
-  provider: {
-    entrypointKey: `${provider.moduleId}.api.${provider.api}`,
-    moduleId: provider.moduleId,
-    schemaVersion: '1',
-  },
-});
+  name: 'current-availability',
+  relaysBuilder: false,
+};
+const publicationRead: AvailabilityRead = {
+  condition: 'commerce.availability.condition.publication-availability-decision',
+  entrypointKey: publicationAvailabilityRead.descriptor.entrypoint.entrypointKey,
+  name: 'publication-availability',
+  relaysBuilder: true,
+};
 
-const inventoryRequirements = (
-  [
-    ['backend-configuration', 'inventory-backend-configuration-current', 'tenant', 'backend-configuration.read'],
-    ['stock-binding', 'catalog-to-stock-binding-resolution', 'tenant', 'catalog-to-stock-binding.resolve'],
-    ['position-set', 'current-relevant-stock-position-set', 'subject', 'stock-position.list-relevant'],
-    ['stock-sharing', 'stock-sharing-eligibility-resolution', 'subject', 'stock-sharing-eligibility.resolve'],
+const inventoryRequirements = (read: AvailabilityRead) =>
+  (
     [
-      'stock-evidence',
-      'current-stock-evidence-for-availability',
-      'subject',
-      'stock-position.read-availability-evidence',
-    ],
-  ] as const
-).map(([name, api, legalEntityScope, access]) =>
-  requirement(name, { api, moduleId: 'commerce.inventory' }, legalEntityScope, `commerce.inventory.${access}`),
-);
+      ['backend-configuration', 'inventory-backend-configuration-current', 'tenant', 'backend-configuration.read'],
+      ['stock-binding', 'catalog-to-stock-binding-resolution', 'tenant', 'catalog-to-stock-binding.resolve'],
+      ['position-set', 'current-relevant-stock-position-set', 'subject', 'stock-position.list-relevant'],
+      ['stock-sharing', 'stock-sharing-eligibility-resolution', 'subject', 'stock-sharing-eligibility.resolve'],
+      [
+        'stock-evidence',
+        'current-stock-evidence-for-availability',
+        'subject',
+        'stock-position.read-availability-evidence',
+      ],
+    ] as const
+  ).map(([name, api, legalEntityScope, access]) =>
+    requirement(read, name, { api, moduleId: 'commerce.inventory' }, legalEntityScope, `commerce.inventory.${access}`),
+  );
+
+/**
+ * What Catalog sells and what anyone may buy, as published: the publication answer rests on these, and the current
+ * answer does for one pack, which neither Catalog's stock meaning nor Assortment's storefront eligibility states.
+ */
+const publicOfferRequirements = (read: AvailabilityRead) => [
+  requirement(
+    read,
+    'selection-meaning',
+    { api: 'catalog-publication-source', moduleId: 'commerce.catalog' },
+    'tenant',
+    'commerce.catalog.catalog-publication-source.read',
+  ),
+  requirement(
+    read,
+    'public-purchase',
+    { api: 'publication-disclosure', moduleId: 'commerce.assortment' },
+    'tenant',
+    'commerce.assortment.publication-disclosure.read',
+  ),
+];
 
 /** Catalog states what exactly is selected before Inventory is read; its facts are Tenant-wide. */
 const selectionMeaningRequirement = requirement(
+  currentRead,
   'selection-stock-meaning',
   { api: 'selection-stock-meaning', moduleId: 'commerce.catalog' },
   'tenant',
@@ -57,6 +109,7 @@ const selectionMeaningRequirement = requirement(
 
 /** Assortment decides, under the same company, whether the exact Selection may be purchased at all. */
 const assortmentPurchaseRequirement = requirement(
+  currentRead,
   'assortment-purchase',
   { api: 'storefront-purchase-eligibility', moduleId: 'commerce.assortment' },
   'subject',
@@ -65,10 +118,39 @@ const assortmentPurchaseRequirement = requirement(
 
 /** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
 const purchasingContextRequirement = requirement(
+  currentRead,
   'purchasing-context',
   { api: 'purchasing-context-resolution', moduleId: 'commerce.customer-context' },
   'subject',
   'commerce.customer-context.purchasing-context-resolution.read',
+);
+
+/** Assortment's rules name the Registry's identity of the Storefront a purchasing context carries. */
+const storefrontApplicationRequirement = requirement(
+  currentRead,
+  'storefront-application',
+  { api: 'current-storefront-application', moduleId: 'commerce.storefront-registry' },
+  'subject',
+  'commerce.storefront-registry.storefront-application.read-current',
+);
+
+/** A storefront asking a publication question is the Registry's current application for that Channel. */
+const publicationStorefrontApplicationRequirement = requirement(
+  // only a storefront's question rests on it; the builder is never asked about the application
+  { ...publicationRead, relaysBuilder: false },
+  'storefront-application',
+  { api: 'current-storefront-application', moduleId: 'commerce.storefront-registry' },
+  'subject',
+  'commerce.storefront-registry.storefront-application.read-current',
+);
+
+/** A publication context names no buyer, so Market states that the Storefront serves it to anyone. */
+const marketRequirement = requirement(
+  publicationRead,
+  'market',
+  { api: 'resolve-commerce-market', moduleId: 'commerce.market-catalog' },
+  'subject',
+  'commerce.market-catalog.market.resolve',
 );
 
 export const availabilityManifest = defineOntosModuleManifest({
@@ -93,6 +175,7 @@ export const availabilityManifest = defineOntosModuleManifest({
     api: {
       // <generated-module-manifest-apis>
       'current-availability': CurrentAvailabilityApi,
+      'publication-availability': PublicationAvailabilityApi,
       // </generated-module-manifest-apis>
     },
     businessPermissions: [
@@ -111,6 +194,11 @@ export const availabilityManifest = defineOntosModuleManifest({
         apiKey: 'current-availability',
         operationKey: 'currentAvailability.execute',
         registration: currentAvailabilityRead,
+      },
+      {
+        apiKey: 'publication-availability',
+        operationKey: 'publicationAvailability.execute',
+        registration: publicationAvailabilityRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -155,6 +243,7 @@ export const availabilityManifest = defineOntosModuleManifest({
     // record; availability is a decision derived from other owners' Current evidence.
     staffSearch: [],
   },
+  registeredWorkloadCalls: availabilityRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
@@ -162,7 +251,13 @@ export const availabilityManifest = defineOntosModuleManifest({
       assortmentPurchaseRequirement,
       purchasingContextRequirement,
       selectionMeaningRequirement,
-      ...inventoryRequirements,
+      storefrontApplicationRequirement,
+      ...publicOfferRequirements(currentRead),
+      ...inventoryRequirements(currentRead),
+      marketRequirement,
+      publicationStorefrontApplicationRequirement,
+      ...publicOfferRequirements(publicationRead),
+      ...inventoryRequirements(publicationRead),
     ],
     schemaVersion: '1',
   },

@@ -49,6 +49,7 @@ const runtimeRoutines = [
   'read_storefront_application_hosts',
   'read_storefront_applications',
   'read_storefront_client_binding',
+  'read_storefront_dispatch_time',
   'registry_generation',
   'register_storefront_application',
   'register_storefront_client_binding',
@@ -56,6 +57,7 @@ const runtimeRoutines = [
   'transfer_storefront_host',
   'revise_storefront_application',
   'revoke_storefront_client_binding',
+  'set_storefront_dispatch_time',
 ] as const;
 
 /**

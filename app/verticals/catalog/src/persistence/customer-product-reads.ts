@@ -1,7 +1,9 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
   CustomerAttributeValueIdSchema,
+  CustomerContentRevisionIdSchema,
   CustomerMeasurementUnitIdSchema,
+  CustomerPackageDefinitionIdSchema,
   CustomerProductIdSchema,
   CustomerUnitIdSchema,
   CustomerVariantAxisIdSchema,
@@ -16,10 +18,14 @@ import type {
   CustomerVariantId,
 } from '@app/catalog-customer-product-contracts/customer-product';
 import {
+  CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM,
   CUSTOMER_PRODUCT_VARIANT_MAXIMUM,
   CustomerVariantAxisValueKeySchema,
 } from '@app/catalog-customer-product-contracts/customer-product-detail';
-import type { CustomerVariantAxisValueKey } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import type {
+  CustomerPackageOption,
+  CustomerVariantAxisValueKey,
+} from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { CatalogRevisionNumberSchema } from '@app/catalog-selection-contracts/catalog-resource-reference';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -42,6 +48,9 @@ import {
   discoveryLocalizedLabels,
   discoveryUnitBindingRevisions,
   discoveryUnitBindings,
+  packageContentRevisions,
+  packageDefinitions,
+  packageUnitDivisibility,
   productLocalizedFacts,
   productUnits,
   products,
@@ -49,8 +58,10 @@ import {
   variantUnitDivisibility,
 } from '../database/schema.ts';
 import type { attributeValueItems } from '../database/schema.ts';
+import { readPackageOptionName } from './package-option-name-persistence.ts';
 import { getVariants, toVariant } from './catalog-persistence.ts';
 import type { CatalogRows } from './catalog-rows.ts';
+import { revisionRecordId } from './catalog-publication-source.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import type {
   CatalogSelectionEvidenceRequest,
@@ -60,6 +71,7 @@ import { loadCatalogSummaryRows, loadCatalogValueRows } from './catalog-selectio
 import { resolveDiscoveryMeasurement } from './discovery-unit-authority.ts';
 import { CatalogPersistenceUnavailable, CustomerProductAssessmentBudgetSpent } from './errors.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
+import { resolveEffectiveRevision } from './package-persistence.ts';
 import { recordedVariantCombinationKey, variantAxisPersistenceForScope } from './variant-axis-persistence.ts';
 import type { CurrentVariantAxisValue } from './variant-axis-persistence.ts';
 
@@ -191,6 +203,11 @@ export interface CustomerProductReads {
     variantIds: readonly CustomerVariantId[],
     locale: string,
   ) => Effect.Effect<ReadonlyMap<CustomerVariantId, { readonly name?: string }>, CatalogPersistenceUnavailable>;
+  /** The Package Options without a Set that each of these Variants is sold in, by the content in force now. */
+  readonly variantPackageOptions: (
+    variantIds: readonly CustomerVariantId[],
+    locale: string,
+  ) => Effect.Effect<ReadonlyMap<CustomerVariantId, readonly CustomerPackageOption[]>, CatalogPersistenceUnavailable>;
   /** The ACTIVE Unit, with its own label, each of these Variants states its own quantity in; none is absent. */
   readonly variantUnits: (
     variantIds: readonly CustomerVariantId[],
@@ -330,6 +347,14 @@ export const withinVariantMaximum = <A, E, R>(activeVariantCount: number, read: 
   activeVariantCount > CUSTOMER_PRODUCT_VARIANT_MAXIMUM
     ? Effect.fail(unavailable('The Product has more ACTIVE Variants than one detail lists'))
     : read;
+
+/** Refuses a Variant with more whole packs than the detail contract lists, before anything else is read of them. */
+export const withinPackageOptionMaximum = (packs: readonly { readonly variantId: string }[]) =>
+  [...Map.groupBy(packs, ({ variantId }) => variantId).values()].some(
+    (ofVariant) => ofVariant.length > CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM,
+  )
+    ? Effect.fail(unavailable('A Variant has more active Package Options than one detail lists'))
+    : Effect.void;
 
 /** What decides an ACTIVE Product's readiness besides the assessment of its Variants. */
 interface Candidate {
@@ -927,6 +952,102 @@ export const customerProductReadsForScope = (
     },
   );
 
+  const variantPackageOptions: CustomerProductReads['variantPackageOptions'] = Effect.fn(
+    'CustomerProductReads.variantPackageOptions',
+  )(function* variantPackageOptions(variantIds, locale) {
+    const rows = yield* transaction
+      .select({
+        contentRevisionId: revisionRecordId(
+          'package',
+          sql`${packageContentRevisions.packageDefinitionId}`,
+          sql`${packageContentRevisions.revision}`,
+        ),
+        effectiveAt: packageContentRevisions.effectiveAt,
+        label: productUnits.label,
+        packageDefinitionId: packageDefinitions.packageDefinitionId,
+        revision: packageContentRevisions.revision,
+        setCompositionResourceId: packageContentRevisions.setCompositionResourceId,
+        unitId: productUnits.unitId,
+        variantId: packageDefinitions.variantId,
+      })
+      .from(packageDefinitions)
+      .innerJoin(
+        packageContentRevisions,
+        and(
+          eq(packageContentRevisions.tenantId, packageDefinitions.tenantId),
+          eq(packageContentRevisions.packageDefinitionId, packageDefinitions.packageDefinitionId),
+        ),
+      )
+      .leftJoin(
+        packageUnitDivisibility,
+        and(
+          eq(packageUnitDivisibility.tenantId, packageDefinitions.tenantId),
+          eq(packageUnitDivisibility.packageDefinitionId, packageDefinitions.packageDefinitionId),
+        ),
+      )
+      .leftJoin(
+        productUnits,
+        and(
+          eq(productUnits.tenantId, packageUnitDivisibility.tenantId),
+          eq(productUnits.unitId, packageUnitDivisibility.unitId),
+          eq(productUnits.lifecycleState, 'ACTIVE'),
+        ),
+      )
+      .where(
+        and(
+          eq(packageDefinitions.tenantId, tenantId),
+          inArray(packageDefinitions.variantId, [...variantIds]),
+          eq(packageDefinitions.lifecycleState, 'ACTIVE'),
+          eq(packageDefinitions.optionState, 'ACTIVE'),
+        ),
+      )
+      .orderBy(asc(packageDefinitions.packageDefinitionId), asc(packageContentRevisions.revision))
+      .pipe(Effect.mapError(unavailable));
+    const at = yield* DateTime.nowAsDate;
+    const listed = [...Map.groupBy(rows, (row) => row.packageDefinitionId).values()].flatMap((revisions) => {
+      const effective = resolveEffectiveRevision(revisions, at);
+      const content =
+        'revision' in effective ? revisions.find(({ revision }) => revision === effective.revision) : undefined;
+      if (content === undefined || content.setCompositionResourceId !== null) {
+        return [];
+      }
+      const option = {
+        contentRevision: content.revision,
+        contentRevisionId: CustomerContentRevisionIdSchema.make(content.contentRevisionId),
+        packageDefinitionId: CustomerPackageDefinitionIdSchema.make(content.packageDefinitionId),
+      };
+      return [
+        {
+          option:
+            content.unitId === null || content.label === null
+              ? option
+              : { ...option, unitId: CustomerUnitIdSchema.make(content.unitId), unitLabel: content.label },
+          variantId: CustomerVariantIdSchema.make(content.variantId),
+        },
+      ];
+    });
+    yield* withinPackageOptionMaximum(listed);
+    // One transaction connection: the names are read one at a time.
+    const named = yield* Effect.forEach(
+      listed,
+      ({ option, variantId }) =>
+        readPackageOptionName(transaction, scope, option.packageDefinitionId, option.contentRevision, locale).pipe(
+          Effect.mapError(unavailable),
+          Effect.map((stated) => ({
+            option: stated === undefined ? option : { ...option, name: stated.name },
+            variantId,
+          })),
+        ),
+      { concurrency: 1 },
+    );
+    return new Map(
+      [...Map.groupBy(named, ({ variantId }) => variantId)].map(([variantId, options]) => [
+        variantId,
+        options.map(({ option }) => option),
+      ]),
+    );
+  });
+
   const variantFacts: CustomerProductReads['variantFacts'] = Effect.fn('CustomerProductReads.variantFacts')(
     function* variantFacts(productId, variantIds, locale) {
       const productRef = productRefOf(productId);
@@ -962,6 +1083,7 @@ export const customerProductReadsForScope = (
     recordedVariants,
     summary,
     variantFacts,
+    variantPackageOptions,
     variantUnits,
   };
 };

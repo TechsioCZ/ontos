@@ -75,6 +75,8 @@ export class StorefrontChannelRequest extends Context.Service<
     /** When the edge received the request; the route's deadline counts from about here. */
     readonly startedAtMillis: number;
     readonly storefrontAppId: string;
+    /** The Registry's identity of the application, as this request's admission read it. */
+    readonly storefrontApplicationId?: string | undefined;
     readonly tenantId: string;
   }
 >()('@app/commerce-storefront-api-contracts/channel-request/StorefrontChannelRequest') {}

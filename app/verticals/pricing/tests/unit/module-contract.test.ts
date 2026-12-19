@@ -24,6 +24,7 @@ describe('Pricing module contract', () => {
       'price-result-lookup',
       'price-schedule',
       'price-source-result-lookup',
+      'public-offer-price',
       'quantity-tier-result-lookup',
       'quotation-result-lookup',
       'quotation-verification',

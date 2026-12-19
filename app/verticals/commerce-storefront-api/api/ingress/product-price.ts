@@ -22,12 +22,21 @@ import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/curr
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
 import { executeCurrentPricingDecisionWithAuthorization } from '@app/pricing-contracts/current-pricing-decision/client';
 import { PricingCatalogQuantityHandoffSchema } from '@app/pricing-contracts/pricing-decision';
-import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
 import { channelOutboundTransport, refuseOwnerFailure } from './channel-gateway.ts';
 import { mapOwnerReadFailure, mapPricingOutcome } from './owner-outcome-mapping.ts';
+import { ownerOptions, readTaxInclusivePrice, sameAmount } from './product-price-tax.ts';
+
+/** The whole pack asked about, as Catalog lists it: its Package Definition and the content in force. */
+export interface PurchasedPack {
+  readonly packageDefinitionId: string;
+  readonly revision: number;
+  readonly revisionId: string;
+}
 
 export interface ExactPurchase {
+  readonly packageOption?: PurchasedPack | undefined;
   readonly productId: string;
   readonly quantity: string;
   readonly unitId: string;
@@ -43,7 +52,7 @@ export interface IssuedPriceContext {
 }
 
 /** What one price read needs of the request: the credentials of its owners and the declared refusal. */
-type PriceChannel = Pick<
+export type PriceChannel = Pick<
   StorefrontChannelRequestContext,
   'correlationId' | 'delegate' | 'refuse' | 'sellingLegalEntityId' | 'tenantId'
 >;
@@ -55,12 +64,10 @@ export interface PricedPurchase {
   readonly suppliedBy?: StorefrontPriceProvenance['price'];
 }
 
-const asked = ({ quantity, unitId, variantId }: ExactPurchase) => ({
-  authority: STOREFRONT_DISPLAY_PRICE_REQUEST.authority,
-  quantity,
-  unitId,
-  variantId,
-});
+export const asked = ({ packageOption, quantity, unitId, variantId }: ExactPurchase) => {
+  const exact = { authority: STOREFRONT_DISPLAY_PRICE_REQUEST.authority, quantity, unitId, variantId };
+  return packageOption === undefined ? exact : { ...exact, packageOptionId: packageOption.packageDefinitionId };
+};
 
 const priceNotices = {
   PRICE_CONFIGURATION_ERROR: storefrontNotice('PRICE_CONFIGURATION_ERROR'),
@@ -91,23 +98,12 @@ const statedWithoutAmount = (
 const unansweredPrice = (purchase: ExactPurchase): PricedPurchase =>
   withoutAmount(purchase, 'INDETERMINATE', 'PRICE_TEMPORARILY_UNAVAILABLE');
 
-const ownerOptions = (delegation: StorefrontOwnerDelegation) => ({
-  baseUrl: delegation.apiBaseUrl,
-  compositionRevision: delegation.compositionRevision,
-});
-
 const catalogRef = (resourceType: string, resourceId: string, tenantId: string) => ({
   moduleId: 'commerce.catalog' as const,
   resourceId,
   resourceType,
   tenantId,
 });
-
-const sameAmount = (left: string, right: string): boolean => {
-  const leftValue = BigDecimal.fromString(left);
-  const rightValue = BigDecimal.fromString(right);
-  return Option.isSome(leftValue) && Option.isSome(rightValue) && BigDecimal.equals(leftValue.value, rightValue.value);
-};
 
 /** Catalog's answer about the asked quantity: priceable as asked, never priceable as asked, or not verifiable now. */
 type PricingCatalogQuantityHandoff = typeof PricingCatalogQuantityHandoffSchema.Type;
@@ -143,26 +139,35 @@ export const classifyQuantityPreparation = (
 };
 
 /** Catalog's handoff for the asked selection, as the storefront workload: Catalog facts hold nothing about a customer. */
-const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* prepare(
+export const prepareQuantity = Effect.fn('StorefrontPrice.prepareQuantity')(function* prepare(
   channel: PriceChannel,
   purchase: ExactPurchase,
 ) {
   const { tenantId } = channel;
   const delegation = yield* channel.delegate('catalog');
+  const loose = {
+    productRef: {
+      ...catalogRef('commerce.catalog.product', purchase.productId, tenantId),
+      resourceType: 'commerce.catalog.product' as const,
+    },
+    variantRef: {
+      ...catalogRef('commerce.catalog.variant', purchase.variantId, tenantId),
+      resourceType: 'commerce.catalog.variant' as const,
+    },
+  };
+  const packOf = ({ packageDefinitionId, revision }: PurchasedPack) => {
+    const optionRef = {
+      ...catalogRef('commerce.catalog.package-definition', packageDefinitionId, tenantId),
+      resourceType: 'commerce.catalog.package-definition' as const,
+    };
+    return { contentRevision: { resourceRef: optionRef, revision }, optionRef };
+  };
+  const { packageOption } = purchase;
   const prepared = yield* executeQuantityPreparationViewWithAuthorization(
     {
       amount: purchase.quantity,
       purpose: 'PRICING',
-      selection: {
-        productRef: {
-          ...catalogRef('commerce.catalog.product', purchase.productId, tenantId),
-          resourceType: 'commerce.catalog.product',
-        },
-        variantRef: {
-          ...catalogRef('commerce.catalog.variant', purchase.variantId, tenantId),
-          resourceType: 'commerce.catalog.variant',
-        },
-      },
+      selection: packageOption === undefined ? loose : { ...loose, packageOption: packOf(packageOption) },
     },
     delegation.authorization,
     channel.correlationId,
@@ -224,15 +229,17 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
 ) {
   const preparation = yield* prepareQuantity(channel, purchase);
   if (preparation.status === 'UNPRICEABLE') {
-    return statedWithoutAmount(
-      purchase,
-      'NO_PRICE',
-      'PRICE_NOT_APPLICABLE',
-      STOREFRONT_OWNER_CAPABILITIES.priceQuantity,
-    );
+    return {
+      priced: statedWithoutAmount(
+        purchase,
+        'NO_PRICE',
+        'PRICE_NOT_APPLICABLE',
+        STOREFRONT_OWNER_CAPABILITIES.priceQuantity,
+      ),
+    };
   }
   if (preparation.status === 'UNVERIFIED') {
-    return unansweredPrice(purchase);
+    return { priced: unansweredPrice(purchase) };
   }
   const { handoff } = preparation;
   // Pricing prices only at the instant Catalog assessed the quantity; the context, issued before, covers it.
@@ -269,11 +276,44 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  return projectPricingDecision(purchase, operationTime, decision);
+  return { handoff, priced: projectPricingDecision(purchase, operationTime, decision) };
 });
 
-const remainingUntil = (finishBy: number) =>
+export const remainingUntil = (finishBy: number) =>
   Clock.currentTimeMillis.pipe(Effect.map((now) => Math.max(0, finishBy - now)));
+
+/** One answer of the price owners, with what a price with Tax is asked about. */
+interface AnsweredPrice {
+  readonly context?: IssuedPriceContext;
+  readonly handoff?: PricingCatalogQuantityHandoff;
+  readonly priced: PricedPurchase;
+}
+
+/**
+ * The visitor's price with Tax beside the price before it. It is added only for a Guest, and no refusal, failure or
+ * late answer of its owners takes the price already verified away.
+ */
+const statedWithTax = Effect.fnUntraced(function* withTax(
+  channel: PriceChannel,
+  purchase: ExactPurchase,
+  { context, handoff, priced }: AnsweredPrice,
+  finishBy: number,
+) {
+  const { price } = priced;
+  if (price.outcome !== 'PRICED' || handoff === undefined || context?.purchasingContext.subject.kind !== 'GUEST') {
+    return priced;
+  }
+  const remaining = yield* remainingUntil(finishBy);
+  const taxInclusive = yield* readTaxInclusivePrice(channel, purchase, context, handoff, price).pipe(
+    Effect.timeout(Duration.millis(remaining)),
+    Effect.tapError(({ _tag }) => Effect.logWarning('The price with Tax was not answered', { failure: _tag })),
+    Effect.orElseSucceed(() => Option.none()),
+  );
+  return Option.match(taxInclusive, {
+    onNone: () => priced,
+    onSome: (stated): PricedPurchase => ({ ...priced, price: { ...price, taxInclusive: stated } }),
+  });
+});
 
 /**
  * The price beside an answer that stands without it: a refusal, a failure or an answer later than `finishBy` leaves it
@@ -289,17 +329,22 @@ export const readOptionalPrice = Effect.fn('StorefrontPrice.readOptional')(funct
   finishBy: number,
 ) {
   const remaining = yield* remainingUntil(finishBy);
-  return yield* context.pipe(
+  const unanswered = (): AnsweredPrice => ({ priced: unansweredPrice(purchase) });
+  const answered = yield* context.pipe(
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.succeed(unansweredPrice(purchase)),
-        onSome: (issued) => askPrice(channel, purchase, issued, pricing),
+        onNone: () => Effect.succeed(unanswered()),
+        onSome: (issued) =>
+          askPrice(channel, purchase, issued, pricing).pipe(
+            Effect.map((answer): AnsweredPrice => ({ ...answer, context: issued })),
+          ),
       }),
     ),
     Effect.timeout(Duration.millis(remaining)),
     Effect.tapError(({ _tag }) => Effect.logWarning('The price was not answered', { failure: _tag })),
-    Effect.orElseSucceed(() => unansweredPrice(purchase)),
+    Effect.orElseSucceed(unanswered),
   );
+  return yield* statedWithTax(channel, purchase, answered, finishBy);
 });
 
 const isProblem = Schema.is(StorefrontProblemSchema);
@@ -317,6 +362,7 @@ export const readStandalonePrice = Effect.fn('StorefrontPrice.readStandalone')(f
 ) {
   const remaining = yield* remainingUntil(finishBy);
   return yield* askPrice(channel, purchase, context, pricing).pipe(
+    Effect.map(({ priced }) => priced),
     Effect.timeoutOrElse({
       duration: Duration.millis(remaining),
       orElse: () => Effect.succeed(unansweredPrice(purchase)),

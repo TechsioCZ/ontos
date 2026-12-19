@@ -98,6 +98,9 @@ const sameInventory = (actual: readonly number[] | undefined, expected: readonly
 
 const sourceEnter = 'enter_search_source_statement';
 const sourceRejectTruncate = 'reject_search_source_truncate';
+/** One change fence on each table a publication answer reads that no discovery trigger covers. */
+const publicationFenceTriggerCount = 21;
+
 const sourceTriggers = [
   ...CATALOG_DISCOVERY_FENCE_DEPENDENCIES.flatMap(({ table }) => [
     [table, 'catalog_search_source_enter', sourceEnter, 30, false],
@@ -359,7 +362,7 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
   // Existing guards, the Product creation classification fence, two commit-coupled inventory triggers and, for
   // each of the three discovery authority families: append-only and ordered decisions, immutable
   // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 100 + sourceTriggers.length;
+  const expectedTriggerCount = 101 + sourceTriggers.length + publicationFenceTriggerCount;
   const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,
@@ -443,6 +446,25 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
           reason: 'Catalog standard symbol conversions differ in shape, rows, row security or exact privileges',
         }),
     ),
+  );
+  const [publicationFence] = yield* inspect<{ valid: boolean }>(
+    'Unable to inspect Catalog publication source fence',
+    `select
+      (select count(*)=${publicationFenceTriggerCount} from pg_trigger t
+        where t.tgname='catalog_publication_source_fence'
+          and t.tgdeferrable and t.tginitdeferred and t.tgenabled='O' and t.tgtype=29
+          and t.tgfoid='catalog.advance_publication_source_epoch()'::regprocedure
+          and not has_table_privilege('ontos_runtime',t.tgrelid,'TRUNCATE'))
+      and (select p.prosecdef and p.proconfig=array['search_path=pg_catalog, pg_temp']
+        and not exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+          where a.grantee=0 and a.privilege_type='EXECUTE')
+        from pg_proc p where p.oid='catalog.advance_publication_source_epoch()'::regprocedure)
+      and has_table_privilege('ontos_runtime','catalog.publication_source_epochs','SELECT')
+      and not has_table_privilege('ontos_runtime','catalog.publication_source_epochs','INSERT,UPDATE,DELETE,TRUNCATE')
+      as valid`,
+  );
+  yield* Schema.decodeUnknownEffect(Schema.Struct({ valid: Schema.Literal(true) }))(publicationFence).pipe(
+    Effect.mapError(() => new CatalogSchemaVerificationError({ reason: 'Catalog publication source fence differs' })),
   );
   yield* verifyDiscoverySourceFence(client);
   yield* verifyPublicCategoryDocumentReads(client);

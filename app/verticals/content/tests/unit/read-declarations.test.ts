@@ -152,15 +152,15 @@ describe('Content media read declaration', () => {
 });
 
 describe('Content public read declarations', () => {
-  it('protects each public read, never anonymously, and admits only the storefront client the Storefront API edge relays', () => {
+  it('protects each public read, never anonymously, for the storefront client and the build of Channel Publication', () => {
     expect(
       PUBLIC_READS.map(([{ descriptor }]) => {
         const { key, selectors } = descriptor.accessDeclaration ?? {};
         const { callers, subject, subjectWorkloads } = descriptor.accessActor ?? {};
         return {
           authorization: descriptor.entrypoint.authorization.kind,
-          // The client's own key is accepted by the token endpoint alone, so no workload reaches a read directly.
-          declaresDirectWorkload: descriptor.accessWorkload !== undefined,
+          // Core admits a registered delivery only on a declared workload; the read itself refuses any other holder.
+          directWorkloads: descriptor.accessWorkload?.workloads,
           key,
           legalEntityScope: descriptor.legalEntityScope,
           relayedBy: callers,
@@ -172,7 +172,7 @@ describe('Content public read declarations', () => {
     ).toEqual(
       PUBLIC_READS.map(([, key]) => ({
         authorization: 'protected',
-        declaresDirectWorkload: false,
+        directWorkloads: ['commerce.channel-publication.owner-reads'],
         key,
         // A company is carried only by the storefront client reading a channel or Storefront context.
         legalEntityScope: 'optional',

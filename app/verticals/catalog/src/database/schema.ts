@@ -58,7 +58,9 @@ export const CATALOG_TABLE_INVENTORY = [
   'manufacturer_relations',
   'package_content_revisions',
   'package_definitions',
+  'package_option_name_revisions',
   'package_option_role_revisions',
+  'package_option_tax_category_revisions',
   'package_unit_divisibility',
   'package_unit_divisibility_revisions',
   'product_attribute_applicability',
@@ -104,6 +106,7 @@ export const CATALOG_TABLE_INVENTORY = [
   'product_variant_revisions',
   'product_variants',
   'products',
+  'publication_source_epochs',
   'search_source_epochs',
   'search_source_impacts',
   'sellable_staff_entry_revisions',
@@ -595,6 +598,22 @@ export const productInventoryEpochs = catalogSchema.table.withRLS(
   ],
 );
 
+/**
+ * Commit-coupled fence of the facts the publication source read answers from that the discovery fence does not cover:
+ * Set Compositions, media assignments, Product Configurations, Units and their divisibility and untyped decisions.
+ */
+export const publicationSourceEpochs = catalogSchema.table.withRLS(
+  'publication_source_epochs',
+  {
+    tenantId: uuid('tenant_id').primaryKey(),
+    epoch: bigint('epoch', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    check('catalog_publication_source_epochs_positive_ck', sql`${table.epoch} > 0`),
+    ...tenantRlsPolicies('catalog_publication_source_epochs_tenant', table.tenantId),
+  ],
+);
+
 export const products = catalogSchema.table.withRLS(
   'products',
   {
@@ -999,6 +1018,8 @@ export const setCompositionRevisions = catalogSchema.table.withRLS(
     changeKind: text('change_kind').notNull(),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
+    /** Who put this Set together; null is unknown. */
+    definedBy: text('defined_by'),
     actionInvocationId: uuid('action_invocation_id').notNull(),
     actingPrincipalId: uuid('acting_principal_id').notNull(),
     recordedAt: recordedAt(),
@@ -1032,6 +1053,7 @@ export const setCompositionRevisions = catalogSchema.table.withRLS(
       name: 'catalog_set_composition_revisions_predecessor_fk',
     }).onDelete('restrict'),
     check('catalog_set_composition_revisions_number_ck', sql`${table.revision} > 0`),
+    check('catalog_set_composition_revisions_origin_ck', sql`${table.definedBy} in ('MANUFACTURER', 'MERCHANT')`),
     check(
       'catalog_set_composition_revisions_predecessor_ck',
       sql`(${table.revision} = 1 and ${table.predecessorRevision} is null) or (${table.revision} > 1 and ${table.predecessorRevision} = ${table.revision} - 1)`,
@@ -1575,6 +1597,9 @@ export const packageContentRevisions = catalogSchema.table.withRLS(
     setCompositionRevision: integer('set_composition_revision'),
     // Existing immutable rows predate intent capture; their classification cannot be inferred honestly.
     changeKind: text('change_kind').default('legacy_unclassified').notNull(),
+    /** Who put this pack together, and how many identical pieces a merchant's own multipack holds; null is unknown. */
+    definedBy: text('defined_by'),
+    identicalItemCount: integer('identical_item_count'),
     priorErrorExplanation: text('prior_error_explanation'),
     reason: text('reason').notNull(),
     evidenceRefs: text('evidence_refs').array().notNull(),
@@ -1644,6 +1669,11 @@ export const packageContentRevisions = catalogSchema.table.withRLS(
     check('catalog_package_content_revisions_number_ck', sql`${table.revision} > 0`),
     check('catalog_package_content_revisions_state_ck', sql`${table.lifecycleState} in ('DRAFT', 'ACTIVE', 'RETIRED')`),
     check('catalog_package_content_revisions_amount_ck', sql`${table.amount} > 0`),
+    check('catalog_package_content_revisions_origin_ck', sql`${table.definedBy} in ('MANUFACTURER', 'MERCHANT')`),
+    check(
+      'catalog_package_content_revisions_count_ck',
+      sql`${table.identicalItemCount} is null or (${table.definedBy} is not null and ${table.definedBy} = 'MERCHANT' and ${table.identicalItemCount} >= 2)`,
+    ),
     check(
       'catalog_package_content_revisions_unit_ck',
       sql`${table.unitResourceType} = 'commerce.catalog.product-unit'`,
@@ -2009,6 +2039,111 @@ export const packageOptionRoleRevisions = catalogSchema.table.withRLS(
       sql`cardinality(${table.evidenceRefs}) > 0 and array_position(${table.evidenceRefs}, null) is null`,
     ),
     ...tenantRlsPolicies('catalog_package_option_role_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * The tax category an operator states for one Package Option, one revision per statement. It is the pack's own: a
+ * Variant's category says nothing about it, and an unstated one leaves the pack without a price.
+ */
+export const packageOptionTaxCategoryRevisions = catalogSchema.table.withRLS(
+  'package_option_tax_category_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    packageDefinitionId: uuid('package_definition_id').notNull(),
+    /** The content revision of the pack the statement is about; another content has no statement until one is made. */
+    contentRevision: integer('content_revision').notNull(),
+    revision: integer('revision').notNull(),
+    category: text('category').notNull(),
+    reason: text('reason').notNull(),
+    evidenceRefs: text('evidence_refs').array().notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.packageDefinitionId, table.revision],
+      name: 'catalog_package_option_tax_category_revisions_pk',
+    }),
+    unique('catalog_package_option_tax_category_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.tenantId, table.packageDefinitionId],
+      foreignColumns: [packageDefinitions.tenantId, packageDefinitions.packageDefinitionId],
+      name: 'catalog_package_option_tax_category_revisions_package_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.packageDefinitionId, table.contentRevision],
+      foreignColumns: [
+        packageContentRevisions.tenantId,
+        packageContentRevisions.packageDefinitionId,
+        packageContentRevisions.revision,
+      ],
+      name: 'catalog_package_option_tax_category_revisions_content_fk',
+    }).onDelete('restrict'),
+    check('catalog_package_option_tax_category_revisions_number_ck', sql`${table.revision} > 0`),
+    check(
+      'catalog_package_option_tax_category_revisions_category_ck',
+      sql`${table.category} = btrim(${table.category}) and length(${table.category}) between 1 and 200`,
+    ),
+    check(
+      'catalog_package_option_tax_category_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_package_option_tax_category_revisions_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * What an operator calls one Package Option in one language, apart from the Variant sold on its own. Append-only per
+ * revision; without a statement the pack has no name of its own.
+ */
+export const packageOptionNameRevisions = catalogSchema.table.withRLS(
+  'package_option_name_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    packageDefinitionId: uuid('package_definition_id').notNull(),
+    /** The content revision of the pack the statement is about; another content has no statement until one is made. */
+    contentRevision: integer('content_revision').notNull(),
+    locale: text('locale').notNull(),
+    revision: integer('revision').notNull(),
+    name: text('name').notNull(),
+    reason: text('reason').notNull(),
+    evidenceRefs: text('evidence_refs').array().notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    recordedAt: recordedAt(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.packageDefinitionId, table.locale, table.revision],
+      name: 'catalog_package_option_name_revisions_pk',
+    }),
+    unique('catalog_package_option_name_revisions_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.tenantId, table.packageDefinitionId],
+      foreignColumns: [packageDefinitions.tenantId, packageDefinitions.packageDefinitionId],
+      name: 'catalog_package_option_name_revisions_package_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.packageDefinitionId, table.contentRevision],
+      foreignColumns: [
+        packageContentRevisions.tenantId,
+        packageContentRevisions.packageDefinitionId,
+        packageContentRevisions.revision,
+      ],
+      name: 'catalog_package_option_name_revisions_content_fk',
+    }).onDelete('restrict'),
+    check('catalog_package_option_name_revisions_number_ck', sql`${table.revision} > 0`),
+    check(
+      'catalog_package_option_name_revisions_name_ck',
+      sql`${table.name} = btrim(${table.name}) and length(${table.name}) between 1 and 240`,
+    ),
+    check(
+      'catalog_package_option_name_revisions_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...tenantRlsPolicies('catalog_package_option_name_revisions_tenant', table.tenantId),
   ],
 );
 
@@ -4482,6 +4617,7 @@ export const sellableStaffEntryRevisions = catalogSchema.table.withRLS(
 
 const catalogDatabaseSchema = {
   productInventoryEpochs,
+  publicationSourceEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4526,7 +4662,9 @@ const catalogDatabaseSchema = {
   controlledAttributeValues,
   packageContentRevisions,
   packageDefinitions,
+  packageOptionNameRevisions,
   packageOptionRoleRevisions,
+  packageOptionTaxCategoryRevisions,
   productCategories,
   productCategoryAssignments,
   productCategoryEvents,
@@ -4578,6 +4716,7 @@ const catalogDatabaseSchema = {
 
 export const CATALOG_TABLES = [
   productInventoryEpochs,
+  publicationSourceEpochs,
   catalogSourceCorrelations,
   gatewayAssertionRedemptions,
   catalogAcceptedSourceAssertions,
@@ -4622,7 +4761,9 @@ export const CATALOG_TABLES = [
   controlledAttributeValues,
   packageContentRevisions,
   packageDefinitions,
+  packageOptionNameRevisions,
   packageOptionRoleRevisions,
+  packageOptionTaxCategoryRevisions,
   productCategories,
   productCategoryAssignments,
   productCategoryEvents,

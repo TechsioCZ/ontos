@@ -73,6 +73,8 @@ services:
     type: nodejs@24
   - hostname: commercesearchworker
     type: nodejs@24
+  - hostname: channelpublicationworker
+    type: nodejs@24
   # Stage-only services carry hard autoscaling ceilings, so a runaway container cannot grow the bill.
   - hostname: outboxworkerhost
     type: nodejs@24
@@ -134,6 +136,9 @@ services:
     type: nodejs@24
     enableSubdomainAccess: true
   - hostname: content
+    type: nodejs@24
+    enableSubdomainAccess: true
+  - hostname: channelpublication
     type: nodejs@24
     enableSubdomainAccess: true
   # </generated-vertical-provider-imports>

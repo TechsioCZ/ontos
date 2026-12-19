@@ -17,6 +17,7 @@ export const ASSORTMENT_CANONICAL_REFERENCES = {
   channel: { moduleId: 'commerce.channel', resourceType: 'commerce.channel.channel' },
   counterparty: { moduleId: 'party.registry', resourceType: 'party.registry.counterparty' },
   market: { moduleId: 'commerce.market-catalog', resourceType: 'commerce.market-catalog.market' },
+  packageOption: { moduleId: catalogModule, resourceType: 'commerce.catalog.package-definition' },
   product: { moduleId: catalogModule, resourceType: 'commerce.catalog.product' },
   retailProfile: {
     moduleId: 'commerce.customer-context',

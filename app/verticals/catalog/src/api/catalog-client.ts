@@ -101,6 +101,16 @@ export {
   executeGovernDiscoveryAuthorityWithAuthorization,
 } from './govern-discovery-authority-action-client.ts';
 export type { GovernDiscoveryAuthorityActionClientOptions } from './govern-discovery-authority-action-client.ts';
+export {
+  executeSetPackageOptionTaxCategory,
+  executeSetPackageOptionTaxCategoryWithAuthorization,
+} from './set-package-option-tax-category-action-client.ts';
+export type { SetPackageOptionTaxCategoryActionClientOptions } from './set-package-option-tax-category-action-client.ts';
+export {
+  executeSetPackageOptionName,
+  executeSetPackageOptionNameWithAuthorization,
+} from './set-package-option-name-action-client.ts';
+export type { SetPackageOptionNameActionClientOptions } from './set-package-option-name-action-client.ts';
 // </generated-action-http-client-exports>
 export {
   executeAssortmentSelectionAssessmentV1,

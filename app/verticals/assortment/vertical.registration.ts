@@ -18,6 +18,7 @@ import { endApplicabilityBindingAction } from './src/actions/end-applicability-b
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
+import { publicationDisclosureRead } from './src/api/publication-disclosure.read.ts';
 import { purchaseRead } from './src/api/purchase.read.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
@@ -59,6 +60,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
       'decide-guest-discovery-now': () => import('@app/assortment-contracts/decide-guest-discovery-now/client'),
       'decision-explanation': () => import('./src/api/decision-explanation-client.ts'),
       'discovery-disclosure': () => import('@app/assortment-contracts/discovery-disclosure/client'),
+      'publication-disclosure': () => import('@app/assortment-contracts/publication-disclosure/client'),
       purchase: () => import('./src/api/purchase-client.ts'),
       'rule-revision-detail': () => import('./src/api/rule-revision-detail-client.ts'),
       'seal-counterparty-discovery-coverage': () =>
@@ -108,6 +110,7 @@ export const assortmentRegistration = defineVerticalRuntimeRegistration({
     decideGuestDiscoveryNowRead,
     decisionExplanationRead,
     discoveryDisclosureRead,
+    publicationDisclosureRead,
     purchaseRead,
     ruleRevisionDetailRead,
     sealCounterpartyDiscoveryCoverageRead,

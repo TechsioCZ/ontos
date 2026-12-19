@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
-import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
+import {
+  StorefrontVisibilityProductIdSchema,
+  StorefrontVisibilityVariantIdSchema,
+} from '@app/assortment-storefront-contracts/storefront-visibility';
 import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
 import {
   ASSORTMENT_REQUEST_IDENTITY,
@@ -457,6 +460,59 @@ it.live('discards an attempt whose proofs changed and publishes nothing it canno
       };
       expect(yield* refusalOf(detail(churning, churn, id))).toBe('UNAVAILABLE');
       expect(yield* evidenceRows(databases, churning)).toEqual([]);
+    }),
+  ),
+);
+
+it.live('answers the public B2B Channel from SHARED rules alone and states who may buy there', () =>
+  Effect.scoped(
+    Effect.gen(function* publicB2b() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const [shown, hidden, counterpartyOnly] = [productId(), productId(), productId()];
+      const variantId = Schema.decodeSync(StorefrontVisibilityVariantIdSchema)(randomUUID());
+      const stated = ownerWorld({ applicationChannels: ['B2B'], publicChannels: ['B2B'] });
+      const ask = (question: Omit<Parameters<typeof runStorefrontProductVisibility>[0], 'channel'>, world = stated) =>
+        runStorefrontProductVisibility(
+          { ...question, channel: 'B2B' },
+          visibilityContext(fixture, worldOf(world)),
+        ).pipe(Effect.map(({ result }) => result));
+
+      yield* fixture.bind({ channel: 'B2B', effect: 'ALLOW', selector: { productId: shown } });
+      yield* fixture.bind({ channel: 'B2B', effect: 'DENY', selector: { productId: hidden } });
+      yield* fixture.bind({
+        channel: 'B2B',
+        counterpartyId: randomUUID(),
+        effect: 'ALLOW',
+        selector: { productId: counterpartyOnly },
+      });
+      const disclosable = { channel: 'B2B', marketId: fixture.marketId, outcome: 'DISCLOSABLE' };
+      expect(yield* ask({ productId: shown })).toEqual(disclosable);
+      expect(yield* ask({ productId: hidden })).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      expect(yield* ask({ productId: counterpartyOnly })).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+
+      // Seeing an offer is not buying it: a Counterparty's permission to buy answers nobody else.
+      const bought = { productId: shown, purchase: { variantId } };
+      yield* fixture.bind({
+        channel: 'B2B',
+        counterpartyId: randomUUID(),
+        effect: 'ALLOW',
+        purpose: 'PURCHASE',
+        selector: { productId: shown },
+      });
+      expect(yield* ask(bought)).not.toMatchObject({ purchase: 'ELIGIBLE' });
+      yield* fixture.bind({ channel: 'B2B', effect: 'ALLOW', purpose: 'PURCHASE', selector: { productId: shown } });
+      expect(yield* ask(bought)).toEqual({ ...disclosable, purchase: 'ELIGIBLE' });
+      yield* fixture.bind({ channel: 'B2B', effect: 'DENY', purpose: 'PURCHASE', selector: { variantId } });
+      expect(yield* ask(bought)).toEqual({ ...disclosable, purchase: 'NOT_ELIGIBLE' });
+
+      // An application that does not state the Channel public shows nothing to anyone.
+      for (const publicChannels of [[], ['B2C'] as const]) {
+        const unstated = ownerWorld({ applicationChannels: ['B2B', 'B2C'], publicChannels });
+        expect(yield* refusalOf(ask({ productId: shown }, unstated))).toBe('DENIED');
+      }
+      expect(yield* refusalOf(ask({ productId: shown }, ownerWorld({ applicationChannels: ['B2B'] })))).toBe('DENIED');
+      expect(yield* evidenceRows(databases, fixture)).toEqual([]);
     }),
   ),
 );

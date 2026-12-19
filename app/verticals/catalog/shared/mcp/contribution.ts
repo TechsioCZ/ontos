@@ -459,6 +459,18 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Revise a set composition',
       },
     },
+    'set-package-option-name': {
+      title: {
+        cs: 'Stanovit název balení',
+        en: 'State a package option’s name',
+      },
+    },
+    'set-package-option-tax-category': {
+      title: {
+        cs: 'Stanovit daňovou kategorii balení',
+        en: 'State a package option’s tax category',
+      },
+    },
     'set-product-attribute-values': {
       title: {
         cs: 'Nastavit hodnoty atributů produktu',
@@ -574,6 +586,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     // Internal inventory handoff, not a general agent tool or public Search.
     'catalog-product-inventory': OntosMcpHidden,
+    // Owner-to-owner read of what a publication channel may build from; never a general agent tool.
+    'catalog-publication-source': OntosMcpHidden,
     // Owner-to-owner build/verifier read; never a general agent tool.
     'catalog-search-currentness': OntosMcpHidden,
     // Owner-to-owner build/verifier read; never a general agent tool.
@@ -585,7 +599,9 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'catalog-source-product-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'catalog-source-products': OntosMcpHidden,
+    // Owner-to-owner read of the tax category; never a general agent tool.
     'catalog-source-resolution': 'hidden',
+    'catalog-tax-category': OntosMcpHidden,
     'change-local-override-recovery': 'hidden',
     'change-product-manufacturer-recovery': 'hidden',
     'change-product-relationship-recovery': 'hidden',
@@ -834,6 +850,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Set composition history',
       },
     },
+    'set-package-option-name-recovery': 'hidden',
+    'set-package-option-tax-category-recovery': 'hidden',
     'set-product-attribute-values-recovery': 'hidden',
     'set-product-brand-recovery': 'hidden',
     'set-product-localized-facts-recovery': 'hidden',

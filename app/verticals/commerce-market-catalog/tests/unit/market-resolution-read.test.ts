@@ -6,6 +6,10 @@ import {
   RequestExecutionSchema,
   callOkSchema,
 } from '@app/core-runtime/sdk';
+import {
+  RegisteredGatewayWorkloadSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { CallOutcome, RequestExecution } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
@@ -15,7 +19,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { EligibleMarketTuplesRequestSchema } from '../../shared/apis/eligible-market-tuples.ts';
-import { ResolveCommerceMarketRequestSchema } from '../../shared/apis/resolve-commerce-market.ts';
+import { ResolveCommerceMarketRequestSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { EligibleMarketTuple } from '../../shared/market-contracts.ts';
 import { eligibleMarketTuplesCalls, runEligibleMarketTuples } from '../../src/api/eligible-market-tuples.read.ts';
 import type { EligibleMarketTuplesRunContext } from '../../src/api/eligible-market-tuples.read.ts';
@@ -276,7 +280,139 @@ const resolve = (input: Parameters<typeof runResolveCommerceMarket>[0], fixture:
     harness(resolveCommerceMarketCalls, 'commerce.market-catalog.api.resolve-commerce-market', fixture).context,
   );
 
+const publicationRead = 'commerce.market-catalog.api.resolve-commerce-market';
+const publicationWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+  admissionInvocationId: '13131313-1313-4131-8131-131313131313',
+  bindingIncarnation: '14141414-1414-4141-8141-141414141414',
+  declarationKey: 'commerce.market-catalog.market.resolve',
+  entrypointKey: publicationRead,
+  jobKey: 'commerce.channel-publication.revision-builder',
+  legalEntityId: sellerId,
+  legalEntityScope: 'optional',
+  originalOwnerBindingIncarnation: '15151515-1515-4151-8151-151515151515',
+  originalPrincipalId: principalId,
+  originalWorkloadBindingIncarnation: '16161616-1616-4161-8161-161616161616',
+  originalWorkloadKey: 'commerce.channel-publication.owner-reads',
+  runReference: '17171717-1717-4171-8171-171717171717',
+  schemaVersion: '1',
+  sourceAppId: 'channel-publication',
+  sourceBuildMarker: 'channel-publication-build',
+  sourceMode: 'worker',
+  workloadKey: 'commerce.channel-publication.owner-reads',
+});
+const builderPrincipal = {
+  authContextRef: `job:${publicationWorkload.jobKey}:run:${publicationWorkload.runReference}`,
+  authMethod: 'system' as const,
+  correlationId: 'market-publication-test',
+  principalId,
+  tenantId,
+};
+/** Channel Publication's builder: a delegated workload, which names no calling actor and no signed Storefront. */
+const builderScope = (): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    { ...builderPrincipal, legalEntityId: sellerId },
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    publicationWorkload,
+  );
+/**
+ * The builder's question as Availability relays it while it answers a feed: the Shell keeps the builder's workload and
+ * names the relaying app as its source.
+ */
+const availabilityRelayedBuilderScope = (): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    { ...builderPrincipal, legalEntityId: sellerId },
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    { ...publicationWorkload, sourceAppId: 'availability', sourceBuildMarker: 'availability-build' },
+  );
+/** The same builder asking for its whole Tenant, as it does where a sitemap belongs to no one company. */
+const tenantBuilderScope = (): OperationalScope => {
+  const { legalEntityId: _legalEntityId, ...tenantWorkload } = publicationWorkload;
+  return trustVerifiedGatewayPrincipalContext(builderPrincipal, 'a'.repeat(64), undefined, undefined, tenantWorkload);
+};
+const relayScope = (appId: string): OperationalScope =>
+  trustVerifiedGatewayPrincipalContext(
+    {
+      authBindingId: '19191919-1919-4191-8191-191919191919',
+      authContextRef: 'session:market-resolution',
+      authMethod: 'session' as const,
+      correlationId: 'market-publication-test',
+      principalId,
+      tenantId,
+    },
+    'a'.repeat(64),
+    undefined,
+    { appId, buildMarker: `${appId}-build`, principalId },
+  );
+const publicationQuestion = (
+  omit: readonly ('explicitSelection' | 'sellingLegalEntityRestriction')[] = [],
+  extra: Partial<typeof ResolveCommerceMarketRequestSchema.Encoded> = {},
+) => {
+  const question = {
+    channel: 'B2B' as const,
+    effectiveAt: at,
+    explicitSelection: { marketRef: eligibleTuple.marketRef, sellingLegalEntityRef: sellerRef },
+    sellingLegalEntityRestriction: sellerRef,
+    storefrontRef,
+    ...extra,
+  };
+  return Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)(
+    Object.fromEntries(Object.entries(question).filter(([key]) => !omit.some((omitted) => omitted === key))),
+  );
+};
+
 describe('Commerce Market governed resolution reads', () => {
+  it.effect('confirms one declared Market for Channel Publication without a signed Storefront or a subject', () =>
+    Effect.forEach(
+      [builderScope(), availabilityRelayedBuilderScope(), relayScope('channel-publication')],
+      (signed) =>
+        resolve(publicationQuestion(), { persistence: available, scope: signed }).pipe(
+          Effect.map(({ result }) => expect(result.outcome).toBe('MARKET_RESOLVED')),
+        ),
+      { discard: true },
+    ),
+  );
+
+  it.effect('lets only the builder, asking for its Tenant, discover the pairs a Storefront serves to anyone', () =>
+    Effect.gen(function* publicationDiscovery() {
+      const discovery = publicationQuestion(['explicitSelection', 'sellingLegalEntityRestriction']);
+      const { result } = yield* resolve(discovery, { persistence: available, scope: tenantBuilderScope() });
+      expect(result.outcome).toBe('MARKET_RESOLVED');
+      for (const signed of [builderScope(), relayScope('channel-publication')]) {
+        const failure = yield* Effect.flip(resolve(discovery, { persistence: available, scope: signed }));
+        expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('refuses every wider publication question and every other relay without a signed Storefront', () =>
+    Effect.gen(function* widerQuestions() {
+      const builder = builderScope();
+      const otherSeller = { ...sellerRef, resourceId: '18181818-1818-4181-8181-181818181818' };
+      const refused = [
+        ['no declared Market', publicationQuestion(['explicitSelection']), builder],
+        ['no seller restriction', publicationQuestion(['sellingLegalEntityRestriction']), builder],
+        ['a purchasing subject', publicationQuestion([], { subject: counterpartySubject }), builder],
+        [
+          "another seller than the builder's signed one",
+          publicationQuestion([], {
+            explicitSelection: { marketRef: eligibleTuple.marketRef, sellingLegalEntityRef: otherSeller },
+            sellingLegalEntityRestriction: otherSeller,
+          }),
+          builder,
+        ],
+        ['another module relaying the same staff member', publicationQuestion(), relayScope('content')],
+      ] as const;
+      for (const [name, question, signed] of refused) {
+        const failure = yield* Effect.flip(resolve(question, { persistence: available, scope: signed }));
+        expect({ denied: Schema.is(ReadPermissionDenied)(failure), name }).toEqual({ denied: true, name });
+      }
+    }),
+  );
+
   it.effect('returns safe complete eligible tuples under trusted Storefront context', () =>
     Effect.gen(function* eligibleRead() {
       const input = Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({

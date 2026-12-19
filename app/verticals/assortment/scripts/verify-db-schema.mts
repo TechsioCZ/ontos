@@ -51,6 +51,7 @@ const runtimeRoutines = assortmentRoutines([
   'read_guest_coverage_verification(uuid,uuid,jsonb)',
   'read_guest_purchase_candidates(uuid,uuid,jsonb)',
   'read_guest_visibility_candidates(uuid,uuid,jsonb)',
+  'read_publication_visibility_rules(uuid,jsonb)',
   'record_guest_browse_context(uuid,uuid,jsonb)',
   'record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
   'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',

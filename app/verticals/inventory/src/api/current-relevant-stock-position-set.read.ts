@@ -16,6 +16,7 @@ import {
 
 import { observeRelevantStockPositionSet } from '../persistence/current-relevant-stock-position-set-repository.ts';
 import { currentRelevantStockPositionSetService } from '../services/current-relevant-stock-position-set.service.ts';
+import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 type ServiceFailure = Effect.Error<ReturnType<ReturnType<typeof currentRelevantStockPositionSetService>['read']>>;
 const mapPositionSetReadFailure = (error: ServiceFailure) => {
@@ -45,7 +46,7 @@ export const currentRelevantStockPositionSetRead = defineRead(
       reason:
         'Availability reads the complete candidate Stock Position set for the subject it decides availability for',
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
     accessDeclaration: {
       key: 'commerce.inventory.stock-position.list-relevant',
@@ -56,6 +57,10 @@ export const currentRelevantStockPositionSetRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
+      workloads: ['commerce.channel-publication.owner-reads'],
+    },
     entrypoint: currentRelevantStockPositionSetEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -73,12 +78,14 @@ export const currentRelevantStockPositionSetRead = defineRead(
     input: RelevantStockPositionSetRequest,
     context: ReadHandlerContext<ReturnType<typeof currentRelevantStockPositionSetService>>,
   ) =>
-    context.services.read(input).pipe(
-      Effect.map((result) => ({
-        evidence: { resultCount: result.outcome === 'COMPLETE' ? result.positionRefs.length : 0 },
-        result,
-      })),
-      Effect.mapError(mapPositionSetReadFailure),
+    onlyThroughAvailability(context.scope, () =>
+      context.services.read(input).pipe(
+        Effect.map((result) => ({
+          evidence: { resultCount: result.outcome === 'COMPLETE' ? result.positionRefs.length : 0 },
+          result,
+        })),
+        Effect.mapError(mapPositionSetReadFailure),
+      ),
     ),
   (transaction, scope) =>
     Effect.succeed(

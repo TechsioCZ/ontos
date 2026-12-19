@@ -286,6 +286,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   },
   {
     privileges: ['select'],
+    reason: 'Only the Catalog publication source fence triggers may advance its epoch',
+    table: 'catalog.publication_source_epochs',
+  },
+  {
+    privileges: ['select'],
     reason: "Catalog's standard symbol conversions are reference facts only a migration records; runtime reads",
     table: 'catalog.standard_symbol_conversions',
   },
@@ -396,6 +401,7 @@ export const PRICING_RUNTIME_TABLE_GRANTS = [
     privileges: ['select', 'insert'],
     table: 'external_price_source_policy_ends',
   },
+  { privileges: ['select', 'insert'], table: 'price_reduction_declarations' },
   { privileges: ['select'], table: 'fee_set_heads' },
   { privileges: ['select'], table: 'fee_set_revisions' },
   { privileges: ['select'], table: 'fee_set_roots' },

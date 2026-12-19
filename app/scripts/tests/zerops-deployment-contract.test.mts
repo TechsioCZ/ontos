@@ -21,6 +21,8 @@ import {
   gatewayModuleBindingsProblem,
   OWNER_RUNTIME_CONFIGURATIONS,
   SHELL_CREDENTIAL_VARIABLES,
+  UNIT_RUNTIME_VALUES,
+  WORKER_OPERATOR_VALUES,
   requestServiceHoldsModuleCredential,
   SHELL_GATEWAY_BASE_URL_VARIABLE,
 } from '../ops/owner-runtime-configuration.mts';
@@ -291,27 +293,27 @@ it.live(
           );
         }
         const secretHolders = secretHolderSetups(unitId, setups);
-        for (const key of [...credentialVariables, ...operatorValues.map(({ variable }) => variable)]) {
-          const holders = [...environments]
-            .filter(([, environment]) =>
-              Object.entries(environment).some(([name, value]) => name === key || value.includes(key)),
-            )
-            .map(([setup]) => setup);
-          expect(holders).toStrictEqual(secretHolders);
-          for (const setup of secretHolders) {
-            expect(environments.get(setup)?.[key]).toBe(`\${migrator_${key}}`);
+        const heldBy = (keys: readonly string[], holdingSetups: readonly string[]) => {
+          for (const key of keys) {
+            const holders = [...environments]
+              .filter(([, environment]) =>
+                Object.entries(environment).some(([name, value]) => name === key || value.includes(key)),
+              )
+              .map(([setup]) => setup);
+            expect(holders).toStrictEqual(holdingSetups);
+            for (const setup of holdingSetups) {
+              expect(environments.get(setup)?.[key]).toBe(`\${migrator_${key}}`);
+            }
           }
-        }
+        };
+        heldBy([...credentialVariables, ...operatorValues.map(({ variable }) => variable)], secretHolders);
+        // What only a worker reads never reaches the unit's request service.
+        heldBy(
+          configuration.workerCredentialVariables ?? [],
+          secretHolders.filter((setup) => setup !== unitId),
+        );
         // A secret only the request service reads is given to no worker.
-        for (const key of configuration.requestServiceCredentialVariables ?? []) {
-          const holders = [...environments]
-            .filter(([, environment]) =>
-              Object.entries(environment).some(([name, value]) => name === key || value.includes(key)),
-            )
-            .map(([setup]) => setup);
-          expect(holders).toStrictEqual([unitId]);
-          expect(environments.get(unitId)?.[key]).toBe(`\${migrator_${key}}`);
-        }
+        heldBy(configuration.requestServiceCredentialVariables ?? [], [unitId]);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 600_000 },
@@ -328,6 +330,7 @@ const HOSTED_OWNER_CREDENTIALS = [
   { binding: 'commerceOrderOutboxWorkerEntry', variable: 'ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER' },
   { binding: 'paymentOutboxWorkerEntry', variable: 'ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT' },
   { binding: 'symmyIntegrationOutboxWorkerEntry', variable: 'ONTOS_GATEWAY_MODULE_API_KEY_SYMMY_INTEGRATION' },
+  { binding: 'channelPublicationOutboxWorkerEntry', variable: 'ONTOS_GATEWAY_MODULE_API_KEY_CHANNEL_PUBLICATION' },
 ] as const;
 
 it.effect('hands the stage host each hosted owner credential under its own name and never the shared one', () =>
@@ -381,6 +384,36 @@ it('accepts exactly one Shell binding per module credential, all for one composi
       ),
     ),
   ).toMatch(/same composition revision/u);
+});
+
+it('gives the values only an Outbox Worker reads to that worker and the stage host alone', () => {
+  const environments = serviceEnvironments();
+
+  for (const { unitId, variables } of WORKER_OPERATOR_VALUES) {
+    for (const variable of variables) {
+      const holders = [...environments].filter(([, environment]) => variable in environment).map(([setup]) => setup);
+
+      expect(holders).toStrictEqual([`${unitId}-worker`, OUTBOX_WORKER_HOST.stageSetup]);
+      for (const setup of holders) {
+        expect(environments.get(setup)?.[variable]).toBe(`\${migrator_${variable}}`);
+      }
+    }
+  }
+});
+
+it('gives the values a unit reads in both its processes to them and the stage host from the migrator', () => {
+  const environments = serviceEnvironments();
+
+  for (const { unitId, variables } of UNIT_RUNTIME_VALUES) {
+    for (const variable of variables) {
+      const holders = [...environments].filter(([, environment]) => variable in environment).map(([setup]) => setup);
+
+      expect(holders).toStrictEqual([unitId, `${unitId}-worker`, OUTBOX_WORKER_HOST.stageSetup]);
+      for (const setup of holders) {
+        expect(environments.get(setup)?.[variable]).toBe(`\${migrator_${variable}}`);
+      }
+    }
+  }
 });
 
 it('gives the Shell the module bindings from the migrator and no other service', () => {
@@ -564,7 +597,8 @@ it('declares a public subdomain at service creation for every non-worker unit an
   const { services: declared } = Schema.decodeUnknownSync(ZeropsImportSchema)(
     parse(readFileSync(new URL('../../zerops-import.yaml', import.meta.url), 'utf-8')),
   );
-  // The shared data plane: PostgreSQL has no unit, and SpiceDB's Docker VM runs the image its unit pins.
+  // The shared data plane: PostgreSQL has no unit, and SpiceDB's Docker VM runs the image its
+  // unit pins.
   expect(
     declared
       .filter(({ hostname }) => INFRASTRUCTURE_HOSTNAMES.has(hostname))

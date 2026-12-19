@@ -166,6 +166,7 @@ const ownerCapabilityPrefixes = {
   pricing: 'commerce.pricing.',
   privacy: 'privacy.core.',
   'storefront-registry': 'commerce.storefront-registry.',
+  tax: 'commerce.tax.',
 } as const;
 
 /** Only a declared capability of this owner can disambiguate a failure. */

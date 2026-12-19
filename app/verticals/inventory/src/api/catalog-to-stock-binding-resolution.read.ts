@@ -21,6 +21,7 @@ import {
   makeDrizzleCatalogToStockBindingPersistence,
 } from '../persistence/catalog-to-stock-binding-repository.ts';
 import { makeDrizzleStockItemRepository } from '../persistence/stock-item-repository.ts';
+import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 export const CatalogToStockBindingResolutionDomainErrorSchema = Schema.Union([
   CatalogToStockBindingResolutionFailure,
@@ -79,7 +80,7 @@ export const catalogToStockBindingResolutionRead = defineRead(
       callers: ['availability'],
       reason: 'Availability resolves the Current Stock Item of the exact Selection the subject asks about',
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
     accessDeclaration: {
       key: 'commerce.inventory.catalog-to-stock-binding.resolve',
@@ -90,6 +91,10 @@ export const catalogToStockBindingResolutionRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
+      workloads: ['commerce.channel-publication.owner-reads'],
+    },
     domainErrorSchema: CatalogToStockBindingResolutionDomainErrorSchema,
     entrypoint: catalogToStockBindingResolutionEntrypoint,
     evidencePolicy: {
@@ -108,34 +113,35 @@ export const catalogToStockBindingResolutionRead = defineRead(
     load: (
       input: CatalogToStockBindingResolutionRequest,
       context: ReadLoadContext<CatalogToStockBindingResolutionServices>,
-    ) => {
-      if (input.demand.catalogSelection.productRef.tenantId !== context.scope.tenantId) {
-        return Effect.fail(notFound());
-      }
-      return context.services.findCurrentConfiguration(input.customerConfigurationId).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => Effect.fail(notFound()),
-            onSome: (configuration) =>
-              configuration.tenantId !== context.scope.tenantId ||
-              configuration.customerConfigurationId !== input.customerConfigurationId
-                ? Effect.fail(notFound())
-                : context.services.resolve(input.demand).pipe(
-                    Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
-                    Effect.mapError(mapResolutionError),
-                    Effect.map((resolution) => ({
-                      evidence: { resultCount: 1 },
-                      result: {
-                        customerConfigurationId: input.customerConfigurationId,
-                        outcome: 'RESOLVED' as const,
-                        resolution,
-                      },
-                    })),
-                  ),
-          }),
-        ),
-      );
-    },
+    ) =>
+      onlyThroughAvailability(context.scope, () => {
+        if (input.demand.catalogSelection.productRef.tenantId !== context.scope.tenantId) {
+          return Effect.fail(notFound());
+        }
+        return context.services.findCurrentConfiguration(input.customerConfigurationId).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.fail(notFound()),
+              onSome: (configuration) =>
+                configuration.tenantId !== context.scope.tenantId ||
+                configuration.customerConfigurationId !== input.customerConfigurationId
+                  ? Effect.fail(notFound())
+                  : context.services.resolve(input.demand).pipe(
+                      Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution),
+                      Effect.mapError(mapResolutionError),
+                      Effect.map((resolution) => ({
+                        evidence: { resultCount: 1 },
+                        result: {
+                          customerConfigurationId: input.customerConfigurationId,
+                          outcome: 'RESOLVED' as const,
+                          resolution,
+                        },
+                      })),
+                    ),
+            }),
+          ),
+        );
+      }),
   },
   catalogToStockBindingResolutionServices,
 );

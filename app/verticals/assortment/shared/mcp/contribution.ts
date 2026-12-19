@@ -100,6 +100,8 @@ export const assortmentMcpContribution = defineOntosMcpContribution({
       },
     },
     'discovery-disclosure': OntosMcpHidden,
+    // Owner-to-owner read of Channel Publication's public feeds and sitemaps; never an agent tool.
+    'publication-disclosure': OntosMcpHidden,
     purchase: {
       title: {
         cs: 'Posouzení možnosti nákupu sortimentu',

@@ -8,6 +8,10 @@ import {
   PackageDefinitionSelectionRevisionSchema,
   SetCompositionSelectionRevisionSchema,
 } from '@app/catalog-selection-contracts/catalog-selection';
+import {
+  CatalogDefinitionOriginSchema,
+  CatalogIdenticalItemCountSchema,
+} from '@app/catalog-selection-contracts/catalog-publication-source';
 import { CatalogIdentityScopeSchema } from '@app/catalog-selection-contracts/identity-scope';
 import { PackageDefinitionRefSchema } from '../resources/package-definition.ts';
 
@@ -38,8 +42,12 @@ export const PackageDefinitionContentInputSchema = Schema.Struct({
   configurationKey: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isTrimmed()).pipe(Schema.brand('CatalogPackageConfigurationKey')),
   ),
+  /** Who put this pack together. Unstated is unknown and never assumed. */
+  definedBy: Schema.optionalKey(CatalogDefinitionOriginSchema),
   effectiveAt: CatalogRevisionInstantSchema,
   form: CatalogIdentityScopeSchema,
+  /** How many identical pieces a merchant's own multipack holds; stated, never derived from the amount and Unit. */
+  identicalItemCount: Schema.optionalKey(CatalogIdenticalItemCountSchema),
   lower: Schema.optionalKey(
     Schema.Struct({ count: positiveWhole, revision: PackageDefinitionSelectionRevisionSchema }),
   ),
