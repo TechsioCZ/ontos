@@ -7,9 +7,7 @@ import type {
   StorefrontSearchFilters,
 } from '@app/storefront-foundation/render/view';
 import { Button } from '@techsio/ui-kit/atoms/button';
-// oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- The URL controls facet selections.
 import { Checkbox } from '@techsio/ui-kit/atoms/checkbox';
-// oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- Uncontrolled bounds navigate to a listing URL.
 import { Input } from '@techsio/ui-kit/atoms/input';
 import { Match, Schema } from 'effect';
 import { useRef } from 'react';

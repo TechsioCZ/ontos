@@ -1,5 +1,4 @@
 import type { StorefrontSearchSort } from '@app/storefront-foundation/render/view';
-// oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- The selection navigates to a listing URL.
 import { Select } from '@techsio/ui-kit/molecules/select';
 import type { Labels } from '../storefront/labels.ts';
 

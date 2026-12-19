@@ -1,7 +1,5 @@
 import { Button } from '@techsio/ui-kit/atoms/button';
-// oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- Hidden GET parameters mirror navigation state; they have no editable fields.
 import { Input } from '@techsio/ui-kit/atoms/input';
-// oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- Navigation suggestions control a GET URL, not an editable domain field.
 import { Combobox } from '@techsio/ui-kit/molecules/combobox';
 import { SearchForm } from '@techsio/ui-kit/molecules/search-form';
 import { useState } from 'react';
@@ -47,7 +45,6 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
   const { box, exact, link } = labels.search;
   return (
     <search aria-label={box.label}>
-      {/* oxlint-disable-next-line effect-native/no-hand-rolled-form-state -- Native GET navigation needs the form landmark; SearchForm cancels Enter. */}
       <form action={SEARCH_PATH} aria-label={box.label} method="get">
         <Input name="lang" type="hidden" value={language} />
         <Input name="q" type="hidden" value={text} />
