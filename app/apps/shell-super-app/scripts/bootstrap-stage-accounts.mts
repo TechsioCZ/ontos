@@ -1,7 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off processEnv:off -- Existing compatibility boundary; expires: 2026-12-31.
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
-import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
+import {
+  AccessChangesStoreLive,
+  makeAccessChangesDrizzleStore,
+} from '@app/core-runtime/access/changes/persistence/drizzle-store';
+import { AccessChangesStore } from '@app/core-runtime/access/changes/role-revision';
 import {
   makeAccessProjectionCompiler,
   makeAccessProjectionTransport,
@@ -16,7 +20,7 @@ import { AccessTeamStoreLive } from '@app/core-runtime/access/intent/teams';
 import { TenantIntentLoaderLive } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import { AccessWriteJournalStoreLive } from '@app/core-runtime/access/lifecycle/persistence/journal-store';
 import type { SpiceDbConfigValue } from '@app/core-runtime/access/spicedb-config';
-import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { CoreDatabase } from '@app/core-runtime/db/client';
 import { readStageAccountsFileContents } from '@app/core-runtime/install/stage-accounts-file';
 import { loadStageContextBootstrapConfiguration } from '@app/core-runtime/install/stage-context-bootstrap';
@@ -130,10 +134,27 @@ const stageApprovedModules = Effect.fn('StageAccountsBootstrap.approvedModules')
   );
 });
 
+/**
+ * The release store of one stage run, over the administrative login: the runtime role only reads access catalog
+ * releases (runtime-role-grants), so only this login publishes the first one. It is built from the store constructor,
+ * never from `AccessChangesStoreLive`, which layer memoization would share with the runtime stores of the same graph.
+ */
+const stageReleasePublisher = (admin: DatabaseConnectionPair['admin']) =>
+  Layer.effect(
+    AccessChangesStore,
+    makeCoreDatabase(admin, DATABASE_POOLS.operator).pipe(
+      Effect.map(({ executor }) =>
+        makeAccessChangesDrizzleStore({ enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT, executor }),
+      ),
+    ),
+  );
+
 /** One native installation graph, including the enrollment required by scoped identity bootstrap writes. */
 export const makeStageInstallationRuntime = (
   database: Layer.Layer<CoreDatabase, DatabaseConnectionError>,
   engine: Layer.Layer<AccessProjectionCompiler>,
+  /** The only store that publishes an access catalog release: the administrative login's (runtime-role-grants). */
+  releasePublisher: Layer.Layer<AccessChangesStore, DatabaseConnectionError>,
   approvedCompositionRevision?: string,
 ) => {
   const memberships = AccessMembershipStoreLive;
@@ -149,7 +170,9 @@ export const makeStageInstallationRuntime = (
     AccessPeopleStoreLive,
     AccessTeamStoreLive,
   ).pipe(Layer.provide(platform));
-  const catalog = makeAccessCatalogSnapshotWriterLive(approvedCompositionRevision).pipe(Layer.provide(stores));
+  const catalog = makeAccessCatalogSnapshotWriterLive(approvedCompositionRevision).pipe(
+    Layer.provide(releasePublisher),
+  );
   const writer = AccessProjectionWriterLive.pipe(Layer.provide(Layer.mergeAll(stores, platform)));
   const bootstrap = TenantAccessBootstrapLive.pipe(Layer.provide(Layer.mergeAll(stores, platform, catalog, writer)));
   return Layer.mergeAll(bootstrap, writer, catalog, stores, platform) satisfies Layer.Layer<
@@ -235,7 +258,12 @@ export const makeStageAccountsRuntime = (
     ).pipe(Effect.map((transport) => makeAccessProjectionCompiler(transport))),
   );
   return Layer.mergeAll(
-    makeStageInstallationRuntime(database, engine, approvedCompositionRevision),
+    makeStageInstallationRuntime(
+      database,
+      engine,
+      stageReleasePublisher(connections.databases.admin),
+      approvedCompositionRevision,
+    ),
     makeStageAccountsAuthDatabase(connections.databases),
   ).pipe(Layer.provide(FinitePoolsLive));
 };

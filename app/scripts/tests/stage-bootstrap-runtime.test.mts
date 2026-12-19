@@ -2,6 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { DatabaseIdentityEnrollmentContext } from '@app/core-runtime';
 import { TenantAccessBootstrap } from '@app/core-runtime/access/bootstrap';
 import { AccessMembershipStore } from '@app/core-runtime/access/intent/memberships';
+import { AccessChangesStore } from '@app/core-runtime/access/changes/role-revision';
 import { AccessProjectionCompiler } from '@app/core-runtime/access/intent/projection-compiler';
 import { AccessProjectionWriter } from '@app/core-runtime/access/intent/projection-writer';
 import { CoreDatabase } from '@app/core-runtime/db/client';
@@ -54,7 +55,11 @@ it.effect('builds the production installation graph with the actual Shell enroll
         ),
       );
       const context = yield* Layer.build(
-        makeStageInstallationRuntime(database, Layer.mock(AccessProjectionCompiler, {})),
+        makeStageInstallationRuntime(
+          database,
+          Layer.mock(AccessProjectionCompiler, {}),
+          Layer.mock(AccessChangesStore, {}),
+        ),
       );
       expect(Context.get(context, DatabaseIdentityEnrollmentContext)).toBe(SHELL_DATABASE_IDENTITY_ENROLLMENT);
       expect(Context.get(context, TenantAccessBootstrap).bootstrapTenantAccess).toBeDefined();
