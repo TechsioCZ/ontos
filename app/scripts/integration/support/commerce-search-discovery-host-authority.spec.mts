@@ -3,13 +3,12 @@ import { randomUUID } from 'node:crypto';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { stageScopeOf } from '@app/core-runtime/install/stage-context-bootstrap';
 import { makeLiveOperationFixture, provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
-import { issueGatewayContext } from '@app/shared-contracts';
+import { STOREFRONT_CLIENT_WORKLOAD_KEY, issueGatewayContext } from '@app/shared-contracts';
 import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { PgClient } from '@effect/sql-pg';
@@ -24,8 +23,11 @@ import {
   shellAuthenticationApiContract,
 } from '../../../apps/shell-super-app/shared/browser-api.ts';
 import type { SystemWorkloadEnrollmentResponseSchema } from '../../../apps/shell-super-app/shared/browser-api.ts';
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import { PrincipalIdSchema, TenantIdSchema } from '../../../packages/core-runtime/src/access/ids.ts';
 import { writeWorkloadBindings } from '../../../packages/core-runtime/src/access/workloads/binding-store.ts';
+import { writeWorkloadCompanyBindings } from '../../../packages/core-runtime/src/access/workloads/company-bindings.ts';
+import { AccessWorkloadCompanyBindingIdSchema } from '../../../packages/core-runtime/src/access/workloads/company-store.ts';
 import { AccessWorkloadBindingIdSchema } from '../../../packages/core-runtime/src/access/workloads/store.ts';
 import { changeStorefrontClientEnrollment } from '../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import { WorkloadKeySchema } from '../../../packages/core-runtime/src/authorization/access-declaration.ts';
@@ -139,8 +141,6 @@ const requesterBindings = [
   'commerce.assortment.discovery-build-facts',
   'commerce.customer-context.discovery-build-facts',
 ] as const;
-/** The fixture's own transactions install their scope with no owner database identity enrolled. */
-const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 /**
  * Demo's enrolment binds only the worker's own key (MERGING.md V52): it answers the enrolled worker Principal, and
  * the fixture binds the requester workloads to that Principal separately.
@@ -189,6 +189,8 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       : grantedCapabilityKeys;
   const database = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
+    // Enroll what the deployed bootstrap enrolls: the Shell registers Party Registry gateway scope grants here.
+    databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
     mode: 'schema-only',
     purpose: 'implementation-1096-registered-workload-gateway',
   });
@@ -217,6 +219,49 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   const runtimeExecutor = yield* testCoreDatabase.pipe(
     Effect.provideService(PgClient.PgClient, yield* PgClient.make({ url: runtimeConnectionString })),
   );
+  // The fixture's binding scope is installed under the same enrollment as the clone.
+  const bindingDatabase = { enrollment: APP_DATABASE_IDENTITY_ENROLLMENT, executor: runtimeExecutor };
+  /**
+   * Demo admits a workload as a module call's subject only in the company registered for its active binding (D6, O73),
+   * so the fixture registers the selling company of each binding it relies on, as DEV's register-stage-workloads does.
+   */
+  const registerCompany = Effect.fn('Discovery.registerCompany')(function* registerCompany(
+    scope: Parameters<typeof writeWorkloadCompanyBindings>[1],
+    legalEntityId: string,
+    bindings: readonly {
+      readonly bindingId: typeof AccessWorkloadBindingIdSchema.Type;
+      readonly tenantId: typeof TenantIdSchema.Type;
+    }[],
+  ) {
+    const createdAt = yield* DateTime.nowAsDate;
+    yield* writeWorkloadCompanyBindings(bindingDatabase, scope, {
+      bindings: bindings.map(({ bindingId, tenantId }) => ({
+        companyBindingId: AccessWorkloadCompanyBindingIdSchema.make(randomUUID()),
+        createdAt,
+        incarnation: AccessWorkloadCompanyBindingIdSchema.make(randomUUID()),
+        legalEntityId: LegalEntityIdSchema.make(legalEntityId),
+        tenantId,
+        workloadBindingId: bindingId,
+      })),
+    });
+  });
+  /** A Storefront Client acts for its selling company once that company is registered for its active binding. */
+  const registerClientCompany = Effect.fn('Discovery.registerClientCompany')(function* registerClientCompany(
+    scope: Parameters<typeof writeWorkloadCompanyBindings>[1],
+    client: { readonly legalEntityId: string; readonly principalId: string; readonly tenantId: string },
+  ) {
+    const rows = yield* admin`select binding_id as "bindingId", tenant_id as "tenantId"
+      from core.access_workload_bindings
+      where tenant_id = ${client.tenantId} and principal_id = ${client.principalId}
+        and workload_key = ${STOREFRONT_CLIENT_WORKLOAD_KEY} and status = 'active'`;
+    const [clientBinding, ...others] = yield* Schema.decodeUnknownEffect(
+      Schema.Array(Schema.Struct({ bindingId: AccessWorkloadBindingIdSchema, tenantId: TenantIdSchema })),
+    )(rows);
+    if (clientBinding === undefined || others.length > 0) {
+      return yield* Effect.fail(unavailable('storefront client workload binding'));
+    }
+    return yield* registerCompany(scope, client.legalEntityId, [clientBinding]);
+  });
   const {
     bindingReaderId,
     clientId: retailClientId,
@@ -316,13 +361,12 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       tenantId: TenantIdSchema.make(tenantId),
       workloadKey: WorkloadKeySchema.make(workloadKey),
     });
-    const bindingDatabase = { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor: runtimeExecutor };
+    const requesterRows = requesterBindings.map((key) => binding(requester.principalId, key));
     yield* writeWorkloadBindings(bindingDatabase, scope, {
-      bindings: [
-        ...requesterBindings.map((key) => binding(requester.principalId, key)),
-        ...(primary ? [binding(bindingReaderId, 'core.identity-provider')] : []),
-      ],
+      bindings: [...requesterRows, ...(primary ? [binding(bindingReaderId, 'core.identity-provider')] : [])],
     });
+    // The reader binding passed before without a company; only the requester's bindings act for the seller.
+    yield* registerCompany(scope, legalEntityId, requesterRows);
     const bootstrap = Effect.gen(function* bootstrap() {
       const apiKey = yield* shell.issueFixtureProviderKey(requester);
       yield* bindCustomerFixtureProviderKey(admin, requester, apiKey.providerKeyId);
@@ -346,9 +390,9 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     if (Option.isNone(worker)) {
       return yield* Effect.fail(unavailable('projection worker workload enrollment'));
     }
-    yield* writeWorkloadBindings(bindingDatabase, scope, {
-      bindings: requesterBindings.map((key) => binding(worker.value, key)),
-    });
+    const workerRows = requesterBindings.map((key) => binding(worker.value, key));
+    yield* writeWorkloadBindings(bindingDatabase, scope, { bindings: workerRows });
+    yield* registerCompany(scope, legalEntityId, workerRows);
 
     const buyer = yield* identity
       .issueSelfApiKey({
@@ -365,6 +409,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       rebindRevoked: false,
       tenantId,
     });
+    yield* registerClientCompany(scope, { legalEntityId, principalId: clientId, tenantId });
     const managedKey = (name: string, holder: typeof clientId) =>
       identity
         .issueManagedApiKey({
@@ -524,6 +569,11 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         principalId: clientId,
         reason: 'Second Czech storefront discovery',
         rebindRevoked: false,
+        tenantId: first.tenantId,
+      });
+      yield* registerClientCompany(authority.scope, {
+        legalEntityId: first.legalEntityId,
+        principalId: clientId,
         tenantId: first.tenantId,
       });
       const key = yield* managedKey('D26 discovery second storefront', clientId);
