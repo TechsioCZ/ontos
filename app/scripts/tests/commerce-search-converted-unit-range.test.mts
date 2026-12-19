@@ -214,7 +214,7 @@ const laneFacets = Effect.fn('laneFacets')(function* laneFacets(standardConversi
   const candidate = {
     _tag: 'CANDIDATE',
     brand: { kind: 'UNKNOWN' },
-    categories: { ancestors: [], direct: [], revision: { assignments: 1, hierarchy: 2 } },
+    categories: { ancestors: [], direct: [] },
     docDigest: 'b'.repeat(64),
     lifecycle: 'ACTIVE',
     locale: 'cs-CZ',
@@ -226,7 +226,7 @@ const laneFacets = Effect.fn('laneFacets')(function* laneFacets(standardConversi
     vector: {
       attributes: family,
       brand: { ...family, state: 'ESTABLISHED_EMPTY' },
-      classification: { assignments: 1, hierarchy: 2 },
+      classification: { ...family, state: 'ESTABLISHED_EMPTY' },
       codes: { ...family, state: 'ESTABLISHED_EMPTY' },
       localized: { revision: 1, state: 'PRESENT' },
       measurementUnits: family,
