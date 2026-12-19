@@ -1,6 +1,9 @@
+import { Checkbox } from '@techsio/ui-kit/atoms/checkbox';
+import { Label } from '@techsio/ui-kit/atoms/label';
 import { labelsOf } from '../storefront/labels.ts';
 import { SiteHeader } from '../storefront/site-header.tsx';
 import { SearchFacetsView } from './search-facets-view.tsx';
+import { toggleInStock } from './search-filters.ts';
 import { SearchRefusalView, SearchResultsView } from './search-hits-view.tsx';
 import { SearchPagingView } from './search-paging-view.tsx';
 import { SearchSortView } from './search-sort-view.tsx';
@@ -33,6 +36,16 @@ const Listing = ({ apply, audience, state }: ListingProps) => {
   const restart = answer?.outcome === 'REFUSED' && answer.reason === 'SEARCH_RESTART_REQUIRED';
   return (
     <>
+      {state.filters.stock !== undefined && (
+        <Label htmlFor="selected-stock">
+          <Checkbox
+            checked
+            id="selected-stock"
+            onChange={() => apply(withFilters(state, toggleInStock(state.filters)))}
+          />
+          {labels.search.facets.inStock}
+        </Label>
+      )}
       {page !== undefined && (
         <aside>
           <SearchFacetsView

@@ -23,3 +23,9 @@ it('refuses invalid addresses', () => {
 it('asks for text without a query or filters', () => {
   expect(render('?lang=cs-CZ')).toContain(labels.search.results.emptyQuery);
 });
+it('renders the selected stock filter before the list answers', () => {
+  const filters = encodeURIComponent(JSON.stringify({ stock: { inStock: true } }));
+  const html = render(`?q=drz&lang=cs-CZ&filters=${filters}`);
+  expect(html).toContain(labels.search.facets.inStock);
+  expect(html).toContain('checked=""');
+});

@@ -105,16 +105,23 @@ const answerOf = (question: SearchQuestion): SearchAnswer => {
   if (kind === 'list') {
     return {
       answer: {
-        facets: {
-          items: [
-            {
-              key: { kind: 'category' },
-              kind: 'values',
-              values: categories.map(({ categoryId }) => ({ count: 12, value: { categoryId, kind: 'category' } })),
-            },
-          ],
-          state: 'ready',
-        },
+        facets:
+          question.filters.stock === undefined
+            ? {
+                items: [
+                  {
+                    key: { kind: 'category' },
+                    kind: 'values',
+                    values: categories.map(({ categoryId }) => ({
+                      count: 12,
+                      value: { categoryId, kind: 'category' },
+                    })),
+                  },
+                  { count: 3, key: { kind: 'stock' }, kind: 'in_stock' },
+                ],
+                state: 'ready',
+              }
+            : { state: 'unavailable' },
         items: ['C', 'A', 'B'].map(product),
         sort: question.sort,
         state: 'results',
@@ -309,6 +316,21 @@ test.describe('interactive search', () => {
     expect(await page.evaluate(() => window.__marker)).toBe(1);
     expect(await page.evaluate((prior) => Math.abs(window.scrollY - prior), beforeSort)).toBeLessThanOrEqual(2);
     await expect(sort).toBeFocused();
+  });
+  test('removes stock even after facets become unavailable', async ({ page }) => {
+    await serve(page);
+    await page.goto(search);
+    await page.evaluate(() => {
+      window.__marker = 1;
+    });
+    const stock = page.getByRole('checkbox', { name: /Skladem/u });
+    await stock.click();
+    await expect(page).toHaveURL(/stock/u);
+    await expect(page.getByRole('main')).toContainText('Počty u filtrů nyní nelze určit');
+    await expect(stock).toBeChecked();
+    await stock.click();
+    await expect(page).not.toHaveURL(/stock/u);
+    expect(await page.evaluate(() => window.__marker)).toBe(1);
   });
   test('withholds products when the current answer echoes a different audience', async ({ page }) => {
     await serve(page);

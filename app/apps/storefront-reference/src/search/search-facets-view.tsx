@@ -99,14 +99,13 @@ export const SearchFacetsView = ({
       <h2>{words.heading}</h2>
       {facets.items.map((facet, index) => {
         if (facet.kind === 'in_stock') {
+          if (filters.stock !== undefined) {
+            return null;
+          }
           const id = `facet-${index}-stock`;
           return (
             <Label htmlFor={id} key={facet.key.kind}>
-              <Checkbox
-                checked={filters.stock?.inStock === true}
-                id={id}
-                onChange={() => onFilters(toggleInStock(filters))}
-              />
+              <Checkbox checked={false} id={id} onChange={() => onFilters(toggleInStock(filters))} />
               {words.inStock} {words.count.replace('{count}', () => String(facet.count))}
             </Label>
           );
