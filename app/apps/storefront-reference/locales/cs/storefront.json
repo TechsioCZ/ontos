@@ -95,6 +95,32 @@
     "exact": {
       "variant": "Přesná varianta",
       "package": "Přesné balení"
+    },
+    "results": {
+      "heading": "Výsledky pro „{query}“",
+      "products": "Produkty",
+      "categories": "Kategorie",
+      "content": "Obsah",
+      "total": "Počet produktů: {total}",
+      "none": "Nic nebylo nalezeno",
+      "emptyQuery": "Napište, co hledáte",
+      "pending": "Načítání výsledků",
+      "noPrice": "Pro vás není stanovena cena",
+      "pricingUnavailable": "Ceny nyní nelze zobrazit",
+      "packagePrice": "Cena balení",
+      "variantPrice": "Cena varianty",
+      "codeMatch": "Shoda podle kódu {code}",
+      "historicalCode": "Shoda podle dřívějšího kódu {code}"
+    },
+    "refusal": {
+      "ACCESS_DENIED": "K těmto výsledkům nemáte přístup.",
+      "COMPANY_REQUIRED": "Vyberte firmu pro vyhledávání.",
+      "MARKET_REQUIRED": "Vyberte trh pro vyhledávání.",
+      "PRODUCT_DATA_UNAVAILABLE": "Údaje o produktech nejsou dostupné.",
+      "REQUEST_INVALID": "Požadavek na vyhledávání není platný.",
+      "SEARCH_RESTART_REQUIRED": "Spusťte vyhledávání znovu.",
+      "SEARCH_UNAVAILABLE": "Vyhledávání nyní není dostupné.",
+      "SIGN_IN_REQUIRED": "Pro vyhledávání se přihlaste."
     }
   }
 }
