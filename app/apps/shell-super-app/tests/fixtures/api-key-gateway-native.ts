@@ -21,6 +21,7 @@ import {
   GatewayRateLimitedProblemSchema,
   GatewayUnavailableProblemSchema,
   GatewayInternalProblemSchema,
+  GatewayRefusalReasonSchema,
 } from '@app/shared-contracts';
 import { NodeHttpServer, NodeSocketServer } from '@effect/platform-node';
 import {
@@ -289,6 +290,8 @@ export const ShellNativeGatewayDiagnosticSchema = Schema.Struct({
     Schema.Literal('unclassified'),
     ...ShellNativeGatewayProblemSchema.members.map((problem) => problem.fields._tag),
   ]),
+  /** The Shell's stated refusal reason: a closed set of codes, never a credential. */
+  reason: Schema.optionalKey(GatewayRefusalReasonSchema),
   status: Schema.Int.check(Schema.isGreaterThanOrEqualTo(100), Schema.isLessThanOrEqualTo(599)),
 });
 export const ShellNativeGatewayDiagnosticsCommandSchema = Schema.TaggedStruct(gatewayDiagnosticsTag, {});

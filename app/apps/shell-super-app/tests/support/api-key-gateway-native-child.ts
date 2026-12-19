@@ -410,16 +410,21 @@ const serve = Effect.scoped(
             pathname === `${shellAuthenticationApiContract.apiPrefix}/auth/delegated/gateway-context`
           ) {
             const problem = response.ok
-              ? Effect.succeed('success' as const)
+              ? Effect.succeed({ problem: 'success' as const })
               : Effect.tryPromise({
                   catch: unavailable,
                   try: async () => await response.clone().json(),
                 }).pipe(
                   Effect.flatMap(Schema.decodeUnknownEffect(ShellNativeGatewayProblemSchema)),
-                  Effect.map((error) => error._tag),
-                  Effect.catch(() => Effect.succeed('unclassified' as const)),
+                  // The reason the Shell states in its problem body (`withRefusalReason`), when it states one.
+                  Effect.map((error) =>
+                    'reason' in error && error.reason !== undefined
+                      ? { problem: error._tag, reason: error.reason }
+                      : { problem: error._tag },
+                  ),
+                  Effect.catch(() => Effect.succeed({ problem: 'unclassified' as const })),
                 );
-            const outcome = { problem: yield* problem, status: response.status };
+            const outcome = { ...(yield* problem), status: response.status };
             yield* Ref.update(gatewayOutcomes, (previous) => [...previous, outcome].slice(-32));
             yield* Ref.update(gatewayTotal, (count) => count + 1);
           }
