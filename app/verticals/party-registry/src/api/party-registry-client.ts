@@ -51,6 +51,7 @@ export {
 } from '../../shared/api.ts';
 export type { PartyDetailResponse } from '../../shared/api.ts';
 
+export { executeViesLookupWithAuthorization } from './vies-lookup-client.ts';
 export { executeAresLookupWithAuthorization, executeAresLookup } from './ares-lookup-client.ts';
 export type { AresLookupClientOptions } from './ares-lookup-client.ts';
 export {

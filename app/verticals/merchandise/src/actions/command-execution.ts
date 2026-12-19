@@ -9,6 +9,7 @@ import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { MerchandisePermissionDenied } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseCommandPayload } from '../../shared/actions/apply-command.ts';
 import { AKROS_LEGAL_ENTITY_ID } from '../../shared/actions/command-guard.ts';
+import { billingVies } from '../services/billing-vies.ts';
 import { merchandiseStaffTarget } from '../services/merchandise-staff-index.service.ts';
 import { persistenceService, prepareCommandTax, prepareMerchandiseCommand } from '../services/persistence.service.ts';
 
@@ -51,6 +52,13 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
     }
     const preparedAt = yield* DateTime.now;
     yield* prepareMerchandiseCommand(payload.command, context.scope);
+    const { command } = payload;
+    const vies =
+      Predicate.isTagged(command, 'PlaceStorefrontOrder') &&
+      command.dryRun !== true &&
+      command.billingCompany?.dic !== undefined
+        ? yield* billingVies(command.billingCompany.dic, context.scope)
+        : undefined;
     const tax = yield* prepareCommandTax(payload.command, context.scope, context.transaction);
     const factory: ActionServiceFactory<Services, Requirements> = Effect.fn('Merchandise.revalidatePreparedGrants')(
       function* revalidatePreparedGrants(transaction, scope, compositionRevision) {
@@ -70,7 +78,7 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
           });
         }
         return yield* persistenceService(transaction, {
-          prepared: { actionInvocationId: context.actionInvocationId, payload, tax },
+          prepared: { actionInvocationId: context.actionInvocationId, payload, tax, vies },
           scope,
         });
       },

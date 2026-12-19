@@ -46,6 +46,11 @@
           "vatId": "DIČ"
         },
         "create": {
+          "viesLOADING": "VIES: checking VAT ID…",
+          "viesVALID": "VIES: intra-EU registration confirmed",
+          "viesINVALID": "VIES: intra-EU registration not confirmed",
+          "viesUNAVAILABLE": "VIES: VAT ID unverified – service unavailable",
+          "viesMismatch": "The VIES name differs from the ARES name: {{name}}.",
           "aresDone": "Details loaded from ARES.",
           "aresDuplicate": "A customer with this company ID is already on record. No new record will be created.",
           "aresDuplicateNamed": "The customer {{name}} with this company ID is already on record. No new record will be created.",

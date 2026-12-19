@@ -37860,6 +37860,12 @@
                               "NOT_OFFERED_IN_MARKET"
                             ]
                           },
+                          "field": {
+                            "type": "string",
+                            "enum": [
+                              "billingCompany.dic"
+                            ]
+                          },
                           "currentUnitPriceMinor": {
                             "type": "integer",
                             "minimum": 0,

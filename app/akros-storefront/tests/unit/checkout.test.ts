@@ -11,6 +11,16 @@ import {
   validateMethods,
 } from "@/features/checkout/checkout-state";
 
+const check = (vatId: string) =>
+  validateAddresses({ ...createCheckoutDraft(), vatId }, ["CZ"]).vatId;
+it("requires a Czech DIČ with 8–10 digits only when entered", () => {
+  expect(check("")).toBeUndefined();
+  expect(check(" cz01234567 ")).toBeUndefined();
+  expect(check("CZ1234567890")).toBeUndefined();
+  expect(check("CZ1234567")).toContain("DIČ");
+  expect(check("CZ01234567X")).toContain("DIČ");
+});
+
 const cart: CartState = {
   lines: [
     {

@@ -274,6 +274,9 @@ export const POST = async (request: Request) => {
           })
         : undefined;
       const issues = ownerIssues.map((issue) => {
+        if (issue.code === "NOT_FOUND" && issue.field === "billingCompany.dic") {
+          return { code: "INVALID_VAT_ID", message: t.checkout.errors.invalidVatId };
+        }
         const context = parseOwnerIssue(issue);
         const line = cart.lines.find(
           (l) =>

@@ -641,6 +641,8 @@ export const sk: Dictionary = {
       cartUnverifiable: (issues: string) =>
         `Košík teraz nemožno overiť. ${issues} Vráťte sa do košíka a skontrolujte dostupnosť a množstvo.`,
       enableStorage: "Povoľte úložisko pre túto stránku.",
+      invalidVatId:
+        "VIES nepotvrdil registráciu DIČ pre obchod v EÚ. Opravte DIČ alebo ho vynechajte.",
       marketClosed:
         "Tento trh teraz objednávky neprijíma. Košík zostáva zachovaný, skúste to prosím neskôr.",
       methodsNoLongerOffered:
@@ -835,6 +837,7 @@ export const sk: Dictionary = {
       postalCode: (example: string) =>
         example === "" ? "Zadajte platné PSČ." : `Zadajte PSČ v tvare ${example}.`,
       required: "Vyplňte toto pole.",
+      vatId: "DIČ musí obsahovať CZ a 8 až 10 číslic.",
     },
     verifyingLogin: "Overujem prihlásenie…",
   },

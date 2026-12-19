@@ -25358,7 +25358,8 @@
               "fields": [
                 "normalizedValue",
                 "originalInputDigits",
-                "externalEvidence"
+                "externalEvidence",
+                "vies"
               ],
               "key": "party.registry.official-identifier-value.read",
               "kind": "field_read",
@@ -25406,7 +25407,8 @@
               "fields": [
                 "items.normalizedValue",
                 "items.originalInputDigits",
-                "items.externalEvidence"
+                "items.externalEvidence",
+                "items.vies"
               ],
               "key": "party.registry.official-identifier-value.read-history",
               "kind": "field_read",
@@ -26776,6 +26778,42 @@
             "moduleKey": "party.registry",
             "role": "api",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "party.registry.vies-lookup.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "party-identity",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.vies-lookup",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "merchandise"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client",
+              "demo.storefront-client"
+            ]
           }
         }
       ],

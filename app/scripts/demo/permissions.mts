@@ -90,6 +90,7 @@ export const pipelineWriterKeys = [
 /** Reviewed existing human Party reads. CRM workload-purpose reads are deliberately absent. */
 export const partyHumanReaderKeys = [
   'party.registry.ares-subject.lookup',
+  'party.registry.vies-lookup.read',
   'party.registry.contact-point-value.list',
   'party.registry.contact-point-value.read',
   'party.registry.contact-point.list',
@@ -135,6 +136,7 @@ export const partyHumanReaderKeys = [
 /** Reviewed existing human Party capabilities. The new CRM workload purposes are deliberately absent. */
 export const partyHumanWriterKeys = [
   'party.registry.ares-subject.lookup',
+  'party.registry.vies-lookup.read',
   'party.registry.contact-point-value.list',
   'party.registry.contact-point-value.read',
   'party.registry.contact-point.add',

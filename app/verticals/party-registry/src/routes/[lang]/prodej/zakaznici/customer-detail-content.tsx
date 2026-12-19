@@ -1,3 +1,4 @@
+import { ViesStatus } from './vies-status.tsx';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { DetailList, SaveBar, UnsavedChangesDialog, formatDate, requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
@@ -227,6 +228,8 @@ const CustomerFacts = ({
 }) => {
   const { t } = useModernI18n();
   const hasParty = detail.party !== undefined;
+  const ico = detail.identifierRows.find((row) => row.type === 'ICO');
+  const compareIco = ico === undefined ? undefined : shown[identifierDraftKey(ico.id)]?.trim();
   return (
     <>
       <h3 className="font-semibold">{t(`${CUSTOMER_DETAIL_KEY}.identifiers`)}</h3>
@@ -241,6 +244,13 @@ const CustomerFacts = ({
                 id={key}
                 label={t(`${CUSTOMER_DETAIL_KEY}.${type === 'ICO' ? 'companyId' : 'vatId'}`)}
               />
+              {type === 'CZ_DIC' && (
+                <ViesStatus
+                  compareIco={compareIco}
+                  saved={existing?.normalizedValue === shown[key] ? existing?.vies : undefined}
+                  value={shown[key] ?? ''}
+                />
+              )}
               {existing !== undefined && (
                 <Button
                   appearance="outline"

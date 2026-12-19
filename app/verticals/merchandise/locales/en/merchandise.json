@@ -177,6 +177,8 @@
           "delivery": "Delivery",
           "company": "Company",
           "ico": "Company ID",
+          "viesValid": "Verified",
+          "viesUnavailable": "Unverified – service unavailable",
           "dic": "VAT ID",
           "address": "Address",
           "recipient": "Recipient",

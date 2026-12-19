@@ -215,6 +215,9 @@ export const validateAddresses = (
   if (draft.differentDeliveryAddress) {
     validateAddress(draft.delivery, "delivery");
   }
+  if (draft.vatId.trim() && !/^CZ\d{8,10}$/u.test(draft.vatId.trim().toUpperCase())) {
+    errors.vatId = messages.vatId;
+  }
   if (draft.companyId && !/^\d{8}$/u.test(draft.companyId.trim())) {
     errors.companyId = messages.companyId;
   }

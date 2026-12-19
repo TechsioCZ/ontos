@@ -144,6 +144,7 @@ interface CheckoutContextValue {
   /** The chosen methods' prices changed since the shopper accepted them; no order is sent until they accept again. */
   termsChange: { from: CheckoutTerms; to: CheckoutTerms } | null;
   updateDraft: (update: DraftUpdate) => void;
+  vatIdError?: string;
 }
 
 const CheckoutContext = createContext<CheckoutContextValue | null>(null);
@@ -153,6 +154,7 @@ interface CheckoutState {
   accountReady: boolean;
   draft: CheckoutDraft;
   hydrated: boolean;
+  invalidVatId?: boolean;
   /** An order this page sent and still waits for; a placed one keeps it until its confirmation opens. */
   sending: boolean;
   storageError: string;
@@ -164,7 +166,7 @@ type CheckoutAction =
   | { draft: CheckoutDraft; error: string; type: "hydrate" }
   | { type: "update"; update: DraftUpdate }
   | { error: string; type: typeof storageResultAction }
-  | { error: string; type: typeof submitErrorAction }
+  | { error: string; invalidVatId?: boolean; type: typeof submitErrorAction }
   | { type: "send" }
   | { type: "send-ended" }
   | { type: "submitted" };
@@ -181,10 +183,13 @@ const checkoutReducer = (state: CheckoutState, action: CheckoutAction): Checkout
       return { ...state, draft, hydrated: true, storageError: action.error };
     }
     case "update": {
-      return { ...state, draft: action.update(state.draft) };
+      const draft = action.update(state.draft);
+      return state.invalidVatId === true && draft.vatId !== state.draft.vatId
+        ? { ...state, draft, invalidVatId: false, submitError: "" }
+        : { ...state, draft };
     }
     case submitErrorAction: {
-      return { ...state, submitError: action.error };
+      return { ...state, invalidVatId: action.invalidVatId, submitError: action.error };
     }
     case storageResultAction: {
       return state.storageError === action.error ? state : { ...state, storageError: action.error };
@@ -806,6 +811,7 @@ const submitOrder = async ({
     checkoutDispatch({
       error:
         isFinalAnswer(error) || isCartCheckError(error) ? error.message : errors.saveUnconfirmed,
+      invalidVatId: isCheckoutRejectionError(error) && error.field === "vatId",
       type: submitErrorAction,
     });
     return null;
@@ -823,7 +829,17 @@ const useCheckoutContextValue = ({
   const draftStorageKey = cartStorageId === "default" ? draftKey : `${draftKey}:${cartStorageId}`;
   const pendingKey = `akros-ontos-pending:${cartStorageId}`;
   const [
-    { accountEmail, accountReady, draft, hydrated, sending, storageError, submitError, submitted },
+    {
+      accountEmail,
+      accountReady,
+      draft,
+      hydrated,
+      invalidVatId,
+      sending,
+      storageError,
+      submitError,
+      submitted,
+    },
     checkoutDispatch,
   ] = useReducer(checkoutReducer, undefined, () => ({
     accountEmail: null,
@@ -977,6 +993,7 @@ const useCheckoutContextValue = ({
     submitted,
     termsChange,
     updateDraft: (update) => checkoutDispatch({ type: "update", update }),
+    vatIdError: invalidVatId === true ? errors.invalidVatId : undefined,
   };
 };
 

@@ -695,6 +695,12 @@ describe("real order boundary", () => {
       );
     },
   );
+  it("maps a missing VAT registration to the DIČ field, not a missing product", async () => {
+    ownerRefusal = [{ code: "NOT_FOUND", field: "billingCompany.dic" }];
+    const response = await submit("Company", "PPL", { vatId: "CZ01234567" });
+    expect(response.status).toBe(409);
+    await expect(readOrderResponse(response)).rejects.toMatchObject({ field: "vatId" });
+  });
   it("refuses an order without the shown terms", async () => {
     shownTerms = null;
     const response = await submit();

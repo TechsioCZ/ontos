@@ -257,6 +257,41 @@ it.effect("a customer's order is answered only to that customer", () =>
   }),
 );
 
+it.effect('VIES rejects only a negative answer, preserves VAT and never overrides an order replay', () =>
+  Effect.gen(function* verifyBilling() {
+    const state = yield* seeded;
+    const command = decodeCommand(guestOrder({ billingCompany: { dic: 'CZ01234567' } }));
+    const place = (current: MerchandiseState, status: 'VALID' | 'INVALID' | 'UNAVAILABLE') =>
+      evolveMerchandiseState(current, command, {
+        actor,
+        demoCardGateway: true,
+        now: t0,
+        resourceId: 'inv-company',
+        tax: TEST_TAX,
+        vies: { checkedAt: t0, status },
+      });
+    const rejected = yield* place(state, 'INVALID');
+    expect(rejected.state).toBe(state);
+    expect(rejected.storefrontOrder).toMatchObject({
+      issues: [{ code: 'NOT_FOUND', field: 'billingCompany.dic' }],
+      outcome: 'REJECTED',
+    });
+    const verified = yield* place(state, 'VALID');
+    const pending = yield* place(state, 'UNAVAILABLE');
+    expect(verified.storefrontOrder?.totalVatMinor).toBeGreaterThan(0);
+    expect(pending.storefrontOrder?.totalVatMinor).toBe(verified.storefrontOrder?.totalVatMinor);
+    const row = yield* orderRowOf(
+      { legalEntityId: 'company', tenantId: actor.tenantId },
+      EffectArray.getUnsafe(pending.state.orders, 0),
+    );
+    expect((yield* decodeOrderDocument(row.document)).vies).toEqual({
+      checkedAt: t0,
+      status: 'UNAVAILABLE',
+    });
+    expect((yield* place(pending.state, 'INVALID')).storefrontOrder?.outcome).toBe('REPLAYED');
+  }),
+);
+
 it.effect('PlaceStorefrontOrder persists the billing company independently of the note and replays once', () =>
   Effect.gen(function* companyOrder() {
     const billingCompany = { dic: 'CZ01234567', ico: '01234567', name: 'Firma s.r.o.' };

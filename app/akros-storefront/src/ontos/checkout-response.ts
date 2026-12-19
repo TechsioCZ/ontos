@@ -34,6 +34,7 @@ const rejectionCodes = new Set([
   "SHIPPING_PRICE_CHANGED",
   "PAYMENT_PRICE_CHANGED",
   "TOTAL_CHANGED",
+  "INVALID_VAT_ID",
   "MARKET_UNAVAILABLE",
   "NOT_OFFERED_IN_MARKET",
 ]);
@@ -114,6 +115,9 @@ const json = async <A>(
       )
     ) {
       const { issues } = rejection.value;
+      if (issues.some((issue) => issue.code === "INVALID_VAT_ID")) {
+        throw new CheckoutRejectionError(errors.invalidVatId, "vatId");
+      }
       if (issues.some((issue) => String(issue.code) === "PRICE_CHANGED")) {
         throw new CheckoutPriceError(errors.ownerPriceChanged);
       }

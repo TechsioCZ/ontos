@@ -365,6 +365,9 @@ export interface MerchandiseCommandInput {
   readonly tax: CommandTax;
   /** Set only by persistence after Core Media already applied the gallery change. */
   readonly trustedGallery?: boolean;
+  readonly vies?:
+    | { readonly checkedAt: DateTime.Utc; readonly status: 'VALID' | 'INVALID' | 'UNAVAILABLE' }
+    | undefined;
 }
 
 type CommandOf<Tag extends MerchandiseCommand['_tag']> = Extract<MerchandiseCommand, { readonly _tag: Tag }>;
@@ -4068,6 +4071,24 @@ const priorSubmissionOf = Effect.fn('Merchandise.priorSubmissionOf')(function* p
   return null;
 });
 
+const billingIssues = (vies: MerchandiseCommandInput['vies']) => {
+  const issues: StorefrontIssue[] = [];
+  if (vies?.status === 'INVALID') {
+    issues.push({
+      code: 'NOT_FOUND',
+      field: 'billingCompany.dic',
+      message: 'VIES nepotvrdil registraci DIČ pro obchod v EU. Opravte DIČ nebo ho vynechte.',
+    });
+  }
+  return issues;
+};
+const orderVerification = (vies: MerchandiseCommandInput['vies']): Pick<StoredOrder, 'vies'> => {
+  if (vies === undefined || vies.status === 'INVALID') {
+    return {};
+  }
+  return { vies: { checkedAt: vies.checkedAt, status: vies.status } };
+};
+
 const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(function* placeStorefrontOrder(
   state: MerchandiseState,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -4082,7 +4103,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     return { entityIds: [], state, storefrontOrder: marketUnavailableResult(orderMarket.marketId) };
   }
   const market = pricedMarketOf(orderMarket);
-  const issues: StorefrontIssue[] = [];
+  const issues = billingIssues(input.vies);
   const lines: OrderLine[] = [];
   const requested = { bars: new Map<string, number>(), metres: new Map<string, number>() };
   const debits: (OrderStockStep & WholeBarLedger)[] = [];
@@ -4174,6 +4195,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const placed = {
     channel: 'STOREFRONT',
     checkoutFingerprint: checkoutFingerprint(value),
+    ...orderVerification(input.vies),
     clientRequestId: value.clientRequestId,
     contact: value.contact,
     createdAt: input.now,
@@ -5589,6 +5611,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         readonly payload: MerchandiseCommandPayload;
         /** What Tax answered before the transaction opened; absent when Tax could not be read. */
         readonly tax: PreparedTax;
+        readonly vies?: MerchandiseCommandInput['vies'];
       };
       readonly scope: OperationalScope;
     },
@@ -5776,6 +5799,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const outcome = next === working.state ? ('unchanged' as const) : ('applied' as const);
       return { entityIds, erpDocument: { file, outcome }, revision };
     });
+    const preparedVies = prepared?.vies;
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
       command: Exclude<MerchandiseCommand, AiCommand>,
       expectedRevision: number,
@@ -5865,7 +5889,15 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const storefrontBrand = storefrontBrandOf(legalEntityId);
       const cutting = yield* cutConfiguration(command);
       const demoCardGateway = yield* demoCardGatewayEnabled;
-      const baseInput = { actor, ...cutting, demoCardGateway, now, resourceId, tax } satisfies MerchandiseCommandInput;
+      const baseInput = {
+        actor,
+        ...cutting,
+        demoCardGateway,
+        now,
+        resourceId,
+        tax,
+        vies: preparedVies,
+      } satisfies MerchandiseCommandInput;
       const marketInput = market === undefined ? baseInput : { ...baseInput, market };
       const commandInput: MerchandiseCommandInput =
         storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };

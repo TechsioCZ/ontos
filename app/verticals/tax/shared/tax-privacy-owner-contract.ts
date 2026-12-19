@@ -40,7 +40,8 @@ const scopePartByRef = new Map(
  * Published TAX owner and copy coverage declaration (#956 F16-F17, H "TAX publishes exact owner/copy coverage").
  * Accepted Tax Terms copies are held by Order/Billing snapshots under their own Privacy Owner Contracts; TAX
  * persists none (#907 D2 default (a)). TAX has no external recipient (#907 D5 default: no VIES/ARES/Integration
- * Route). Attribution coverage is observed per Selling Legal Entity, the TAX row-level isolation boundary.
+ * Route). Party Registry checks buyer DIČs independently; its VIES observations do not enter TAX.
+ * Attribution coverage is observed per Selling Legal Entity, the TAX row-level isolation boundary.
  *
  * Minimization at Order Commitment Time (#907 D2 default, ADR-0027): TAX persists only its own `Tax Decision` /
  * `Tax Result` evidence for the finalized Launch Order Tax outcome. TAX never stores a copy of the Order itself

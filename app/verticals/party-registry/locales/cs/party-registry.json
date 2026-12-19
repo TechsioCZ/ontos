@@ -48,6 +48,11 @@
           "vatId": "DIČ"
         },
         "create": {
+          "viesLOADING": "VIES: ověřuji DIČ…",
+          "viesVALID": "VIES: registrace pro obchod v EU potvrzena",
+          "viesINVALID": "VIES: registrace pro obchod v EU nepotvrzena",
+          "viesUNAVAILABLE": "VIES: DIČ neověřeno – služba nedostupná",
+          "viesMismatch": "Název ve VIES se liší od názvu v ARES: {{name}}.",
           "aresDone": "Údaje načteny z ARES.",
           "aresDuplicate": "Zákazník s tímto IČO už v evidenci je. Nový záznam nebude vytvořen.",
           "aresDuplicateNamed": "Zákazník {{name}} s tímto IČO už v evidenci je. Nový záznam nebude vytvořen.",

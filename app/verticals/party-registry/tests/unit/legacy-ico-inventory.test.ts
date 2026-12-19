@@ -26,6 +26,7 @@ const row: typeof partyOfficialIdentifiers.$inferSelect = {
   jurisdiction: 'CZ',
   normalizedValue: '01000004',
   originalInputDigits: null,
+  vies: null,
   state: 'ACTIVE',
   isCurrent: true,
   validFrom: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00Z')),

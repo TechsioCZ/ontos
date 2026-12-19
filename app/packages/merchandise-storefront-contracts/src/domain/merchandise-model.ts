@@ -1004,6 +1004,12 @@ export type OrderChannel = typeof OrderChannelSchema.Type;
 export const OrderSchema = Schema.Struct({
   billingAddress: Schema.optionalKey(OrderAddressSchema),
   billingCompany: Schema.optionalKey(OrderBillingCompanySchema),
+  vies: Schema.optionalKey(
+    Schema.Struct({
+      checkedAt: Schema.DateTimeUtcFromString,
+      status: Schema.Literals(['VALID', 'UNAVAILABLE']),
+    }),
+  ),
   /** Verified commerce-portal subject, supplied only by the trusted storefront server. */
   channel: Schema.optionalKey(OrderChannelSchema),
   customerAccountId: Schema.optionalKey(TextSchema(300)),

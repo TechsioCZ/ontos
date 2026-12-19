@@ -1,3 +1,4 @@
+import { ViesObservationSchema } from './vies.ts';
 import { Schema } from 'effect';
 
 import { PartyOfficialIdentifierRefSchema } from '../resources/party-official-identifier.ts';
@@ -72,6 +73,7 @@ const originalDigitsIssue = (assertion: {
     : 'original ICO digits must normalize to the asserted canonical value';
 
 const officialIdentifierAssertionFields = {
+  vies: Schema.optionalKey(ViesObservationSchema),
   externalEvidence: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(AresAppliedEvidenceSchema))),
   identifierType: OfficialIdentifierTypeSchema,
   namespace: Schema.String,

@@ -131,8 +131,10 @@ export const StorefrontIssueSchema = Schema.Struct({
   availability: Schema.optionalKey(AvailabilitySchema),
   availableQuantity: Schema.optionalKey(Schema.Finite),
   code: StorefrontIssueCodeSchema,
+  /** NOT_FOUND for a VAT registration rather than a cart line. */
   currentUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
   expectedUnitPriceMinor: Schema.optionalKey(MinorAmountSchema),
+  field: Schema.optionalKey(Schema.Literal('billingCompany.dic')),
   message: Schema.String,
   productId: Schema.optionalKey(ProductIdReferenceSchema),
   variantId: Schema.optionalKey(VariantIdReferenceSchema),

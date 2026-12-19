@@ -4,6 +4,7 @@ import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { formatMoney, surfaceTileClassName } from '@app/admin-ui';
 import { orderCurrency } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { OrderAddress } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { DateTime } from 'effect';
 import type { ReactNode } from 'react';
 import type { Order } from '../../../../../shared/apis/records.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
@@ -92,6 +93,13 @@ export const OrderParties = ({
             { label: t(key('company')), value: billingCompany?.name },
             { label: t(key('ico')), value: billingCompany?.ico },
             { label: t(key('dic')), value: billingCompany?.dic },
+            {
+              label: 'VIES',
+              value:
+                order.vies === undefined
+                  ? undefined
+                  : `${t(key(order.vies.status === 'VALID' ? 'viesValid' : 'viesUnavailable'))} · ${DateTime.formatIso(order.vies.checkedAt)}`,
+            },
             { label: t(key('address')), value: billingAddress === undefined ? undefined : addressLine(billingAddress) },
             { label: t('merchandise.ui.email'), value: contact?.email },
             { label: t('merchandise.ui.phone'), value: contact?.phone },

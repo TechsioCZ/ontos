@@ -1,18 +1,8 @@
+import type { lookupAres } from './registry-lookups.ts';
+import { correlation } from './registry-lookups.ts';
+
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
-import {
-  Data,
-  DateTime,
-  Effect,
-  Exit,
-  Match,
-  MutableRef,
-  Option,
-  Predicate,
-  Random,
-  Ref,
-  Result,
-  Schema,
-} from 'effect';
+import { Data, DateTime, Effect, Exit, Match, MutableRef, Option, Predicate, Ref, Result, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 
 import {
@@ -39,7 +29,6 @@ import {
 import { useAtomValue } from '@app/core-runtime/ui/form';
 import type { BlockedNavigation, DraftSaveResult, RowIntentProps, SavableDraft, SaveState } from '@app/admin-ui';
 
-import { executeAresLookup } from '../../../../api/ares-lookup-client.ts';
 import { executeDuplicateCandidateList } from '../../../../api/duplicate-candidate-list-client.ts';
 import { executeDuplicateCandidateDetail } from '../../../../api/duplicate-candidate-detail-client.ts';
 import type { DuplicateCandidateListResponse } from '../../../../../shared/apis/duplicate-candidate-list.ts';
@@ -52,7 +41,6 @@ import type { CustomerSegment } from '../../../../api/customer-segments-client.t
 import { customerSegmentsFor } from '../../../../api/customer-segments-client.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
 import { createCustomer, listCustomers, archiveCustomer } from '../../../../api/customers-client.ts';
-import { AresLookupRequestSchema } from '../../../../../shared/apis/ares-lookup.ts';
 import { PartyCommandForbiddenProblemSchema } from '../../../../../shared/command-api.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { executeCounterpartyRead } from '../../../../api/counterparty-read-client.ts';
@@ -108,12 +96,6 @@ export interface CustomersSnapshot {
   /** Current segment per party id. None when the best-effort segment lookup failed, so the column is left out. */
   readonly segments: Option.Option<ReadonlyMap<string, CustomerSegment>>;
 }
-
-const correlation = (operation: string) =>
-  Effect.map(
-    Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }),
-    ([first, second]) => `party-registry:${operation}:${first}:${second}`,
-  );
 
 /** Segments are best effort: any failure, defects included, yields none instead of failing the customer list. */
 const segmentsOf = Effect.fn('CustomersData.segmentsOf')(function* segmentsOf(items: readonly CustomerListItem[]) {
@@ -181,12 +163,6 @@ export const useCustomersSnapshot = (query: string) =>
 
 /** `preloadPage` of the customers page. */
 export const preloadCustomers = modulePagePreload((props) => customersData.preload(customersQuery(props.context)));
-
-export const lookupAres = Effect.fn('CustomersData.lookupAres')(function* lookupAresEffect(ico: string) {
-  const payload = yield* Schema.decodeEffect(AresLookupRequestSchema)({ ico });
-  const requestCorrelation = yield* correlation('ares-lookup');
-  return yield* executeAresLookup(payload, requestCorrelation);
-});
 
 /** The client trims every field, drops empty ones and sends an address only when two of its parts are present. */
 export const createCustomerFromDraft = (draft: CreateDraft) =>

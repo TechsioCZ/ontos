@@ -177,6 +177,8 @@
           "delivery": "Doručovací údaje",
           "company": "Firma",
           "ico": "IČO",
+          "viesValid": "Ověřeno",
+          "viesUnavailable": "Neověřeno – služba nedostupná",
           "dic": "DIČ",
           "address": "Adresa",
           "recipient": "Příjemce",

@@ -642,6 +642,8 @@ export const en: Dictionary = {
       cartUnverifiable: (issues: string) =>
         `The cart cannot be verified right now. ${issues} Go back to the cart and check availability and quantities.`,
       enableStorage: "Allow storage for this website.",
+      invalidVatId:
+        "VIES did not confirm registration for intra-EU trade. Correct or remove the VAT number.",
       marketClosed:
         "This market is not accepting orders right now. Your cart has been kept; please try again later.",
       methodsNoLongerOffered:
@@ -834,6 +836,7 @@ export const en: Dictionary = {
       postalCode: (example: string) =>
         example === "" ? "Enter a valid postcode." : `Enter the postcode in the format ${example}.`,
       required: "Please fill in this field.",
+      vatId: "Enter CZ followed by 8 to 10 digits.",
     },
     verifyingLogin: "Verifying your sign-in…",
   },

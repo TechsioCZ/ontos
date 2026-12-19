@@ -640,6 +640,7 @@ export const cs = {
       cartUnverifiable: (issues: string) =>
         `Košík nyní nelze ověřit. ${issues} Vraťte se do košíku a zkontrolujte dostupnost a množství.`,
       enableStorage: "Povolte úložiště pro tento web.",
+      invalidVatId: "VIES nepotvrdil registraci DIČ pro obchod v EU. Opravte DIČ nebo ho vynechte.",
       marketClosed:
         "Tento trh teď objednávky nepřijímá. Košík zůstává zachovaný, zkuste to prosím později.",
       methodsNoLongerOffered:
@@ -834,6 +835,7 @@ export const cs = {
       postalCode: (example: string) =>
         example === "" ? "Zadejte platné PSČ." : `Zadejte PSČ ve tvaru ${example}.`,
       required: "Vyplňte toto pole.",
+      vatId: "DIČ musí obsahovat CZ a 8 až 10 číslic.",
     },
     verifyingLogin: "Ověřuji přihlášení…",
   },

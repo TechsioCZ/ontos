@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useDictionary, useMoney, useStoreHref } from "@/ontos/market-context";
@@ -13,6 +13,7 @@ import { CartItemsTable } from "./cart-items-table";
 import { methodName } from "./method-name";
 import { AddressText } from "./address-fields";
 import {
+  checkoutSteps,
   getCheckoutTotals,
   getDelivery,
   getDeliveryAddress,
@@ -130,9 +131,15 @@ export const ReviewStep = () => {
     storageError,
     submitted,
     termsChange,
+    vatIdError,
   } = useCheckout();
   const router = useRouter();
   const storeHref = useStoreHref();
+  useEffect(() => {
+    if (vatIdError !== undefined) {
+      router.replace(storeHref(`${checkoutSteps[2].href}#checkout-vat-id`));
+    }
+  }, [router, storeHref, vatIdError]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const server = useServerTotals(getCheckoutTotals(cart, draft, methods, paymentMethods));
