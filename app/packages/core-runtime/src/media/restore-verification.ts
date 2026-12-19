@@ -25,8 +25,9 @@ import type { MediaVerifiableAsset } from './verified-read.ts';
  *
  * A disposed asset (ADR-0042) is judged by what is there, not by its sealed identity: the row's gate fact and the
  * marker object are the two records of a disposal, and a restore of one store can lose either. Content that came back
- * is reported, never erased here: the operator runs the disposal route again. A restore that took BOTH the database
- * and the object store back to before a disposal leaves neither record, and nothing here can detect it.
+ * or a missing marker is reported, never repaired here: the operator runs the disposal route again. A restore that took
+ * BOTH the database and the object store back to before a disposal leaves neither record, and nothing here can detect
+ * it.
  */
 
 /** The row facts the pass needs, beside the identity of the row it was read from. */
@@ -46,8 +47,16 @@ const RestoredMediaStatusSchema = Schema.Literals([
   'unavailable',
   /** The row cannot be verified: not a sealed `ready` identity, or a key that is not the derived one. */
   'not_verifiable',
-  /** The row records a disposal and the provider holds nothing under the key, earlier versions and uploads included. */
+  /**
+   * The row records a disposal, the provider holds nothing under the key, earlier versions and uploads included, and
+   * the marker is there.
+   */
   'erased',
+  /**
+   * The row records a disposal and nothing is under the key, but the marker is not there: a database rolled back to
+   * before the disposal would show the asset again and nothing would say otherwise.
+   */
+  'disposal_without_marker',
   /** Disposed of, by the row or the marker, and something is under the key: content came back or stayed. */
   'erased_content_present',
   /** The marker says the content was disposed of and the row does not: the database lost the disposal. */
@@ -152,7 +161,14 @@ const disposalReportOf = Effect.fn('MediaRestoreVerification.disposal')(function
   }
   // Nothing there says something only about the provider that holds the asset.
   const storage = yield* ObjectStorage;
-  return storage.providerId === row.storageProvider ? found('erased') : found('unavailable', 'provider_mismatch');
+  if (storage.providerId !== row.storageProvider) {
+    return found('unavailable', 'provider_mismatch');
+  }
+  const marker = yield* markerOf(deriveMediaDisposalMarkerKey(row));
+  if (marker === 'unknown') {
+    return found('unavailable', 'provider_failure');
+  }
+  return found(marker === 'present' ? 'erased' : 'disposal_without_marker');
 });
 
 /**
@@ -195,7 +211,7 @@ export const verifyRestoredMediaAsset = Effect.fn('MediaRestoreVerification.veri
 export interface RestoredMediaSummary {
   readonly counts: Readonly<Record<RestoredMediaStatus, number>>;
   /**
-   * True only when there was at least one row and every row was verified or is a disposed asset with nothing there.
+   * True only when there was at least one row and every row was verified or is `erased`.
    * It lifts nothing: reconciliation and the Privacy facts are the operator's.
    */
   readonly everyAssetAccountedFor: boolean;
@@ -204,6 +220,7 @@ export interface RestoredMediaSummary {
 
 const summarize = (reports: readonly RestoredMediaReport[]): RestoredMediaSummary => {
   const counts = {
+    disposal_without_marker: 0,
     erased: 0,
     erased_content_present: 0,
     integrity_failed: 0,

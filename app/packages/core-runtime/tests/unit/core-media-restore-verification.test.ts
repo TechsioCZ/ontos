@@ -168,8 +168,11 @@ it.effect('reports a disposed or marked asset by what is there, reading no byte 
   Effect.gen(function* disposals() {
     for (const [present, row, expected] of [
       [{ marker: true }, disposedRow(), { status: 'erased' }],
-      // Never uploaded, or the store lost the marker: nothing is there either way.
-      [{}, disposedRow({ processingStatus: 'uploaded', sealedAt: null }), { status: 'erased' }],
+      // Never uploaded and disposed of: the marker is what says so.
+      [{ marker: true }, disposedRow({ processingStatus: 'uploaded', sealedAt: null }), { status: 'erased' }],
+      // Nothing is there, the marker neither: the store lost it, or the disposal never got as far as writing it.
+      [{}, disposedRow(), { status: 'disposal_without_marker' }],
+      [{}, disposedRow({ processingStatus: 'uploaded', sealedAt: null }), { status: 'disposal_without_marker' }],
       // The object store was rolled back: the content is back, with or without its marker.
       [{ content: true }, disposedRow(), { status: 'erased_content_present' }],
       [{ content: true, marker: true }, disposedRow(), { status: 'erased_content_present' }],
@@ -230,10 +233,25 @@ it.effect('never answers verified or erased while the provider cannot say what i
   }),
 );
 
-it.effect('counts an erased asset as accounted for, and content that came back or a lost disposal as not', () =>
+it.effect('never answers erased for a recorded disposal whose marker the provider cannot read', () =>
+  Effect.gen(function* unreadMarker() {
+    const { storage } = yield* holding({ marker: true });
+    const faulty = yield* withObjectStorageFaults([
+      {
+        failure: new ObjectStorageNetworkError({ code: 'object_storage_network_error', reason: 'injected outage' }),
+        operation: 'stat',
+      },
+    ]).pipe(Effect.provideService(ObjectStorage, storage.service));
+    const report = yield* verifyRestoredMediaAsset(disposedRow()).pipe(Effect.provideService(ObjectStorage, faulty));
+    expect(report).toMatchObject({ reason: 'provider_failure', status: 'unavailable' });
+  }),
+);
+
+it.effect('counts an erased asset as accounted for, and content that came back or a lost record as not', () =>
   Effect.gen(function* disposedSummary() {
     for (const [present, row, everyAssetAccountedFor] of [
       [{ marker: true }, disposedRow(), true],
+      [{}, disposedRow(), false],
       [{ content: true, marker: true }, disposedRow(), false],
       [{ marker: true }, rowOf(), false],
     ] as const) {
@@ -254,6 +272,7 @@ it.effect('summarises a whole tenant and says everyAssetAccountedFor only when e
     );
     expect(good.summary).toEqual({
       counts: {
+        disposal_without_marker: 0,
         erased: 0,
         erased_content_present: 0,
         integrity_failed: 0,
