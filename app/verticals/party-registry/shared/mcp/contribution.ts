@@ -193,5 +193,6 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
     'source-person-admission': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'source-profile-export': OntosMcpHidden,
+    'vies-lookup': { title: { cs: 'Ověření DIČ ve VIES', en: 'VAT number check in VIES' } },
   },
 });

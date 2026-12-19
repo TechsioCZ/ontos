@@ -234,6 +234,10 @@ const manual = new Map([
     `scripts/integration/support/commerce-search-discovery-${name}.spec.mts`,
     'Support world of the composed discovery suite, imported through commerce-search-discovery-host.spec.mts; it declares no test of its own.',
   ]),
+  [
+    'scripts/integration/support/channel-publication-deployment.spec.mts',
+    'Support world of channel-publication-owner-admission.test.mts, which the root integration project runs; it declares no test of its own, but its default node:path import keeps the census from crediting it as a supporting module.',
+  ],
   ...['first-html-js-off', 'own-bff-js-on', 'untrusted-text-js-on', 'variant-states-js-on'].map(
     (name): [string, string] => [
       `apps/shell-super-app/tests/storefront-composed/${name}.spec.ts`,
