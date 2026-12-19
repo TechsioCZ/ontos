@@ -1031,6 +1031,23 @@ const declaredAfter: typeof AccessDeclarationFactsSchema.Encoded = {
   selectors: ['all', 'assigned'],
 };
 
+it('shows automatic Full access separately from selectable roles', () => {
+  show([
+    {
+      ...sensitive,
+      automaticRoleIds: ['role-full'],
+      declaration: { after: Schema.decodeUnknownSync(AccessDeclarationFactsSchema)(declaredAfter) },
+      followingRoleIds: ['role-full'],
+      roleNames: { 'role-full': 'Plný přístup', 'role-readers': 'Readers' },
+      suggestedRoleIds: [],
+      suggestedRoles: [],
+    },
+  ]);
+  expect(screen.getByText(`${key('automaticRoles')}Plný přístup`)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: 'Plný přístup' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Readers' })).toBeTruthy();
+});
+
 it('keeps unchanged Full access out of adoption even before the release adds the capability', () => {
   for (const item of wireList(false, { declaration: { after: declaredAfter }, suggestedRoleIds: [] }).items) {
     const full = {

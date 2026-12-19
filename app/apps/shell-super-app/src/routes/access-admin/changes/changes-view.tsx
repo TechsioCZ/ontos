@@ -117,6 +117,31 @@ const showsWideningWarning = (item: ChangeItemView): boolean => item.widening ==
 const roleList = (item: ChangeItemView, roleIds: readonly string[]): string =>
   roleIds.map((roleId) => item.roleNames[roleId] ?? roleId).join(', ');
 
+/** What the access release gives the unchanged Full access roles by itself, shown apart from any choice. */
+const AutomaticRoles = ({ item }: { readonly item: ChangeItemView }) => {
+  const { t } = useModernI18n();
+  if (item.kind === 'removed') {
+    return null;
+  }
+  const automatic = item.automaticRoleIds ?? [];
+  const held = new Set(automatic);
+  const pending = (item.followingRoleIds ?? []).filter((roleId) => !held.has(roleId));
+  return (
+    <>
+      {automatic.length > 0 && (
+        <StatusText status="default">
+          {t('shell.accessAdmin.changes.automaticRoles', { roles: roleList(item, automatic) })}
+        </StatusText>
+      )}
+      {pending.length > 0 && (
+        <StatusText status="default">
+          {t('shell.accessAdmin.changes.automaticRolesPending', { roles: roleList(item, pending) })}
+        </StatusText>
+      )}
+    </>
+  );
+};
+
 const SelectedRoles = ({
   item,
   selection,
@@ -698,6 +723,7 @@ export const ChangesView = (props: ChangesViewProps) => {
                     </Badge>
                   </div>
                   <ChangeDetails item={item} />
+                  <AutomaticRoles item={item} />
                   {canAdopt && showsWideningWarning(item) && (
                     <StatusText status="warning">{t('shell.accessAdmin.changes.wideningWarning')}</StatusText>
                   )}
