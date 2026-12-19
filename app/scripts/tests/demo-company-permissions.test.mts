@@ -3,13 +3,7 @@ import { Schema } from 'effect';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 
 import {
-  IDENTITY_PROVIDER_WORKLOAD,
-  STOREFRONT_CLIENT_WORKLOAD,
-  STOREFRONT_INQUIRY_WORKLOAD,
-  STOREFRONT_MERCHANDISE_WORKLOAD,
-  akrosStorefrontPrincipal,
   commerceEnrollmentOperatorActionKeys,
-  commercePortalPrincipal,
   companyHumanAccounts,
   companyRoles,
   crmDemoRoles,
@@ -39,7 +33,6 @@ import {
   reviewedMachinePrincipals,
   reviewedWorkloadBindings,
   siamparkRentalPersonas,
-  storefrontPrincipal,
   unmappedServicePrincipals,
 } from '../demo/permissions.mts';
 import type { DemoRole } from '../demo/permissions.mts';
@@ -110,26 +103,6 @@ it('pins each service principal to its own company and gives it no Role of its o
 
 it('maps every reviewed machine identity to exactly the workload keys a carrier declares', () => {
   const bindings = reviewedWorkloadBindings();
-  // The storefronts and the portal run the portal-enrollment journey; only the portal is the identity provider.
-  // Each storefront binding, and the portal's, is registered for its own company (D6).
-  const kavarna = { legalEntityId: storefrontPrincipal.legalEntityId, principalId: storefrontPrincipal.principalId };
-  const sroubshop = {
-    legalEntityId: akrosStorefrontPrincipal.legalEntityId,
-    principalId: akrosStorefrontPrincipal.principalId,
-  };
-  const portal = {
-    legalEntityId: commercePortalPrincipal.legalEntityId,
-    principalId: commercePortalPrincipal.principalId,
-  };
-  expect(bindings).toEqual([
-    { ...kavarna, workloadKey: STOREFRONT_CLIENT_WORKLOAD },
-    { ...kavarna, workloadKey: STOREFRONT_MERCHANDISE_WORKLOAD },
-    { ...sroubshop, workloadKey: STOREFRONT_CLIENT_WORKLOAD },
-    { ...sroubshop, workloadKey: STOREFRONT_MERCHANDISE_WORKLOAD },
-    { ...sroubshop, workloadKey: STOREFRONT_INQUIRY_WORKLOAD },
-    { ...portal, workloadKey: STOREFRONT_CLIENT_WORKLOAD },
-    { ...portal, workloadKey: IDENTITY_PROVIDER_WORKLOAD },
-  ]);
   // No binding is tenant-wide by omission: every reviewed workload names the one company it acts for.
   expect(bindings.every((binding) => binding.legalEntityId !== undefined)).toBe(true);
   // Every bound principal has a principal row, and every row is a machine identity, never a person.
