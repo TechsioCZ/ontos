@@ -8,7 +8,7 @@ import {
 // @ontos-action-owner party.registry
 // @ontos-action-slug create-party
 import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
 import { AddPartyOfficialIdentifierResultSchema } from '../../shared/actions/add-party-official-identifier.ts';
@@ -106,8 +106,11 @@ export const handleCreateParty = Effect.fn('CreatePartyAction.handleCreateParty'
   ),
 );
 
+type StaffIndexRequirements = Effect.Services<ReturnType<typeof partyStaffIndexForTransaction>>;
+
 const servicesWithVies =
-  (vies?: ViesObservations) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+  (vies?: ViesObservations): ActionServiceFactory<Services, StaffIndexRequirements> =>
+  (transaction, scope) =>
     Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       createOrMatch: (candidate: PartyCandidate, actionInvocationId: string) => {
         const input: Parameters<typeof createOrMatchParty>[1] = {
