@@ -224,24 +224,12 @@ export const isDangerousCell = (entry: CatalogSnapshotEntry, cell: Cell): boolea
 const entryOf = (catalog: CatalogSnapshot, capabilityKey: CapabilityKey): Option.Option<CatalogSnapshotEntry> =>
   Option.fromUndefinedOr(catalog.entries.find(({ key }) => key === capabilityKey));
 
-/** Why one requested cell does not fit the pinned release, if it does not. */
-const cellDeclarationIssue = (role: Role, entry: CatalogSnapshotEntry, cell: Cell): string | null => {
-  const undeclared = undeclaredCellIssue(entry, cell);
-  if (undeclared !== null) {
-    return undeclared;
-  }
-  // A record key only means something inside one scope, and a tenant-context role is not one (O7).
-  return Predicate.isTagged(cell.selector, 'targets') && role.legalEntityId === undefined
-    ? `a tenant-context role holds no explicit record targets for ${entry.key}`
-    : null;
-};
-
 /**
  * Why one cell of the set cannot be held, if it cannot: it must come from the pinned release, fit its
  * declared modes and selectors, carry a ceiling only where the release names the amount input (O18),
  * and never mix a scope-wide and an explicit-target grant for one capability and mode (O51(3)).
  */
-const cellSetIssues = (catalog: CatalogSnapshot, role: Role, cells: readonly Cell[]): readonly string[] => {
+const cellSetIssues = (catalog: CatalogSnapshot, cells: readonly Cell[]): readonly string[] => {
   const issues: string[] = [];
   const slots = new Set<string>();
   const selectors = new Map<string, Set<string>>();
@@ -256,7 +244,8 @@ const cellSetIssues = (catalog: CatalogSnapshot, role: Role, cells: readonly Cel
       issues.push(`capability ${cell.capabilityKey} is not part of release ${catalog.id}, so it cannot be granted yet`);
       continue;
     }
-    const declaration = cellDeclarationIssue(role, entry.value, cell);
+    // O7 amended by owner decision (Petr, 19 Dec 2026, #1771): a tenant-context role is assigned only in the Tenant context, so its explicit targets name records decided there and never a company's.
+    const declaration = undeclaredCellIssue(entry.value, cell);
     if (declaration !== null) {
       issues.push(declaration);
     }
@@ -390,7 +379,7 @@ const planRoleRevisionWith = Effect.fn('RoleRevision.planRoleRevision')(function
   if (replayed) {
     return yield* replayPlanOf(role, requested, request.expectedRoleRevisionId);
   }
-  const [firstIssue] = cellSetIssues(catalog, role.role, requested);
+  const [firstIssue] = cellSetIssues(catalog, requested);
   if (firstIssue !== undefined) {
     return yield* accessChangesError('access_changes_capability_not_configurable', firstIssue);
   }

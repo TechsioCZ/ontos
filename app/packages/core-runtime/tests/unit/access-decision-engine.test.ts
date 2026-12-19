@@ -8,7 +8,7 @@ import type {
   ScopeQuery,
 } from '../../src/access/decision/authority.ts';
 import { assignmentObjectId, grantObjectId } from '../../src/access/compiler/object-id.ts';
-import { AccessScopeIdSchema, AgentIdSchema, ModuleKeySchema } from '../../src/access/ids.ts';
+import { AccessScopeIdSchema, AgentIdSchema, ModuleKeySchema, RecordKeySchema } from '../../src/access/ids.ts';
 import type { PrincipalId } from '../../src/access/ids.ts';
 import { decisionHttpStatus } from '../../src/access/decision/contract.ts';
 import type { DecisionCapabilityPolicy } from '../../src/access/decision/contract.ts';
@@ -74,6 +74,11 @@ const run = (input: {
 };
 
 const cellOf = (spec: CellSpec = {}) => cell({ capability: capabilityKey, ...spec });
+
+const commerceSearchTarget = (key: string) => ({
+  moduleKey: ModuleKeySchema.make('commerce.search'),
+  recordKey: RecordKeySchema.make(key),
+});
 
 /** The membership end date of one member of the scope, as the port reports it (D6, M2). */
 const membershipEnd = (principalId: PrincipalId, until: Date): HolderMembershipDeadlines => ({
@@ -229,6 +234,50 @@ it.effect('matches explicit target sets only for the listed records', () =>
       request: { capability: policy({ selectors: ['all'] }), mode: 'run', target: recordTarget(9) },
     });
     expect(excluded.decision.outcome).toBe('DENIED');
+  }),
+);
+
+it.effect('decides a tenant-context Storefront grant only for the named Storefront (O7 amended, #1771)', () =>
+  Effect.gen(function* tenantContextStorefrontTargets() {
+    const saveKey = 'test.search.storefront-draft.save';
+    const authority: AuthoritySpec = {
+      cells: [
+        cellOf({
+          capability: saveKey,
+          selector: { _tag: 'targets', recordKeys: [RecordKeySchema.make('shop-a')] },
+        }),
+      ],
+    };
+    const savePolicy = policy({ capabilityKey: capability(saveKey), selectors: ['all'] });
+
+    const named = yield* run({
+      authority,
+      request: { capability: savePolicy, mode: 'run', target: commerceSearchTarget('shop-a') },
+    });
+    expect(named.decision.outcome).toBe('ALLOWED');
+
+    const other = yield* run({
+      authority,
+      request: { capability: savePolicy, mode: 'run', target: commerceSearchTarget('shop-b') },
+    });
+    expect(other.decision.outcome).toBe('DENIED');
+
+    const missing = yield* run({
+      authority,
+      request: { capability: savePolicy, mode: 'run', target: commerceSearchTarget('shop-missing') },
+    });
+    expect(missing.decision.outcome).toBe('DENIED');
+    expect(missing.decision.outcome).toEqual(other.decision.outcome);
+    expect(missing.decision.reasons).toEqual(other.decision.reasons);
+
+    const scopeWide = yield* run({
+      authority,
+      request: {
+        capability: policy({ capabilityKey: capability('test.search.tenant-draft.save'), selectors: [] }),
+        mode: 'run',
+      },
+    });
+    expect(scopeWide.decision.outcome).toBe('DENIED');
   }),
 );
 

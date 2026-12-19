@@ -208,16 +208,24 @@ it.effect('refuses a mode and a record selector the release does not declare for
   }),
 );
 
-it.effect('refuses explicit record targets on a tenant-context role and accepts them on a company role (O7)', () =>
-  Effect.gen(function* scopeOfTargets() {
-    const refused = failureOf(yield* planOf(headRole([]), [targetCell(READ)]));
-    expect(refused.code).toBe('access_changes_capability_not_configurable');
-    expect(refused.reason).toContain('tenant-context');
+it.effect(
+  'accepts explicit record targets on a tenant-context role by owner decision of 19 Dec 2026 and keeps refusing what O7 still guards (O7 amended, #1771)',
+  () =>
+    Effect.gen(function* scopeOfTargets() {
+      const tenant = succeeded(yield* planOf(headRole([]), [targetCell(READ)]));
+      expect(tenant.addedCells).toEqual([targetCell(READ)]);
 
-    const company = headRole([], LEGAL_ENTITY);
-    const plan = succeeded(yield* planOf(company, [targetCell(READ)]));
-    expect(plan.addedCells).toEqual([targetCell(READ)]);
-  }),
+      const company = headRole([], LEGAL_ENTITY);
+      const plan = succeeded(yield* planOf(company, [targetCell(READ)]));
+      expect(plan.addedCells).toEqual([targetCell(READ)]);
+
+      const noAll = failureOf(yield* planOf(headRole([]), [targetCell(ADMIN)]));
+      expect(noAll.code).toBe('access_changes_capability_not_configurable');
+
+      const mixed = failureOf(yield* planOf(headRole([]), [cell(READ), targetCell(READ)]));
+      expect(mixed.code).toBe('access_changes_capability_not_configurable');
+      expect(mixed.reason).toContain('mixes');
+    }),
 );
 
 it.effect('holds a capability declared with no selectors as its scope-wide cell', () =>
