@@ -185,6 +185,26 @@ describe('discovery uncertainty', () => {
       expect(current.total).toBe(3);
     }),
   );
+  it.effect(
+    'H4-04 keeps all-uncertain Product candidates a safe empty group without completeness or Partial metadata',
+    () =>
+      Effect.gen(function* omitEveryCandidate() {
+        yield* TestClock.setTime(epoch);
+        const interval = { validFrom: at(-50), validUntil: at(1000) };
+        const catchingUp = yield* release({
+          ...interval,
+          rejectedProductRefs: evidence.productRefs,
+          status: 'CATCHING_UP',
+        });
+        // Every candidate is uncertain, yet the public product group is a valid empty page: no count, total,
+        // continuation or Partial metadata leaks, and it is not reported as an outage.
+        expect(catchingUp).toEqual({
+          facets: { state: 'unavailable' },
+          page: { basis, counts: [], hits: [] },
+          total: null,
+        });
+      }),
+  );
   it.effect('H5-R09 requires owner proof even for an empty page', () =>
     Effect.gen(function* missingOwnerProof() {
       yield* TestClock.setTime(epoch);
