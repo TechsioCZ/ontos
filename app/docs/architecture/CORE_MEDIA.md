@@ -424,7 +424,17 @@ from core.media_links where tenant_id = '<tenant uuid>' and deleted_at > '<backu
    For links missing entirely from the snapshot, the deployment operator adds `restrictions` to the specific tenant's `CORE_MEDIA_RESTORE_HOLD` entry and restarts the Shell, retaining all other holds. Copy each tenant-owned asset and Catalog document pair from the independent record and name the principal performing reconciliation:
 
    ```json
-   {"tenantId":"<tenant uuid>","restrictions":[{"principalId":"<operator uuid>","mediaAssetId":"<asset uuid>","resourceType":"commerce.catalog.document-assignment","resourceId":"<document id>"}]}
+   {
+     "tenantId": "<tenant uuid>",
+     "restrictions": [
+       {
+         "principalId": "<operator uuid>",
+         "mediaAssetId": "<asset uuid>",
+         "resourceType": "commerce.catalog.document-assignment",
+         "resourceId": "<document id>"
+       }
+     ]
+   }
    ```
 
    The named principal runs `core.media.change-document-link` with `change: RECOVER_RESTRICTION`, the matching `mediaAssetRef` and `documentRef`, and a fresh idempotency key. This requires normal link-change authority **and** that exact deployment approval. A wildcard hold or invalid configuration cannot authorize recovery. The operation inserts only missing history as an already-ended system row, never a live link. Remove `restrictions` when replacing the hold with a release reference. Confirm the ended rows before lifting the hold. Where a missing link should still be active, run a new authorized `LINK` **after** release; until then the restored restriction prevents the file from being treated as standalone.
