@@ -30,6 +30,7 @@
     "./signed-in-storefront-discovery-context/client": "./src/api/signed-in-storefront-discovery-context-client.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
+    "./outbox/commerce-customer-context-b2b-discovery-enrolment-changed": "./src/outbox/commerce-customer-context-b2b-discovery-enrolment-changed.ts",
     "./outbox/commerce-customer-context-market-bootstrap-policy-changed": "./src/outbox/commerce-customer-context-market-bootstrap-policy-changed.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
     "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
