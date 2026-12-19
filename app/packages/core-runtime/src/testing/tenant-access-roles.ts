@@ -109,6 +109,19 @@ export const makeTestTenantRoleAccess = Effect.fn('TestTenantAccessRoles.make')(
     DATABASE_URL: Redacted.value(input.writerConnectionString),
   });
   const database = Context.make(CoreDatabase, yield* makeCoreDatabase(databaseConfiguration, DATABASE_POOLS.operator));
+  // Only the administrative login publishes a release; every intent write below stays on the runtime writer.
+  const publisher = Context.add(
+    Context.make(
+      CoreDatabase,
+      yield* makeCoreDatabase(
+        yield* parseDatabaseConfig({ DATABASE_URL: Redacted.value(input.adminConnectionString) }),
+        DATABASE_POOLS.operator,
+      ),
+    ),
+    DatabaseIdentityEnrollmentContext,
+    defineDatabaseIdentityEnrollment([]),
+  );
+  const releases = yield* Layer.build(AccessChangesStoreLive).pipe(Effect.provideContext(publisher));
   const transport = yield* Effect.acquireRelease(
     Effect.sync(() => makeAccessProjectionTransport(input.spiceDb)),
     (opened) => Effect.sync(() => opened.close()),
@@ -130,11 +143,10 @@ export const makeTestTenantRoleAccess = Effect.fn('TestTenantAccessRoles.make')(
       ),
     ).pipe(Effect.provideContext(platform)),
   );
-  const writers = Context.merge(
+  const writers = Context.mergeAll(
     stores,
-    yield* Layer.build(Layer.mergeAll(AccessCatalogSnapshotWriterLive, AccessProjectionWriterLive)).pipe(
-      Effect.provideContext(stores),
-    ),
+    yield* Layer.build(AccessCatalogSnapshotWriterLive).pipe(Effect.provideContext(releases)),
+    yield* Layer.build(AccessProjectionWriterLive).pipe(Effect.provideContext(stores)),
   );
   const changes = Context.get(writers, AccessChangesStore);
   const people = Context.get(writers, AccessPeopleStore);
