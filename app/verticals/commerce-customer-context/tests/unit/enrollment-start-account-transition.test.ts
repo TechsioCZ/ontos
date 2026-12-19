@@ -7,6 +7,7 @@ import {
   commercePortalAuthEnrollmentOwesTransitionOutcome,
   commercePortalAuthEnrollmentReadableBy,
   commercePortalAuthEnrollmentResumeOnRead,
+  enrollmentStartScopeMatches,
   enrollmentSubjectOwnsAttempt,
   readRetailEnrollmentReplay,
 } from '../../api/portal-auth/enrollment/http.ts';
@@ -31,6 +32,7 @@ import type {
   ReadEnrollmentAttemptInput,
 } from '../../shared/enrollment-contracts.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import { retailEnrollmentRestartIntent } from '../../src/enrollment/journeys/retail-enrollment-restart.ts';
 import type { CommerceEnrollmentContinuationOptions } from '../../src/enrollment/continuation/enrollment-continuation.ts';
 
 /**
@@ -377,4 +379,35 @@ it.effect('HTTP resume selects verification yielding on the native continuation,
       { input: { portalEnrollmentAttemptId: attemptId, tenantId }, options: { yieldAfterVerification: true } },
     ]);
   }),
+);
+
+it.effect(
+  'keeps the verified FAILED enrollment seller on restart, but requires a tenant assertion for fresh starts',
+  () =>
+    Effect.gen(function* restartSellerAuthority() {
+      const seller = startInput.sellingLegalEntityId;
+      const source = attempt({
+        accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+          providerSubjectId: PROVIDER_SUBJECT_ID,
+          subjectType: 'user',
+        }),
+        state: 'FAILED',
+        targetLegalEntityId: seller,
+      });
+      const intent = yield* retailEnrollmentRestartIntent(source, {
+        directoryOwnerInvocationIds: [],
+        providerOwnerInvocationId: otherInvocationId,
+        registration: { displayName: 'Verified customer', email: startInput.email },
+        retainedMask: 0,
+        sourceAttemptId: source.portalEnrollmentAttemptId,
+      });
+      const otherSeller = '88000000-0000-4000-8000-000000000002';
+      expect(enrollmentStartScopeMatches(seller, seller, intent)).toBe(true);
+      expect(enrollmentStartScopeMatches(otherSeller, seller, intent)).toBe(false);
+      expect(enrollmentStartScopeMatches(otherSeller, otherSeller, intent)).toBe(false);
+      expect(enrollmentStartScopeMatches(undefined, seller, intent)).toBe(false);
+      expect(enrollmentStartScopeMatches(seller, seller)).toBe(false);
+      expect(enrollmentStartScopeMatches(undefined, seller)).toBe(true);
+    }),
 );
