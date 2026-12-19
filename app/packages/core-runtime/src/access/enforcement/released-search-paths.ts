@@ -6,8 +6,10 @@ import type { CoreDbExecutor } from '../../db/types.ts';
 import { reviewedEntryJson } from '../catalog/reviewed-entry.ts';
 import { lineageParents } from '../changes/catalog-diff.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
-import { governByRelease, lacksAliasRecord, readUnavailable } from './released-field-paths.ts';
-import type { ReleasedFieldEntry, ReleasedFieldPathsService } from './released-field-paths.ts';
+import { governByRelease, readUnavailable } from './released-field-paths.ts';
+import type { ReleasedFieldPathsService } from './released-field-paths.ts';
+import { lacksAliasRecord } from './released-field-group-paths.ts';
+import type { ReleasedFieldEntry } from './released-field-group-paths.ts';
 
 /**
  * What releases say about the OTHER reads of a Search unit's resource (#2251 C1). No release records

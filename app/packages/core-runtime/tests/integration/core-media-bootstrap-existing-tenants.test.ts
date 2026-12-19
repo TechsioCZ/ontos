@@ -24,7 +24,7 @@ import {
   makePublishedApplicationCompositionSnapshotFixture,
 } from '../../src/testing/module-contract.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
-import { isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
+import { isPendingFieldGroup } from '../../src/access/enforcement/released-field-group-paths.ts';
 import { capabilityPolicyOf } from '../../src/access/enforcement/capability.ts';
 import { makeReleasedSearchPaths } from '../../src/access/enforcement/released-search-paths.ts';
 import type { ReleasedSearchPathsService } from '../../src/access/enforcement/released-search-paths.ts';

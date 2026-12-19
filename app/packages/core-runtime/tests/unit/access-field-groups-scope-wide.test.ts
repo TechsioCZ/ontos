@@ -1,4 +1,4 @@
-import { governedFieldGroups } from '../../src/access/enforcement/released-field-paths.ts';
+import { governedFieldGroups } from '../../src/access/enforcement/released-field-group-paths.ts';
 import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 

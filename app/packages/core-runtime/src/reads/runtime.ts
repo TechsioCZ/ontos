@@ -83,13 +83,13 @@ import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds } from '../access/enforcement/actor.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
+import { governByRelease } from '../access/enforcement/released-field-paths.ts';
+import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import {
-  governByRelease,
   individualFieldPaths,
   isPendingFieldGroup,
   pendingFieldDecision,
-} from '../access/enforcement/released-field-paths.ts';
-import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
+} from '../access/enforcement/released-field-group-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import { recoverSqlTransactionError } from '../actions/repository.ts';

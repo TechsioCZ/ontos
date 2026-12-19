@@ -6,11 +6,9 @@ import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { evaluateListAccessPredicate } from '../../src/access/decision/list-access.ts';
 import type { ListAccessPredicate, ListRowProjection } from '../../src/access/decision/list-access.ts';
 import { withOptional } from '../../src/access/decision/optional.ts';
-import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-paths.ts';
-import type {
-  ReleasedFieldEntry,
-  ReleasedFieldPathsService,
-} from '../../src/access/enforcement/released-field-paths.ts';
+import { governedFieldGroups, isPendingFieldGroup } from '../../src/access/enforcement/released-field-group-paths.ts';
+import type { ReleasedFieldEntry } from '../../src/access/enforcement/released-field-group-paths.ts';
+import type { ReleasedFieldPathsService } from '../../src/access/enforcement/released-field-paths.ts';
 import { makeAccessDecisionService } from '../../src/access/enforcement/service.ts';
 import type { TestGateAnswer } from '../../src/access/enforcement/testing.ts';
 import { CapabilityKeySchema, RecordKeySchema } from '../../src/access/ids.ts';

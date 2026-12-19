@@ -15,17 +15,6 @@ import {
   unknownReleasedFieldPaths,
 } from './released-field-group-paths.ts';
 
-export {
-  governedFieldGroups,
-  hasUnrecordedSearchAliases,
-  individualFieldPaths,
-  isPendingFieldGroup,
-  lacksAliasRecord,
-  pendingFieldDecision,
-  unknownReleasedFieldPaths,
-} from './released-field-group-paths.ts';
-export type { ReleasedFieldEntry } from './released-field-group-paths.ts';
-
 /** The seam a runtime asks: its declaration and declared groups in, the groups it must govern out. */
 export interface ReleasedFieldPathsService {
   readonly governed: (

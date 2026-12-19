@@ -160,14 +160,14 @@ export { readVerifiedGatewayRecovery } from '../../auth/system-principal-context
 
 export { withAdmissionReads } from './admission-reads.ts';
 
+export { makeReleasedFieldPaths } from './released-field-paths.ts';
+export type { ReleasedFieldPathsService } from './released-field-paths.ts';
 export {
-  makeReleasedFieldPaths,
   governedFieldGroups,
   isPendingFieldGroup,
   hasUnrecordedSearchAliases,
   unknownReleasedFieldPaths,
-} from './released-field-paths.ts';
-export type { ReleasedFieldPathsService } from './released-field-paths.ts';
+} from './released-field-group-paths.ts';
 export { makeReleasedSearchPaths, otherReadGates } from './released-search-paths.ts';
 export type { OtherReadGates, ReleasedSearchPathsService, SearchListRead } from './released-search-paths.ts';
 export { accessDecisionUnavailable } from '../decision/errors.ts';
