@@ -485,7 +485,7 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     },
     secondPage,
     // Suspend through the owner only after the last Guest read, then fence B without retiring its slices.
-    // Search observes the suspension as B's own notice: B is quiescent only after that notice is consumed and B's runner turned after it.
+    // Search observes the suspension as B's own notice: B is quiescent only after that notice is consumed, B's runner turned after it and every superseded wake of B ran.
     interrupt: Effect.gen(function* interrupt() {
       yield* host.grantRecoveryAccess;
       yield* suspendMarket;

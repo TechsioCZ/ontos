@@ -6,8 +6,10 @@ import {
   observeDiscoveryNoticesSettled,
   observeDiscoveryRebuildRetry,
   observeDiscoveryUnservedIdle,
+  withDiscoverySellerWakesSettled,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 
+const halfSecond = '500 millis';
 const unserved = {
   catalog_basis: null,
   idle: true,
@@ -44,7 +46,7 @@ it.effect('requires a settled holder and both SQL lane fields null in the same o
       return observations.slice(reads - 1, reads);
     });
     const cycle = yield* observeDiscoveryUnservedIdle(read, 600).pipe(Effect.forkChild);
-    yield* TestClock.adjust('500 millis');
+    yield* TestClock.adjust(halfSecond);
     expect(yield* Fiber.join(cycle)).toBeUndefined();
     expect(reads).toBe(6);
   }),
@@ -141,7 +143,50 @@ it.effect('waits until every Search notice of the Tenant settled and the awaited
       Effect.flip,
       Effect.forkChild,
     );
-    yield* TestClock.adjust('500 millis');
+    yield* TestClock.adjust(halfSecond);
     expect((yield* Fiber.join(deadline)).message).toContain('Discovery notice deadline: unsettled=1, awaited=0');
+  }),
+);
+
+it.effect('counts the holder idle only once no other wake of the seller is open', () =>
+  Effect.gen(function* sellerWakes() {
+    const wakes = [
+      { open_wakes: 1, terminal_wakes: 0 },
+      { open_wakes: 0, terminal_wakes: 0 },
+    ];
+    let reads = 0;
+    const read = withDiscoverySellerWakesSettled(
+      Effect.succeed([unserved]),
+      Effect.sync(() => {
+        reads += 1;
+        return wakes.slice(reads - 1, reads);
+      }),
+    );
+    const cycle = yield* observeDiscoveryUnservedIdle(read, 500).pipe(Effect.forkChild);
+    yield* TestClock.adjust('100 millis');
+    expect(yield* Fiber.join(cycle)).toBeUndefined();
+    expect(reads).toBe(2);
+    const terminal = yield* observeDiscoveryUnservedIdle(
+      withDiscoverySellerWakesSettled(
+        Effect.succeed([unserved]),
+        Effect.succeed([{ open_wakes: 0, terminal_wakes: 1 }]),
+      ),
+      500,
+    ).pipe(Effect.flip);
+    expect(terminal.message).toContain('Discovery seller wake terminal');
+    const unreadable = yield* observeDiscoveryUnservedIdle(
+      withDiscoverySellerWakesSettled(Effect.succeed([unserved]), Effect.succeed([])),
+      500,
+    ).pipe(Effect.flip);
+    expect(unreadable.message).toContain('Discovery seller wakes unreadable');
+    const deadline = yield* observeDiscoveryUnservedIdle(
+      withDiscoverySellerWakesSettled(
+        Effect.succeed([unserved]),
+        Effect.succeed([{ open_wakes: 1, terminal_wakes: 0 }]),
+      ),
+      500,
+    ).pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust(halfSecond);
+    expect((yield* Fiber.join(deadline)).message).toContain('Discovery runner deadline');
   }),
 );
