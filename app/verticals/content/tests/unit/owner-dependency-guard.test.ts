@@ -57,7 +57,9 @@ const importsOf = ({ source }: { readonly source: string }): readonly string[] =
 const deliveredSources = [
   ...['api', 'shared', 'src', 'scripts'].flatMap((directory) => sourceFiles(path.join(ownerRoot, directory))),
   ...sourceFiles(path.join(contractsRoot, 'src')),
-  ...['vertical.manifest.ts', 'vertical.registration.ts'].map((name) => sourceFile(path.join(ownerRoot, name))),
+  ...['vertical.manifest.ts', 'vertical.registration.ts', 'vertical.runtime-declaration.ts'].map((name) =>
+    sourceFile(path.join(ownerRoot, name)),
+  ),
 ];
 
 const importedPackages = deliveredSources.flatMap(importsOf).filter((specifier) => specifier.startsWith('@app/'));
@@ -132,7 +134,7 @@ describe('Content owner dependency guard', () => {
     ).toEqual([
       'src/api/content-media-current.read.ts',
       'src/integrations/core-media-owner.ts',
-      'vertical.manifest.ts',
+      'vertical.runtime-declaration.ts',
     ]);
     // The route is Core's: no source of Content spells an address of Core Media itself.
     expect(deliveredSources.filter(({ source }) => source.includes('/core/')).map(({ file }) => file)).toEqual([]);
@@ -185,7 +187,7 @@ describe('Content owner dependency guard', () => {
       'src/api/published-content-set.read.ts',
       'src/api/published-content.read.ts',
       'src/integrations/storefront-context-verifier.ts',
-      'vertical.manifest.ts',
+      'vertical.runtime-declaration.ts',
     ]);
     // Never the owner's deployment, tables or services: its published contract and generated client only.
     expect(new Set(importedPackages.filter((specifier) => specifier.includes('storefront-registry')))).toEqual(

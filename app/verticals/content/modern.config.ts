@@ -1,6 +1,10 @@
-import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
 import { defineConfig, presetUltramodernWorkspace } from '@modern-js/ultramodern-app-tools';
+import { bffPlugin } from '@modern-js/plugin-bff-build-extensions';
+import { i18nPlugin } from '@modern-js/plugin-i18n';
+import { tanstackRouterPlugin } from '@modern-js/plugin-tanstack';
+import { moduleFederationPlugin } from '@module-federation/modern-js-v3';
 import { createWorkspaceModernConfig } from '../../packages/shared-contracts/tooling/modern-config.ts';
+import { ultramodernLocalisedUrls } from './src/routes/ultramodern-route-metadata.ts';
 
 const appId = 'content';
 
@@ -9,26 +13,52 @@ export default defineConfig(
     {
       ...createWorkspaceModernConfig({
         appId,
-        headless: true,
         moduleUrl: import.meta.url,
       }),
       bff: {
         effect: {
           entry: './api/index',
-          openapi: {
-            path: '/openapi.json',
-          },
-
+          openapi: { path: '/openapi.json' },
           strictEffectApproach: true,
         },
         prefix: '/content-api',
         runtimeFramework: 'effect',
       },
-      plugins: [bffPlugin()],
+      plugins: [
+        tanstackRouterPlugin(),
+        i18nPlugin({
+          backend: {
+            enabled: true,
+            loadPath: '/locales/{{lng}}/{{ns}}.json',
+          },
+          localeDetection: {
+            fallbackLanguage: 'en',
+            ignoreRedirectRoutes: [
+              '/.well-known',
+              '/@mf-types',
+              '/assets',
+              '/bundles',
+              '/content-api',
+              '/locales',
+              '/mf-manifest.json',
+              '/mf-stats.json',
+              '/remoteEntry.js',
+              '/robots.txt',
+              '/site.webmanifest',
+              '/sitemap.xml',
+              '/static',
+              '/zephyr-manifest.json',
+            ],
+            languages: ['en', 'cs'],
+            localePathRedirect: true,
+            localisedUrls: ultramodernLocalisedUrls,
+          },
+          reactI18next: false,
+        }),
+        bffPlugin(),
+        moduleFederationPlugin(),
+      ],
     },
-    {
-      appId,
-      from: import.meta.url,
-    },
+    { appId, from: import.meta.url },
   ),
 );
