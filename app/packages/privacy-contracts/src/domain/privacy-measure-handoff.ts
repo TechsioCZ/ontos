@@ -13,9 +13,10 @@ export type PrivacyMeasureKind = typeof PrivacyMeasureKindSchema.Type;
 /** The only payload the coordinator may send to an owning capability. */
 export const PrivacyMeasureHandoffSchema = Schema.Struct({
   contentScopeRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  controllerObligationRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
-  dispositionDecision: Schema.toEncoded(
-    Schema.OptionFromNullOr(Schema.Literals(['RETAIN', 'RESTRICT', 'ANONYMIZE', 'DELETE'])),
+  controllerObligationRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  dispositionDecision: Schema.Literals(['RETAIN', 'RESTRICT', 'ANONYMIZE', 'DELETE']).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
   ),
   expectedEvidenceRefs: Schema.Array(Ref).check(Schema.isMaxLength(128)),
   idempotencyKey: Schema.toEncoded(Ref.pipe(Schema.brand('PrivacyIdempotencyKey'))),
@@ -27,10 +28,9 @@ export const PrivacyMeasureHandoffSchema = Schema.Struct({
   requestedAt: Timestamp,
   requestedResult: Ref,
   resourceRefs: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  right: Schema.toEncoded(
-    Schema.OptionFromNullOr(
-      Schema.Literals(['ACCESS', 'PORTABILITY', 'RECTIFICATION', 'ERASURE', 'RESTRICTION', 'OBJECTION']),
-    ),
+  right: Schema.Literals(['ACCESS', 'PORTABILITY', 'RECTIFICATION', 'ERASURE', 'RESTRICTION', 'OBJECTION']).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
   ),
   sourceDecisionRef: Ref,
   sourceDecisionRevision: Revision,

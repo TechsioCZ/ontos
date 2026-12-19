@@ -1425,7 +1425,7 @@ const readRuntimeFromDependencies = <
     ).pipe(Effect.provideContext(routed));
     const calls = yield* Layer.build(KernelCallsLive).pipe(Effect.provideContext(Context.merge(routed, engines)));
     const sessions = yield* Layer.build(KernelSessionsLive).pipe(Effect.provideContext(Context.merge(engines, calls)));
-    return Context.merge(Context.merge(routed, engines), sessions);
+    return routed.pipe(Context.merge(engines), Context.merge(sessions));
   });
 
   const runRead = Effect.fn('ReadRuntime.runRead')(function* runReadEffect<

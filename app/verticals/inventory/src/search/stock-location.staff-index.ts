@@ -152,12 +152,9 @@ const staffIndexCodes = (
  */
 const stockLocationStaffIndexUpsert = (entry: StockLocationStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    Effect.map(
-      Effect.all([staffIndexCodes('physical-site-key', fields.physicalSiteKey, entry.resourceId, version)]),
-      (kinds) => kinds.flat(),
-    ),
-    (codes): StaffIndexUpsert => {
+  return Effect.all([staffIndexCodes('physical-site-key', fields.physicalSiteKey, entry.resourceId, version)]).pipe(
+    Effect.map((kinds) => kinds.flat()),
+    Effect.map((codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           listAccess: {
@@ -182,7 +179,7 @@ const stockLocationStaffIndexUpsert = (entry: StockLocationStaffIndexEntry) => {
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
+    }),
   );
 };
 

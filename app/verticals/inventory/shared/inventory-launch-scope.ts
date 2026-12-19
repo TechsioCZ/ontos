@@ -81,7 +81,7 @@ export class InventoryLaunchCutlineRejected extends Schema.TaggedError<Inventory
       'usable_stock_item_binding_required',
       'owner_enforceable_reservation_protection_required',
     ]),
-    selectedBackends: Schema.optionalKey(Schema.Array(InventoryBackendSchema)),
+    selectedBackends: InventoryBackendSchema.pipe(Schema.Array, Schema.optionalKey),
   },
 ) {}
 

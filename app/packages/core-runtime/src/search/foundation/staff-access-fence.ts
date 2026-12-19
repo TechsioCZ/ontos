@@ -186,7 +186,7 @@ export const readStaffAccessFence = (database: Pick<CoreDatabaseExecutor, 'trans
     .pipe(
       beginWith('BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY'),
       recoverSqlTransactionError,
-      Effect.catchIf(isSqlError, (cause) => Effect.fail(fenceUnavailable(cause))),
+      Effect.catchIf(isSqlError, (cause) => cause.pipe(fenceUnavailable, Effect.fail)),
     );
 
 /** What a memoized admission is current under: the fence digest it was decided at and the instant it ends. */
@@ -263,14 +263,14 @@ export const settleStaffSearchEvidence = Effect.fn('StaffAccessFence.settleStaff
             const reason = refusalOf(fence, operationAt, input.basis);
             return reason === undefined
               ? persistReadEvidence(transaction, input.row).pipe(Effect.mapError(asSettleFailure))
-              : Effect.fail(asSettleFailure(new StaffAccessFenceRefused({ reason })));
+              : new StaffAccessFenceRefused({ reason }).pipe(asSettleFailure, Effect.fail);
           }),
         ),
       )
       .pipe(
         beginWith('BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE'),
         recoverSqlTransactionError,
-        Effect.catchIf(isSqlError, (cause) => Effect.fail(evidenceFailure(cause))),
+        Effect.catchIf(isSqlError, (cause) => cause.pipe(evidenceFailure, Effect.fail)),
       );
   },
 );

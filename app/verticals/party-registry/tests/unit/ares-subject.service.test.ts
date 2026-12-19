@@ -188,7 +188,7 @@ it.effect('keeps not-found, denial, throttling, timeout, and unavailable failure
               }),
             );
           });
-          const program = Effect.flip(lookup(client));
+          const program = client.pipe(lookup, Effect.flip);
           const fiberProgram = Effect.gen(function* finishRetries() {
             const fiber = yield* program.pipe(Effect.forkChild);
             yield* Effect.yieldNow;
@@ -257,7 +257,7 @@ it.effect('times out and aborts each of the three bounded attempts', () =>
       return Effect.never;
     });
     const program = Effect.gen(function* runTimeouts() {
-      const fiber = yield* Effect.flip(lookup(client)).pipe(Effect.forkChild);
+      const fiber = yield* client.pipe(lookup, Effect.flip, Effect.forkChild);
       yield* Effect.yieldNow;
       yield* TestClock.adjust('30 seconds');
       return yield* Fiber.join(fiber);
@@ -286,7 +286,7 @@ it.effect('bounds stalled response bodies with the same three-attempt timeout po
       );
     });
     const program = Effect.gen(function* runBodyTimeouts() {
-      const fiber = yield* Effect.flip(lookup(client).pipe(Effect.timeout('20 seconds'))).pipe(Effect.forkChild);
+      const fiber = yield* client.pipe(lookup, Effect.timeout('20 seconds'), Effect.flip, Effect.forkChild);
       yield* Effect.yieldNow;
       yield* TestClock.adjust('30 seconds');
       return yield* Fiber.join(fiber);
@@ -321,7 +321,7 @@ it.effect('rejects malformed JSON, schema drift, mismatched IČO, and oversized 
             requests += 1;
             return Effect.succeed(response(request));
           });
-          const error = yield* Effect.flip(lookup(client));
+          const error = yield* client.pipe(lookup, Effect.flip);
           expect(Predicate.isTagged(error, 'AresSubjectResponseInvalid')).toBe(true);
           expect(requests).toBe(1);
         }),

@@ -114,16 +114,14 @@ const confirmationIdentityFor = (request: OutboxPayload['request']) => {
 };
 
 const redispatchOccurredAt = (effect: typeof ReservationCreateEffectSchema.Type) =>
-  DateTime.toDateUtc(
-    DateTime.makeUnsafe(
-      Match.value(effect).pipe(
-        Match.tag('REQUESTED', ({ request }) => request.requestedAt),
-        Match.tag('RECONCILIATION_REQUIRED', 'INDETERMINATE', ({ observedAt }) => observedAt),
-        Match.tag('ESTABLISHED', ({ reservation }) => reservation.establishedAt),
-        Match.tag('RESOLVED_NO_RESERVATION', ({ observedAt }) => observedAt),
-        Match.exhaustive,
-      ),
-    ),
+  Match.value(effect).pipe(
+    Match.tag('REQUESTED', ({ request }) => request.requestedAt),
+    Match.tag('RECONCILIATION_REQUIRED', 'INDETERMINATE', ({ observedAt }) => observedAt),
+    Match.tag('ESTABLISHED', ({ reservation }) => reservation.establishedAt),
+    Match.tag('RESOLVED_NO_RESERVATION', ({ observedAt }) => observedAt),
+    Match.exhaustive,
+    DateTime.makeUnsafe,
+    DateTime.toDateUtc,
   );
 
 const rejected = (request: OutboxPayload['request']) =>

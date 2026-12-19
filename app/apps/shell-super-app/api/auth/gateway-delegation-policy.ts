@@ -31,7 +31,7 @@ export type GatewayModuleCredentialBinding = typeof GatewayModuleCredentialBindi
 export const GatewayModuleBindingSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
   providerKeyId: nonEmpty.pipe(Schema.brand('GatewayModuleCredentialId')),
-  registeredWorkloads: Schema.optionalKey(Schema.Array(OntosRegisteredWorkloadCallSchema)),
+  registeredWorkloads: OntosRegisteredWorkloadCallSchema.pipe(Schema.Array, Schema.optionalKey),
   sourceAppId: GatewayAudienceSchema,
   sourceBuildMarker: nonEmpty,
 });

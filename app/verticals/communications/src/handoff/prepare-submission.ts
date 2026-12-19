@@ -261,7 +261,7 @@ const preparedContentOf = ({
   RecoveryStopReason
 > => {
   if (Result.isFailure(answer)) {
-    return Result.fail(releaseUnavailableStopOf(answer.failure));
+    return answer.failure.pipe(releaseUnavailableStopOf, Result.fail);
   }
   if (ProtectedReleaseAnswer.$is('Refused')(answer.success)) {
     const { reason } = answer.success;

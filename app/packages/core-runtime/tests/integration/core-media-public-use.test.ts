@@ -66,7 +66,7 @@ const cleanTenant = (admin: PgClient.PgClient, tenantId: string) =>
   ).pipe(Effect.orDie);
 
 const failureTagOf = <Value, Failure>(exit: Exit.Exit<Value, Failure>): string | undefined => {
-  const failure = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  const failure = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;
 };
 

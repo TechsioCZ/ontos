@@ -170,7 +170,7 @@ export const makeSymmyJobNotificationService = (
 export const symmyJobNotificationService = () =>
   Config.option(
     Config.schema(
-      Schema.fromJsonString(Schema.Array(SymmyJobNotificationPolicySchema)),
+      SymmyJobNotificationPolicySchema.pipe(Schema.Array, Schema.fromJsonString),
       'ONTOS_SYMMY_JOB_NOTIFICATION_POLICIES',
     ),
   ).pipe(

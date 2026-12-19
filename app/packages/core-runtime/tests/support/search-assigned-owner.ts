@@ -93,7 +93,7 @@ export const assignedOwner = Effect.fn('SearchTest.assignedOwner')(function* ass
         const items = yield* admin<Item>`select id,title,blue,red,revision from pg_temp.assigned_items
           where tenant = ${tenantId}::uuid and assignee = ${principalId}::uuid and body = ${request.predicate.term}::text
           order by title collate "C", id collate "C" limit 4 offset ${offset}::integer`;
-        return yield* Schema.decodeUnknownEffect(callOkSchema(Schema.toType(OwnerReadPageSchema)))({
+        return yield* Schema.decodeUnknownEffect(OwnerReadPageSchema.pipe(Schema.toType, callOkSchema))({
           _tag: 'Ok',
           value: {
             coverage: {

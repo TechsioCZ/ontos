@@ -48,7 +48,7 @@ export const catalogRetailSearchPricingMatchesRequest = (
 /** The owner uses microseconds, so the complete clock millisecond must fit before the cutoff. */
 export const catalogRetailBasisCurrent = (now: DateTime.Utc, boundary: string | undefined) =>
   boundary === undefined ||
-  DateTime.formatIso(DateTime.add(now, { milliseconds: 1 })).replace(/Z$/u, '000Z') <= boundary;
+  now.pipe(DateTime.add({ milliseconds: 1 }), DateTime.formatIso).replace(/Z$/u, '000Z') <= boundary;
 
 /** Both the Catalog publication and every quantity lease must still hold at the instant of release. */
 export const catalogRetailSearchPricingCurrent = ({ pricing }: typeof verified.Type, now: DateTime.Utc): boolean => {

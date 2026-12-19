@@ -58,7 +58,8 @@ const czech = [
   question(intent.languageTag, 'sten drzak neexistujici'),
   question(intent.languageTag, 'ten'),
   question(intent.languageTag, 'lampa', description),
-  question(intent.languageTag, 'lampami'),
+  // A different lexeme stays unmatched: the diminutive lampička is not the lexeme lampa of the description.
+  question(intent.languageTag, 'lampicka'),
   question(intent.languageTag, 'dxzaj'),
   question(intent.languageTag, 'televizxr'),
   question(intent.languageTag, 'yellow', description),

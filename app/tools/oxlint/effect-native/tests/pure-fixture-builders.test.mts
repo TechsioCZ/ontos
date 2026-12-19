@@ -47,6 +47,7 @@ const prove = (source: string): boolean =>
 
 describe('keeps the codec Effect exception restricted to verified service-free data', () => {
   const valid = [
+    `${schemaImport} const Codec = Schema.Struct({ ids: Schema.String.pipe(Schema.Array, Schema.optionalKey), date: Schema.DateTimeUtcFromString.pipe(Schema.OptionFromNullOr, Schema.toEncoded) }); export const makeData = () => Schema.decodeUnknownEffect(Codec)({ date: null });`,
     "import { Config, Schema } from 'effect'; const description=Config.schema(Schema.String,'FIXTURE_PATH').pipe(Config.withDefault('default')); export const makeData=()=>({id:'data'});",
     `${schemaImport} ${dataCodec}`,
     "import { Schema, DateTime, SchemaGetter } from 'effect'; const codec=Schema.String.pipe(Schema.decodeTo(Schema.DateTimeUtc,{decode:SchemaGetter.transform(DateTime.makeUnsafe),encode:SchemaGetter.transform(DateTime.formatIso)})); export const makeData=(id:string)=>Schema.decodeUnknownEffect(codec)(id);",
@@ -61,6 +62,8 @@ describe('keeps the codec Effect exception restricted to verified service-free d
     it(source, () => expect(prove(source)).toBe(true));
   }
   const invalid = [
+    `${schemaImport} const Codec = Schema.String.check(Schema.Array); export const makeData = () => Schema.decodeUnknownEffect(Codec)('data');`,
+    `${schemaImport} const Codec = Schema.String.pipe(Schema.Array, () => fetch('side-effect')); export const makeData = () => ({ id: 'data' });`,
     "import { Config, Schema } from 'effect'; const description=Config.schema(Schema.String,process.env.FIXTURE_PATH).pipe(Config.withDefault('default')); export const makeData=()=>({id:'data'});",
     "import { Schema } from 'effect'; import { Config } from 'foreign-effect'; const description=Config.schema(Schema.String,'PATH');export const makeData=()=>({id:'data'});",
     "import { Schema, SchemaGetter } from 'effect'; const codec=Schema.String.pipe(Schema.decodeTo(Schema.String,{decode:SchemaGetter.transform(value=>fetch(value)),encode:SchemaGetter.transform(value=>value)}));export const makeData=(value:string)=>Schema.decodeUnknownEffect(codec)(value);",

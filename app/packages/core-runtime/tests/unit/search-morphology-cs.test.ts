@@ -38,8 +38,7 @@ import {
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import {
-  CS_LEXICON_DATA_VERSIONS,
-  CzechMorphologyDictionaryLive,
+  czechMorphologyDictionaryLayer,
   csMorphologyDictionary,
   loadCsMorphologyLexicons,
   resolveCsMorphologyLexicon,
@@ -186,7 +185,11 @@ const identityOf = Schema.decodeUnknownSync(MorphologyIdentitySchema);
 const readinessOf = Schema.decodeUnknownSync(MorphologyReadinessSchema);
 const attested = (lexeme: string) => ({ kind: 'attested', lexemeIds: [lexeme] });
 const analysisOf = Schema.decodeUnknownSync(MorphologyAnalysisSchema);
-const loadFailure = (candidate: CsLexiconData) => Effect.map(Effect.flip(loadCsLexicon(candidate)), ({ code }) => code);
+const loadFailure = (candidate: CsLexiconData) =>
+  loadCsLexicon(candidate).pipe(
+    Effect.flip,
+    Effect.map(({ code }) => code),
+  );
 const sourceFailure = (source: string, sourceDate = '2026-01-01') =>
   Effect.flip(buildCsLexiconData({ coverage: 'full', sourceDate, sources: [source] }));
 /** `count` lexemes that all list the form "společný". */
@@ -258,7 +261,7 @@ const growingForms = (count: number, first: number): Pick<CsLexiconData, 'forms'
   postings: Array.from({ length: count }, () => '0').join(' '),
 });
 
-it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
+it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology lexicon', (suite) => {
   suite.effect('reports the real analyzer identity, data version and seed coverage', () =>
     Effect.gen(function* reportIdentity() {
       const dictionary = yield* MorphologyDictionary;
@@ -664,7 +667,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
       expect(lexicons.resolve(identityOf({ ...seedIdentity, analyzerVersion: '2' }))).toBeUndefined();
 
       const { data, lexicon: next } = yield* homonymLexicon;
-      const set = yield* loadCsMorphologyLexicons([...CS_LEXICON_DATA_VERSIONS, data]);
+      const set = yield* loadCsMorphologyLexicons([CS_LEXICON_DATA_V1, data]);
       expect(csMorphologyDictionary(set).readiness).toEqual({ identity: next.identity, kind: 'ready' });
       // Only the current version is read up front; resolving it does not read the superseded one.
       expect(resolveCsMorphologyLexicon(set, next.identity)?.lookup('zenu')).toEqual([2, 6]);
@@ -673,7 +676,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
       expect(resolveCsMorphologyLexicon(set, identityOf(seedIdentity))?.lookup('zidlemi')).toEqual([8]);
       expect(set.initialized()).toEqual([data.dataVersion, SEED_VERSION]);
       // The other way round: serving the seed never reads a version that is not asked for.
-      const seedCurrent = yield* loadCsMorphologyLexicons([data, ...CS_LEXICON_DATA_VERSIONS]);
+      const seedCurrent = yield* loadCsMorphologyLexicons([data, CS_LEXICON_DATA_V1]);
       expect(resolveCsMorphologyLexicon(seedCurrent, identityOf(seedIdentity))?.lookup('stolu')).toEqual([6]);
       expect(seedCurrent.initialized()).toEqual([SEED_VERSION]);
     }),
@@ -747,7 +750,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
 
       // Appended after the seed, it becomes the current version: a new profile fingerprint, so
       // active generations rebuild, while the seed stays resolvable for the generation in service.
-      const set = yield* loadCsMorphologyLexicons([...CS_LEXICON_DATA_VERSIONS, data]);
+      const set = yield* loadCsMorphologyLexicons([CS_LEXICON_DATA_V1, data]);
       const port = csMorphologyDictionary(set);
       expect(port.readiness).toEqual({ identity: lexicon.identity, kind: 'ready' });
       expect(
@@ -816,8 +819,9 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
 const isBuildFailure = Schema.is(CsMorphologyBuildFailed);
 const runBuild = Command.runWith(buildCsMorphologyCommand, { renderErrors: false, version: '1.0.0' });
 const buildFailure = (argv: readonly string[]) =>
-  Effect.map(Effect.flip(runBuild(argv)), (failure) =>
-    isBuildFailure(failure) ? failure.reason : 'not a build failure',
+  runBuild(argv).pipe(
+    Effect.flip,
+    Effect.map((failure) => (isBuildFailure(failure) ? failure.reason : 'not a build failure')),
   );
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology build script', (suite) => {
@@ -893,6 +897,36 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('Czech morphology bu
         out,
       ]);
       expect(yield* fileSystem.readFileString(out)).toBe(renderCsLexiconDataModule(yield* syntheticData(), '2'));
+    }),
+  );
+
+  suite.effect('writes a licence notice as a comment under the module first line', () =>
+    Effect.gen(function* buildWithNotice() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      const notice = `${directory}/notice.txt`;
+      const out = `${directory}/cs-data.ts`;
+      const noticeText = 'Line one\n\nLine three\n';
+      yield* fileSystem.writeFileString(notice, noticeText);
+      yield* runBuild(['--source-date', '2026-12-04', '--coverage', 'seed', '--notice', notice, '--out', out]);
+      const moduleText = yield* fileSystem.readFileString(out);
+      expect(moduleText).toBe(renderCsLexiconDataModule(CS_LEXICON_DATA_V1, '1', noticeText));
+      const lines = moduleText.split('\n');
+      expect(lines.slice(1, 6)).toEqual(['/*', ' * Line one', ' *', ' * Line three', ' */']);
+    }),
+  );
+
+  suite.effect('refuses a notice containing */ before writing output', () =>
+    Effect.gen(function* refuseBadNotice() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'cs-morphology-' });
+      const notice = `${directory}/notice.txt`;
+      const out = `${directory}/cs-data.ts`;
+      yield* fileSystem.writeFileString(notice, 'a */ b');
+      expect(
+        yield* buildFailure(['--source-date', '2026-12-04', '--coverage', 'seed', '--notice', notice, '--out', out]),
+      ).toBe('notice must not contain */');
+      expect(yield* fileSystem.exists(out)).toBe(false);
     }),
   );
 });

@@ -640,7 +640,7 @@ it.layer(nativeServices)('access projection fence', (suite) => {
         // A resumes: its compare-and-set finds the fence at another revision, so the snapshot it planned is
         // refused instead of written — the stale projection never reaches the graph (R5a-1).
         yield* Deferred.succeed(tenant.pause.resume, null);
-        const exit = yield* Effect.exit(Fiber.join(a));
+        const exit = yield* a.pipe(Fiber.join, Effect.exit);
         expect(Exit.isFailure(exit)).toBe(true);
         expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : 'projected').toContain(
           'access_projection_write_fence_refused',
@@ -872,9 +872,9 @@ it.layer(nativeServices)('access projection fence', (suite) => {
           engine: pausedBeforeWrite(reached, resume),
           transport: countingWrites(sent),
         });
-        const fiber = yield* Effect.forkChild(
-          Effect.result(writer.reconcileTenant({ operationId: interrupted, scope })),
-        );
+        const fiber = yield* writer
+          .reconcileTenant({ operationId: interrupted, scope })
+          .pipe(Effect.result, Effect.forkChild);
         yield* Deferred.await(reached);
         const recovered = yield* tenant.recover(interrupted).pipe(Effect.orDie);
         yield* Deferred.succeed(resume, null);

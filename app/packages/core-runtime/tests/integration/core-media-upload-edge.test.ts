@@ -441,7 +441,7 @@ const receive = Effect.fn('CoreMediaUploadEdgeTest.receive')(function* receive(
   if (Exit.isSuccess(exit)) {
     return HttpServerResponse.text(jsonText(exit.value), { headers: uploadResponseHeaders, status: 200 });
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const failure = exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   return HttpServerResponse.text(failureText(failure), {
     headers: uploadResponseHeaders,
     status: statusOfFailure(failure),
@@ -454,7 +454,7 @@ const serveEdge = Effect.fn('CoreMediaUploadEdgeTest.serve')(function* serveEdge
   personas: ReadonlyMap<string, Persona>,
   storage: ObjectStorageService,
 ) {
-  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('http').createServer(), {
+  const server = yield* NodeHttpServer.make(() => process.getBuiltinModule('node:http').createServer(), {
     host: '127.0.0.1',
     port: 0,
   });
@@ -573,9 +573,9 @@ const rawPartialPut = Effect.fn('CoreMediaUploadEdgeTest.rawPartialPut')(functio
   partial: Uint8Array,
 ) {
   const head = `PUT /core/media/assets/${mediaAssetId}/bytes HTTP/1.1\r\nhost: edge.test\r\n${PRINCIPAL_HEADER}: ${persona}\r\ncontent-length: ${declaredLength}\r\n\r\n`;
-  const socket = yield* Effect.callback<ReturnType<ReturnType<typeof process.getBuiltinModule<'net'>>['connect']>>(
+  const socket = yield* Effect.callback<ReturnType<ReturnType<typeof process.getBuiltinModule<'node:net'>>['connect']>>(
     (resume) => {
-      const created = process.getBuiltinModule('net').connect(edgeAddress.port, edgeAddress.host);
+      const created = process.getBuiltinModule('node:net').connect(edgeAddress.port, edgeAddress.host);
       created.on('error', () => resume(Effect.die('The raw client could not connect')));
       created.on('connect', () => {
         created.write(head);

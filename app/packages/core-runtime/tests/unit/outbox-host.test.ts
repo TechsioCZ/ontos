@@ -277,10 +277,12 @@ it.effect('fails fast when one runtime cannot be built and releases the runtimes
     const brokenEntry = defineOutboxWorkerEntry({
       claimOwnerPrefix: 'billing-outbox-worker',
       expectedDeployment,
-      layer: Layer.effect(
-        OutboxRuntime,
-        Deferred.await(ledgerRunning).pipe(Effect.andThen(Effect.fail(controlledFailure))),
-      ).pipe(Layer.merge(outboxWorkerCompositionLayer())),
+      layer: ledgerRunning.pipe(
+        Deferred.await,
+        Effect.andThen(Effect.fail(controlledFailure)),
+        Layer.effect(OutboxRuntime),
+        Layer.merge(outboxWorkerCompositionLayer()),
+      ),
       registrations: [],
       subscriptions: [],
     });
@@ -307,21 +309,19 @@ it.effect('admits a fresh revision each cycle without restarting an unchanged co
     const entry = defineOutboxWorkerEntry({
       claimOwnerPrefix: 'worker-fixture',
       expectedDeployment,
-      layer: Layer.merge(
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(
-            Effect.suspend(() => {
-              loads += 1;
-              return freshOutboxWorkerCompositionSnapshot(activeComposition);
-            }),
-          ),
-        ),
-        observedRuntimeLayer(loop, (input) =>
-          runCycleFor(loop)(input).pipe(
-            Effect.andThen(Ref.update(revisions, (observed) => [...observed, input.compositionRevision])),
-            Effect.andThen(Deferred.succeed(firstCycle, null)),
-            Effect.as(emptyResult),
+      layer: Effect.suspend(() => {
+        loads += 1;
+        return freshOutboxWorkerCompositionSnapshot(activeComposition);
+      }).pipe(
+        makeActiveApplicationCompositionService,
+        Layer.succeed(ActiveApplicationCompositionService),
+        Layer.merge(
+          observedRuntimeLayer(loop, (input) =>
+            runCycleFor(loop)(input).pipe(
+              Effect.andThen(Ref.update(revisions, (observed) => [...observed, input.compositionRevision])),
+              Effect.andThen(Deferred.succeed(firstCycle, null)),
+              Effect.as(emptyResult),
+            ),
           ),
         ),
       ),
@@ -367,23 +367,18 @@ it.effect('keeps health alive during an authority outage and admits later revisi
         ),
       ).pipe(
         Layer.merge(
-          Layer.succeed(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(
-              Effect.suspend(() => {
-                loads += 1;
-                return Deferred.succeed(firstLoad, null).pipe(
-                  Effect.andThen(
-                    available
-                      ? freshOutboxWorkerCompositionSnapshot(activeComposition)
-                      : Effect.fail(
-                          new ActiveApplicationCompositionUnavailableError({ reason: 'Initial source is absent' }),
-                        ),
-                  ),
-                );
-              }),
-            ),
-          ),
+          Effect.suspend(() => {
+            loads += 1;
+            return Deferred.succeed(firstLoad, null).pipe(
+              Effect.andThen(
+                available
+                  ? freshOutboxWorkerCompositionSnapshot(activeComposition)
+                  : Effect.fail(
+                      new ActiveApplicationCompositionUnavailableError({ reason: 'Initial source is absent' }),
+                    ),
+              ),
+            );
+          }).pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService)),
         ),
       ),
       registrations: [registration],
@@ -451,11 +446,9 @@ it.effect('blocks new claims when a later revision changes this owner build', ()
         ),
       ).pipe(
         Layer.merge(
-          Layer.succeed(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(
-              Effect.suspend(() => freshOutboxWorkerCompositionSnapshot(activeComposition)),
-            ),
+          Effect.suspend(() => freshOutboxWorkerCompositionSnapshot(activeComposition)).pipe(
+            makeActiveApplicationCompositionService,
+            Layer.succeed(ActiveApplicationCompositionService),
           ),
         ),
       ),
@@ -544,23 +537,18 @@ it.effect('rejects a stale compiled owner when initial authority recovers withou
       expectedDeployment: { ...expectedDeployment, buildMarker: 'retired-worker-build' },
       layer: observedRuntimeLayer(loop).pipe(
         Layer.merge(
-          Layer.succeed(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(
-              Effect.suspend(() => {
-                loads += 1;
-                return Deferred.succeed(firstLoad, null).pipe(
-                  Effect.andThen(
-                    loads === 1
-                      ? Effect.fail(
-                          new ActiveApplicationCompositionUnavailableError({ reason: 'Initial source is absent' }),
-                        )
-                      : freshOutboxWorkerCompositionSnapshot(workerComposition),
-                  ),
-                );
-              }),
-            ),
-          ),
+          Effect.suspend(() => {
+            loads += 1;
+            return Deferred.succeed(firstLoad, null).pipe(
+              Effect.andThen(
+                loads === 1
+                  ? Effect.fail(
+                      new ActiveApplicationCompositionUnavailableError({ reason: 'Initial source is absent' }),
+                    )
+                  : freshOutboxWorkerCompositionSnapshot(workerComposition),
+              ),
+            );
+          }).pipe(makeActiveApplicationCompositionService, Layer.succeed(ActiveApplicationCompositionService)),
         ),
       ),
       registrations: [registration],
@@ -608,19 +596,17 @@ it.effect('blocks claims and remains cancellable while injected authority is exp
         expectedDeployment,
         layer: observedRuntimeLayer(loop).pipe(
           Layer.merge(
-            Layer.succeed(
-              ActiveApplicationCompositionService,
-              makeActiveApplicationCompositionService(
-                Ref.update(loads, (value) => value + 1).pipe(
-                  Effect.andThen(Deferred.succeed(firstLoad, null)),
-                  Effect.andThen(Clock.currentTimeMillis),
-                  Effect.map((now) => ({
-                    composition,
-                    observedAt: DateTime.makeUnsafe(now - 200),
-                    validUntil: DateTime.makeUnsafe(defect === 'expired' ? now - 100 : now + 1000),
-                  })),
-                ),
-              ),
+            loads.pipe(
+              Ref.update((value) => value + 1),
+              Effect.andThen(Deferred.succeed(firstLoad, null)),
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.map((now) => ({
+                composition,
+                observedAt: DateTime.makeUnsafe(now - 200),
+                validUntil: DateTime.makeUnsafe(defect === 'expired' ? now - 100 : now + 1000),
+              })),
+              makeActiveApplicationCompositionService,
+              Layer.succeed(ActiveApplicationCompositionService),
             ),
           ),
         ),

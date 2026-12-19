@@ -170,7 +170,7 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
   yield* ledger
     .consume({
       audience: 'commerce-search',
-      expiresAtEpochSeconds: Duration.toSeconds(Duration.millis(DateTime.toEpochMillis(expiresAt))),
+      expiresAtEpochSeconds: expiresAt.pipe(DateTime.toEpochMillis, Duration.millis, Duration.toSeconds),
       issuer: purpose,
       jti,
     })

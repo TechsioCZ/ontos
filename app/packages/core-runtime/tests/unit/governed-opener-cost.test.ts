@@ -355,15 +355,13 @@ it.effect('a composition writer queued ahead of the opener is still refused afte
           const model = yield* makeModel({ publisher, role });
           const owner = recordingOwner([]);
           let ran = false;
-          const opening = yield* Effect.forkChild(
-            Effect.exit(
-              model.transactions.open(request(scope, activeRevision), owner.binding, () =>
-                Effect.sync(() => {
-                  ran = true;
-                }),
-              ),
-            ),
-          );
+          const opening = yield* model.transactions
+            .open(request(scope, activeRevision), owner.binding, () =>
+              Effect.sync(() => {
+                ran = true;
+              }),
+            )
+            .pipe(Effect.exit, Effect.forkChild);
           // The opener's fence statement started and waits; the publisher replaces the release and commits.
           yield* Deferred.await(publisher.queued);
           yield* model.publish({ revision: nextRevision });
@@ -389,9 +387,9 @@ it.effect('a replaced composition is refused before any scope statement, even wh
           // The gateway grant has expired too: an install would fail, but admission is decided first.
           const model = yield* makeModel({ grantExpired: true, publisher, role });
           const owner = recordingOwner([]);
-          const opening = yield* Effect.forkChild(
-            Effect.exit(model.transactions.open(request(scope, activeRevision), owner.binding, () => Effect.void)),
-          );
+          const opening = yield* model.transactions
+            .open(request(scope, activeRevision), owner.binding, () => Effect.void)
+            .pipe(Effect.exit, Effect.forkChild);
           yield* Deferred.await(publisher.queued);
           yield* model.publish({ revision: nextRevision });
           yield* Deferred.succeed(publisher.committed, null);
@@ -541,7 +539,7 @@ it.effect('an entry opened by a fiber that outlived the use of its transaction i
       const release = yield* Deferred.make<null>();
       const late = yield* model.executor.transaction((transaction) =>
         enterGovernedTransaction(transaction, { expectedRevision: activeRevision, kind: 'read' }, (entry) =>
-          Effect.forkDetach(Deferred.await(release).pipe(Effect.andThen(Effect.flip(entry.open(sessionScope))))),
+          release.pipe(Deferred.await, Effect.andThen(Effect.flip(entry.open(sessionScope))), Effect.forkDetach),
         ),
       );
       const afterCommit = model.statements.length;
@@ -560,7 +558,7 @@ it.effect('a fenced entry refuses a queued replacement before admission, and its
         Effect.gen(function* phasedAfterWait() {
           const refusedPublisher = yield* makePublisher;
           const refusedModel = yield* makeModel({ publisher: refusedPublisher, role });
-          const refusing = yield* Effect.forkChild(Effect.flip(enterThenOpen(refusedModel, scope)));
+          const refusing = yield* enterThenOpen(refusedModel, scope).pipe(Effect.flip, Effect.forkChild);
           yield* Deferred.await(refusedPublisher.queued);
           yield* refusedModel.publish({ revision: nextRevision });
           yield* Deferred.succeed(refusedPublisher.committed, null);
@@ -592,15 +590,9 @@ it.effect('a release that starts draining while the opener waits refuses reads a
     Effect.gen(function* drainingWhileWaiting() {
       const readPublisher = yield* makePublisher;
       const readModel = yield* makeModel({ publisher: readPublisher, role: sessionRole });
-      const reading = yield* Effect.forkChild(
-        Effect.exit(
-          readModel.transactions.open(
-            request(sessionScope, activeRevision),
-            recordingOwner([]).binding,
-            () => Effect.void,
-          ),
-        ),
-      );
+      const reading = yield* readModel.transactions
+        .open(request(sessionScope, activeRevision), recordingOwner([]).binding, () => Effect.void)
+        .pipe(Effect.exit, Effect.forkChild);
       yield* Deferred.await(readPublisher.queued);
       yield* readModel.publish({ phase: 'draining' });
       yield* Deferred.succeed(readPublisher.committed, null);
@@ -802,7 +794,7 @@ it.effect('a classic read decides its owner rule after the composition lock wait
       // The grant is valid when the transaction begins and expires while a publisher holds the fence.
       const grantValidUntil = clockOrigin + publisherHoldMillis / 2;
       const read = runClassicRead(model, grantValidUntil);
-      const reading = yield* Effect.forkChild(Effect.exit(read.reading));
+      const reading = yield* read.reading.pipe(Effect.exit, Effect.forkChild);
       yield* Deferred.await(publisher.queued);
       const fenceStartedAt = model.clock.millis;
       expect(fenceStartedAt).toBeLessThan(grantValidUntil);
@@ -810,7 +802,7 @@ it.effect('a classic read decides its owner rule after the composition lock wait
       yield* model.publish({});
       yield* Deferred.succeed(publisher.committed, null);
       const exit = yield* Fiber.join(reading);
-      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadPermissionDenied))).toBe(true);
       expect(read.ran.count).toBe(0);
       const [decided] = read.decidedAt.map(DateTime.toEpochMillis);
       expect(read.decidedAt).toHaveLength(1);
@@ -901,7 +893,7 @@ it.effect('a governed { run } read decides its owner rule in its admission trans
       // Denied at admission: no module code and no body transaction, and the denial evidence is written.
       decidedAt.length = 0;
       const exit = yield* Effect.exit(read(clockOrigin));
-      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadPermissionDenied))).toBe(true);
       expect(ran.count).toBe(1);
       expect(decidedAt).toHaveLength(1);
       expect(model.statements.at(-1)).toMatch(COMMIT);
@@ -951,7 +943,7 @@ it.effect('an inbound classic read denied after its opening rolls its body back 
       // The grant ended before the read began: the owner rule denies at the opener's instant.
       const read = runClassicRead(model, clockOrigin);
       const exit = yield* Effect.exit(read.reading);
-      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadPermissionDenied))).toBe(true);
       expect(read.ran.count).toBe(0);
       const rolledBack = model.statements.findIndex((statement) => /^rollback to savepoint/iu.test(statement));
       const readBack = model.statements.findIndex(
@@ -977,12 +969,12 @@ it.effect(
         const publisher = yield* makePublisher;
         const model = yield* makeModel({ publisher, role: sessionRole });
         const read = runClassicRead(model, clockOrigin + publisherHoldMillis * 2);
-        const reading = yield* Effect.forkChild(Effect.exit(read.reading));
+        const reading = yield* read.reading.pipe(Effect.exit, Effect.forkChild);
         yield* Deferred.await(publisher.queued);
         yield* model.publish({ revision: nextRevision });
         yield* Deferred.succeed(publisher.committed, null);
         const exit = yield* Fiber.join(reading);
-        expect(Exit.isFailure(exit) && Schema.is(ReadHandlerUnavailable)(Cause.squash(exit.cause))).toBe(true);
+        expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadHandlerUnavailable))).toBe(true);
         expect(read.ran.count).toBe(0);
         expect(read.decidedAt).toEqual([]);
         expect(model.statements.some(isScopeInstall)).toBe(false);
@@ -1164,7 +1156,7 @@ it.effect('a storefront search read admits no other read and no Action', () =>
           transport: { correlationId: sessionScope.correlationId },
         }),
       );
-      expect(Exit.isFailure(exit) && Schema.is(ReadPermissionDenied)(Cause.squash(exit.cause))).toBe(true);
+      expect(Exit.isFailure(exit) && exit.cause.pipe(Cause.squash, Schema.is(ReadPermissionDenied))).toBe(true);
       expect([resolved.count, ran.count, model.statements]).toEqual([0, 0, []]);
 
       const action = yield* Effect.flip(validatePrincipal(storefrontSearchRead));

@@ -133,32 +133,28 @@ const PersistedDocumentPayloadSchema = Schema.Struct({
   matchedRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   matchedSubjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
   metadata: Schema.Array(CoreSearchMetadataFieldSchema),
-  normalizedTemporalFacets: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        key: Schema.String,
-        validFrom: Schema.Number,
-        validTo: Schema.optionalKey(Schema.Number),
-        value: Schema.String,
-      }),
-    ),
-  ),
+  normalizedTemporalFacets: Schema.Struct({
+    key: Schema.String,
+    validFrom: Schema.Number,
+    validTo: Schema.optionalKey(Schema.Number),
+    value: Schema.String,
+  }).pipe(Schema.Array, Schema.optionalKey),
   normalizedText: Schema.optionalKey(NormalizedSearchSurfacesSchema),
   schemaVersion: Schema.Literal('1'),
   sourceRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
-  sourceSearchableText: Schema.optionalKey(Schema.Array(Schema.String)),
+  sourceSearchableText: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   /**
    * Digest of the structured content only, never of its profile; detects a reused version with
    * other structured content. The profile is pinned to each generation and checked there.
    */
   structuredFingerprint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))),
   subjectRef: Schema.optionalKey(CoreSearchResourceRefSchema),
-  temporalFacets: Schema.optionalKey(Schema.Array(CoreSearchTemporalFacetSchema)),
+  temporalFacets: CoreSearchTemporalFacetSchema.pipe(Schema.Array, Schema.optionalKey),
   temporalSearchableText: Schema.optionalKey(
     Schema.Array(CoreSearchTemporalSearchableTextSchema).check(Schema.isMaxLength(100)),
   ),
 });
-const ProjectionUnitKeySchema = Schema.fromJsonString(Schema.Array(Schema.String));
+const ProjectionUnitKeySchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 
 type PersistedDocumentPayload = typeof PersistedDocumentPayloadSchema.Type;
 type MutablePersistedDocumentPayload = {
@@ -1266,7 +1262,7 @@ const makeTransactionOperations = (
     const current = binding?.slicePin;
     return current === undefined
       ? yield* Effect.void
-      : yield* Effect.asVoid(Effect.fromResult(validateStructuredSlicePin(pinned, current)));
+      : yield* validateStructuredSlicePin(pinned, current).pipe(Effect.fromResult, Effect.asVoid);
   });
   /**
    * The structured write into a generation whose pins were checked: none for an unstructured
@@ -2204,7 +2200,7 @@ const makeTransactionOperations = (
       }
       yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
       yield* installOperationalScope(transaction, scope).pipe(
-        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
+        Effect.catchTag('OperationContextUnavailable', (failure) => failure.pipe(unavailable, Effect.fail)),
       );
       return yield* readGenerationState(transaction, input, false);
     },
@@ -2236,7 +2232,7 @@ const makeTransactionOperations = (
         return yield* unavailable();
       }
       yield* installOperationalScope(transaction, scope).pipe(
-        Effect.catchTag('OperationContextUnavailable', (failure) => Effect.fail(unavailable(failure))),
+        Effect.catchTag('OperationContextUnavailable', (failure) => failure.pipe(unavailable, Effect.fail)),
       );
       // Existing Party request roles intentionally have no projection administration privilege.
       const rebuild = input.projection === undefined ? Option.none() : yield* currentRebuild(transaction, input);
@@ -2550,7 +2546,9 @@ export const makePostgresCoreSearchDeploymentStore = (
     runOwnedTransaction((transaction) =>
       transactionOperations.queryPageTransaction(transaction, input, scope, authorization, matchingAt, slots),
     ).pipe(
-      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) => Effect.fail(privateQueryUnavailable(failure))),
+      Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
+        failure.pipe(privateQueryUnavailable, Effect.fail),
+      ),
     );
   const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replacePostgres')(
     function* replaceCoreSearchProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {

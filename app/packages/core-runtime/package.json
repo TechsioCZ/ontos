@@ -204,14 +204,14 @@
   },
   "dependencies": {
     "@authzed/authzed-node": "1.6.1",
-    "@effect/atom-react": "4.1.4",
-    "@effect/platform-node": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
+    "@effect/atom-react": "4.2.1",
+    "@effect/platform-node": "4.2.1",
+    "@effect/sql-pg": "4.2.1",
     "@lucas-barake/effect-form-react": "1.1.0",
     "@noble/hashes": "2.2.0",
     "@techsio/ui-kit": "0.67.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
-    "effect": "4.1.4",
+    "effect": "4.2.1",
     "react": "19.3.1"
   },
   "devDependencies": {

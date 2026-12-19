@@ -64,7 +64,7 @@ const AttemptEvidenceSchema = Schema.Struct({
 });
 const readEvidence = Schema.decodeUnknownOption(AttemptEvidenceSchema);
 const IntentScopeSchema = Schema.Struct({
-  dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+  dataCategoryRefs: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   intendedUse: PrivacyIntendedUseRefSchema,
 });
 const readIntentScope = Schema.decodeUnknownOption(IntentScopeSchema);

@@ -60,9 +60,10 @@ const SearchRouteSearch = Schema.Struct({
 
 export const loader = ({ request }: SearchLoaderArguments): Promise<SearchPageModel> => {
   const url = new URL(request.url);
-  const search = Option.getOrElse(
-    Schema.decodeOption(SearchRouteSearch)(UrlParams.toRecord(Url.urlParams(url))),
-    (): typeof SearchRouteSearch.Type => ({}),
+  const search = Url.urlParams(url).pipe(
+    UrlParams.toRecord,
+    Schema.decodeOption(SearchRouteSearch),
+    Option.getOrElse((): typeof SearchRouteSearch.Type => ({})),
   );
   const query = (search.q ?? '').trim();
   const { cursor } = search;

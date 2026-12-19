@@ -983,7 +983,7 @@ export const withGroupReads = Effect.fnUntraced(function* withGroupReads<A, E, R
   const attempt: GroupAttempt<A, E> = {};
   const environment = yield* Effect.context<R>();
   const read = Effect.gen(function* captureGroups() {
-    attempt.outcome ??= yield* Effect.exit(Effect.provideContext(groups, environment));
+    attempt.outcome ??= yield* groups.pipe(Effect.provideContext(environment), Effect.exit);
   });
   const released = yield* Effect.exit(release(read));
   const { outcome } = attempt;
@@ -1473,7 +1473,7 @@ export const withPublicationRestart = <A, E, R>(
       Exit.isSuccess(exit) ||
       restarts === publicationRestarts ||
       Option.isNone(bound) ||
-      !Option.exists(Exit.findErrorOption(exit), Schema.is(QueryUnavailable)) ||
+      !exit.pipe(Exit.findErrorOption, Option.exists(Schema.is(QueryUnavailable))) ||
       !(yield* publicationMoved(bound.value, context))
     ) {
       return yield* exit;

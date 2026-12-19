@@ -330,13 +330,16 @@ export const observeDatabasePool =
     );
     const sample = Effect.gen(function* samplePool() {
       const stats = yield* occupancy;
-      yield* Metric.update(Metric.withAttributes(waitingCheckouts, attributes), stats.pending);
-      yield* Metric.update(Metric.withAttributes(connectionsInUse, attributes), stats.used);
-      yield* Metric.update(Metric.withAttributes(checkoutWaitMillis, attributes), stats.pending * intervalMillis);
+      yield* waitingCheckouts.pipe(Metric.withAttributes(attributes), Metric.update(stats.pending));
+      yield* connectionsInUse.pipe(Metric.withAttributes(attributes), Metric.update(stats.used));
+      yield* checkoutWaitMillis.pipe(Metric.withAttributes(attributes), Metric.update(stats.pending * intervalMillis));
     });
-    return Effect.andThen(
-      Metric.update(Metric.withAttributes(connectionsMax, attributes), pool.maxConnections),
-      Effect.asVoid(Effect.forkScoped(Effect.repeat(sample, Schedule.spaced(Duration.millis(intervalMillis))))),
+    return connectionsMax.pipe(
+      Metric.withAttributes(attributes),
+      Metric.update(pool.maxConnections),
+      Effect.andThen(
+        sample.pipe(Effect.repeat(Schedule.spaced(Duration.millis(intervalMillis))), Effect.forkScoped, Effect.asVoid),
+      ),
     );
   };
 

@@ -4,7 +4,10 @@ import { publicCategorySearchRoutine } from '@app/catalog-selection-contracts/pu
 import { b2bDiscoverySliceBasisOperation } from '@app/commerce-customer-context-contracts/b2b-discovery-slice-basis';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
-import { CS_LEXICON_DATA_VERSIONS, loadCsMorphologyLexicons } from '@app/core-runtime/search/lexical/morphology/live';
+import {
+  CS_LEXICON_DATA_VERSIONS,
+  shippedCsMorphologyIdentity,
+} from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
@@ -250,44 +253,36 @@ export const commerceSearchCapabilitiesLayer = (
   states: CommerceSearchCapabilityStates,
   attestations: readonly CatalogAttestation[] = [],
   sourceAttestation?: CatalogEvidence,
-): Layer.Layer<CommerceSearchCapabilities> =>
-  Layer.effect(
-    CommerceSearchCapabilities,
-    Effect.gen(function* buildCommerceSearchCapabilities() {
-      const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
-      const morphology = states['morphology.cs'];
-      const identity =
-        morphology.kind === installedKind ? lexicons.lexiconOf(morphology.data.version)?.identity : undefined;
-      return {
-        lexiconBounds: { maxAlternatives: 8, maxDirections: 512, maxPhraseTokens: 8, maxRules: 128 },
-        read: Effect.succeed(states),
-        revision: capabilitiesRevisionOf(states),
-        scopeEvidence: ({ languageTag, storefrontAppId, tenantId }) => {
-          const [language] = languageTag.split('-');
-          if (!describeLanguageTag(languageTag) || (language !== 'cs' && language !== 'en')) {
-            return Option.none();
-          }
-          const evidence = attestations.find(
-            (entry) =>
-              entry.tenantId === tenantId &&
-              entry.storefrontAppId === storefrontAppId &&
-              entry.languageTag === languageTag,
-          );
-          const morphologyIdentity = language === 'cs' ? identity : undefined;
-          const facts: LocalScopeFacts =
-            morphologyIdentity === undefined
-              ? { analyzer: { id: 'core.fold-only', version: 'v1' }, profileAnalyzer: { kind: 'none' } }
-              : {
-                  analyzer: { id: 'core.cs-conservative', version: morphologyIdentity.analyzerVersion },
-                  morphologyIdentity,
-                  profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
-                };
-          const catalog = evidence?.catalog ?? sourceAttestation;
-          return Option.some(catalog === undefined ? facts : { ...facts, catalog });
-        },
-      } satisfies CommerceSearchCapabilitiesService;
-    }),
-  );
+): Layer.Layer<CommerceSearchCapabilities> => {
+  const morphology = states['morphology.cs'];
+  const identity = morphology.kind === installedKind ? shippedCsMorphologyIdentity(morphology.data.version) : undefined;
+  return Layer.succeed(CommerceSearchCapabilities, {
+    lexiconBounds: { maxAlternatives: 8, maxDirections: 512, maxPhraseTokens: 8, maxRules: 128 },
+    read: Effect.succeed(states),
+    revision: capabilitiesRevisionOf(states),
+    scopeEvidence: ({ languageTag, storefrontAppId, tenantId }) => {
+      const [language] = languageTag.split('-');
+      if (!describeLanguageTag(languageTag) || (language !== 'cs' && language !== 'en')) {
+        return Option.none();
+      }
+      const evidence = attestations.find(
+        (entry) =>
+          entry.tenantId === tenantId && entry.storefrontAppId === storefrontAppId && entry.languageTag === languageTag,
+      );
+      const morphologyIdentity = language === 'cs' ? identity : undefined;
+      const facts: LocalScopeFacts =
+        morphologyIdentity === undefined
+          ? { analyzer: { id: 'core.fold-only', version: 'v1' }, profileAnalyzer: { kind: 'none' } }
+          : {
+              analyzer: { id: 'core.cs-conservative', version: morphologyIdentity.analyzerVersion },
+              morphologyIdentity,
+              profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
+            };
+      const catalog = evidence?.catalog ?? sourceAttestation;
+      return Option.some(catalog === undefined ? facts : { ...facts, catalog });
+    },
+  } satisfies CommerceSearchCapabilitiesService);
+};
 
 export const withGuestPreview = Effect.gen(function* previewRegistry() {
   const service = yield* CommerceSearchCapabilities;

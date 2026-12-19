@@ -375,14 +375,15 @@ interface QuestionRow {
 }
 
 const questionRowOf = (row: ReleaseStatementRow): QuestionRow | undefined =>
-  Option.getOrUndefined(
-    Option.map(placementOf(row), (placed) => ({
+  placementOf(row).pipe(
+    Option.map((placed) => ({
       entry: row.entry,
       key: placed.asked_key,
       position: placed.release_position,
       release: placed.release_id,
       scope: new Set(placed.scope),
     })),
+    Option.getOrUndefined,
   );
 
 /** Whether an entry may answer a question: it lies inside the scope the question's walk admits. */

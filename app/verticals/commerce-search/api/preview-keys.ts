@@ -4,14 +4,10 @@ import { CommerceSearchCapabilities, withGuestPreview } from '../src/capabilitie
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import { PreviewKeys, previewKeyId } from '../src/query/preview-authorization.ts';
 
-const configuration = Schema.fromJsonString(
-  Schema.NonEmptyArray(
-    Schema.Struct({
-      id: previewKeyId,
-      key: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)),
-    }),
-  ),
-);
+const configuration = Schema.Struct({
+  id: previewKeyId,
+  key: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)),
+}).pipe(Schema.NonEmptyArray, Schema.fromJsonString);
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const failUnavailable = () => Effect.fail(unavailable());
 const wipe = <A>(secret: Redacted.Redacted<A>) =>
@@ -49,7 +45,7 @@ const importKey = (encoded: string) =>
 const configuredEntries = Effect.gen(function* readConfiguration() {
   const entries = yield* Effect.acquireUseRelease(
     Config.Redacted('COMMERCE_SEARCH_PREVIEW_KEYS'),
-    (secret) => Schema.decodeUnknownEffect(configuration)(Redacted.value(secret)),
+    (secret) => secret.pipe(Redacted.value, Schema.decodeUnknownEffect(configuration)),
     wipe,
   );
   if (

@@ -757,9 +757,9 @@ const takenAnswer = (
   Effect.suspend(() => readAnswer(answer)).pipe(
     Effect.exit,
     Effect.flatMap((exit) =>
-      Option.match(
+      exit.pipe(
+        Exit.getSuccess,
         Option.filter(
-          Exit.getSuccess(exit),
           (read) =>
             read.tenantId === call.tenantId &&
             read.intentId === call.intentId &&
@@ -767,14 +767,14 @@ const takenAnswer = (
             !contradictsItself(read) &&
             takes(read),
         ),
-        {
+        Option.match({
           onNone: () =>
             Effect.logError('ANSWER_UNREADABLE').pipe(
               Effect.annotateLogs({ attemptId: call.attemptId, intentId: call.intentId }),
               Effect.as(indeterminate(call, 'response_invalid')),
             ),
           onSome: (read) => Effect.succeed(read),
-        },
+        }),
       ),
     ),
   );

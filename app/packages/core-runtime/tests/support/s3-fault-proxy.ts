@@ -8,7 +8,7 @@ import { Effect, Match, Predicate } from 'effect';
  * production barrel.
  */
 
-const http = process.getBuiltinModule('http');
+const http = process.getBuiltinModule('node:http');
 type Server = ReturnType<typeof http.createServer>;
 type IncomingMessage = InstanceType<typeof http.IncomingMessage>;
 type ServerResponse = Parameters<NonNullable<Parameters<typeof http.createServer>[1]>>[1];

@@ -139,7 +139,9 @@ const readDatabaseUrl = Effect.fn('Config.readDatabaseUrl')(function* readDataba
     .parse(options.provider)
     .pipe(Effect.mapError((error) => configFailure(`${options.configKey} is required`, error)));
   const invalidReason = invalidDatabaseUrlReason(options.configKey);
-  const parsed = yield* Schema.decodeEffect(Schema.URLFromString)(Redacted.value(connectionString)).pipe(
+  const parsed = yield* connectionString.pipe(
+    Redacted.value,
+    Schema.decodeEffect(Schema.URLFromString),
     Effect.mapError((error) => configFailure(invalidReason, error)),
   );
 

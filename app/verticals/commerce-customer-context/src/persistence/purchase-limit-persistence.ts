@@ -845,7 +845,7 @@ const purchaseLimitEvaluationSourceForBusinessSubject = (
           );
         }
 
-        const fx = purchaseLimitFxForLaunch(DateTime.formatIso(decidedAt));
+        const fx = decidedAt.pipe(DateTime.formatIso, purchaseLimitFxForLaunch);
         const comparableValue = yield* comparableForPolicy(policyState, facts.purchaseValue, fx);
         const currentSourceRevisions = yield* combinedSourceRevisions(
           facts.currentSourceRevisions,

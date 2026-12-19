@@ -509,7 +509,7 @@ const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | unde
   if (!Exit.isFailure(exit)) {
     return undefined;
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const failure = exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;
 };
 
@@ -682,7 +682,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, mediaRestoreHoldReleasedLayer), { excl
         /** The constraint that refused the delete; a delete that succeeds fails the test here. */
         const refusedBy = deleteAsset.pipe(
           Effect.flip,
-          Effect.map((failure) => Option.getOrUndefined(findPostgresFailure(failure))?.constraint),
+          Effect.map((failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.constraint),
         );
 
         expect(yield* refusedBy).toBe('core_media_links_tenant_asset_fk');

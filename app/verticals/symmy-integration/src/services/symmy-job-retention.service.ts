@@ -80,7 +80,7 @@ export const symmyJobRetentionService = Effect.fn('SymmyJobRetention.forScope')(
 ) {
   const configured = yield* Config.option(
     Config.schema(
-      Schema.fromJsonString(Schema.Array(SymmyJobRetentionPolicySchema)),
+      SymmyJobRetentionPolicySchema.pipe(Schema.Array, Schema.fromJsonString),
       'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     ),
   ).pipe(Effect.mapError(unavailable));

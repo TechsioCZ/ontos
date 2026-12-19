@@ -82,7 +82,7 @@ export const AccessAuditEvidenceSchema = Schema.Struct({
   outcome: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
   permission: Schema.optionalKey(CounterpartyPermissionCodeSchema),
   /** Every permission one Action granted together, such as the authority group of a bootstrapped administrator. */
-  permissions: Schema.optionalKey(Schema.Array(CounterpartyPermissionCodeSchema)),
+  permissions: CounterpartyPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: Schema.optionalKey(boundedText),
   scopeKind: Schema.Literals(['counterparty', 'storefront']),
   storefrontKey: Schema.optionalKey(storefrontKey),
@@ -114,7 +114,7 @@ export const AccessDeniedAuditEvidenceSchema = Schema.Struct({
   operation: AccessDenialOperationSchema,
   permission: Schema.optionalKey(CounterpartyPermissionCodeSchema),
   recipient: AccessDenialRecipientSchema,
-  requestedPermissions: Schema.optionalKey(Schema.Array(CounterpartyPermissionCodeSchema)),
+  requestedPermissions: CounterpartyPermissionCodeSchema.pipe(Schema.Array, Schema.optionalKey),
   requestedScope: CounterpartyPermissionScopeSchema,
 });
 export type AccessDeniedAuditEvidence = typeof AccessDeniedAuditEvidenceSchema.Type;

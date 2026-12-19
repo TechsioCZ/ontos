@@ -181,7 +181,7 @@ const claimLink: CounterpartyInvitationMessageFactsService['claimLink'] = (claim
           .replaceAll('{invitationId}', encodeURIComponent(claim.invitationId))
           .replaceAll('{proofReference}', encodeURIComponent(claim.proofReference))
           // last, and by a function, so no character of the secret is read as a replacement pattern or a placeholder
-          .replace('{proof}', () => encodeURIComponent(Redacted.value(claim.proof))),
+          .replace('{proof}', () => claim.proof.pipe(Redacted.value, encodeURIComponent)),
       ),
     ),
   );

@@ -293,7 +293,7 @@ const choice = (occurrenceId: string) =>
   });
 
 const services = Layer.merge(
-  scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
+  Effect.succeed(connection).pipe(scriptedPgClientLayer, Layer.provideMerge(Reactivity.layer)),
   currentPricingDecisionEvaluationFactoryLive.pipe(Layer.provideMerge(owners)),
 );
 
@@ -308,7 +308,7 @@ const compareTiers = withTransaction((transaction) =>
     const { usedPrice } = exactPrice.path;
     const { currencySupport } = exactPrice;
     const { input } = tierSelection.evidence;
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(currencySupport.observedAt)));
+    yield* DateTime.makeUnsafe(currencySupport.observedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
     const loadCurrencySupport = () =>
       Effect.succeed({
         _tag: 'current' as const,
@@ -521,7 +521,7 @@ const compareTiers = withTransaction((transaction) =>
 
     const { validUntil } = a.catalog.evidence;
     assert(validUntil !== undefined);
-    yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)));
+    yield* DateTime.makeUnsafe(validUntil).pipe(DateTime.toEpochMillis, TestClock.setTime);
     expect(yield* run([left, right])).toEqual({ kind: 'incomplete' });
   }),
 );
@@ -838,7 +838,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
       Effect.gen(function* wrongScope() {
         const { line } = yield* choice('A');
         const purchase = purchaseFor([line]);
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+        yield* DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
         expect(
           yield* evaluateCurrentPricingAlternatives([purchase], transaction, scope, testCompositionRevision).pipe(
             Effect.provideService(
@@ -1096,7 +1096,7 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
         Effect.gen(function* secondDenied() {
           const a = yield* choice('A');
           const b = yield* choice('B');
-          yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(unitPriceFixtureEffectiveAt)));
+          yield* DateTime.makeUnsafe(unitPriceFixtureEffectiveAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
           const requests = [purchaseFor([a.line]), purchaseFor([b.line])];
           const result = yield* evaluateCurrentPricingAlternatives(requests, tx, scope, testCompositionRevision).pipe(
             Effect.provideService(CurrentPricingDecisionEvaluationFactory, {

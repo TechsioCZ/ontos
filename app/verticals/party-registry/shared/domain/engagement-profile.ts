@@ -12,8 +12,8 @@ export { EngagementProfilePersistenceUnavailable } from './engagement-profile-er
 export { PartyRegistryReferenceUnavailable } from './engagement-profile-errors/party-registry-reference-unavailable.ts';
 
 const commonFields = {
-  archivedAt: Schema.toEncoded(Schema.OptionFromNullOr(CanonicalUtcTimestampJsonSchema)),
-  counterpartyRef: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyRefSchema)),
+  archivedAt: CanonicalUtcTimestampJsonSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  counterpartyRef: CounterpartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   createdAt: CanonicalUtcTimestampJsonSchema,
   partyRef: PartyRefSchema,
   updatedAt: CanonicalUtcTimestampJsonSchema,

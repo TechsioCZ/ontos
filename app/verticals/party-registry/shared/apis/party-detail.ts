@@ -51,7 +51,7 @@ const PartyDetailPartySchema = Schema.Struct({
 export const PartyDetailResponseSchema = Schema.Struct({
   currentFactAssertions: Schema.Array(PartyFactAssertionSchema),
   // Absent unless history was requested; a plain array (not an Option) so redaction projects its rows in place.
-  factHistory: Schema.optionalKey(Schema.Array(PartyFactAssertionSchema)),
+  factHistory: PartyFactAssertionSchema.pipe(Schema.Array, Schema.optionalKey),
   party: PartyDetailPartySchema,
   resolution: PartyDetailResolutionSchema,
 });

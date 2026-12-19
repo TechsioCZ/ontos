@@ -242,14 +242,15 @@ export const OntosMcpContributionSchema = Schema.Struct({
    * Company-wide (Legal Entity) authorization relations an agent with write access to this module receives from the
    * company's role templates, because the module's Actions check them (e.g. a manager relation).
    */
-  legalEntityWriteRelations: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/u))),
+  legalEntityWriteRelations: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/u)).pipe(
+    Schema.Array,
+    Schema.optionalKey,
   ),
   /** The module keeps its own AI change engine (`aiChanges`, AiDecideChanges, AiRevertBatch) the queue also shows. */
   ownProposalEngine: Schema.optionalKey(Schema.Boolean),
   /** Shell page of the module below `/<lang>`, e.g. `/<page>`. */
   page: Schema.optionalKey(shellPagePath),
-  recordLinks: Schema.optionalKey(Schema.Array(OntosMcpRecordLinkSchema)),
+  recordLinks: OntosMcpRecordLinkSchema.pipe(Schema.Array, Schema.optionalKey),
   revision: Schema.optionalKey(OntosMcpRevisionSchema),
   /** The module's tools, served as a separate digest-pinned artifact of the same release. */
   toolCatalog: OntosMcpToolCatalogReferenceSchema,

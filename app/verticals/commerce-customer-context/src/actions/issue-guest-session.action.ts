@@ -50,7 +50,7 @@ const handleIssueGuestSession = Effect.fn('IssueGuestSessionAction.handle')(func
     .issue({
       actionInvocationId: context.actionInvocationId,
       actorPrincipalId: principalId,
-      expiresAt: DateTime.formatIso(DateTime.addDuration(issuedAt, Duration.fromInputUnsafe(lifetime))),
+      expiresAt: issuedAt.pipe(DateTime.addDuration(Duration.fromInputUnsafe(lifetime)), DateTime.formatIso),
       issuedAt: DateTime.formatIso(issuedAt),
       storefrontAppId: trustedStorefrontId,
     })

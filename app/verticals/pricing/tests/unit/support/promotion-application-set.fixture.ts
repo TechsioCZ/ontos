@@ -64,7 +64,7 @@ export const verifiedPromotionSet = Effect.fn('test.verifiedPromotionSet')(funct
   );
   const verifiedAt = yield* DateTime.now;
   const ownerRevision = input.ownerRevision ?? PROMOTION_OWNER_REVISION;
-  const currentThrough = DateTime.formatIso(DateTime.add(verifiedAt, { seconds: 60 }));
+  const currentThrough = verifiedAt.pipe(DateTime.add({ seconds: 60 }), DateTime.formatIso);
   return yield* Schema.decodeUnknownEffect(VerifiedPromotionApplicationSetSchema)({
     applicationSet: {
       applications: input.applications.map((application) => {

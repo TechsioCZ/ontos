@@ -657,7 +657,7 @@ it.effect('rejects a prototype getter that inverts the explicit stock filter bef
     const computedStock = Schema.Struct({
       ...stockSchema.fields,
       value: stockSchema.fields.value.pipe(
-        Schema.decodeTo(Schema.declare(Schema.is(stockSchema.fields.value)), {
+        Schema.decodeTo(stockSchema.fields.value.pipe(Schema.is, Schema.declare), {
           decode: SchemaGetter.transform(({ value }) => new InvertedStock(value)),
           encode: SchemaGetter.transform(({ kind, value }) => ({ kind, value })),
         }),
@@ -707,7 +707,7 @@ it.effect('retains the original stock filter when an owner decoder reuses its ou
     const sharedStock = Schema.Struct({
       ...stockSchema.fields,
       value: stockValue.pipe(
-        Schema.decodeTo(Schema.declare(Schema.is(stockValue)), {
+        Schema.decodeTo(stockValue.pipe(Schema.is, Schema.declare), {
           decode: SchemaGetter.transform((value) => Object.assign(scratch, value)),
           encode: SchemaGetter.transform((value) => value),
         }),
@@ -918,7 +918,7 @@ it.effect('interrupts a stalled owner read on deadline instead of reporting comp
     fixture.state.stall = true;
     const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
     const receipt = yield* validateProposal(runtime, proposal(), request());
-    const fiber = yield* Effect.forkChild(Effect.flip(runtime.executePlan(receipt)));
+    const fiber = yield* runtime.executePlan(receipt).pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust('1 second');
     const failed = yield* Fiber.join(fiber);
     expect(failed).toBeInstanceOf(SearchPlanningBudgetExceeded);
@@ -1127,7 +1127,7 @@ it.effect('cancels model authorization in flight when the owning planning Scope 
     const runtime = yield* makeSearchPlanningRuntime([fixture.read]).pipe(Scope.provide(lifetime));
     const receipt = yield* validateProposal(runtime, proposal(), request());
     const execution = yield* runtime.executePlan(receipt);
-    const pending = yield* Effect.forkChild(Effect.exit(runtime.prepareModelInput(execution)));
+    const pending = yield* runtime.prepareModelInput(execution).pipe(Effect.exit, Effect.forkChild);
     yield* Deferred.await(entered);
     yield* Scope.close(lifetime, Exit.void);
     expect(Exit.isFailure(yield* Fiber.join(pending))).toBe(true);
@@ -1171,7 +1171,7 @@ it.effect('does not publish model sources if their planning Scope closes during 
       request(),
     );
     const execution = yield* runtime.executePlan(receipt);
-    const pending = yield* Effect.forkChild(Effect.exit(runtime.prepareModelInput(execution)));
+    const pending = yield* runtime.prepareModelInput(execution).pipe(Effect.exit, Effect.forkChild);
     yield* Deferred.await(authorized);
     yield* Scope.close(lifetime, Exit.void);
     expect(Exit.isFailure(yield* Fiber.join(pending))).toBe(true);
@@ -1211,7 +1211,7 @@ it.effect('shares one monotonic deadline between owner execution and model autho
       yield* TestClock.adjust(duration);
     }
     const execution = yield* Fiber.join(executionFiber);
-    const modelFiber = yield* Effect.forkChild(Effect.flip(runtime.prepareModelInput(execution)));
+    const modelFiber = yield* runtime.prepareModelInput(execution).pipe(Effect.flip, Effect.forkChild);
     expect(yield* Queue.take(sleeping)).toBe(600);
     yield* TestClock.adjust('400 millis');
     const failure = yield* Fiber.join(modelFiber);
@@ -1271,7 +1271,7 @@ it.effect('does not renew the execution deadline at repeated model-input boundar
       expect(yield* Fiber.join(fiber)).toHaveLength(1);
       expect(fixture.state.uses.filter(({ kind }) => kind === 'model-input')).toHaveLength(boundary);
     }
-    const expired = yield* Effect.forkChild(Effect.flip(runtime.prepareModelInput(execution)));
+    const expired = yield* runtime.prepareModelInput(execution).pipe(Effect.flip, Effect.forkChild);
     yield* Queue.take(sleeping);
     yield* TestClock.adjust('200 millis');
     expect(yield* Fiber.join(expired)).toBeInstanceOf(SearchPlanningBudgetExceeded);

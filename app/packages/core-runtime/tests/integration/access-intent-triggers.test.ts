@@ -216,7 +216,7 @@ const accessMigrationProgram = Effect.gen(function* accessIntentTriggers() {
   const refuse = (label: string, statement: string, codes: readonly string[]) =>
     Effect.gen(function* refusedWrite() {
       const outcome = yield* Effect.match(admin.unsafe(statement), {
-        onFailure: (failure) => Option.getOrUndefined(findPostgresFailure(failure))?.code ?? 'none',
+        onFailure: (failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code ?? 'none',
         onSuccess: () => 'accepted',
       });
       expect(codes.includes(outcome), `${label} (outcome ${outcome})`).toBe(true);
@@ -237,7 +237,7 @@ const accessMigrationProgram = Effect.gen(function* accessIntentTriggers() {
           yield* session.unsafe('commit');
         }),
         {
-          onFailure: (failure) => Option.getOrUndefined(findPostgresFailure(failure))?.code ?? 'none',
+          onFailure: (failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code ?? 'none',
           onSuccess: () => 'accepted',
         },
       );

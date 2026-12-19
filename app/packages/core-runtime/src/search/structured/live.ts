@@ -259,7 +259,7 @@ const openPublicScope = Effect.fnUntraced(function* openPublicScope(
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
-      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+      failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
     ),
   );
   const dictionarySource = constraint === undefined ? 'manifest' : 'binding';
@@ -394,7 +394,7 @@ export const makePostgresCoreSearchStructuredStore = (
       }),
     ).pipe(
       Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
-        Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+        failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
       ),
     );
   });
@@ -543,7 +543,7 @@ const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(
   const { binding, request, scope } = read;
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
-      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+      failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
     ),
   );
   const structuredScope = yield* readStructuredScope(
@@ -616,7 +616,7 @@ export const makePostgresCoreSearchStaffCorpus = (
       ).pipe(
         Effect.updateService(SqlClient.BeginTransaction, () => 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'),
         Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
-          Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+          failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
         ),
       );
     });

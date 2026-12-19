@@ -376,6 +376,6 @@ export const withStaffSearchTiming = (
     return yield* search.pipe(
       Effect.updateService(currentRecording, () => Option.some(recording)),
       Effect.withTracer(tracer),
-      Effect.onExit((exit) => Effect.ignoreCause(record(exit))),
+      Effect.onExit((exit) => exit.pipe(record, Effect.ignoreCause)),
     );
   });

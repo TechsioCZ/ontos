@@ -140,7 +140,11 @@ const observed = (
 
 const readEnrolled = (companies: CompanySources, storefrontAppId: string, basis: CompanyObservation['basis']) =>
   Effect.matchEffect(companies.enrolledCounterparties({ storefrontAppId }), {
-    onFailure: (failure) => Effect.map(companiesUnavailable(failure), (list) => observed(basis, list)),
+    onFailure: (failure) =>
+      failure.pipe(
+        companiesUnavailable,
+        Effect.map((list) => observed(basis, list)),
+      ),
     onSuccess: (list) => Effect.succeed(observed(basis, list)),
   });
 
@@ -155,7 +159,11 @@ export const readCompanies =
         storefrontAppId: enrollment.storefrontAppId,
       }),
       {
-        onFailure: (failure) => Effect.map(companiesUnavailable(failure), (basis) => observed(basis, null)),
+        onFailure: (failure) =>
+          failure.pipe(
+            companiesUnavailable,
+            Effect.map((basis) => observed(basis, null)),
+          ),
         onSuccess: (basis) =>
           basis.outcome === 'ELIGIBLE_PROJECTION_BASIS'
             ? readEnrolled(companies, enrollment.storefrontAppId, basis)

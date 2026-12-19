@@ -156,11 +156,9 @@ const staffIndexCodes = (
  */
 const processingPurposeStaffIndexUpsert = (entry: ProcessingPurposeStaffIndexEntry) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    Effect.map(Effect.all([staffIndexCodes('purpose-code', fields.purposeCode, entry.resourceId, version)]), (kinds) =>
-      kinds.flat(),
-    ),
-    (codes): StaffIndexUpsert => {
+  return Effect.all([staffIndexCodes('purpose-code', fields.purposeCode, entry.resourceId, version)]).pipe(
+    Effect.map((kinds) => kinds.flat()),
+    Effect.map((codes): StaffIndexUpsert => {
       const upsert: StaffIndexUpsert = {
         columns: {
           legalEntityId: entry.legalEntityId,
@@ -189,7 +187,7 @@ const processingPurposeStaffIndexUpsert = (entry: ProcessingPurposeStaffIndexEnt
       return entry.expiresAtEpochMillis === undefined
         ? revised
         : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
+    }),
   );
 };
 

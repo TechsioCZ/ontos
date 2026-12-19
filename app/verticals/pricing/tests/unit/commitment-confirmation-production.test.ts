@@ -248,7 +248,7 @@ it.layer(withOwnerProofConfiguration(absentOwnerProofConfiguration))(
 it.layer(
   Layer.mergeAll(
     NodeCrypto.layer,
-    ConfigProvider.layer(ConfigProvider.orElse(ownerProofConfiguration, ownerTransportConfiguration)),
+    ownerProofConfiguration.pipe(ConfigProvider.orElse(ownerTransportConfiguration), ConfigProvider.layer),
     Layer.succeed(FetchHttpClient.Fetch, (input, init) => Promise.resolve(orderTransport.answer(input, init))),
   ),
 )('Pricing production factory composition context', (suite) => {
@@ -302,7 +302,7 @@ it.layer(
 it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotation timing', (suite) => {
   suite.effect('signs the Order confirmation even when generating quotation evidence spans a clock tick', () =>
     Effect.gen(function* confirmAcrossTick() {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(issue788IssuedAt)));
+      yield* DateTime.makeUnsafe(issue788IssuedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
       const terms = yield* makeIssue788CommercialTotal();
       const quotation = makeIssue788Quotation(terms);
       const proof = yield* pricingCommitmentOwnerProof;
@@ -341,7 +341,7 @@ it.layer(withOwnerProofConfiguration(ownerProofConfiguration))('Retained quotati
       };
       const signed = yield* proof.issueProof(unsigned);
       expect(yield* proof.verifyProof({ ...unsigned, ...signed, kind: 'PRICING_COMMITMENT_CONFIRMATION' })).toBe(true);
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(quotation.validity.validUntil)));
+      yield* DateTime.makeUnsafe(quotation.validity.validUntil).pipe(DateTime.toEpochMillis, TestClock.setTime);
       const expired = yield* service.revalidate({
         kind: 'REVALIDATE_PRICING_QUOTATION',
         quotation,

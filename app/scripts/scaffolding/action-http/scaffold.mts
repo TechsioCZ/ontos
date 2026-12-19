@@ -463,7 +463,7 @@ export { ${type}PayloadSchema } from '../actions/${action}.ts';
 ${proposalAccepted ? "export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';\n" : ''}
 export const ${type}ActionInvalidProblemSchema = makeProblemDetailsSchema('${type}ActionInvalidProblem', 400);
 export const ${type}ActionAuthenticationProblemSchema = makeProblemDetailsSchema('${type}ActionAuthenticationProblem', 401);
-export const ${type}ActionForbiddenProblemSchema = makeProblemDetailsSchema('${type}ActionForbiddenProblem', 403, { code: ${literalList(codes.forbidden)}, reasons: Schema.optionalKey(Schema.Array(Schema.String)) });
+export const ${type}ActionForbiddenProblemSchema = makeProblemDetailsSchema('${type}ActionForbiddenProblem', 403, { code: ${literalList(codes.forbidden)}, reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey) });
 export const ${type}ActionNotFoundProblemSchema = makeProblemDetailsSchema('${type}ActionNotFoundProblem', 404, { code: ${literalList(codes.notFound)} });
 export const ${type}ActionConflictProblemSchema = makeProblemDetailsSchema('${type}ActionConflictProblem', 409, { code: ${literalList(codes.conflict)} });
 export const ${type}ActionIneligibleProblemSchema = makeProblemDetailsSchema('${type}ActionIneligibleProblem', 422, { code: ${literalList(codes.ineligible)} });

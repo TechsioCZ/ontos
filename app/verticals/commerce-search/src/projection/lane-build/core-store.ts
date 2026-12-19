@@ -34,19 +34,17 @@ export const DiscoveryLaneStoresLive = Layer.effect(
     const services = yield* Effect.context<StoreServices>();
     return {
       forRegistration: (registration) =>
-        Effect.scoped(Layer.build(makeCoreSearchProjectionStoreLive([registration]))).pipe(
+        makeCoreSearchProjectionStoreLive([registration]).pipe(
+          Layer.build,
+          Effect.scoped,
           Effect.map((built) => Context.get(built, CoreSearchProjectionStore)),
           Effect.provideContext(services),
         ),
       forRetirement: (registration) =>
-        Effect.scoped(
-          Layer.build(
-            Layer.merge(
-              makeCoreSearchProjectionStoreLive([registration]),
-              makeCoreSearchStructuredStoreLive([registration]),
-            ),
-          ),
-        ).pipe(
+        makeCoreSearchProjectionStoreLive([registration]).pipe(
+          Layer.merge(makeCoreSearchStructuredStoreLive([registration])),
+          Layer.build,
+          Effect.scoped,
           Effect.map((built) => ({
             projection: Context.get(built, CoreSearchProjectionStore),
             structured: Context.get(built, CoreSearchStructuredStore),

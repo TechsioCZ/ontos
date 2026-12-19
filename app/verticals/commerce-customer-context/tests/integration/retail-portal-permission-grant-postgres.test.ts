@@ -86,7 +86,7 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
  * authorization overlay, and the owner routines under the runtime role.
  */
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 
 /** A loopback port nothing listens on now. */
 const freeLoopbackPort = Effect.callback<number>((resume) => {

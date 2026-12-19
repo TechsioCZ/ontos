@@ -77,7 +77,9 @@ export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(functio
   presented: Redacted.Redacted,
   requestCorrelation: string,
 ) {
-  const credential = yield* Effect.fromOption(portalCredential(presented)).pipe(
+  const credential = yield* presented.pipe(
+    portalCredential,
+    Effect.fromOption,
     Effect.catchTag('NoSuchElementError', () => refused('CUSTOMER_SESSION_INVALID')),
   );
   const baseUrl = yield* portalBaseUrl.pipe(

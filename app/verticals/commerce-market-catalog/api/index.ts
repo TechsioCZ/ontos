@@ -512,7 +512,7 @@ export const MarketRetirementActionRuntimeLive = Layer.effect(
                   : Effect.succeed(current.prepared),
               ),
             );
-            const preparedContext = yield* Layer.build(PreparedMarketRetirementImpactLive(take));
+            const preparedContext = yield* take.pipe(PreparedMarketRetirementImpactLive, Layer.build);
             const preparedService = Context.get(preparedContext, PreparedMarketRetirementImpact);
             const settlement: typeof MarketRetirementPostAttempt.Service = {
               abort: (source, retirement) => manage(source, retirement, 'ABORT'),

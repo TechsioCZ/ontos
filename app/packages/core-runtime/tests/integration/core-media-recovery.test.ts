@@ -206,7 +206,7 @@ const failureTagOf = <Failure>(exit: Exit.Exit<unknown, Failure>): string | unde
   if (!Exit.isFailure(exit)) {
     return undefined;
   }
-  const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const failure = exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
   return Predicate.hasProperty(failure, '_tag') && Predicate.isString(failure._tag) ? failure._tag : undefined;
 };
 

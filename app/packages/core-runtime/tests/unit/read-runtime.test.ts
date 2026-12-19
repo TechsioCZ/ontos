@@ -1081,7 +1081,7 @@ it.effect('uses each denying Policy reference own declared HTTP status', () =>
         expect(Predicate.isTagged(error, 'ReadPolicyDenied')).toBe(true);
         expect(
           (yield* Schema.decodeEffect(ReadPolicyDenied)(
-            yield* Effect.filterOrFail(Effect.succeed(error), Schema.is(ReadPolicyDenied)),
+            yield* error.pipe(Effect.succeed, Effect.filterOrFail(Schema.is(ReadPolicyDenied))),
           )).httpStatus,
         ).toBe(denialStatus);
       }),

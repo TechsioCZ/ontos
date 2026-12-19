@@ -386,7 +386,7 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   }
   const renewing = !DateTime.isLessThan(
     now,
-    DateTime.subtract(DateTime.add(cached.value.at, ADMISSION_REUSE), ADMISSION_RENEW_AHEAD),
+    cached.value.at.pipe(DateTime.add(ADMISSION_REUSE), DateTime.subtract(ADMISSION_RENEW_AHEAD)),
   );
   if (!renewing) {
     return cached;
@@ -427,8 +427,13 @@ const laneOf = Effect.fnUntraced(function* laneOf(
   admitted: GuestStorefrontDiscoveryContext,
   now: DateTime.Utc,
 ) {
-  const kept = Effect.map(Ref.get(slot.memos), ({ lanes }) =>
-    Option.filter(Option.fromNullishOr(lanes.get(slot.key)), (memo) => laneLive(memo, now) && agrees(admitted, memo)),
+  const kept = slot.memos.pipe(
+    Ref.get,
+    Effect.map(({ lanes }) =>
+      Option.fromNullishOr(lanes.get(slot.key)).pipe(
+        Option.filter((memo) => laneLive(memo, now) && agrees(admitted, memo)),
+      ),
+    ),
   );
   const cached = yield* kept;
   if (Option.isSome(cached)) {
@@ -540,7 +545,7 @@ const makeHandle = ({
       if (Result.isFailure(served)) {
         return false;
       }
-      const fresh = yield* Effect.exit(Effect.provideContext(recheck(served.success), environment));
+      const fresh = yield* recheck(served.success).pipe(Effect.provideContext(environment), Effect.exit);
       return Exit.isSuccess(fresh) && sameIdentity(evidence.identity, fresh.value);
     });
     // Read groups only after the final fence. A title withdrawn while the Product page awaits

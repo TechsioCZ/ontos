@@ -48,7 +48,9 @@ export const DiscoveryReadStoresLive = Layer.effect(
     const outside = yield* coreSearchReadOutsideTransaction;
     return {
       forLane: (structured) =>
-        Effect.scoped(Layer.build(makeCoreSearchStructuredStoreLive([discoveryReadRegistration(structured)]))).pipe(
+        makeCoreSearchStructuredStoreLive([discoveryReadRegistration(structured)]).pipe(
+          Layer.build,
+          Effect.scoped,
           Effect.map((built) => laneReadsOutsideTransaction(built, outside)),
           Effect.provideContext(services),
         ),

@@ -48,7 +48,7 @@ export const validateTechnologyProviderSet = (set: TechnologyProviderSet): strin
 export const TechnologyConsentContextSchema = Schema.Struct({
   addressableUntil: PrivacyIsoTimestampSchema,
   contextRef: Ref,
-  deviceContextRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  deviceContextRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   evidenceRefs: Schema.Array(Ref).check(Schema.isMaxLength(32)),
   siteRef: Ref,
   subject: PrivacySubjectSchema,
@@ -116,7 +116,7 @@ export const TechnologyConsentReassessmentSchema = Schema.Struct({
   currentScope: ConsentScopeSchema,
   explicitMateriality: Schema.Boolean,
   outcome: Schema.Literals(['NO_REPROMPT_REQUIRED', 'REPROMPT_REQUIRED', 'BLOCK_UNTIL_NEW_DECISION']),
-  policyRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  policyRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   previousScope: ConsentScopeSchema,
 });
 export type TechnologyConsentReassessment = typeof TechnologyConsentReassessmentSchema.Type;

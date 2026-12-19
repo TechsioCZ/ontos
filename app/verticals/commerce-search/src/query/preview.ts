@@ -215,7 +215,7 @@ const coversDraftSchedule = (
     return true;
   }
   const from = DateTime.toEpochMillis(now);
-  const until = DateTime.toEpochMillis(DateTime.min(lane.validUntil, lane.releaseDeadline ?? lane.validUntil));
+  const until = lane.validUntil.pipe(DateTime.min(lane.releaseDeadline ?? lane.validUntil), DateTime.toEpochMillis);
   const normalizedQuery = normalizeMerchandisingConditionText(query);
   return !configuration.merchandising.rules.some(
     ({ condition, endsAt, startsAt }) =>

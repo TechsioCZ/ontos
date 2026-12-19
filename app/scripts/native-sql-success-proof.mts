@@ -324,12 +324,68 @@ const isNativeHandleIdentity = (identity: string | undefined): boolean =>
   ['native-pg-root:PgClient', nativeSqlTag, nativeDrizzleFactory, 'native-effect:Effect'].some(
     (root) => identity === root || identity.startsWith(`${root}.`),
   );
+type SamplerReceiver = Extract<Expression, { type: 'Identifier' }>;
+interface ScopedSamplerPipe {
+  readonly fork: Span;
+  readonly receiver: SamplerReceiver;
+}
+const scopedSamplerPipe = (
+  environment: NativeSqlProofEnvironment,
+  file: string,
+  node: Extract<Expression, { type: 'CallExpression' }>,
+): ScopedSamplerPipe | undefined => {
+  const reference = (expression: Expression) => ({ expression, file });
+  if (node.callee.type === 'MemberExpression' && memberName(node.callee) === 'pipe' && !node.optional) {
+    const receiver = node.callee.object;
+    const [repeat, fork, discard] = node.arguments;
+    if (
+      receiver.type === 'Identifier' &&
+      node.arguments.length === 3 &&
+      repeat?.type === 'CallExpression' &&
+      nativeIdentity(environment, reference(repeat.callee)) === 'native-effect:Effect.repeat' &&
+      discard?.type === 'MemberExpression' &&
+      nativeIdentity(environment, reference(discard)) === 'native-effect:Effect.asVoid' &&
+      fork?.type === 'MemberExpression' &&
+      nativeIdentity(environment, reference(fork)) === 'native-effect:Effect.forkScoped'
+    ) {
+      return { fork, receiver };
+    }
+  }
+  return undefined;
+};
+const isFreshSampler = (
+  environment: NativeSqlProofEnvironment,
+  module: NativeSqlProofModule,
+  receiver: SamplerReceiver,
+  identifiers: readonly (Span & { readonly name: string })[],
+): boolean => {
+  // A fresh, unaliased Effect consumes the adapter itself; a foreign or replaced pipe could retain it.
+  const binding = bindingAt(environment, module.file, receiver);
+  return (
+    binding?.kind === 'const' &&
+    binding.init?.type === 'CallExpression' &&
+    !binding.init.optional &&
+    binding.init.arguments.length === 1 &&
+    binding.init.arguments[0]?.type === 'FunctionExpression' &&
+    binding.init.arguments[0].generator &&
+    nativeIdentity(environment, { expression: binding.init.callee, file: module.file }) ===
+      'native-effect:Effect.gen' &&
+    identifiers.every(
+      (id) =>
+        id === receiver ||
+        id === binding.node ||
+        id.name !== receiver.name ||
+        bindingAt(environment, module.file, id) !== binding,
+    )
+  );
+};
 const hasClosedNativeModuleHandles = (
   environment: NativeSqlProofEnvironment,
   module: NativeSqlProofModule,
 ): boolean => {
   let valid = true;
   const allowed: Span[] = [];
+  const scopedPipes: ScopedSamplerPipe[] = [];
   const identifiers: (Span & { readonly name: string })[] = [];
   const reference = (expression: Expression) => ({ expression, file: module.file });
   const tracked = (expression: Expression) =>
@@ -345,6 +401,10 @@ const hasClosedNativeModuleHandles = (
         identity?.startsWith('native-effect:Effect.') === true
       ) {
         allowed.push(node.callee);
+      }
+      const scopedPipe = scopedSamplerPipe(environment, module.file, node);
+      if (scopedPipe !== undefined) {
+        scopedPipes.push(scopedPipe);
       }
       if (identity === nativeProvideService) {
         const [service] = node.arguments;
@@ -418,6 +478,11 @@ const hasClosedNativeModuleHandles = (
       }
     },
   }).visit(module.program);
+  for (const { fork, receiver } of scopedPipes) {
+    if (isFreshSampler(environment, module, receiver, identifiers)) {
+      allowed.push(fork);
+    }
+  }
   for (const identifier of identifiers) {
     const binding = bindingAt(environment, module.file, identifier);
     const identity =
