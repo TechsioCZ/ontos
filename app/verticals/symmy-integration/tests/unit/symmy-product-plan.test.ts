@@ -1123,6 +1123,16 @@ describe('Symmy product upsert of a product Catalog holds', () => {
     }),
   );
 
+  it.effect('lets the price of a held product run without waiting for a lifecycle change Catalog may refuse', () =>
+    Effect.gen(function* priceNotGated() {
+      const rows = rowsOf(product({ ...named, lifecycle: 'ACTIVE' }, [identified('V-1', { prices: [price()] })]));
+      const plan = yield* held(rows);
+      expect(effectKeys(plan)).toContain('product-0/product-update');
+      const priced = effectOf(plan, 'product-0-variant-0-price-0', 'price-define');
+      expect(JSON.stringify(priced.dependsOn)).not.toContain('product-update');
+    }),
+  );
+
   it.effect('yields no plan for a held product when the route enrolls no binding and correction', () =>
     Effect.gen(function* unenrolled() {
       expect(Option.isNone(yield* build(unchanged, { catalog: heldCatalog() }))).toBe(true);

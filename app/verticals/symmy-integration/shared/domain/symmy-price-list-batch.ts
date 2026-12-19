@@ -57,6 +57,10 @@ export const SymmyPriceListRowsSchema = Schema.NonEmptyArray(SymmyPriceListRowSc
       symmyPriceListBatchItemCount(rows) <= SYMMY_BATCH_MAX_PLAN_ITEMS ||
       `A request holds at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} price lists and prices together`,
   ),
+  // A code is one source record, so a request names it once.
+  Schema.makeFilter(
+    (rows) => new Set(rows.map(({ code }) => code)).size === rows.length || 'Two items name the same list',
+  ),
 );
 export type SymmyPriceListRows = typeof SymmyPriceListRowsSchema.Type;
 

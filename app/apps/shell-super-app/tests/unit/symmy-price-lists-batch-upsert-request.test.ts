@@ -21,6 +21,7 @@ const price = { amount: '25.50', currencyCode: 'CZK', sku: 'CARD-1' };
 const withList = (extra: Readonly<Record<string, Json>>) => ({ priceLists: [{ ...list, ...extra }] });
 const withPrices = (prices: Json) => withList({ prices });
 
+const lists = (count: number) => Array.from({ length: count }, (_, index) => ({ ...list, code: `list-${index}` }));
 const prices = (count: number) => Array.from({ length: count }, (_, index) => ({ ...price, sku: `CARD-${index}` }));
 
 describe('Symmy price lists batch upsert request', () => {
@@ -35,17 +36,23 @@ describe('Symmy price lists batch upsert request', () => {
   });
 
   it('limits the request to as many price lists as one plan holds', () => {
-    expect(accepts({ priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => list) })).toBe(true);
-    expect(accepts({ priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => list) })).toBe(false);
+    expect(accepts({ priceLists: lists(SYMMY_BATCH_MAX_PLAN_ITEMS) })).toBe(true);
+    expect(accepts({ priceLists: lists(SYMMY_BATCH_MAX_PLAN_ITEMS + 1) })).toBe(false);
     expect(accepts({ priceLists: [] })).toBe(false);
     expect(accepts({})).toBe(false);
+  });
+
+  it('names a list once', () => {
+    expect(accepts({ priceLists: [list, { ...list, name: 'Other name' }] })).toBe(false);
+    expect(accepts({ priceLists: [list, { ...list, code: 'cz-retail' }] })).toBe(true);
   });
 
   it('limits price lists and prices together to one plan', () => {
     expect(accepts({ priceLists: [{ ...list, prices: prices(SYMMY_BATCH_MAX_PLAN_ITEMS - 1) }] })).toBe(true);
     expect(accepts({ priceLists: [{ ...list, prices: prices(SYMMY_BATCH_MAX_PLAN_ITEMS) }] })).toBe(false);
-    const tenEach = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) + 1 }, () => ({
+    const tenEach = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 11) + 1 }, (_, index) => ({
       ...list,
+      code: `list-${index}`,
       prices: prices(10),
     }));
     expect(accepts({ priceLists: tenEach })).toBe(false);

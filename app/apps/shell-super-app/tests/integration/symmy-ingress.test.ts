@@ -2717,7 +2717,13 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
       ['an empty price list array', { priceLists: [] }],
       [
         'more price lists than one plan holds',
-        { priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => ({ ...priceListRow, prices: [] })) },
+        {
+          priceLists: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, index) => ({
+            ...priceListRow,
+            code: `list-${index}`,
+            prices: [],
+          })),
+        },
       ],
       [
         'lists and prices that together exceed one plan',

@@ -38,5 +38,8 @@ export const SymmyPriceListsBatchRequestSchema = Schema.Struct({
       ? undefined
       : `A request holds at most ${SYMMY_BATCH_MAX_PLAN_ITEMS} price lists and prices together`,
   ),
+  Schema.makeFilter(({ priceLists }) =>
+    new Set(priceLists.map(({ code }) => code)).size === priceLists.length ? undefined : 'Two items name the same list',
+  ),
 );
 export type SymmyPriceListsBatchRequest = typeof SymmyPriceListsBatchRequestSchema.Type;

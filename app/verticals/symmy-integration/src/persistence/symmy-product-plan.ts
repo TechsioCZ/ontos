@@ -797,7 +797,11 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const readinessIneligible = readinessIneligibleFor(row, readinessPolicy);
   const updates = !readinessIneligible && row.lifecycle !== undefined && row.lifecycle !== currentLifecycle;
   const ready = row.lifecycle === 'ACTIVE' && !readinessIneligible ? readinessPolicy : undefined;
-  const lifecycleDependency = Option.getOrUndefined(productLifecycleDependency(ready, updates, productItemKey));
+  // A product Catalog already holds may refuse the lifecycle change (it is not ready, and the readiness chain runs
+  // for a new product only). Its prices and GTIN must then still get their own answer from their owners, so on a held
+  // product nothing waits for the lifecycle change.
+  const lifecycleGates = Option.isNone(held) && updates;
+  const lifecycleDependency = Option.getOrUndefined(productLifecycleDependency(ready, lifecycleGates, productItemKey));
   const variantPlans = variants.map((variant) => ({
     ...buildVariantItem({
       ...facts,
@@ -860,7 +864,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
     parent,
     ...categoryEffects.map(({ effectKey }) => ({ effectKey, itemKey: productItemKey })),
     ...created,
-    ...(ready === undefined && updates ? [{ effectKey: productUpdateKey, itemKey: productItemKey }] : []),
+    ...(ready === undefined && lifecycleGates ? [{ effectKey: productUpdateKey, itemKey: productItemKey }] : []),
     ...(ready === undefined ? [] : [{ effectKey: 'readiness-untyped', itemKey: productItemKey }]),
   ];
   const priceItems = (readinessIneligible ? Option.none<PriceContext>() : prices).pipe(
