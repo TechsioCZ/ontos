@@ -262,7 +262,7 @@ for (const provider of emulator) {
           const storage = yield* makeS3ObjectStorage(settings);
           const key = yield* freshKey;
           const locked = yield* store(settings, key, 'locked');
-          const until = DateTime.formatIso(DateTime.addDuration(locked.signedAt, Duration.days(1)));
+          const until = locked.signedAt.pipe(DateTime.addDuration(Duration.days(1)), DateTime.formatIso);
           yield* succeeding(settings, {
             body: `<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>${until}</RetainUntilDate></Retention>`,
             method: 'PUT',
