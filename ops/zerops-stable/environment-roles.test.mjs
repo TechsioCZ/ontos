@@ -16,8 +16,13 @@ test('the preserved ontos-stage STABLE workflow is explicitly named and dispatch
   assert.match(stable.name, /dispatch/iu);
   assert.deepEqual(Object.keys(stable.on), ['workflow_dispatch']);
   assert.equal(stable.env.STAGE_SHELL_URL, 'https://ontos-stage.web-revolution.cz');
-  // One job releases; it alone holds the stage-edge secrets, and only on demo/sales-crm.
-  assert.deepEqual(Object.keys(stable.jobs), ['deliver']);
+  // One job releases. The regression suite after it reads only its own AKROS_E2E_* credentials from stage-edge.
+  assert.deepEqual(Object.keys(stable.jobs), ['deliver', 'e2e']);
+  const suite = stable.jobs.e2e;
+  assert.deepEqual(suite.needs, ['deliver']);
+  assert.equal(suite.if, "github.ref == 'refs/heads/demo/sales-crm'");
+  const suiteSecrets = [...JSON.stringify(suite).matchAll(/secrets\.([A-Z0-9_]+)/gu)].map(([, name]) => name);
+  assert.ok(suiteSecrets.length > 0 && suiteSecrets.every((name) => name.startsWith('AKROS_E2E_')), String(suiteSecrets));
   const delivery = stable.jobs.deliver;
   assert.equal(delivery.if, "github.ref == 'refs/heads/demo/sales-crm'");
   assert.equal(delivery.environment.name, 'stage-edge');
