@@ -34,8 +34,8 @@ trace.
 | `AKROS_B2B_URL`                                   | required for `akros-next` | Host of the gated company storefront                       |
 | `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |
-| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | reads AKROS orders and edits articles                      |
-| `AKROS_STAFF_PASSWORD`                            | required                  | its password (order and article checks)                    |
+| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | edits AKROS articles                                       |
+| `AKROS_STAFF_PASSWORD`                            | required                  | its password (article check)                               |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required                  | a customer whose e-mail is already verified (sign-in test) |
 
 A missing required variable fails the test that needs it, naming the variable (never its value). Credentials come only
@@ -48,7 +48,7 @@ from the environment.
 | `tests/catalog.e2e.ts`  | home page lists products; category page lists products; typing in the category filter narrows the listing (and a query nothing matches empties it); product detail shows net and gross price, availability and orderable stock                                               |
 | `tests/cart.e2e.ts`     | add to cart, then `+`, typed quantity and `−`: the summary equals the net-first rule applied to the product page's net unit price × quantity; a guest cart survives a reload                                                                                                 |
 | `tests/account.e2e.ts`  | registration of a new customer is accepted and its sign-in is refused until the e-mail is verified; an unknown customer is refused; a verified customer signs in and the cart is kept across a reload; a guest's cart is kept when the guest signs in, and survives a reload |
-| `tests/checkout.e2e.ts` | a guest order through shipping, payment, delivery details and recap to the confirmation; the order then appears in the back office, stored and in its detail page, with customer, company (name, IČO, DIČ), billing and delivery addresses, note and amounts                 |
+| `tests/checkout.e2e.ts` | guest checkout through shipping, payment and addresses to the recap, including quantities, fees, totals and note                                                                                                                                                             |
 | `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                                   |
 
 The `akros-next` tag covers ERP minimum and multiple rounding, carrier/payment compatibility, the blog and product XML
@@ -70,7 +70,7 @@ touch emulation): it checks the narrow layout, not touch.
 - Each test makes its own customer (`lib/identity.ts`): a random token gives a unique e-mail
   (`akros-e2e+<token>@example.com`), company ID, phones and a fresh password. Nothing is shared between tests, targets or
   runs, and no test reads what another left behind. Tests may run in any order.
-- Orders, customers and companies are marked as test data: company and order note are
+- Customers and companies are marked as test data: company and order note are
   `AKROS-E2E-<token> TEST - do not fulfil`, and names start with `AKROS-E2E-<token>`.
 - Each guest has a separate browser session and one local cart.
 - Waits are conditions (a locator state, a URL, a polled value) with a timeout. Nothing sleeps, retries or reloads to hide a
@@ -85,9 +85,8 @@ touch emulation): it checks the narrow layout, not touch.
 
 ## Safety
 
-- The suite places real orders through the shopper UI (one per target per run). STABLE sends them to the Abra company
-  `AKROS_WMS_TEST`, which is for testing. It never calls Abra and must not be pointed at an environment that writes to
-  the production Abra company `AKROS`.
+- Stop at the recap on every target. Symmy can export a submitted order as a real received order in production
+  ABRA (`AKROS`). The test label is not an export filter. Never rerun a pre-cutover suite that submits orders.
 - The article test writes only the reserved `e2e-editor-desktop` and `e2e-editor-mobile` articles. It briefly
   publishes each on the public blog, then withdraws it and retains the draft for reuse. Do not run two copies of the
   same target against one environment at once. Other tests only read the back office.

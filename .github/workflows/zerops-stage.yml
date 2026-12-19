@@ -372,7 +372,7 @@ jobs:
         run: node ops/zerops-stable/stage-markets.mjs
 
   # After a delivery that finished, the AKROS regression suite (app/e2e/akros) runs against the released STABLE, from the
-  # released commit, so the next build cannot break a shopper flow unseen. Its orders go to the Abra testing company.
+  # released commit, so the next build cannot break a shopper flow unseen. Checkout stops at recap: ABRA is production.
   # continue-on-error: the suite never changes the delivery. delivery-plan.mts reads each run's conclusion to find the
   # verified base, so a red suite must not turn a delivered run into an unverified one that redelivers every service;
   # the job still shows red with its HTML report attached.

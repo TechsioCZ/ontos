@@ -182,6 +182,10 @@ Secret synchronization refuses changed existing values unless rotation is explic
 Owner-secret JSON merges by owner and key, preserving the authentication secret.
 Issue tenant credentials through the native identity flow; random strings are not credentials.
 Configure customer Symmy access only with the customer's authorized key and target company.
+For AKROS on STABLE, Symmy selects production ABRA company `AKROS` for both incoming data and outgoing orders.
+Before cutover, verify the deployed AKROS suite stops at recap and no older runs are pending. Do not replay old
+STABLE test orders into production. A submission can create a real received order, even with a test note.
+
 The existing release configuration disables the demo fixture profile; changing the project's display name does not change that configuration.
 
 ## Legacy services and mail: evidence boundaries
