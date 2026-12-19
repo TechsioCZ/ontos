@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -8,6 +12,9 @@ import {
   DEMO_STOREFRONT_APP_ID,
   addressReader,
   demoId,
+  main,
+  openSealed,
+  sealFor,
 } from './demo-storefront.mjs';
 
 const demo = {
@@ -122,4 +129,60 @@ test('the app restarts only after the key is stored, and not when storing fails'
   };
   await assert.rejects(addressReader({ apply: true, demo, deps: run.deps, log: run.log }), /store failed/u);
   assert.ok(!run.calls.some(([kind]) => kind === 'restart' || kind === 'wait-shell'), 'no restart before a stored key');
+});
+
+const keyPair = () =>
+  generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
+    publicKeyEncoding: { format: 'pem', type: 'spki' },
+  });
+
+test('a sealed document opens only with its private key and untouched', () => {
+  const { privateKey, publicKey } = keyPair();
+  const doc = {
+    clientId: READER,
+    marketId: 'm',
+    secret: 'client-secret-value',
+    sellingLegalEntityId: demo.legalEntityId,
+    storefrontAppId: 'ontos-demo-search',
+    storefrontApplicationId: 'a',
+  };
+  const sealed = sealFor(publicKey, doc);
+  assert.deepEqual(openSealed(privateKey, sealed), doc);
+
+  assert.throws(() => openSealed(privateKey, { ...sealed, tag: `${sealed.tag[0] === 'A' ? 'B' : 'A'}${sealed.tag.slice(1)}` }));
+  assert.throws(() => openSealed(keyPair().privateKey, sealed));
+  assert.throws(() => openSealed(privateKey, { kind: 'other' }), /not a sealed DEV document/u);
+});
+
+test('open-sealed writes the client file once with mode 600, without config, and prints no secret', async () => {
+  const { privateKey, publicKey } = keyPair();
+  const doc = {
+    clientId: READER,
+    marketId: 'm',
+    secret: 'client-secret-value',
+    sellingLegalEntityId: demo.legalEntityId,
+    storefrontAppId: 'ontos-demo-search',
+    storefrontApplicationId: 'a',
+  };
+  const dir = mkdtempSync(path.join(tmpdir(), 'ontos-open-sealed-'));
+  try {
+    const key = path.join(dir, 'key.pem');
+    const sealed = path.join(dir, 'sealed.json');
+    const out = path.join(dir, 'client.json');
+    writeFileSync(key, privateKey);
+    writeFileSync(sealed, JSON.stringify(sealFor(publicKey, doc)));
+    const lines = [];
+    const result = await main(['open-sealed', '--key', key, '--input', sealed, '--output', out], { env: {}, log: (line) => lines.push(line) });
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), doc);
+    assert.equal(statSync(out).mode & 0o777, 0o600);
+    assert.ok(!`${JSON.stringify(result)}${lines.join('\n')}`.includes('client-secret-value'));
+    const before = readFileSync(out, 'utf8');
+    await assert.rejects(main(['open-sealed', '--key', key, '--input', sealed, '--output', out], { env: {} }), { code: 'EEXIST' });
+    assert.equal(readFileSync(out, 'utf8'), before);
+    await assert.rejects(main(['open-sealed', '--key', key], { env: {} }), /Usage/u);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
 });
