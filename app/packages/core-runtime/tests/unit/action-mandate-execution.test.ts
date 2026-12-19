@@ -369,7 +369,7 @@ const makeRecordingDispatch = (options: DispatchOptions = {}) => {
 
 /** The typed failure code a runner call settled on, or `undefined` when it succeeded. */
 const failureCodeOf = (exit: Exit.Exit<unknown, unknown>): string | undefined => {
-  const failure = Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+  const failure = Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
   return Schema.is(Schema.Struct({ code: Schema.String }))(failure) ? failure.code : undefined;
 };
 

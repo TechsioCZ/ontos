@@ -47,14 +47,13 @@ const identityKeyEquivalence = Schema.toEquivalence(PriceIdentityKeySchema);
 const priceRefEquivalence = Schema.toEquivalence(PriceRefSchema);
 
 export const priceSourceFactFingerprint = (sourceAssertion: PriceSourceAssertionInput) =>
-  Result.getOrThrow(
-    decodeFingerprint(
-      Hex.encode(
-        sha256(
-          utf8ToBytes(Result.getOrThrow(encodeFingerprintBasis(priceSourceFactFingerprintBasisFrom(sourceAssertion)))),
-        ),
-      ),
-    ),
+  encodeFingerprintBasis(priceSourceFactFingerprintBasisFrom(sourceAssertion)).pipe(
+    Result.getOrThrow,
+    utf8ToBytes,
+    sha256,
+    Hex.encode,
+    decodeFingerprint,
+    Result.getOrThrow,
   );
 
 const invalid = (

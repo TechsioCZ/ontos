@@ -79,10 +79,11 @@ const context = (
   scopeOverride: OperationalScope = scope,
   buildAdmitted = false,
   client: ClientServices = noClient,
+  publicationAdmitted = false,
 ) => ({
   readKey: 'commerce.storefront-registry.api.current-storefront-application',
   scope: scopeOverride,
-  services: { ...services, ...client, buildAdmitted },
+  services: { ...services, ...client, buildAdmitted, publicationAdmitted },
 });
 
 const buildWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
@@ -206,6 +207,16 @@ const guestOutcome = (
     Effect.map(({ result }) => result.outcome),
     Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('DENIED')),
     Effect.orElseSucceed(() => 'FAILED'),
+  );
+
+/** What the publication integration is told when Core admitted it by its owner-reads binding. */
+const askedByPublicationIntegration = (scopeOverride: OperationalScope) =>
+  handleCurrentStorefrontApplication(
+    request,
+    context(persistence(Option.some(active)), scopeOverride, false, noClient, true),
+  ).pipe(
+    Effect.map(({ result }) => result.outcome),
+    Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('DENIED')),
   );
 
 describe('Current Storefront Application governed owner read', () => {
@@ -526,7 +537,7 @@ describe('Current Storefront Application governed owner read', () => {
           Effect.map((answer) => ({ answer, calls })),
         );
       };
-      const revoked = yield* interleaved(Effect.succeed(Option.none()));
+      const revoked = yield* Option.none().pipe(Effect.succeed, interleaved);
       expect(revoked.calls).toEqual(['binding', 'application', 'binding']);
       expect(Result.isFailure(revoked.answer) && Schema.is(ReadPermissionDenied)(revoked.answer.failure)).toBe(true);
       const outcomes = yield* Effect.forEach(
@@ -812,7 +823,7 @@ describe('Current Storefront Application governed owner read', () => {
     Effect.gen(function* admitAssortmentCaller() {
       expect(currentStorefrontApplicationRead.descriptor.accessActor).toMatchObject({
         callers: expect.arrayContaining(['assortment']),
-        subjectWorkloads: ['commerce.storefront-client'],
+        subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
       });
       const services = persistence(Option.some(active));
       const storefrontScope: OperationalScope = {
@@ -887,7 +898,56 @@ describe('Current Storefront Application governed owner read', () => {
     }),
   );
 
-  it('is relayed by the Assortment, Market, customer, Storefront API edge and Content modules only', () => {
+  it.effect('refuses the publication integration asking with its key alone', () =>
+    Effect.gen(function* keyAlone() {
+      const key: OperationalScope = {
+        ...scope,
+        authBindingId: '44444444-4444-4444-8444-444444444444',
+        authContextRef: 'better-auth-api-key:publication',
+        authMethod: 'api_key',
+      };
+      expect(yield* askedByPublicationIntegration(key)).toBe('DENIED');
+      expect(yield* askedByPublicationIntegration(relayedBy('channel-publication', key))).toBe('CURRENT');
+    }),
+  );
+
+  it.effect('states the channels the current revision publishes to anyone, and nothing when it publishes none', () =>
+    Effect.gen(function* publicationStatement() {
+      const publishing = { ...active, publicPublicationChannels: ['B2C'] as const };
+      const published = yield* handleCurrentStorefrontApplication(
+        request,
+        context(persistence(Option.some(publishing)), relayedBy('channel-publication', scope)),
+      );
+      expect(published.result).toMatchObject({ outcome: 'CURRENT', publicPublicationChannels: ['B2C'] });
+      expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(published.result)).toBe(true);
+      for (const silent of [active, { ...active, publicPublicationChannels: [] }]) {
+        const unstated = yield* handleCurrentStorefrontApplication(
+          request,
+          context(persistence(Option.some(silent)), relayedBy('channel-publication', scope)),
+        );
+        expect(unstated.result).not.toHaveProperty('publicPublicationChannels');
+      }
+    }),
+  );
+
+  it('refuses a publication statement for a channel the application does not allow', () => {
+    const statement = {
+      ...request,
+      allowedChannels: ['B2C'],
+      allowedOrigins: [],
+      effectiveInterval: { effectiveFrom: activeFrom },
+      lifecycle: 'ACTIVE',
+      observedAt: active.observedAt,
+      outcome: 'CURRENT',
+      ownerRevision: 'storefront-application:revision',
+    };
+    expect(Schema.is(CurrentStorefrontApplicationResponseSchema)(statement)).toBe(true);
+    expect(
+      Schema.is(CurrentStorefrontApplicationResponseSchema)({ ...statement, publicPublicationChannels: ['B2B'] }),
+    ).toBe(false);
+  });
+
+  it('is relayed by the Assortment, Availability, Market, customer, Storefront API edge, Content and Channel Publication modules only', () => {
     const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
     expect({
       callers: accessActor?.callers,
@@ -898,14 +958,20 @@ describe('Current Storefront Application governed owner read', () => {
       // Content confirms a Storefront context or target for the person using it.
       callers: [
         'assortment',
+        'availability',
         'commerce-market-catalog',
         'commerce-customer-context',
         'commerce-storefront-api',
         'content',
+        'channel-publication',
       ],
       relaysWorkloads: true,
       subject: 'identity',
-      workloads: ['commerce.assortment.symmy-fixture-currentness', 'commerce.customer-context.discovery-build-facts'],
+      workloads: [
+        'commerce.assortment.symmy-fixture-currentness',
+        'commerce.customer-context.discovery-build-facts',
+        'commerce.channel-publication.owner-reads',
+      ],
     });
   });
 

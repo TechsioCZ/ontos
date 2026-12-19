@@ -26,6 +26,8 @@
     "./portal-enrollment/client": "./src/portal-enrollment-client.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
+    "./public-minimum-quantity": "./src/apis/public-minimum-quantity.ts",
+    "./public-minimum-quantity/client": "./src/api/public-minimum-quantity-client.ts",
     "./purchasing-context": "./src/purchasing-context.ts",
     "./purchasing-context/client": "./src/purchasing-context-client.ts",
     "./resources/retail-portal-profile-binding": "./src/resources/retail-portal-profile-binding.ts",
@@ -43,10 +45,10 @@
     "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@modern-js/bff-effect": "catalog:ultramodern",
-    "effect": "4.1.4"
+    "effect": "4.2.1"
   },
   "devDependencies": {
-    "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
+    "@effect/opentelemetry": "4.2.1",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
     "@types/node": "^26.6.6",
     "effect-rstest": "1.0.0"
@@ -55,7 +57,8 @@
     "appId": "commerce-customer-context",
     "moduleApis": [
       "guest-discovery-slice-basis",
-      "guest-storefront-discovery-context"
+      "guest-storefront-discovery-context",
+      "public-minimum-quantity"
     ],
     "moduleId": "commerce.customer-context",
     "packageName": "@app/commerce-customer-context"

@@ -268,6 +268,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'catalog.search_source_impacts',
   },
   {
+    privileges: ['select'],
+    reason: 'Only the Catalog publication source fence triggers may advance its epoch',
+    table: 'catalog.publication_source_epochs',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: commerceSearchImmutableConfigurationReason,
     table: 'commerce_search.configuration_activations',
@@ -374,6 +379,7 @@ export const PRICING_RUNTIME_TABLE_GRANTS = [
     privileges: ['select', 'insert'],
     table: 'external_price_source_policy_ends',
   },
+  { privileges: ['select', 'insert'], table: 'price_reduction_declarations' },
   { privileges: ['select'], table: 'fee_set_heads' },
   { privileges: ['select'], table: 'fee_set_revisions' },
   { privileges: ['select'], table: 'fee_set_roots' },

@@ -127,6 +127,7 @@ it('provisions the exact least-privilege Pricing runtime table surface', () => {
       { privileges: ['select', 'insert'], table: 'external_price_source_authority_grants' },
       { privileges: ['select', 'insert'], table: 'external_price_source_policies' },
       { privileges: ['select', 'insert'], table: 'external_price_source_policy_ends' },
+      { privileges: ['select', 'insert'], table: 'price_reduction_declarations' },
       { privileges: ['select', 'insert'], table: 'fee_schedule_acknowledgements' },
       { privileges: ['select', 'insert'], table: 'fee_schedule_entries' },
       { privileges: ['select', 'insert', 'update'], table: 'fee_schedule_heads' },
@@ -151,7 +152,7 @@ it('provisions the exact least-privilege Pricing runtime table surface', () => {
       { privileges: ['select', 'insert'], table: 'quantity_tiers' },
     ]),
   );
-  expect(PRICING_RUNTIME_TABLE_GRANTS).toHaveLength(64);
+  expect(PRICING_RUNTIME_TABLE_GRANTS).toHaveLength(65);
   expect(new Set(PRICING_RUNTIME_TABLE_GRANTS.map(({ table }) => table)).size).toBe(
     PRICING_RUNTIME_TABLE_GRANTS.length,
   );

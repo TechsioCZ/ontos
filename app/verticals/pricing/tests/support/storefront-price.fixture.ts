@@ -51,15 +51,20 @@ export const seedStorefrontCurrency = Effect.fn(function* seedStorefrontCurrency
     : yield* new StorefrontPriceFixtureFailure({ stage: `Currency Support ${outcome}` });
 });
 
-/** One Current price of one unit of the Variant, for the Market and Channel of the company, with no Price Group. */
+/** One Current price of one unit of the Variant, for the Market and Channel of the company, with no Price Group unless one is named. */
 export const seedStorefrontPrice = Effect.fn(function* seedStorefrontPrice(
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
   input: {
     readonly amount: string;
+    readonly channelId?: 'B2B' | 'B2C';
     readonly currencyCode: string;
     readonly effectiveFrom: string;
     readonly marketId: string;
+    /** A price of one whole pack at this content revision instead of the Variant on its own. */
+    readonly packageOption?: { readonly packageDefinitionId: string; readonly revision: number };
+    /** A price of one Price Group only, which no public read may state. */
+    readonly priceGroupId?: string;
     readonly productId: string;
     readonly unitId: string;
     readonly variantId: string;
@@ -75,14 +80,31 @@ export const seedStorefrontPrice = Effect.fn(function* seedStorefrontPrice(
     tenantId: scope.tenantId,
   });
   const unitBasis = { quantity: '1', unitRef: catalogRef('commerce.catalog.product-unit', input.unitId) };
+  const loose = {
+    productRef: catalogRef('commerce.catalog.product', input.productId),
+    variantRef: catalogRef('commerce.catalog.variant', input.variantId),
+  };
+  const packOf = ({ packageDefinitionId, revision }: NonNullable<typeof input.packageOption>) => {
+    const optionRef = catalogRef('commerce.catalog.package-definition', packageDefinitionId);
+    return { contentRevision: { resourceRef: optionRef, revision }, optionRef };
+  };
   const identityKey = yield* Schema.decodeUnknownEffect(PriceIdentityKeySchema)({
-    catalogSelection: {
-      productRef: catalogRef('commerce.catalog.product', input.productId),
-      variantRef: catalogRef('commerce.catalog.variant', input.variantId),
-    },
-    commercialScope: { channelId: 'B2C', marketId, sellingLegalEntityId: scope.legalEntityId },
+    catalogSelection:
+      input.packageOption === undefined ? loose : { ...loose, packageOption: packOf(input.packageOption) },
+    commercialScope: { channelId: input.channelId ?? 'B2C', marketId, sellingLegalEntityId: scope.legalEntityId },
     currencyCode,
-    priceGroupSelector: { kind: 'NO_GROUP' },
+    priceGroupSelector:
+      input.priceGroupId === undefined
+        ? { kind: 'NO_GROUP' }
+        : {
+            kind: 'PRICE_GROUP',
+            priceGroupRef: {
+              moduleId: 'pricing.price-group-catalog',
+              resourceId: input.priceGroupId,
+              resourceType: 'pricing.price-group-catalog.price-group',
+              tenantId: scope.tenantId,
+            },
+          },
     unitBasis,
   });
   const monetaryAmount = { amount, currencyCode };

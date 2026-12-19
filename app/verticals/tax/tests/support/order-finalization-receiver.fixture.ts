@@ -8,7 +8,7 @@ import { taxMarkerSchema } from '../../shared/api.ts';
 
 class TaxFinalizationReceiverFailure extends Schema.TaggedError<TaxFinalizationReceiverFailure>()(
   'TaxFinalizationReceiverFailure',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 const describe = Schema.encodeEffect(Schema.fromJsonString(taxMarkerSchema))(ultramodernApiMarker).pipe(

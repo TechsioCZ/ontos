@@ -62,3 +62,12 @@ transfer of the consuming module's ownership or an authorization grant; this pre
 The closed `not_planned` issues [#1431](https://github.com/TechsioCZ/ontos/issues/1431)
 and [#1444](https://github.com/TechsioCZ/ontos/issues/1444) record rejected earlier scope;
 they do not supersede this accepted Launch decision and remain closed.
+
+## Proposed amendment: explicit public use of one image
+
+**Proposed, 13 December 2026. The Product Owner has not decided it, and the decisions above stand unchanged.** It concerns [D27 #1710](https://github.com/TechsioCZ/ontos/issues/1710) ([#1722](https://github.com/TechsioCZ/ontos/issues/1722), [#1730](https://github.com/TechsioCZ/ontos/issues/1730)): product feeds and sitemap recipients fetch images without credentials, while Core Media has authorized access only.
+
+- **A grant, not a property.** A Tenant states public use for one asset by a governed Action and may revoke it. Without a current grant no byte is public. The grant changes neither the asset, its Current V1 nor any Permission.
+- **Raster images only.** Nothing a browser runs as a document can be granted.
+- **One anonymous route.** Its only input is the opaque id of the grant. It is verified delivery of the confirmed object, enforced as the single public media boundary.
+- **Revocation.** It ends delivery from this route. It cannot recall a copy a recipient already fetched.

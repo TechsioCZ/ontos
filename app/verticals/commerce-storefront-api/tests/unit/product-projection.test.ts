@@ -65,6 +65,37 @@ describe('Anonymous Product projection', () => {
     });
   });
 
+  it("lists a Variant's whole packs by their own ids, without the content revision the owners are asked with", () => {
+    const packageDefinitionId = '5c2a1d0e-7f64-4a0b-8d3c-2b9f1e6a7c45';
+    const listedVariantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
+    const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      locale: 'cs-CZ',
+      name: 'Židle',
+      productId: shown,
+      translationStatus: 'PRESENT',
+      variants: [
+        {
+          packageOptions: [
+            {
+              contentRevision: 2,
+              contentRevisionId: packageDefinitionId,
+              packageDefinitionId,
+              unitId: listedVariantId,
+              unitLabel: 'karton',
+            },
+          ],
+          variantId: listedVariantId,
+        },
+      ],
+    });
+    expect(projectProductDetail(view).variants).toStrictEqual([
+      {
+        packageOptions: [{ packageOptionId: packageDefinitionId, unitId: listedVariantId, unitLabel: 'karton' }],
+        variantId: listedVariantId,
+      },
+    ]);
+  });
+
   it('answers a Product with no recorded Variant as an empty list, not as an outage', () => {
     const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
       locale: 'cs-CZ',

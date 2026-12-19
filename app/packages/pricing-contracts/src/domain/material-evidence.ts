@@ -253,7 +253,7 @@ export const PricingMaterialLineEvidenceSchema = Schema.Struct({
 export type PricingMaterialLineEvidence = typeof PricingMaterialLineEvidenceSchema.Type;
 
 export const PricingMaterialWholePurchaseEvidenceSchema = Schema.Struct({
-  allocationAssessment: Schema.optionalKey(Schema.toType(PricingAllocationResultSchema)),
+  allocationAssessment: PricingAllocationResultSchema.pipe(Schema.toType, Schema.optionalKey),
   contractualDiscounts: PricingMaterialWholePurchaseDiscountSelectionSchema,
 });
 export type PricingMaterialWholePurchaseEvidence = typeof PricingMaterialWholePurchaseEvidenceSchema.Type;
@@ -1703,7 +1703,7 @@ export const PricingMaterialEvidenceAssemblyRequestSchema: Schema.Codec<
   currencySupport: PricingSourceEvidenceResultSchema,
   externalOwnerEvidence: Schema.toType(PricingRetainedExternalOwnerEvidenceSchema),
   lines: Schema.Array(PricingMaterialLineEvidenceSchema).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  ownerFenceRequest: Schema.optionalKey(Schema.toType(PricingOwnerMaterialEvidenceFenceGatewayRequestSchema)),
+  ownerFenceRequest: PricingOwnerMaterialEvidenceFenceGatewayRequestSchema.pipe(Schema.toType, Schema.optionalKey),
   requestedAt: PricingInstantSchema,
   revalidatedAt: PricingInstantSchema,
   wholePurchase: PricingMaterialWholePurchaseEvidenceSchema,

@@ -14,6 +14,9 @@ import type {
 } from '../../shared/domain/availability-source-authority.ts';
 import type { AvailabilitySubject } from '../../shared/domain/availability-subject.ts';
 
+/** The exact demand stock evidence is measured against; no purchasing subject takes part in provenance. */
+export type AvailabilityStockDemand = Pick<AvailabilitySubject, 'quantity' | 'selection'>;
+
 const sameConfiguration = Schema.toEquivalence(InventoryBackendConfigurationSchema);
 const sameOnHand = Schema.toEquivalence(AvailabilityInventoryPositionEvidenceSchema.fields.position.fields.onHand);
 const sameSelection = Schema.toEquivalence(CatalogSelectionSchema);
@@ -37,9 +40,30 @@ const sameResource = (
   left.resourceType === right.resourceType &&
   left.tenantId === right.tenantId;
 
+type Selection = AvailabilitySubject['selection'];
+
+const withoutContentRevisionId = (selection: Selection): Selection => {
+  const { packageOption } = selection;
+  if (packageOption === undefined) {
+    return selection;
+  }
+  const { resourceRef, revision } = packageOption.contentRevision;
+  return { ...selection, packageOption: { ...packageOption, contentRevision: { resourceRef, revision } } };
+};
+
+/**
+ * A pack's content is identified by its Package Definition and revision; the revision id is stated only where Catalog
+ * issued one to whoever built the selection. Two stated ids must agree.
+ */
+const sameRequestedSelection = (bound: Selection, asked: Selection): boolean =>
+  bound.packageOption?.contentRevision.revisionId !== undefined &&
+  asked.packageOption?.contentRevision.revisionId !== undefined
+    ? sameSelection(bound, asked)
+    : sameSelection(withoutContentRevisionId(bound), withoutContentRevisionId(asked));
+
 const positionScopeMatches = (
   evidence: AvailabilityInventoryPositionEvidence,
-  subject: AvailabilitySubject,
+  subject: AvailabilityStockDemand,
   configuration: InventoryBackendConfiguration,
 ): boolean => {
   const { binding, position, provisionalReserved, stockItem, stockLocation } = evidence;
@@ -50,7 +74,7 @@ const positionScopeMatches = (
     ownerRef.resourceId === configuration.configurationId &&
     ownerRef.tenantId === configuration.tenantId &&
     sameOnHand(evidence.sourceEvidence.onHand, position.onHand) &&
-    sameSelection(binding.catalogSelection, subject.selection) &&
+    sameRequestedSelection(binding.catalogSelection, subject.selection) &&
     sameResource(binding.stockItemRef, stockItem.stockItemRef) &&
     sameResource(position.scope.stockItemRef, stockItem.stockItemRef) &&
     sameResource(position.scope.stockLocationRef, stockLocation.ref) &&
@@ -102,7 +126,7 @@ const sourceAuthorityMatches = (
 export const validateAvailabilitySourceAuthority = Effect.fn('validateAvailabilitySourceAuthority')(
   function* validateAvailabilitySourceAuthority(
     input: AvailabilityStockInput,
-    expected: { readonly configuration: InventoryBackendConfiguration; readonly subject: AvailabilitySubject },
+    expected: { readonly configuration: InventoryBackendConfiguration; readonly subject: AvailabilityStockDemand },
   ) {
     const evidence = yield* Schema.decodeEffect(AvailabilityStockInputSchema, { onExcessProperty: 'error' })(
       input,

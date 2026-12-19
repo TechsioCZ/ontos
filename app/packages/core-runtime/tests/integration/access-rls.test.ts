@@ -462,7 +462,7 @@ const outcomeOf = (
   parameters: readonly unknown[] = [],
 ): Effect.Effect<string> =>
   Effect.match(client.unsafe(statement, parameters), {
-    onFailure: (failure) => Option.getOrUndefined(findPostgresFailure(failure))?.code ?? 'none',
+    onFailure: (failure) => failure.pipe(findPostgresFailure, Option.getOrUndefined)?.code ?? 'none',
     onSuccess: (rows) => `accepted:${rows.length}`,
   });
 

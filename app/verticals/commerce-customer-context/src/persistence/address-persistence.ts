@@ -121,13 +121,13 @@ type ClearAddressDefaultResult = typeof ClearAddressDefaultResultSchema.Type;
 
 /* oxlint-disable effect-native/no-nullable-schema-field -- SQL routine outcomes use NULL for absent evidence. */
 const AddressReconciliationRowSchema = Schema.Struct({
-  after_facts_sha256: Schema.optional(Schema.NullOr(Schema.String)),
-  before_facts_sha256: Schema.optional(Schema.NullOr(Schema.String)),
+  after_facts_sha256: Schema.String.pipe(Schema.NullOr, Schema.optional),
+  before_facts_sha256: Schema.String.pipe(Schema.NullOr, Schema.optional),
   correlation_ref: Schema.NullOr(Schema.String),
   evidence_ref: Schema.NullOr(Schema.String),
   outcome: Schema.Literals(['CONFLICT', 'NOT_FOUND', 'OWNER_UNAVAILABLE', 'VERIFIED']),
-  postcondition_sha256: Schema.optional(Schema.NullOr(Schema.String)),
-  receipt_id: Schema.optional(Schema.NullOr(Schema.String)),
+  postcondition_sha256: Schema.String.pipe(Schema.NullOr, Schema.optional),
+  receipt_id: Schema.String.pipe(Schema.NullOr, Schema.optional),
   status: Schema.NullOr(Schema.Literals(['NOT_APPLICABLE', 'RESOLVED'])),
 });
 /* oxlint-enable effect-native/no-nullable-schema-field */

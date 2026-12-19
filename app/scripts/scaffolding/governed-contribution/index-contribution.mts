@@ -522,16 +522,16 @@ const renderTextFields = (fields: StaffIndexFields): string =>
 const codeKind = (key: string): string =>
   `      staffIndexCodes('${key}', fields.${fieldProperty('identifiers', key)}, entry.resourceId, version),`;
 
-/** The codes of the entry: every identifier kind, or a refusal of contradictory grants. */
-const renderCodes = (identifiers: readonly string[]): string =>
+/** Compose code collection with the upsert mapper, preserving each owner's serial order. */
+const renderCodeMapping = (identifiers: readonly string[], mapCodes: string): string =>
   identifiers.length === 0
-    ? 'Effect.succeed([])'
+    ? `Effect.map(Effect.succeed([]), ${mapCodes})`
     : [
-        'Effect.map(',
-        '    Effect.all([',
+        'Effect.all([',
         ...identifiers.map(codeKind),
-        identifiers.length > 1 ? '    ], { concurrency: 1 }),' : '    ]),',
-        '    (kinds) => kinds.flat(),',
+        identifiers.length > 1 ? '    ], { concurrency: 1 }).pipe(' : '    ]).pipe(',
+        '    Effect.map((kinds) => kinds.flat()),',
+        `    Effect.map(${mapCodes}),`,
         '  )',
       ].join('\n');
 
@@ -809,6 +809,28 @@ const renderStaffIndexContribution = (vertical: OntosVerticalMetadata, plan: Sta
   const textImports = ordered
     ? 'compareCoreSearchText, coreSearchDisplayTitle, coreSearchFieldTexts'
     : 'coreSearchDisplayTitle, coreSearchFieldTexts';
+  const mapCodes = `(codes): StaffIndexUpsert => {
+${columns.statements}      const upsert: StaffIndexUpsert = {
+        ${columns.property}
+        kind: 'upsert',
+        resourceId: entry.resourceId,
+        structured: {
+          codes,
+          facets: [],
+          fields: [
+${renderTextFields(fields)}
+          ],
+          members: [],
+          metrics: [],
+        },
+        title: coreSearchDisplayTitle(entry.title),
+        version,
+      };
+      const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
+      return entry.expiresAtEpochMillis === undefined
+        ? revised
+        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
+    }`;
   return `${STAFF_INDEX_GENERATED_HEADER}
 import type { OperationalScope } from '@app/core-runtime/operations/context';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
@@ -883,31 +905,7 @@ ${repeated ? renderRepeatedTexts(types) : renderTexts(valueType)}${renderCodeHel
  */
 const ${value}Upsert = (entry: ${entryType}) => {
   const { fields, listAccess, version } = entry;
-  return Effect.map(
-    ${renderCodes(fields.identifiers)},
-    (codes): StaffIndexUpsert => {
-${columns.statements}      const upsert: StaffIndexUpsert = {
-        ${columns.property}
-        kind: 'upsert',
-        resourceId: entry.resourceId,
-        structured: {
-          codes,
-          facets: [],
-          fields: [
-${renderTextFields(fields)}
-          ],
-          members: [],
-          metrics: [],
-        },
-        title: coreSearchDisplayTitle(entry.title),
-        version,
-      };
-      const revised = entry.sourceRevision === undefined ? upsert : { ...upsert, sourceRevision: entry.sourceRevision };
-      return entry.expiresAtEpochMillis === undefined
-        ? revised
-        : { ...revised, columns: { ...revised.columns, expiresAtEpochMillis: entry.expiresAtEpochMillis } };
-    },
-  );
+  return ${renderCodeMapping(fields.identifiers, mapCodes)};
 };
 
 /** Writes the entry of one record inside the owner's business transaction. */

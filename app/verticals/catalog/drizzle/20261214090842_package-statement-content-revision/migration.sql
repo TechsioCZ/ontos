@@ -1,0 +1,4 @@
+ALTER TABLE "catalog"."package_option_name_revisions" ADD COLUMN "content_revision" integer NOT NULL;--> statement-breakpoint
+ALTER TABLE "catalog"."package_option_tax_category_revisions" ADD COLUMN "content_revision" integer NOT NULL;--> statement-breakpoint
+ALTER TABLE "catalog"."package_option_name_revisions" ADD CONSTRAINT "catalog_package_option_name_revisions_content_fk" FOREIGN KEY ("tenant_id","package_definition_id","content_revision") REFERENCES "catalog"."package_content_revisions"("tenant_id","package_definition_id","revision") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "catalog"."package_option_tax_category_revisions" ADD CONSTRAINT "catalog_package_option_tax_category_revisions_content_fk" FOREIGN KEY ("tenant_id","package_definition_id","content_revision") REFERENCES "catalog"."package_content_revisions"("tenant_id","package_definition_id","revision") ON DELETE RESTRICT;

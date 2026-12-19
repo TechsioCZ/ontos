@@ -12,6 +12,7 @@ import { endTaxRuleRevisionAction } from './src/actions/end-tax-rule-revision.ac
 import { finalizeOrderTaxAction } from './src/actions/finalize-order-tax.action.ts';
 import { importSellerVatRegimeDeclarationsAction } from './src/actions/import-seller-vat-regime-declarations.action.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
+import { publicGrossPriceRead } from './src/api/public-gross-price.read.ts';
 // </generated-module-registration-imports>
 export const taxRegistration = defineVerticalRuntimeRegistration({
   actions: [
@@ -31,6 +32,7 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
       'applicable-tax-rule-set': () => import('./src/api/applicable-tax-rule-set-client.ts'),
       'final-order-tax': () => import('./src/api/final-order-tax-client.ts'),
       'list-tax-rules': () => import('./src/api/list-tax-rules-client.ts'),
+      'public-gross-price': () => import('@app/tax-contracts/public-gross-price/client'),
       'seller-vat-regime-at-instant': () => import('./src/api/seller-vat-regime-at-instant-client.ts'),
       'seller-vat-regime-history': () => import('./src/api/seller-vat-regime-history-client.ts'),
       'tax-correction-preview': () => import('./src/api/tax-correction-preview-client.ts'),
@@ -65,6 +67,7 @@ export const taxRegistration = defineVerticalRuntimeRegistration({
   reads: [
     // <generated-module-registration-reads>
     listTaxRulesRead,
+    publicGrossPriceRead,
     // </generated-module-registration-reads>
   ],
 });

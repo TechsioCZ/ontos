@@ -258,7 +258,7 @@ const attempt = Effect.fromResult;
 const failureOf = <Value>(effect: Effect.Effect<Value, AccessChangesStoreError>) =>
   Effect.gen(function* storeFailureOf() {
     const exit = yield* Effect.exit(effect);
-    return Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined;
+    return Exit.isFailure(exit) ? exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined) : undefined;
   });
 
 const itemStatus = (state: AccessChangesState, itemId: string): string | undefined =>
@@ -939,7 +939,7 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         admin.unsafe(`update "core"."access_change_items" set status = 'adopted' where item_id = '${noteItem}'`),
       );
       expect(Exit.isFailure(rawReAdoption)).toBe(true);
-      expect(Option.getOrUndefined(findPostgresFailure(rawReAdoption))?.code).toBe('55000');
+      expect(rawReAdoption.pipe(findPostgresFailure, Option.getOrUndefined)?.code).toBe('55000');
 
       // ---- a sensitive item is adopted alone, naming the effect it grants (D7c) ---------------
       const exportEntry = secondRelease.entries.find(({ key }) => key === exportKey);
@@ -962,7 +962,10 @@ it.layer(nativeServices)('the Access changes store', (suite) => {
         selections: [selectionOf(exportItem, roleA)],
         tenantId: tenantA,
       };
-      const unnamedEffect = yield* Effect.exit(attempt(planAdoption({ ...exportRequest, namedEffects: new Map() })));
+      const unnamedEffect = yield* planAdoption({ ...exportRequest, namedEffects: new Map() }).pipe(
+        attempt,
+        Effect.exit,
+      );
       expect(Exit.isFailure(unnamedEffect)).toBe(true);
       const exportPlan = yield* attempt(
         planAdoption({ ...exportRequest, namedEffects: new Map([[exportItem, capabilityEffectLabel(exportEntry)]]) }),

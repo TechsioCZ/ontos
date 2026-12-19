@@ -774,6 +774,10 @@ it.live('external report directories preserve valid Fallow exclusions and source
       Effect.sync(() => mkdtempSync(path.join(tmpdir(), 'ontos-external-report-'))),
       (directory) => Effect.sync(() => rmSync(directory, { force: true, recursive: true })),
     );
+    const rules = path.join(root, 'tools/oxlint/effect-native');
+    mkdirSync(path.join(rules, 'tests/fixtures'), { recursive: true });
+    writeFileSync(path.join(rules, 'tests/fixtures/invalid.ts'), 'export const invalid = true;\n');
+    writeFileSync(path.join(rules, 'tests/valid.ts'), 'export const valid = true;\n');
     const generatedTypes = path.join(root, 'apps/shell/@mf-types/remote');
     mkdirSync(generatedTypes, { recursive: true });
     writeFileSync(path.join(root, GITIGNORE_FILE), '**/@mf-types/\n');
@@ -797,8 +801,8 @@ it.live('external report directories preserve valid Fallow exclusions and source
         }),
       ),
     )(readFileSync(path.join(result.runDirectory, 'coverage.json'), 'utf-8'));
-    // Two authored fixture sources plus the copied Knip reporter, not remote declarations.
-    expect(coverage).toEqual({ extra: [], intendedSources: 3, missing: [] });
+    // Keep the neighboring test alongside both authored sources and the copied reporter.
+    expect(coverage).toEqual({ extra: [], intendedSources: 4, missing: [] });
     expect(result.results.some((row) => row.name === FALLOW_HEALTH && row.findings > 0)).toBeTruthy();
     expect(readFileSync(path.join(result.runDirectory, 'configs/fallow.json'), 'utf-8')).toBe(
       readFileSync(path.join(root, 'quality-audit/fallow.json'), 'utf-8'),

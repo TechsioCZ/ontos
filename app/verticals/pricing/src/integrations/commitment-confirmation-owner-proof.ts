@@ -45,7 +45,7 @@ const unavailable = (cause: unknown) =>
 /** Implements the existing owner-private proof port; secrets never enter a public contract. */
 export const pricingCommitmentOwnerProof = Effect.gen(function* pricingCommitmentOwnerProof() {
   const configured = yield* configuration.pipe(Effect.mapError(unavailable));
-  const secret = utf8ToBytes(Redacted.value(configured.secret));
+  const secret = configured.secret.pipe(Redacted.value, utf8ToBytes);
   if (secret.length < 32) {
     return yield* unavailable('Owner signing material is insufficient');
   }

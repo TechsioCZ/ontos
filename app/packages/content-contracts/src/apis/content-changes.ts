@@ -7,7 +7,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ChangePositionSchema } from '../domain/content.ts';
 import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
-import { ContentScopeSchema, RequestContextSchema } from '../domain/scope.ts';
+import { ContentPublicationSchema, ContentScopeSchema, RequestContextSchema } from '../domain/scope.ts';
 import { ContentUseSchema } from '../domain/use.ts';
 import { HostKeySchema } from '../public/published-projection.ts';
 
@@ -21,6 +21,7 @@ export const ContentChangesRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Finite.check(Schema.isInt(), Schema.isBetween({ maximum: CONTENT_CHANGES_PAGE_LIMIT, minimum: 1 })),
   ),
+  publication: Schema.optionalKey(ContentPublicationSchema),
 });
 export type ContentChangesRequest = typeof ContentChangesRequestSchema.Type;
 

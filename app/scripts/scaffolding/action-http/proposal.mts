@@ -477,7 +477,7 @@ export const moduleStatements = (cursor: TokenCursor): readonly ModuleStatement[
 export const requireActionHttpOwnership = (source: string, moduleId: string, action: string, label: string): void => {
   const expected = `${ACTION_HTTP_GENERATED_HEADER}\n// @ontos-action-http-owner ${moduleId}\n// @ontos-action-http-slug ${action}\n`;
   if (!source.startsWith(expected)) {
-    return raiseScaffoldFailure(`${label} is not the generated Action HTTP artifact for ${moduleId}/${action}`);
+    raiseScaffoldFailure(`${label} is not the generated Action HTTP artifact for ${moduleId}/${action}`);
   }
 };
 

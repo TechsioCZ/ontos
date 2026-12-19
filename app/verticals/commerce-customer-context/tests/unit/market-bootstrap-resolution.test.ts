@@ -36,13 +36,13 @@ import type {
 import type {
   EligibleMarketTuplesRequest,
   EligibleMarketTuplesResponse,
+} from '@app/commerce-market-catalog/api/client';
+import type {
   ResolveCommerceMarketRequest,
   ResolveCommerceMarketResponse,
-} from '@app/commerce-market-catalog/api/client';
-import {
-  EligibleMarketTuplesResponseSchema,
-  ResolveCommerceMarketResponseSchema,
-} from '@app/commerce-market-catalog/api/client';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
+import { EligibleMarketTuplesResponseSchema } from '@app/commerce-market-catalog/api/client';
+import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';

@@ -328,6 +328,7 @@ import { pricingPurchaseContextVerificationReadApiLive } from './pricing-purchas
 import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-read-server.ts';
 import { privacyRetentionObligationsReadApiLive } from './privacy-retention-obligations-read-server.ts';
 import { profileReconciliationReadReadApiLive } from './profile-reconciliation-read-read-server.ts';
+import { publicMinimumQuantityReadApiLive } from './public-minimum-quantity-read-server.ts';
 import { purchaseCurrencyPolicyCurrentReadApiLive } from './purchase-currency-policy-current-read-server.ts';
 import { purchaseCurrencyResolutionReadApiLive } from './purchase-currency-resolution-read-server.ts';
 import { purchaseLimitEvaluationReadApiLive } from './purchase-limit-evaluation-read-server.ts';
@@ -557,11 +558,12 @@ const blockedEmailRoute = (reason: 'ROUTE_INVALID' | 'ROUTE_NOT_DECLARED') =>
     Layer.provideMerge(
       Layer.merge(
         undeterminedEmailRouteLayer(reason),
-        Layer.effectDiscard(
-          Effect.annotateLogs(Effect.logError('Portal Auth e-mail is blocked: the route is not determined'), {
+        Effect.logError('Portal Auth e-mail is blocked: the route is not determined').pipe(
+          Effect.annotateLogs({
             reason,
             variable: PORTAL_AUTH_EMAIL_ROUTE_VARIABLE,
           }),
+          Layer.effectDiscard,
         ),
       ),
     ),
@@ -603,10 +605,11 @@ const selectIssuanceStateLive = (
   realmConfigured: boolean,
 ): Layer.Layer<CommercePortalAuthProtectedHandoff, Layer.Error<typeof commercePortalAuthIssuanceRealmLive>> =>
   realmConfigured ? commercePortalAuthIssuanceRealmLive : commercePortalAuthNoRealmIssuanceStateLive;
-export const commercePortalAuthIssuanceStateLive = Layer.merge(
-  Layer.unwrap(portalAuthRealmConfigured.pipe(Effect.map(selectIssuanceStateLive))),
+export const commercePortalAuthIssuanceStateLive = portalAuthRealmConfigured.pipe(
+  Effect.map(selectIssuanceStateLive),
+  Layer.unwrap,
   // the owner Reads answer only in the realm's own Tenant; reading it needs no realm configuration
-  configuredTrustedScopeLayer,
+  Layer.merge(configuredTrustedScopeLayer),
 );
 const commercePortalAuthEmailDeliveryLive = CommercePortalAuthEmailDeliveryLive.pipe(
   Layer.provideMerge(commercePortalAuthEmailRouteLive),
@@ -857,17 +860,22 @@ const commerceEnrollmentActionRuntimeLive: Layer.Layer<
       Effect.scoped(
         Effect.gen(function* runEnrollmentAwareAction() {
           const scope = yield* Effect.scope;
-          const executionContext = yield* Layer.buildWithScope(
-            Layer.fresh(commerceEnrollmentPreparedOwnerExecutionLive),
-            scope,
-          ).pipe(Effect.provideService(CommerceEnrollmentOwnerTransitionPreparation, preparation));
+          const executionContext = yield* commerceEnrollmentPreparedOwnerExecutionLive.pipe(
+            Layer.fresh,
+            Layer.buildWithScope(scope),
+            Effect.provideService(CommerceEnrollmentOwnerTransitionPreparation, preparation),
+          );
           const execution = Context.get(executionContext, CommerceEnrollmentPreparedOwnerExecutionService);
           yield* Effect.addFinalizer(() => Effect.sync(execution.clear));
           const preflight = composeActionAuthorizationPreflights([execution.preflight, existingPreflight]);
-          const runtimeContext = yield* Layer.buildWithScope(
-            Layer.fresh(makeActionRuntimeLive(ultramodernDeliveryUnit, commerceCustomerContextRegistration)),
-            scope,
-          ).pipe(Effect.provideContext(Context.add(dependencies, ActionAuthorizationPreflight, preflight)));
+          const runtimeContext = yield* makeActionRuntimeLive(
+            ultramodernDeliveryUnit,
+            commerceCustomerContextRegistration,
+          ).pipe(
+            Layer.fresh,
+            Layer.buildWithScope(scope),
+            Effect.provideContext(Context.add(dependencies, ActionAuthorizationPreflight, preflight)),
+          );
           return yield* Context.get(runtimeContext, ActionRuntime)
             .runAction(input)
             .pipe(Effect.provideService(CommerceEnrollmentPreparedOwnerCapability, execution.capability));
@@ -1109,9 +1117,10 @@ const deploymentVerifiedAddressLive = Layer.unwrap(
  * The engine transport Core's single projection writer writes through. It opens on the first portal write and
  * closes with the runtime, so this backend starts and answers readiness without reaching SpiceDB.
  */
-const accessProjectionCompilerLive = Layer.effect(
-  AccessProjectionCompiler,
-  makeDeferredAccessProjectionTransport(loadSpiceDbConfig()).pipe(Effect.map(makeAccessProjectionCompiler)),
+const accessProjectionCompilerLive = loadSpiceDbConfig().pipe(
+  makeDeferredAccessProjectionTransport,
+  Effect.map(makeAccessProjectionCompiler),
+  Layer.effect(AccessProjectionCompiler),
 );
 /**
  * Core's portal access of this deployment: the projection every portal-writing Action reconciles through
@@ -1502,6 +1511,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     privacyMeasureExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     privacyRetentionObligationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     profileReconciliationReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    publicMinimumQuantityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseCurrencyResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     purchaseLimitEvaluationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

@@ -285,7 +285,9 @@ const ownerHop = (target: string) =>
     const answer = transactions.open(calleeRequest(gatewayScope), allowingOwner, () =>
       executor.execute(OWNER_BODY).pipe(Effect.asVoid),
     );
-    return yield* recorder.ownerCall(target)(Effect.andThen(recorder.mint(Effect.void), recorder.redemption(answer)));
+    return yield* recorder
+      .mint(Effect.void)
+      .pipe(Effect.andThen(recorder.redemption(answer)), recorder.ownerCall(target));
   });
 
 /**
@@ -317,11 +319,9 @@ const storefront = (hops: StorefrontHops) =>
     const evidenceBackend = yield* searchGateBackend(
       (statement) => openerAnswer(SHARED_RUNTIME, statement) ?? SEARCH_GATE_NO_ROWS,
     );
-    const whole = yield* recordSearchCost(
-      Effect.andThen(
-        Effect.forEach(hops, ownerHop, { concurrency: 1, discard: true }),
-        storefrontEvidence(evidenceBackend, hops),
-      ),
+    const whole = yield* Effect.forEach(hops, ownerHop, { concurrency: 1, discard: true }).pipe(
+      Effect.andThen(storefrontEvidence(evidenceBackend, hops)),
+      recordSearchCost,
     );
     const each = yield* Effect.forEach(hops, (hop) => recordSearchCost(ownerHop(hop)), { concurrency: 1 });
     return { each, whole };

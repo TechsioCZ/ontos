@@ -1885,10 +1885,11 @@ const nativeWholeCandidateComponents = (nativeClock: Clock.Clock) =>
         Effect.flatMap((line) => Queue.offer(commands, new TextEncoder().encode(`${line}\n`))),
       );
     const receive = () =>
-      Effect.raceFirst(
-        Effect.raceFirst(Queue.take(protocolResponses), Deferred.await(protocolFailure)),
-        child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
-      ).pipe(
+      Queue.take(protocolResponses).pipe(
+        Effect.raceFirst(Deferred.await(protocolFailure)),
+        Effect.raceFirst(
+          child.exitCode.pipe(Effect.flatMap(() => Effect.fail(unavailable('child-exited-before-response')))),
+        ),
         Effect.flatMap((response) =>
           response.type === 'failed'
             ? Effect.fail(unavailable(`catalog-child:${response.reasonCode}:${response.stage}`))

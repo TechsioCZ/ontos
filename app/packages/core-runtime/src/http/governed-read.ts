@@ -202,7 +202,7 @@ const readCoreErrorDiagnostic = (error: ReadCoreError) =>
   );
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'Bearer'), Effect.succeed),
 );
 
 const failProblem = <Problem extends HttpProblem<number>>(problem: Problem) =>

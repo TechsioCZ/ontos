@@ -88,7 +88,7 @@ describe('Catalog owner-authored dependency contracts', () => {
     expect(catalogManifest.requirements?.intrinsic).toEqual([]);
     expect(catalogManifest.requirements?.coreCapabilities).toContainEqual(ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY);
     const operations = catalogManifest.requirements?.operations ?? [];
-    expect(operations).toHaveLength(5);
+    expect(operations).toHaveLength(6);
     // Core's own Legal Entity detail is satisfied by Core itself, never by the composition: the one Core
     // requirement is the call the current-relation read makes for a managed Legal Entity target.
     const coreRequirements = operations.filter(({ provider }) => provider.moduleId === 'core.identity');
@@ -120,6 +120,14 @@ describe('Catalog owner-authored dependency contracts', () => {
         key: 'commerce.catalog.requirement.core-media-current',
         provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
       },
+      // Which assigned media is published (D27): in-process, so no caller is declared.
+      {
+        condition: 'commerce.catalog.condition.core-media-public-use',
+        entrypointKey: 'commerce.catalog.api.catalog-publication-source',
+        evidence: ['commerce.catalog.evidence.core-media.asset-public-use'],
+        key: 'commerce.catalog.requirement.core-media-public-use',
+        provider: { entrypointKey: 'core.media.api.asset-public-use', moduleId: 'core.media', schemaVersion: '1' },
+      },
     ]);
     const requirements = operations.filter(({ provider }) => provider.moduleId === 'party.registry');
     expect(requirements).toHaveLength(3);
@@ -150,6 +158,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'confirm-variant-combination-action',
         'set-product-localized-facts-action',
         'set-product-unit-target-divisibility-action',
+        'set-package-option-tax-category-action',
+        'set-package-option-name-action',
         'decide-product-type-unnecessary-action',
         'selection-evidence',
         'selection-stock-meaning',
@@ -175,15 +185,19 @@ describe('Catalog owner-authored dependency contracts', () => {
         'confirm-variant-combination-recovery',
         'set-product-localized-facts-recovery',
         'set-product-unit-target-divisibility-recovery',
+        'set-package-option-tax-category-recovery',
+        'set-package-option-name-recovery',
         'decide-product-type-unnecessary-recovery',
         'catalog-document-disclosure',
         'catalog-source-product-page',
         'catalog-source-products',
+        'catalog-tax-category',
         'assortment-product-classification-batch-v1',
         'customer-product-detail',
         'customer-product-page',
         'assortment-product-current',
         'catalog-product-inventory',
+        'catalog-publication-source',
         'catalog-search-currentness',
         'catalog-search-source',
         'discovery-classifications',

@@ -27,7 +27,7 @@ import { PricingCurrentMarketEvidenceApi } from './shared/apis/pricing-current-m
 import { pricingCurrentMarketEvidenceRead } from './src/api/pricing-current-market-evidence.read.ts';
 import { removeStorefrontAssociationAction } from './src/actions/remove-storefront-association.action.ts';
 import { RemoveStorefrontAssociationActionApi } from './shared/apis/remove-storefront-association-action.ts';
-import { ResolveCommerceMarketApi } from './shared/apis/resolve-commerce-market.ts';
+import { ResolveCommerceMarketApi } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { resolveCommerceMarketRead } from './src/api/resolve-commerce-market.read.ts';
 import { retireMarketAction } from './src/actions/retire-market.action.ts';
 import { RetireMarketActionApi } from './shared/apis/retire-market-action.ts';

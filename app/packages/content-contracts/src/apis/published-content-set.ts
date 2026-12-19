@@ -8,7 +8,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ChangePositionSchema } from '../domain/content.ts';
 import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
-import { RequestContextSchema } from '../domain/scope.ts';
+import { ContentPublicationSchema, RequestContextSchema } from '../domain/scope.ts';
 import { SubjectKeySchema } from '../domain/subject.ts';
 import { ContentUseSchema, UseKeySchema } from '../domain/use.ts';
 import { PublishedDependenciesSchema } from '../public/published-projection.ts';
@@ -40,6 +40,7 @@ export const PublishedContentSetRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Finite.check(Schema.isInt(), Schema.isBetween({ maximum: PUBLISHED_SET_PAGE_LIMIT, minimum: 1 })),
   ),
+  publication: Schema.optionalKey(ContentPublicationSchema),
   useKey: Schema.optionalKey(UseKeySchema),
 });
 export type PublishedContentSetRequest = typeof PublishedContentSetRequestSchema.Type;

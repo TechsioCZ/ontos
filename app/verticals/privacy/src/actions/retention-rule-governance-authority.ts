@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option } from 'effect';
+import { Context, Effect, Option } from 'effect';
 
 import type {
   PrivacyRetentionRuleUpsertRequest,
@@ -71,11 +71,6 @@ export const retentionRuleGovernanceAuthorityUnavailable = Object.freeze({
       }),
     ),
 }) satisfies RetentionRuleGovernanceAuthorityService;
-
-export const RetentionRuleGovernanceAuthorityUnavailableLive = Layer.succeed(
-  RetentionRuleGovernanceAuthority,
-  retentionRuleGovernanceAuthorityUnavailable,
-);
 
 const validateApprovalStatus = (approval: RetroactiveRetentionGovernanceApproval): string | undefined => {
   if (approval.status !== 'CURRENT') {

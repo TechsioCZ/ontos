@@ -120,6 +120,7 @@ export const handleReviseStorefrontApplication = Effect.fn('ReviseStorefrontAppl
     changed: result.changed,
     generation: result.generation,
     operation: 'REVISE',
+    publicPublicationChannels: payload.publicPublicationChannels ?? [],
     reason: payload.reason,
     revision: result.revision,
   });

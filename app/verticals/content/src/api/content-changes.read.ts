@@ -16,6 +16,7 @@ import { readSelectionKey } from '../database/selection-key-columns.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { hostKeyOf } from '../domain/public-projection.ts';
 import {
+  PUBLICATION_WORKLOAD,
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
@@ -73,19 +74,23 @@ const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
   input: ContentChangesRequest,
   context: ReadRunContext<PublishedContentQueries, typeof contentChangesCalls, NoAccessQuestions>,
 ) {
-  const admitted = yield* admittedCollectionContext(input.context, context, (request) =>
-    context.call('storefrontCurrent', request),
+  const admitted = yield* admittedCollectionContext(
+    input.context,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    { publication: input.publication },
   );
   const { after, limit = CONTENT_CHANGES_PAGE_LIMIT } = input;
   // The committed position bounds the page: positions commit in order and changes are only appended, so what is read
   // up to it has no gap and never changes.
   const { rows, upTo } = yield* context.transaction((services) =>
-    answerableOrUnavailable(
-      Effect.flatMap(services.position(), (committed) =>
+    services.position().pipe(
+      Effect.flatMap((committed) =>
         services
           .changes(admitted, after, committed, limit + 1)
           .pipe(Effect.map((found) => ({ rows: found, upTo: committed }))),
       ),
+      answerableOrUnavailable,
     ),
   );
   if (after > upTo) {
@@ -121,6 +126,10 @@ export const contentChangesRead = defineRead(
       selectors: [],
     },
     accessKind: 'list',
+    accessWorkload: {
+      reason: 'Channel Publication builds public feeds and sitemaps from published Content and follows its changes',
+      workloads: [PUBLICATION_WORKLOAD],
+    },
     calls: contentChangesCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: contentChangesEntrypoint,

@@ -255,15 +255,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
               ...historicPolicy,
               commercialScope: { ...historicPolicy.commercialScope, marketId: 'new-verification' },
             };
-            const rejectedPolicy = yield* Effect.flip(
-              scoped(
-                runtime`select payload from pricing.store_external_price_source_policy_v1(${world.tenantId}::uuid, ${world.legalEntityId}::uuid, ${runtime.json(invalidNewPolicy)})`,
-              ),
-            );
-            expect(Option.getOrThrow(findPostgresFailure(rejectedPolicy)).code).toBe('23514');
+            const rejectedPolicy =
+              yield* runtime`select payload from pricing.store_external_price_source_policy_v1(${world.tenantId}::uuid, ${world.legalEntityId}::uuid, ${runtime.json(invalidNewPolicy)})`.pipe(
+                scoped,
+                Effect.flip,
+              );
+            expect(rejectedPolicy.pipe(findPostgresFailure, Option.getOrThrow).code).toBe('23514');
             for (const historic of historicWildcards) {
               const denied = yield* Effect.flip(store({ ...historic, exactIdentityKey: key(25) }));
-              expect(Option.getOrThrow(findPostgresFailure(denied)).code).toBe('23514');
+              expect(denied.pipe(findPostgresFailure, Option.getOrThrow).code).toBe('23514');
             }
             const assess = (exactIdentityKey: PriceIdentityKey, at = effectiveAt) => {
               const input = {

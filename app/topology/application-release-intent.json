@@ -41,6 +41,9 @@
     },
     {
       "appId": "symmy-integration"
+    },
+    {
+      "appId": "channel-publication"
     }
   ]
 }

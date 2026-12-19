@@ -53,8 +53,12 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
       return { ...summary, variants: [] };
     }
     // One transaction connection: the reads stay sequential.
-    const [units, facts] = yield* Effect.all(
-      [services.variantUnits(variantIds), services.variantFacts(input.productId, variantIds, input.locale)],
+    const [units, facts, packs] = yield* Effect.all(
+      [
+        services.variantUnits(variantIds),
+        services.variantFacts(input.productId, variantIds, input.locale),
+        services.variantPackageOptions(variantIds, input.locale),
+      ],
       { concurrency: 1 },
     ).pipe(Effect.mapError(unavailable));
     return {
@@ -64,7 +68,9 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
         const name = facts.get(variantId)?.name;
         const listed = { variantId };
         const named = name === undefined ? listed : { ...listed, name };
-        return unit === undefined ? named : { ...named, unitId: unit.unitId, unitLabel: unit.label };
+        const measured = unit === undefined ? named : { ...named, unitId: unit.unitId, unitLabel: unit.label };
+        const packageOptions = packs.get(variantId);
+        return packageOptions === undefined ? measured : { ...measured, packageOptions };
       }),
     };
   },

@@ -23,8 +23,18 @@
     "*.config.ts"
   ],
   "references": [
-    { "path": "../../packages/availability-contracts" },
-    { "path": "../../packages/commerce-search-contracts" },
+    {
+      "path": "../../packages/availability-contracts"
+    },
+    {
+      "path": "../../packages/catalog-selection-contracts"
+    },
+    {
+      "path": "../../packages/tax-contracts"
+    },
+    {
+      "path": "../../packages/commerce-search-contracts"
+    },
     {
       "path": "../../packages/assortment-storefront-contracts"
     },

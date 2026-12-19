@@ -19,6 +19,7 @@ const APPROVED = [
   INVENTORY_WORKER,
   'privacy-worker',
   'symmy-integration-worker',
+  'channel-publication-worker',
 ];
 const INVENTORY = [...APPROVED, EXCLUDED, HOST];
 const CUSTOM_INTENT = 'topology/drift-custom-intent.json';
@@ -41,7 +42,7 @@ const scenarios: readonly DriftScenario[] = [
     drift: false,
     missingVariables: [EXCLUDED],
     mode: 'dedicated',
-    name: 'five reviewed dedicated workers and no excluded service are settled',
+    name: 'six reviewed dedicated workers and no excluded service are settled',
   },
   {
     active: APPROVED,

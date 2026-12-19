@@ -244,7 +244,7 @@ class DeploymentImpactPlanningError extends Schema.TaggedError<DeploymentImpactP
   },
 ) {}
 
-const fail = (message: string): never =>
+const fail: (message: string) => never = (message) =>
   Result.getOrThrow(
     Result.fail(
       new DeploymentImpactPlanningError({
@@ -967,7 +967,7 @@ const orderUnits = (units: readonly TopologyUnit[]): readonly TopologyUnit[] => 
     }
     const unit = unitsById.get(id);
     if (unit === undefined) {
-      return fail(`topology delivery dependencies reference unknown unit "${id}"`);
+      fail(`topology delivery dependencies reference unknown unit "${id}"`);
     }
     visiting.add(id);
     for (const dependency of unit.dependencies) {
@@ -1255,7 +1255,7 @@ const applyOwnedPathImpact = (
   );
   if (owner === undefined) {
     const [area] = changedPath.split('/');
-    return fail(`unknown changed path "${changedPath}" in application area "${area}"`);
+    fail(`unknown changed path "${changedPath}" in application area "${area}"`);
   }
   const ownerId = requireString(owner.id, `owner for changed path ${changedPath}`);
   const topologyUnit = unitsById.get(ownerId);

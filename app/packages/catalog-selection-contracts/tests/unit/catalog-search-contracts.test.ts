@@ -619,7 +619,7 @@ const assertRaw = <A, E>(call: Effect.Effect<A, E>, valid: Readonly<Record<strin
       yield* Effect.provideService(call, FetchHttpClient.Fetch, () => Promise.resolve(Response.json(valid))),
     ).toEqual(valid);
     const malformed = () => Promise.resolve(Response.json({ ...valid, revision }));
-    expect(Exit.isFailure(yield* Effect.exit(Effect.provideService(call, FetchHttpClient.Fetch, malformed)))).toBe(
+    expect(Exit.isFailure(yield* call.pipe(Effect.provideService(FetchHttpClient.Fetch, malformed), Effect.exit))).toBe(
       true,
     );
   });

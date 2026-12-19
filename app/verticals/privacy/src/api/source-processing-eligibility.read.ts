@@ -799,7 +799,7 @@ const verifiedProfileSubject = Effect.fn('Privacy.verifiedProfileSubject')(funct
   return yield* owner.resolve(currentParty, scope, false, sourceReference, sourcePersonRequirement).pipe(
     Effect.as(true),
     Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
     ),
   );
 });
@@ -835,7 +835,7 @@ const verifySourcePersonTarget = Effect.fn('Privacy.verifySourcePersonTarget')(f
     return yield* owner.resolve(partyRef, scope, true, request.partySourceReference, sourcePersonRequirement).pipe(
       Effect.map(() => true),
       Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+        cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
       ),
     );
   }
@@ -864,7 +864,7 @@ const verifySourcePersonTarget = Effect.fn('Privacy.verifySourcePersonTarget')(f
       .pipe(
         Effect.as(true),
         Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-          cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+          cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
         ),
       );
   }
@@ -895,7 +895,7 @@ const proveAssertedParty = Effect.fn('Privacy.proveAssertedParty')(function* pro
   return yield* owner.resolve(partyRef.value, scope, false, { recordId, source }, sourcePersonRequirement).pipe(
     Effect.as(true),
     Effect.catchTag('PrivacyOperationPersistenceError', (cause) =>
-      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : Effect.fail(unavailable(cause)),
+      cause.code === 'privacy_operation_conflict' ? Effect.succeed(false) : cause.pipe(unavailable, Effect.fail),
     ),
   );
 });

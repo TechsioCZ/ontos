@@ -25,6 +25,7 @@ export * from './release-storefront-host-action-client.ts';
 export * from './revise-storefront-application-action-client.ts';
 export * from './revoke-storefront-client-binding-action-client.ts';
 export * from './transfer-storefront-host-action-client.ts';
+export * from './set-storefront-dispatch-time-action-client.ts';
 export {
   executeChangeStorefrontAddress,
   executeChangeStorefrontAddressWithAuthorization,

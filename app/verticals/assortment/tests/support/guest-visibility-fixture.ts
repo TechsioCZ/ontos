@@ -83,7 +83,10 @@ const transactionsOf =
 interface GuestRuleBinding {
   /** Stored Channel id; the canonical spelling is `B2C`. */
   readonly channel?: string;
+  /** Binds the Rule to this one Counterparty instead of everyone. */
+  readonly counterpartyId?: string;
   readonly effect: 'ALLOW' | 'DENY';
+  readonly effectiveFrom?: string;
   /** A row stored before writes validated reference identities, in whatever spelling it was given. */
   readonly legacy?: boolean;
   readonly market?: string;
@@ -91,6 +94,7 @@ interface GuestRuleBinding {
   readonly purpose?: 'PURCHASE' | 'VISIBILITY';
   readonly selector?:
     | { readonly categoryId: string }
+    | { readonly packageOptionId: string }
     | { readonly productId: string; readonly resourceType?: string }
     | { readonly variantId: string }
     | undefined;
@@ -175,6 +179,28 @@ export const guestVisibilityFixture = (
   const asRuntime = <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
     sealedScope.pipe(Effect.flatMap((trusted) => transactionsOf(databases.runtime, trusted)(operation)));
 
+  /** The request login under a grant without a Selling Legal Entity, as a Tenant-scoped read is installed. */
+  const asTenantRuntime = <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
+    Effect.gen(function* tenantScoped() {
+      const { gateway } = databases;
+      if (gateway === undefined) {
+        return yield* Effect.die(new Error('A read under test needs the Assortment request login and its grant'));
+      }
+      yield* seedCoreIdentity(gateway.admin).pipe(Effect.orDie);
+      const registered = yield* registerTestGatewayScopeGrant(gateway.issuer, {
+        audience: gatewayAudience,
+        principalId,
+        tenantId,
+      }).pipe(Effect.provide(NodeCrypto.layer), Effect.orDie);
+      // A Tenant-scoped grant names neither a Seller nor the Storefront that is bound to one.
+      const { legalEntityId: _seller, trustedStorefrontId: _storefront, ...tenantScope } = scope;
+      const trusted = trustVerifiedGatewayPrincipalContext(tenantScope, 'c'.repeat(64), {
+        assertion: registered.assertion,
+        audience: gatewayAudience,
+      });
+      return yield* transactionsOf(databases.runtime, trusted)(operation);
+    });
+
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
     resourceId,
@@ -211,6 +237,12 @@ export const guestVisibilityFixture = (
     }
     if ('variantId' in selector) {
       return { kind: 'VARIANT', variantRef: ref(catalogModule, 'commerce.catalog.variant', selector.variantId) };
+    }
+    if ('packageOptionId' in selector) {
+      return {
+        kind: 'PACKAGE_OPTION',
+        packageOptionRef: ref(catalogModule, 'commerce.catalog.package-option', selector.packageOptionId),
+      };
     }
     return {
       kind: 'PRODUCT',
@@ -249,10 +281,19 @@ export const guestVisibilityFixture = (
         ? marketScope
         : { ...marketScope, storefrontRef: storefrontRef(binding.storefront) };
     const decodedInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
-      audience: { kind: 'SHARED' },
+      audience:
+        binding.counterpartyId === undefined
+          ? { kind: 'SHARED' }
+          : {
+              kind: 'SUBJECT',
+              subject: {
+                counterpartyRef: ref('party.registry', 'party.registry.counterparty', binding.counterpartyId),
+                kind: 'COUNTERPARTY',
+              },
+            },
       commercialScope:
         binding.legacy === true ? { channelRef: channelRef('B2C'), sellingLegalEntityRef } : commercialScope,
-      effectiveFrom: bindingStartedAt,
+      effectiveFrom: binding.effectiveFrom ?? bindingStartedAt,
       provenanceRef: 'guest-visibility:binding',
       reason: fixtureReason,
       ruleRevisionRef: ruleRevisionRef(tenantId, created.initialRuleRevisionId, 1),
@@ -313,6 +354,7 @@ export const guestVisibilityFixture = (
 
   return {
     asRuntime,
+    asTenantRuntime,
     bind,
     legalEntityId,
     marketId,

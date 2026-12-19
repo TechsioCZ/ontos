@@ -3238,7 +3238,13 @@ class DataFactoryProof {
     if (name.startsWith('effect:Option.')) return this.optionCall(name.slice('effect:Option.'.length), args);
     if (name === 'option:pipe' || name === 'result:pipe') {
       let result = callee.payload ?? BAD;
-      for (const argument of args) result = this.invoke(argument, [result]);
+      const digestStages = ['effect:Result.getOrThrow', 'noble:utf8ToBytes', 'noble:sha256', 'effect/encoding:Hex.encode'];
+      const digest = this.publicCodecs && name === 'result:pipe' && args.length === digestStages.length &&
+        args.every((argument, index) => argument.kind === 'native' && argument.native === digestStages[index]);
+      for (const argument of args) {
+        result = digest ? this.nativeCall(argument, [result]) : this.invoke(argument, [result]);
+        if (result.kind === 'bad') return BAD;
+      }
       return result;
     }
     if (name === 'effect:Order.mapInput' && args.length === 2 && args[0].kind === 'function')
@@ -3294,7 +3300,8 @@ class DataFactoryProof {
       for (const argument of args) {
         if (
           argument.kind === 'native' &&
-          ['effect:Schema.toEncoded', 'effect:Schema.toType'].includes(argument.native ?? '')
+          (['effect:Schema.toEncoded', 'effect:Schema.toType'].includes(argument.native ?? '') ||
+            (name === 'schema:pipe' && ['effect:Schema.Array', 'effect:Schema.optionalKey', 'effect:Schema.OptionFromNullOr'].includes(argument.native ?? '')))
         ) {
           result = this.nativeCall(argument, [result]);
           continue;
@@ -3341,9 +3348,11 @@ class DataFactoryProof {
         ...(this.publicCodecs ? { native: 'schema-data-codec' } : {}),
         apply: (inputs) =>
           inputs.every(this.codecInput(value))
-            ? operation === 'encodeSync' || operation === 'encodeResult'
-              ? DATA
-              : (value.payload ?? BAD)
+            ? this.publicCodecs && operation === 'encodeResult'
+              ? outcome(DATA, ISSUE)
+              : operation === 'encodeSync' || operation === 'encodeResult'
+                ? DATA
+                : (value.payload ?? BAD)
             : BAD,
       };
     }

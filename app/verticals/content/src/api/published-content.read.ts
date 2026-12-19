@@ -23,6 +23,7 @@ import {
 } from '../domain/public-projection.ts';
 import { expectedContent, resolveUse } from '../domain/resolution.ts';
 import {
+  PUBLICATION_WORKLOAD,
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
 } from '../services/published-content-query.service.ts';
@@ -206,8 +207,11 @@ const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
   input: PublishedContentRequest,
   context: ReadRunContext<PublishedContentQueries, typeof publishedContentCalls, NoAccessQuestions>,
 ) {
-  const admitted = yield* admittedContext(input.context, context, (request) =>
-    context.call('storefrontCurrent', request),
+  const admitted = yield* admittedContext(
+    input.context,
+    context,
+    (request) => context.call('storefrontCurrent', request),
+    { publication: input.publication },
   );
   const { tenantId } = context.scope;
   const references = { expectedContentRef: { ...input.expectedContentRef }, subject: { ...input.use.subject } };
@@ -239,6 +243,10 @@ export const publishedContentRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Channel Publication builds public feeds and sitemaps from published Content and follows its changes',
+      workloads: [PUBLICATION_WORKLOAD],
+    },
     calls: publishedContentCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: publishedContentEntrypoint,

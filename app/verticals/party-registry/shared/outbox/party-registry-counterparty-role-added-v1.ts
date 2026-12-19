@@ -12,7 +12,7 @@ export const OutboxPayloadSchema = Schema.Struct({
   rolePeriodRef: CounterpartyRolePeriodRefSchema,
   roleType: CounterpartyRoleTypeSchema,
   validFrom: CounterpartyIsoTimestampSchema,
-  validTo: Schema.toEncoded(Schema.OptionFromNullOr(CounterpartyIsoTimestampSchema)),
+  validTo: CounterpartyIsoTimestampSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type OutboxPayload = Schema.Schema.Type<typeof OutboxPayloadSchema>;
 

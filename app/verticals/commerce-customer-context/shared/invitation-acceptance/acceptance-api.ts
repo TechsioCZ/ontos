@@ -67,7 +67,7 @@ export const AcceptCounterpartyAccessInvitationActionForbiddenProblemSchema = ma
       'invitation_recipient_mismatch',
       'principal_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const AcceptCounterpartyAccessInvitationActionNotFoundProblemSchema = makeProblemDetailsSchema(

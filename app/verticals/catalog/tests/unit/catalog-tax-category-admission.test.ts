@@ -1,0 +1,40 @@
+import type { OperationalScope } from '@app/core-runtime';
+import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { NodeCrypto } from '@effect/platform-node';
+import { Effect } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { readCatalogTaxCategoryAnswer } from '../../src/api/catalog-tax-category.read.ts';
+
+const uuid = (prefix: string) => `${prefix}-0000-4000-8000-000000000000`;
+
+const apiKeyScope: OperationalScope = {
+  authBindingId: uuid('e1000000'),
+  authContextRef: 'catalog-tax-category-admission',
+  authMethod: 'api_key',
+  correlationId: 'catalog-tax-category-admission',
+  principalId: uuid('e2000000'),
+  tenantId: uuid('e3000000'),
+};
+
+const relayedBy = (appId: string) =>
+  trustVerifiedGatewayPrincipalContext(apiKeyScope, 'a'.repeat(64), undefined, {
+    appId,
+    buildMarker: 'test-build',
+    principalId: uuid('e4000000'),
+  });
+
+const admitted = (scope: OperationalScope) =>
+  readCatalogTaxCategoryAnswer({ productId: uuid('e5000000'), variantId: uuid('e6000000') }, scope, {
+    read: () => Effect.succeed({ outcome: 'NOT_STATED' as const }),
+  }).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
+
+it.effect('admits a person and the storefront edge, and neither another caller nor a machine key of its own', () =>
+  Effect.gen(function* admission() {
+    expect(yield* admitted({ ...apiKeyScope, authMethod: 'session' })).toBe('admitted');
+    expect(yield* admitted(relayedBy('commerce-storefront-api'))).toBe('admitted');
+    for (const refused of [apiKeyScope, relayedBy('commerce-search')]) {
+      expect(yield* admitted(refused)).toBe('ReadPermissionDenied');
+    }
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);

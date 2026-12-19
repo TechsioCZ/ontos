@@ -52,7 +52,7 @@ const requestFormOf = (
     if (!guest) {
       return 'customerRead';
     }
-    return storefrontAcceptsGuestSession(ownerOperations) ? 'guestPurchaseRead' : 'publicRead';
+    return storefrontAcceptsGuestSession(ownerOperations, audience.channels) ? 'guestPurchaseRead' : 'publicRead';
   }
   if (guest) {
     if (!errorCodes.includes('ACTION_IDEMPOTENCY_KEY_REQUIRED')) {

@@ -251,8 +251,8 @@ const withOperatorLease = Effect.fn('PrivacyLegacyCompletion.withOperatorLease')
     .pipe(
       // Native SQL settlement failures alone become this operator's declared unavailable error;
       // unknown defects and interruption keep their original channels.
-      Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(unavailable(defect)) : Effect.die(defect))),
-      Effect.catchIf(isSqlError, (cause) => Effect.fail(unavailable(cause))),
+      Effect.catchDefect((defect) => (isSqlError(defect) ? defect.pipe(unavailable, Effect.fail) : Effect.die(defect))),
+      Effect.catchIf(isSqlError, (cause) => cause.pipe(unavailable, Effect.fail)),
     );
 });
 

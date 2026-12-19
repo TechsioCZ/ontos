@@ -12,6 +12,8 @@
     "./assortment-product-current/client": "./src/api/assortment-product-current-client.ts",
     "./catalog-product-inventory": "./src/apis/catalog-product-inventory.ts",
     "./catalog-product-inventory/client": "./src/api/catalog-product-inventory-client.ts",
+    "./catalog-publication-source": "./src/apis/catalog-publication-source.ts",
+    "./catalog-publication-source/client": "./src/api/catalog-publication-source-client.ts",
     "./catalog-quantity-handoff": "./src/domain/catalog-quantity-handoff.ts",
     "./catalog-resource-reference": "./src/domain/catalog-resource-reference.ts",
     "./catalog-revision-reference": "./src/domain/catalog-revision-reference.ts",
@@ -25,6 +27,8 @@
     "./catalog-search-source-contract": "./src/domain/catalog-search-source-contract.ts",
     "./catalog-search-source/client": "./src/api/catalog-search-source-client.ts",
     "./catalog-selection": "./src/domain/catalog-selection.ts",
+    "./catalog-tax-category": "./src/apis/catalog-tax-category.ts",
+    "./catalog-tax-category/client": "./src/api/catalog-tax-category-client.ts",
     "./catalog-selection-evidence": "./src/domain/catalog-selection-evidence.ts",
     "./catalog-unit-conversion-evidence": "./src/domain/catalog-unit-conversion-evidence.ts",
     "./discovery-classifications": "./src/apis/discovery-classifications.ts",
@@ -64,7 +68,7 @@
   },
   "dependencies": {
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4",
+    "effect": "4.2.1",
     "@app/core-runtime": "workspace:*"
   },
   "devDependencies": {
@@ -78,12 +82,14 @@
       "assortment-product-classification-v1",
       "assortment-product-current",
       "catalog-product-inventory",
+      "catalog-publication-source",
       "catalog-search-currentness",
       "catalog-search-source",
       "discovery-classifications",
       "guest-product-classification",
       "product-detail",
-      "public-category-search"
+      "public-category-search",
+      "catalog-tax-category"
     ],
     "moduleId": "commerce.catalog",
     "packageName": "@app/catalog"

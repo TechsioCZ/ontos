@@ -75,7 +75,7 @@ const MigrationLifecycleSchema = Schema.Struct({
 const MigrationAdmissionSetSchema = Schema.Struct({
   collectionRevisionRef: AssortmentCollectionRevisionRefSchema,
   contentHash: DigestSchema,
-  entries: Schema.optionalKey(Schema.Array(AssortmentCatalogSelectorSchema)),
+  entries: AssortmentCatalogSelectorSchema.pipe(Schema.Array, Schema.optionalKey),
   memberCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   setKind: Schema.Literals(['EMPTY', 'ENTRIES']),
 });

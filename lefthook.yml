@@ -16,7 +16,7 @@ pre-commit:
         - 'app/tools/oxlint/effect-native/tests/*.test.mts'
       exclude: &lint_exclusions
         - 'app/tools/oxlint/effect-native/tests/fixtures/*'
-      run: pnpm exec effect-tsgo --tsrs-lint=7.1.0-beta.tsrs3 oxlint --threads="${ONTOS_HOOK_THREADS:-9}" "${ONTOS_LINT_MODE:---fix}" --no-error-on-unmatched-pattern {staged_files}
+      run: pnpm exec effect-tsgo --tsrs-lint=7.1.0-rc.3 oxlint --threads="${ONTOS_HOOK_THREADS:-9}" "${ONTOS_LINT_MODE:---fix}" --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     - name: semantic-lint
       root: 'app/'

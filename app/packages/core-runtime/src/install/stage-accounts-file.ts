@@ -83,6 +83,7 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'privacy.core.organization-profile-ico-check',
   'privacy.core.organization-business-check',
   'privacy.core.pre-verification-subject-source',
+  'privacy.core.retention-classification-check',
   'privacy.core.communications-pre-verification-check',
   'privacy.core.communications-source-processing-check',
   'commerce.market-catalog.source-read',
@@ -104,6 +105,11 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.customer-context.communications-invitation-assessment',
   'commerce.customer-context.communications-invitation-release',
   'communications.core.handoff-relay',
+  'commerce.channel-publication.refresh-scheduler',
+  'commerce.channel-publication.signal-intake',
+  'commerce.channel-publication.revision-builder',
+  'commerce.channel-publication.withdrawal-worker',
+  'commerce.channel-publication.owner-reads',
   'commerce.catalog.communications-document-disclosure',
 ]);
 const StageWorkloadKeySchema = WorkloadKeySchema.check(
@@ -135,14 +141,10 @@ const StageTenantSchema = Schema.Struct({
    * bootstrap writes the binding through Core's own registry, so a workload Action admits exactly
    * the principals the operator declared and nothing else.
    */
-  workloads: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        principalId: PrincipalIdSchema,
-        workloadKey: StageWorkloadKeySchema,
-      }),
-    ),
-  ),
+  workloads: Schema.Struct({
+    principalId: PrincipalIdSchema,
+    workloadKey: StageWorkloadKeySchema,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 
 /** A former stage Tenant whose authority ends and whose Core rows are archived. */

@@ -355,7 +355,9 @@ it.effect('rejects excess properties and foreign workers before opening any catc
           CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>
         >,
       ) =>
-        Effect.flip(Effect.asVoid(command)).pipe(
+        command.pipe(
+          Effect.asVoid,
+          Effect.flip,
           Effect.tap((failure) =>
             Effect.sync(() => expect(Schema.is(CoreSearchProjectionInvalid)(failure)).toBe(true)),
           ),

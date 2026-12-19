@@ -161,7 +161,7 @@ const disclosureOfApproval = (
     return DocumentDisclosure.Disclose({ form: query.form, link });
   }
   // an approval without a usable link is not an answer to the question: nothing is invented in its place
-  return openLink !== undefined && isOneHttpsLink(Redacted.value(openLink))
+  return openLink !== undefined && openLink.pipe(Redacted.value, isOneHttpsLink)
     ? DocumentDisclosure.Disclose({ form: query.form, link, openLink })
     : stopped('DOCUMENT_OWNER_UNAVAILABLE');
 };

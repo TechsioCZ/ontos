@@ -10,7 +10,7 @@ import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/eligible-market-tuples';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import {

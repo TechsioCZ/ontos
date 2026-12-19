@@ -52,6 +52,12 @@ import {
   ChangeDocumentLinkRequestSchema,
   ChangeDocumentLinkResultSchema,
 } from './core-actions/change-document-link.ts';
+
+// @ontos-core-action grant-public-use
+import { GrantPublicUseRequestSchema, GrantPublicUseResultSchema } from './core-actions/grant-public-use.ts';
+
+// @ontos-core-action revoke-public-use
+import { RevokePublicUseRequestSchema, RevokePublicUseResultSchema } from './core-actions/revoke-public-use.ts';
 // @ontos-codesmith-core-action-contract-imports:end
 
 export type SafeTenantIdentity = typeof SafeTenantIdentitySchema.Type;
@@ -180,7 +186,7 @@ export const SystemWorkloadEnrollmentResponseSchema = Schema.Union([
   Schema.TaggedStruct('ENDED', {
     bindingIncarnation: Schema.String,
     /** The calls the module's installed contract declares for this identity; absent when it is no longer installed. */
-    declaredCalls: Schema.optionalKey(Schema.Array(Schema.Struct(systemWorkloadCall))),
+    declaredCalls: Schema.Struct(systemWorkloadCall).pipe(Schema.Array, Schema.optionalKey),
     moduleKey: SystemWorkloadModuleKeySchema,
     pendingWork: Schema.Literal('not_visible_to_core'),
     principalId: PrincipalIdSchema,
@@ -1214,6 +1220,30 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         headers: IdentityRequestHeadersSchema,
         payload: ChangeDocumentLinkRequestSchema,
         success: ChangeDocumentLinkResultSchema,
+      }),
+    ),
+  )
+
+  // @ontos-core-action grant-public-use
+  .add(
+    HttpApiGroup.make('coreActionGrantPublicUse').add(
+      HttpApiEndpoint.post('executeGrantPublicUse', '/core/actions/grant-public-use', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: GrantPublicUseRequestSchema,
+        success: GrantPublicUseResultSchema,
+      }),
+    ),
+  )
+
+  // @ontos-core-action revoke-public-use
+  .add(
+    HttpApiGroup.make('coreActionRevokePublicUse').add(
+      HttpApiEndpoint.post('executeRevokePublicUse', '/core/actions/revoke-public-use', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: RevokePublicUseRequestSchema,
+        success: RevokePublicUseResultSchema,
       }),
     ),
   )

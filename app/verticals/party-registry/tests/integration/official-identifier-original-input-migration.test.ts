@@ -225,7 +225,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
         legalEntityId: fixture.legalEntityId,
       });
       // Party-changing Actions write the Party's OntOS Search staff entry in their transaction.
-      const context = yield* Layer.build(Layer.merge(fixture.layer, UnrecordedPartyStaffWritersLive));
+      const context = yield* fixture.layer.pipe(Layer.merge(UnrecordedPartyStaffWritersLive), Layer.build);
       const readRuntime = yield* ReadRuntime.pipe(Effect.provideContext(context));
       const partyRef = makePartyRef(fixture.tenantId, partyId);
       const history = () =>

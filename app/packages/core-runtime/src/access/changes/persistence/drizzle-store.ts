@@ -151,8 +151,8 @@ export const durable = <Value>(
 ): Effect.Effect<Value, AccessChangesStoreError> =>
   effect.pipe(
     Effect.catchTags({
-      EffectDrizzleQueryError: (failure) => Effect.fail(sqlFailure(failure)),
-      SqlError: (failure) => Effect.fail(sqlFailure(failure)),
+      EffectDrizzleQueryError: (failure) => failure.pipe(sqlFailure, Effect.fail),
+      SqlError: (failure) => failure.pipe(sqlFailure, Effect.fail),
     }),
   );
 

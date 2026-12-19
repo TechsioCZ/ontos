@@ -1,11 +1,12 @@
 /**
  * The public price of one exact Variant, quantity and Unit, for display only (ADR-0036): no Quotation, reservation,
- * Tax or Order commitment. Without a Current Pricing decision there is no amount, never a zero or an estimate.
+ * Tax Decision or Order commitment. Without a Current Pricing decision there is no amount, never a zero or an estimate.
  */
 import { Schema } from 'effect';
 
 const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const unitSelector = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
+const packageOptionSelector = Schema.toEncoded(selector.pipe(Schema.brand('PackageOptionId')));
 const variantSelector = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
 /** A positive exact decimal in the stated Unit; it is never rounded or converted. */
 export const StorefrontExactQuantitySchema = Schema.String.check(
@@ -30,6 +31,8 @@ export const STOREFRONT_DISPLAY_PRICE_REQUEST = {
 
 const asked = {
   authority: Schema.Literal(STOREFRONT_DISPLAY_PRICE_REQUEST.authority),
+  /** Present when the price is of that whole pack of the Variant; `quantity` then counts packs. */
+  packageOptionId: Schema.optionalKey(packageOptionSelector),
   quantity: StorefrontExactQuantitySchema,
   unitId: unitSelector,
   variantId: variantSelector,
@@ -50,6 +53,30 @@ export const StorefrontPriceSchema = Schema.Union([
     evaluatedAt: instant,
     outcome: Schema.Literal('PRICED'),
     taxBasis: Schema.Literal(STOREFRONT_DISPLAY_PRICE_REQUEST.monetaryBoundary),
+    /**
+     * The same quantity with Tax, as the owners state it to everybody: present only when the price before Tax they
+     * publish is exactly `amount`. Absent means no owner stated it, never that no Tax applies.
+     */
+    taxInclusive: Schema.optionalKey(
+      Schema.Struct({
+        amount,
+        currencyCode: StorefrontCurrencyCodeSchema,
+        /**
+         * Present only while the merchant's declared reduction is in force: the lowest amount with Tax charged to
+         * everybody for the same offer in the 30 days before it started, higher than `amount` here. Absent means no
+         * reduction is stated.
+         */
+        reduction: Schema.optionalKey(
+          Schema.Struct({
+            endsAt: Schema.optionalKey(instant),
+            referenceAmount: amount,
+            startedAt: instant,
+          }),
+        ),
+        /** Absent for a seller that does not pay VAT, whose price carries none. */
+        vatRatePercent: Schema.optionalKey(amount),
+      }),
+    ),
   }),
   Schema.Struct({
     ...asked,

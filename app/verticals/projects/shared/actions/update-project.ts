@@ -10,7 +10,7 @@ export { ProjectSchema as UpdateProjectResultSchema } from '../domain/project.ts
 export const UpdateProjectPayloadSchema = Schema.Struct({
   name: Schema.optionalKey(ProjectNameSchema),
   projectId: ProjectUuidSchema,
-  shortText: Schema.optionalKey(Schema.OptionFromNullOr(ProjectShortTextSchema)),
+  shortText: ProjectShortTextSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
 }).check(
   Schema.makeFilter((payload) =>
     payload.name === undefined && payload.shortText === undefined

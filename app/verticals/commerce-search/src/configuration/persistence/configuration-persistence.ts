@@ -231,8 +231,8 @@ export const makeConfigurationRepository = <
   const envelopeSchema = Schema.Struct({ basis: basisSchema, target: ConfigurationTargetSchema });
   const diagnosticFields = {
     outcome: Schema.Literals([READY, 'BLOCKED']),
-    problems: Schema.Array(Schema.toType(codecs.problem)),
-    warnings: Schema.Array(Schema.toType(codecs.warning)),
+    problems: codecs.problem.pipe(Schema.toType, Schema.Array),
+    warnings: codecs.warning.pipe(Schema.toType, Schema.Array),
   };
   const uncheckedDiagnostics = Schema.Struct(diagnosticFields);
   const matchesOutcome = Schema.makeFilter(
@@ -242,7 +242,7 @@ export const makeConfigurationRepository = <
   const assessmentSchema = Schema.Struct({ basis: basisSchema, ...diagnosticFields }).check(matchesOutcome);
   const currentAssessmentSchema = Schema.Struct({
     ...assessmentSchema.fields,
-    targetRetirementIds: Schema.Array(Schema.toType(LexiconRuleIdSchema)),
+    targetRetirementIds: LexiconRuleIdSchema.pipe(Schema.toType, Schema.Array),
   }).check(matchesOutcome);
   const decodeValidation = Effect.fnUntraced(function* decodeValidation(row: ConfigurationValidation) {
     const [envelope, diagnostics] = yield* Effect.all(

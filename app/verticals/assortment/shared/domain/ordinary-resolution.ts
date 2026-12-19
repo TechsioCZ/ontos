@@ -24,6 +24,7 @@ import type {
   AssortmentEvidenceReference,
   AssortmentPurchasingSubject,
   AssortmentTrustedCommerceContext,
+  CatalogProductRef,
 } from './decision-contracts.ts';
 import {
   AssortmentCategoryClassificationSchema,
@@ -649,6 +650,118 @@ const completenessIsForInput = (input: AssortmentOrdinaryResolutionInput): boole
     proof.evidenceRef.tenantId === input.tenantId &&
     (proof.sourceRevision === undefined || proof.sourceRevision.sourceRef.tenantId === input.tenantId)
   );
+};
+
+/**
+ * The public reading of VISIBILITY, without any subject: only SHARED rules of the exact Commercial Scope decide, and
+ * a public publication gets an affirmative answer only where the most specific applicable rules all admit.
+ */
+export const AssortmentSharedVisibilitySchema = Schema.Literals(['ADMITTED', 'NOT_ADMITTED', 'UNPROVABLE']);
+export type AssortmentSharedVisibility = typeof AssortmentSharedVisibilitySchema.Type;
+
+const sharedRules = (
+  purpose: AssortmentDecisionPurpose,
+  candidates: readonly AssortmentCandidate[],
+  context: AssortmentTrustedCommerceContext,
+): readonly AssortmentCandidate[] =>
+  candidates.filter(
+    (candidate) =>
+      candidate.decisionPurpose === purpose &&
+      candidate.audience.kind === 'SHARED' &&
+      scopeApplies(candidate.commercialScope, context),
+  );
+
+const allMaximalAdmit = (
+  candidates: readonly AssortmentCandidate[],
+  classification?: AssortmentCategoryClassification,
+): AssortmentSharedVisibility => {
+  const maximal = candidates.filter(
+    (candidate) => !candidates.some((other) => other !== candidate && dominates(other, candidate, classification)),
+  );
+  return maximal.length > 0 && maximal.every((candidate) => candidate.effect === 'ALLOW') ? 'ADMITTED' : 'NOT_ADMITTED';
+};
+
+export const resolveAssortmentSharedProductVisibility = (input: {
+  readonly candidates: readonly AssortmentCandidate[];
+  readonly categoryClassification?: AssortmentCategoryClassification | undefined;
+  readonly context: AssortmentTrustedCommerceContext;
+  readonly productRef: CatalogProductRef;
+}): AssortmentSharedVisibility => {
+  const rules = sharedRules('VISIBILITY', input.candidates, input.context);
+  const target: OrdinaryTarget = { kind: 'PRODUCT', productRef: input.productRef };
+  if (
+    rules.some((candidate) => candidate.selector.kind === 'CATEGORY') &&
+    !categoryEvidenceIsComplete(input.categoryClassification, target, input.context.tenantId)
+  ) {
+    return 'UNPROVABLE';
+  }
+  return allMaximalAdmit(
+    rules.filter((candidate) => catalogSelectorMatches(candidate.selector, target, input.categoryClassification)),
+    input.categoryClassification,
+  );
+};
+
+/**
+ * The public reading of PURCHASE for one Variant sold on its own, or for one Package Option of it, without any subject:
+ * the same precedence over the SHARED PURCHASE rules alone. A rule of a Package Option applies to that pack only.
+ */
+export const resolveAssortmentSharedVariantPurchase = (input: {
+  readonly candidates: readonly AssortmentCandidate[];
+  readonly categoryClassification?: AssortmentCategoryClassification | undefined;
+  readonly context: AssortmentTrustedCommerceContext;
+  /** Present where the pack is asked about, never the Variant sold on its own. */
+  readonly packageOptionRef?: ResourceRefLike | undefined;
+  readonly productRef: CatalogProductRef;
+  readonly variantRef: ResourceRefLike;
+}): AssortmentSharedVisibility => {
+  const rules = sharedRules('PURCHASE', input.candidates, input.context);
+  const target: OrdinaryTarget = { kind: 'PRODUCT', productRef: input.productRef };
+  if (
+    rules.some((candidate) => candidate.selector.kind === 'CATEGORY') &&
+    !categoryEvidenceIsComplete(input.categoryClassification, target, input.context.tenantId)
+  ) {
+    return 'UNPROVABLE';
+  }
+  const { packageOptionRef } = input;
+  return allMaximalAdmit(
+    rules.filter(({ selector }) => {
+      if (selector.kind === 'VARIANT') {
+        return refEquals(selector.variantRef, input.variantRef);
+      }
+      // The resource type is not compared: a rule that refuses this pack must not be missed for how it spells the type.
+      if (selector.kind === 'PACKAGE_OPTION') {
+        return (
+          packageOptionRef !== undefined &&
+          selector.packageOptionRef.moduleId === packageOptionRef.moduleId &&
+          selector.packageOptionRef.resourceId === packageOptionRef.resourceId &&
+          selector.packageOptionRef.tenantId === packageOptionRef.tenantId
+        );
+      }
+      return catalogSelectorMatches(selector, target, input.categoryClassification);
+    }),
+    input.categoryClassification,
+  );
+};
+
+/**
+ * Whether the category itself may be published. A rule naming it decides; where the Scope has no category rule at all,
+ * the rules for everything do. Otherwise a rule of an unknown ancestor could apply, so the category is not admitted.
+ */
+export const resolveAssortmentSharedCategoryVisibility = (input: {
+  readonly candidates: readonly AssortmentCandidate[];
+  readonly categoryRef: ResourceRefLike;
+  readonly context: AssortmentTrustedCommerceContext;
+}): AssortmentSharedVisibility => {
+  const rules = sharedRules('VISIBILITY', input.candidates, input.context);
+  const named = rules.filter(
+    ({ selector }) => selector.kind === 'CATEGORY' && refEquals(selector.categoryRef, input.categoryRef),
+  );
+  if (named.length > 0) {
+    return allMaximalAdmit(named);
+  }
+  return rules.some(({ selector }) => selector.kind === 'CATEGORY')
+    ? 'NOT_ADMITTED'
+    : allMaximalAdmit(rules.filter(({ selector }) => selector.kind === 'ALL'));
 };
 
 /** Resolve a complete, already owner-assembled Current Candidate set without any technical tie-break. */

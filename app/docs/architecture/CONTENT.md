@@ -174,6 +174,16 @@ Content takes the Storefront and its registration from the verified assertion, n
 
 A person reads every context without a company, as before; a published read that states one is refused with `403`.
 
+### The publication build of Channel Publication
+
+`published-content`, `published-content-set` and `content-changes` also admit the registered worker delivery of Channel Publication (`accessWorkload` `commerce.channel-publication.owner-reads`, #2230). Its request names the `publication` it reads for: the Channel, the Storefront key and the application identifier. Content answers only
+
+- a worker delivery of that workload from `channel-publication`, with no company and no trusted Storefront;
+- for a context inside the publication: the Tenant, its Channel or its Storefront;
+- while the Storefront Registry, asked as that same build under Content's registered call, confirms exactly that application and publishes the Channel to anyone. This is asked on every read, page and continuation, for the Tenant context too.
+
+An application or Channel that is not confirmed is no context: the set and the change feed answer `404`, the published read `NOT_FOUND`. Everything else of a workload is `403`: another source or mode, a recovery, a request with no publication or with another context, and every other read of Content. A holder of that workload binding is judged by this rule alone, however it called, so no person's or client's rule admits it. Owner and security review of this admission is open.
+
 ## Boundaries with other owners
 
 - **Catalog.** Product, Variant and Product Category references are stored identities, answered as `NOT_VERIFIED_BY_CONTENT`. Content never calls Catalog and states no price, stock, visibility or offer. A collection is an ordered editorial list; a consumer filters it under its own authority.

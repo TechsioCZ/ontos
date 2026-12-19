@@ -508,6 +508,8 @@ it('publishes only explicitly implemented atomic permissions with disjoint autho
     'commerce.catalog.revise-package-definition',
     'commerce.catalog.revise-product-type',
     'commerce.catalog.revise-product-unit',
+    'commerce.catalog.set-package-option-tax-category',
+    'commerce.catalog.set-package-option-name',
     'commerce.catalog.set-product-unit-target-divisibility',
   ]);
   expect(catalogAuthorityBundles.CATALOG_LIFECYCLE_MANAGER).toContain('commerce.catalog.retire-variant');

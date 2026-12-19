@@ -39,7 +39,7 @@ import type { OwnedNativeDatabaseFixtureIdentity } from './owned-native-fixture-
 
 export class IsolatedNativeDatabaseError extends Schema.TaggedError<IsolatedNativeDatabaseError>()(
   'IsolatedNativeDatabaseError',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 const unavailable = (reason = 'The isolated native test database is unavailable', cause?: unknown) =>
@@ -189,6 +189,7 @@ type IsolatedNativeDatabaseInput = (
       readonly purpose:
         | 'implementation-1118-symmy-job-admission'
         | 'implementation-1417-storefront-client-binding'
+        | 'implementation-1710-channel-publication'
         | 'implementation-1692-catalog-product-inventory'
         | 'stabilization-1287-core-operation-fence'
         | 'stabilization-1229-payment-entitlement'
@@ -299,6 +300,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
       [
         'implementation-1118-symmy-job-admission',
         'implementation-1417-storefront-client-binding',
+        'implementation-1710-channel-publication',
         'implementation-1692-catalog-product-inventory',
         'stabilization-1287-core-operation-fence',
         'stabilization-1229-payment-entitlement',

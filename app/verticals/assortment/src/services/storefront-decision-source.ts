@@ -1,8 +1,14 @@
 import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
 import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
+import type { StorefrontProductVisibilityRequest } from '@app/assortment-storefront-contracts/storefront-product-visibility';
+import { PublicationDisclosureRequestSchema } from '@app/assortment-contracts/publication-disclosure';
+import type {
+  PublicationDisclosureRequest,
+  PublicationDisclosureResponse,
+} from '@app/assortment-contracts/publication-disclosure';
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentClassificationBatchObservationV1 } from '@app/catalog/api/assortment-product-classification-batch-v1';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
@@ -50,6 +56,12 @@ import {
   guestProductProofs,
   guestVisibilityOwnerEvidence,
 } from './guest-visibility-proofs.ts';
+import {
+  publicationDisclosureAnswer,
+  publicationProductsToClassify,
+  publicationRulePurpose,
+  publicationRulesOver,
+} from './publication-disclosure.service.ts';
 
 /** One attempt, then one bounded retry when a material proof changed (#694). */
 export const MAXIMUM_ATTEMPTS = 2;
@@ -66,6 +78,8 @@ export interface StorefrontVisibilityServices {
   readonly readCandidates: (
     request: AssortmentGuestVisibilityCandidateRequest,
   ) => ReturnType<typeof readAssortmentGuestVisibilityCandidatesV1>;
+  /** The rules bound SHARED for the named companies: what anyone may see, whoever they are. */
+  readonly readPublicRules: ReturnType<typeof publicationRulesOver>['readRules'];
 }
 
 export const storefrontVisibilityServicesForTransaction: ReadServiceFactory<StorefrontVisibilityServices> = (
@@ -76,6 +90,7 @@ export const storefrontVisibilityServicesForTransaction: ReadServiceFactory<Stor
     issueGuestContext: (facts) => issueAssortmentGuestBrowseContext(transaction, facts),
     persistEvidence: assortmentGuestVisibilityEvidenceStoreForScope(transaction, scope).persist,
     readCandidates: (request) => readAssortmentGuestVisibilityCandidatesV1(transaction, request),
+    readPublicRules: publicationRulesOver(transaction).readRules,
   });
 
 /** The owner reads every storefront visibility read declares under these names. */
@@ -135,6 +150,9 @@ export const anonymousStorefront = (scope: OperationalScope) => {
     : Effect.fail(refused('Anonymous Product visibility requires a verified storefront'));
 };
 
+const VisibilityChannelSchema = Schema.Literals(['B2B', 'B2C']);
+type VisibilityChannel = typeof VisibilityChannelSchema.Type;
+
 const sellerRef = ({ legalEntityId, tenantId }: Storefront) => ({
   moduleId: 'core.identity',
   resourceId: legalEntityId,
@@ -153,10 +171,11 @@ const currentApplication = Effect.fn('StorefrontVisibility.currentApplication')(
   context: StorefrontOwnerContext,
   storefront: Storefront,
   operationTime: DateTime.Utc,
+  channel: VisibilityChannel = 'B2C',
 ) {
   const request = yield* decode(currentStorefrontApplicationOperation.request, {
     effectiveAt: DateTime.formatIso(operationTime),
-    requestedChannel: 'B2C',
+    requestedChannel: channel,
     storefrontAppId: storefront.appId,
     tenantId: storefront.tenantId,
   });
@@ -190,9 +209,10 @@ const resolveMarket = Effect.fn('StorefrontVisibility.resolveMarket')(function* 
   storefront: Storefront,
   operationTime: DateTime.Utc,
   marketId: string | undefined,
+  channel: VisibilityChannel = 'B2C',
 ) {
   const base = {
-    channel: 'B2C',
+    channel,
     effectiveAt: DateTime.formatIso(operationTime),
     sellingLegalEntityRestriction: sellerRef(storefront),
     storefrontRef: { appId: storefront.appId, tenantId: storefront.tenantId },
@@ -216,12 +236,17 @@ const resolveMarket = Effect.fn('StorefrontVisibility.resolveMarket')(function* 
 type MarketAnswer = Effect.Success<ReturnType<typeof resolveMarket>>;
 
 /** The facts of the one Market resolved for exactly this Seller, Channel and selector. */
-const marketFacts = (answer: MarketAnswer, storefront: Storefront, marketId: string | undefined) => {
+const marketFacts = (
+  answer: MarketAnswer,
+  storefront: Storefront,
+  marketId: string | undefined,
+  requested: VisibilityChannel = 'B2C',
+) => {
   if (answer.outcome !== 'MARKET_RESOLVED') {
     return Option.none();
   }
   const { channel, marketDefinitionRevisionRef, marketRef, sellingLegalEntityRef } = answer.selectedTuple;
-  return channel === 'B2C' &&
+  return channel === requested &&
     sellingLegalEntityRef.resourceId === storefront.legalEntityId &&
     marketRef.tenantId === storefront.tenantId &&
     (marketId === undefined || marketRef.resourceId === marketId)
@@ -751,7 +776,7 @@ export const evaluateStorefrontVisibility = Effect.fn('StorefrontVisibility.eval
     Effect.catchTags({
       AssortmentDependencyFailureError: (cause) => Effect.fail(unverifiable(cause)),
       AssortmentPolicyPersistenceUnavailable: (cause) => Effect.fail(unavailable(cause.reason, cause)),
-      SchemaError: (cause) => Effect.fail(unverifiable(cause)),
+      SchemaError: (cause) => cause.pipe(unverifiable, Effect.fail),
     }),
   );
   const answer = yield* attempt.pipe(Effect.repeat({ times: MAXIMUM_ATTEMPTS - 1, until: Option.isSome }));
@@ -759,4 +784,115 @@ export const evaluateStorefrontVisibility = Effect.fn('StorefrontVisibility.eval
     onNone: () => Effect.fail(unavailable('Anonymous visibility facts did not stabilise')),
     onSome: Effect.succeed,
   });
+});
+
+export interface PublicStorefrontVisibilityQuestion {
+  readonly marketId?: string | undefined;
+  readonly productId: StorefrontVisibilityProductId;
+  /** Also asks whether anyone may buy this Variant, or one whole pack of it. */
+  readonly purchase?: StorefrontProductVisibilityRequest['purchase'];
+}
+
+export type PublicStorefrontVisibilityAnswer =
+  | Readonly<{ kind: 'MARKET_SELECTION_REQUIRED' | 'MARKET_UNAVAILABLE' | 'NOT_DISCLOSABLE' }>
+  | Readonly<{
+      kind: 'DISCLOSABLE';
+      marketId: string;
+      purchase?: Extract<PublicationDisclosureResponse, { readonly kind: 'purchase' }>['outcome'];
+    }>;
+
+const publicAnswer = (answer: PublicStorefrontVisibilityAnswer) => answer;
+
+/** One publication question about one Product over the company's SHARED rules as they are now. */
+const publicRuleAnswer = Effect.fnUntraced(function* answer(
+  context: StorefrontVisibilityContext,
+  storefront: Storefront,
+  observedAt: DateTime.Utc,
+  productId: StorefrontVisibilityProductId,
+  question: PublicationDisclosureRequest,
+) {
+  const request = yield* decode(Schema.toType(PublicationDisclosureRequestSchema), question);
+  const state = yield* context.transaction((services) =>
+    services.readPublicRules([storefront.legalEntityId], observedAt, publicationRulePurpose(request)),
+  );
+  const classification =
+    publicationProductsToClassify(request, state).length === 0
+      ? undefined
+      : (yield* classify(context, observedAt, [productId])).observation;
+  return yield* publicationDisclosureAnswer({
+    classification,
+    observedAt,
+    request,
+    state,
+    tenantId: storefront.tenantId,
+  });
+});
+
+const publicVisibilityOnce = Effect.fnUntraced(function* evaluate(
+  context: StorefrontVisibilityContext,
+  { marketId, productId, purchase }: PublicStorefrontVisibilityQuestion,
+) {
+  const storefront = yield* anonymousStorefront(context.scope);
+  const observedAt = yield* DateTime.now;
+  const application = yield* currentApplication(context, storefront, observedAt, 'B2B');
+  if (application.outcome !== 'CURRENT' || application.publicPublicationChannels?.includes('B2B') !== true) {
+    return yield* refused('The storefront application does not state its B2B Channel as public');
+  }
+  const market = yield* resolveMarket(context, storefront, observedAt, marketId, 'B2B');
+  if (market.outcome === 'MARKET_SELECTION_REQUIRED') {
+    return publicAnswer({ kind: 'MARKET_SELECTION_REQUIRED' });
+  }
+  if (
+    market.outcome === 'MARKET_NOT_ACTIVE' ||
+    market.outcome === 'MARKET_NOT_ALLOWED_FOR_STOREFRONT' ||
+    market.outcome === 'MARKET_NOT_ALLOWED_FOR_SUBJECT_OR_CHANNEL'
+  ) {
+    return publicAnswer({ kind: 'MARKET_UNAVAILABLE' });
+  }
+  const resolved = marketFacts(market, storefront, marketId, 'B2B');
+  if (Option.isNone(resolved)) {
+    return yield* unavailable('The Commerce Market could not be established');
+  }
+  const { marketResourceId } = resolved.value;
+  const { storefrontApplicationId } = application;
+  if (storefrontApplicationId === undefined) {
+    return yield* unavailable('The Storefront Application could not be identified');
+  }
+  const asked = {
+    channel: 'B2B' as const,
+    scopes: [{ marketId: marketResourceId, sellingLegalEntityId: storefront.legalEntityId }],
+    storefrontApplicationId,
+  };
+  const ask = (question: PublicationDisclosureRequest) =>
+    publicRuleAnswer(context, storefront, observedAt, productId, question);
+  const answer = yield* ask({ ...asked, kind: 'products', productIds: [productId] });
+  if (answer.kind !== 'products') {
+    return yield* unavailable('Public Product visibility cannot be verified');
+  }
+  if (answer.products[0]?.outcome !== 'DISCLOSED') {
+    return publicAnswer({ kind: 'NOT_DISCLOSABLE' });
+  }
+  const disclosable = { kind: 'DISCLOSABLE', marketId: marketResourceId } as const;
+  if (purchase === undefined) {
+    return publicAnswer(disclosable);
+  }
+  const bought = yield* ask({ ...asked, ...purchase, kind: 'purchase', productId });
+  if (bought.kind !== 'purchase') {
+    return yield* unavailable('Public purchase eligibility cannot be verified');
+  }
+  return publicAnswer({ ...disclosable, purchase: bought.outcome });
+});
+
+/**
+ * Whether anyone may see one Product on the application's public B2B Channel. Only the SHARED rules of the company
+ * answer, as they do for what is published (D27, ADR-0038 proposed amendment): no Guest context is made up, no
+ * customer, Customer Group or Counterparty takes part, and no Decision Evidence about a buyer is recorded.
+ */
+export const evaluatePublicStorefrontVisibility = Effect.fn('StorefrontVisibility.evaluatePublic')(function* evaluate(
+  context: StorefrontVisibilityContext,
+  question: PublicStorefrontVisibilityQuestion,
+) {
+  return yield* publicVisibilityOnce(context, question).pipe(
+    Effect.catchTag('AssortmentPolicyPersistenceUnavailable', (cause) => Effect.fail(unavailable(cause.reason, cause))),
+  );
 });

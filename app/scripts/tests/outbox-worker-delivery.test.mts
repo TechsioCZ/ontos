@@ -55,6 +55,7 @@ const REVIEWED_HOST_OWNER_IDS = [
   'inventory',
   'privacy',
   'symmy-integration',
+  'channel-publication',
 ];
 const OWNER_MARKER_SOURCE = 'shared/ultramodern-build.ts';
 const ENV_COMMAND = '/usr/bin/env';
@@ -1167,7 +1168,7 @@ it.live('bundles the real Party host including the production Effect HTTP health
     expect(artifact.sourceInputs.includes('packages/core-runtime/src/outbox/health.ts')).toBe(true);
     expect(bundle).toMatch(/@effect\/platform-node\/NodeHttpServer/u);
     expect(bundle).not.toMatch(/from ["']@effect\/platform-node["']/u);
-    expect(runtimePackage.dependencies['@effect/platform-node']).toBe('4.1.4');
+    expect(runtimePackage.dependencies['@effect/platform-node']).toBe('4.2.1');
   }),
 );
 

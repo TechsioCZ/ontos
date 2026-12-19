@@ -256,13 +256,18 @@ it.layer(nativeServices, { excludeTestServices: true })(
         const adminDeadline =
           rows[0]?.until ??
           (yield* Effect.die(new Error('the seeded access-admin membership is missing its end date')));
-        const memberDeadline = DateTime.toDateUtc(
-          DateTime.subtract(DateTime.fromDateUnsafe(adminDeadline), { hours: 12 }),
+        const memberDeadline = DateTime.fromDateUnsafe(adminDeadline).pipe(
+          DateTime.subtract({ hours: 12 }),
+          DateTime.toDateUtc,
         );
-        const afterMemberExpiry = DateTime.toDateUtc(
-          DateTime.add(DateTime.fromDateUnsafe(memberDeadline), { minutes: 1 }),
+        const afterMemberExpiry = DateTime.fromDateUnsafe(memberDeadline).pipe(
+          DateTime.add({ minutes: 1 }),
+          DateTime.toDateUtc,
         );
-        const afterExpiry = DateTime.toDateUtc(DateTime.add(DateTime.fromDateUnsafe(adminDeadline), { minutes: 1 }));
+        const afterExpiry = DateTime.fromDateUnsafe(adminDeadline).pipe(
+          DateTime.add({ minutes: 1 }),
+          DateTime.toDateUtc,
+        );
         const configuration = yield* loadSpiceDbConfig({ envPath: `${import.meta.filename}.no-environment-file` });
         const client = yield* Effect.acquireRelease(
           Effect.sync(() => newSpiceDbGrpcClient(configuration)),

@@ -49,7 +49,7 @@ export class ContentPositionRefused extends Schema.TaggedError<ContentPositionRe
  * of the same deployment.
  */
 export const contentPositionKey = Config.Redacted('ONTOS_STOREFRONT_CURSOR_KEY').pipe(
-  Effect.flatMap((encoded) => Effect.fromResult(Base64.decode(Redacted.value(encoded)))),
+  Effect.flatMap((encoded) => encoded.pipe(Redacted.value, Base64.decode, Effect.fromResult)),
   Effect.flatMap((bytes) => Mac.key(Mac.hmacSha256, bytes)),
   Effect.flatMap((root) => Mac.Mac.pipe(Effect.flatMap((mac) => mac.sign(root, utf8.encode(KEY_LABEL))))),
   Effect.flatMap((derived) => Mac.key(Mac.hmacSha256, derived)),

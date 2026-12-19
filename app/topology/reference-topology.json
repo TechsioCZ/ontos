@@ -231,7 +231,7 @@
       "unitId": "app/shell-super-app",
       "packageName": "@app/shell-super-app",
       "version": "0.1.0",
-      "buildMarker": "64c19a9642993dbc",
+      "buildMarker": "33b9b5dcfd0b797c",
       "sourceRevision": "workspace"
     },
     "renderer": "react",
@@ -240,7 +240,7 @@
       "appId": "shell-super-app",
       "entryName": "index",
       "protocolVersion": 1,
-      "buildId": "64c19a9642993dbc"
+      "buildId": "33b9b5dcfd0b797c"
     },
     "rendererIdentities": {
       "index": {
@@ -248,7 +248,7 @@
         "appId": "shell-super-app",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "64c19a9642993dbc"
+        "buildId": "33b9b5dcfd0b797c"
       }
     },
     "rendererProfile": {
@@ -264,9 +264,9 @@
       },
       "router": {
         "name": "react-router",
-        "version": "8.5.1",
+        "version": "8.5.5",
         "coreName": "react-router",
-        "coreVersion": "8.5.1"
+        "coreVersion": "8.5.5"
       }
     },
     "routerBindings": {
@@ -327,7 +327,7 @@
           "unitId": "app/party-registry",
           "packageName": "@app/party-registry",
           "version": "0.1.0",
-          "buildMarker": "19c1c4375b709fbd",
+          "buildMarker": "630b2a1fd758a02d",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -395,7 +395,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/party-registry",
-              "buildMarker": "19c1c4375b709fbd"
+              "buildMarker": "630b2a1fd758a02d"
             }
           }
         },
@@ -423,7 +423,7 @@
         "unitId": "app/party-registry",
         "packageName": "@app/party-registry",
         "version": "0.1.0",
-        "buildMarker": "19c1c4375b709fbd",
+        "buildMarker": "630b2a1fd758a02d",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -637,7 +637,7 @@
         "appId": "party-registry",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "19c1c4375b709fbd"
+        "buildId": "630b2a1fd758a02d"
       },
       "rendererIdentities": {
         "index": {
@@ -645,7 +645,7 @@
           "appId": "party-registry",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "19c1c4375b709fbd"
+          "buildId": "630b2a1fd758a02d"
         }
       },
       "rendererProfile": {
@@ -661,9 +661,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -1389,7 +1389,7 @@
           "unitId": "app/commerce-market-catalog",
           "packageName": "@app/commerce-market-catalog",
           "version": "0.1.0",
-          "buildMarker": "fabda984825d2c66",
+          "buildMarker": "88750b39ddb7670e",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -1457,7 +1457,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/commerce-market-catalog",
-              "buildMarker": "fabda984825d2c66"
+              "buildMarker": "88750b39ddb7670e"
             }
           }
         },
@@ -1485,7 +1485,7 @@
         "unitId": "app/commerce-market-catalog",
         "packageName": "@app/commerce-market-catalog",
         "version": "0.1.0",
-        "buildMarker": "fabda984825d2c66",
+        "buildMarker": "88750b39ddb7670e",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -1697,7 +1697,7 @@
         "appId": "commerce-market-catalog",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "fabda984825d2c66"
+        "buildId": "88750b39ddb7670e"
       },
       "rendererIdentities": {
         "index": {
@@ -1705,7 +1705,7 @@
           "appId": "commerce-market-catalog",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "fabda984825d2c66"
+          "buildId": "88750b39ddb7670e"
         }
       },
       "rendererProfile": {
@@ -1721,9 +1721,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -1784,7 +1784,7 @@
           "unitId": "app/catalog",
           "packageName": "@app/catalog",
           "version": "0.1.0",
-          "buildMarker": "04e081c896c7c0f0",
+          "buildMarker": "bcab59aa51dbdda7",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -1852,7 +1852,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/catalog",
-              "buildMarker": "04e081c896c7c0f0"
+              "buildMarker": "bcab59aa51dbdda7"
             }
           }
         },
@@ -1880,7 +1880,7 @@
         "unitId": "app/catalog",
         "packageName": "@app/catalog",
         "version": "0.1.0",
-        "buildMarker": "04e081c896c7c0f0",
+        "buildMarker": "bcab59aa51dbdda7",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -2107,7 +2107,7 @@
         "appId": "catalog",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "04e081c896c7c0f0"
+        "buildId": "bcab59aa51dbdda7"
       },
       "rendererIdentities": {
         "index": {
@@ -2115,7 +2115,7 @@
           "appId": "catalog",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "04e081c896c7c0f0"
+          "buildId": "bcab59aa51dbdda7"
         }
       },
       "rendererProfile": {
@@ -2131,9 +2131,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -3193,7 +3193,7 @@
           "unitId": "app/inventory",
           "packageName": "@app/inventory",
           "version": "0.1.0",
-          "buildMarker": "39aaf12c98058ad9",
+          "buildMarker": "9423a6f2cf9439d7",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -3261,7 +3261,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/inventory",
-              "buildMarker": "39aaf12c98058ad9"
+              "buildMarker": "9423a6f2cf9439d7"
             }
           }
         },
@@ -3289,7 +3289,7 @@
         "unitId": "app/inventory",
         "packageName": "@app/inventory",
         "version": "0.1.0",
-        "buildMarker": "39aaf12c98058ad9",
+        "buildMarker": "9423a6f2cf9439d7",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -3523,7 +3523,7 @@
         "appId": "inventory",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "39aaf12c98058ad9"
+        "buildId": "9423a6f2cf9439d7"
       },
       "rendererIdentities": {
         "index": {
@@ -3531,7 +3531,7 @@
           "appId": "inventory",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "39aaf12c98058ad9"
+          "buildId": "9423a6f2cf9439d7"
         }
       },
       "rendererProfile": {
@@ -3547,9 +3547,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -3609,7 +3609,7 @@
           "unitId": "app/assortment",
           "packageName": "@app/assortment",
           "version": "0.1.0",
-          "buildMarker": "a6595e1d48e6edfd",
+          "buildMarker": "1cc6abc33a2c96ea",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -3677,7 +3677,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/assortment",
-              "buildMarker": "a6595e1d48e6edfd"
+              "buildMarker": "1cc6abc33a2c96ea"
             }
           }
         },
@@ -3705,7 +3705,7 @@
         "unitId": "app/assortment",
         "packageName": "@app/assortment",
         "version": "0.1.0",
-        "buildMarker": "a6595e1d48e6edfd",
+        "buildMarker": "1cc6abc33a2c96ea",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -3940,7 +3940,7 @@
         "appId": "assortment",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "a6595e1d48e6edfd"
+        "buildId": "1cc6abc33a2c96ea"
       },
       "rendererIdentities": {
         "index": {
@@ -3948,7 +3948,7 @@
           "appId": "assortment",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "a6595e1d48e6edfd"
+          "buildId": "1cc6abc33a2c96ea"
         }
       },
       "rendererProfile": {
@@ -3964,9 +3964,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -4335,7 +4335,7 @@
           "unitId": "app/privacy",
           "packageName": "@app/privacy",
           "version": "0.1.0",
-          "buildMarker": "403e7ec6d8b58d6b",
+          "buildMarker": "ef3a272cf328939c",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -4403,7 +4403,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/privacy",
-              "buildMarker": "403e7ec6d8b58d6b"
+              "buildMarker": "ef3a272cf328939c"
             }
           }
         },
@@ -4431,7 +4431,7 @@
         "unitId": "app/privacy",
         "packageName": "@app/privacy",
         "version": "0.1.0",
-        "buildMarker": "403e7ec6d8b58d6b",
+        "buildMarker": "ef3a272cf328939c",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -4666,7 +4666,7 @@
         "appId": "privacy",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "403e7ec6d8b58d6b"
+        "buildId": "ef3a272cf328939c"
       },
       "rendererIdentities": {
         "index": {
@@ -4674,7 +4674,7 @@
           "appId": "privacy",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "403e7ec6d8b58d6b"
+          "buildId": "ef3a272cf328939c"
         }
       },
       "rendererProfile": {
@@ -4690,9 +4690,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -5086,7 +5086,7 @@
           "unitId": "app/projects",
           "packageName": "@app/projects",
           "version": "0.1.0",
-          "buildMarker": "2ee91c84d7315283",
+          "buildMarker": "a139fc804f5af8c7",
           "sourceRevision": "workspace"
         },
         "exposes": {
@@ -5154,7 +5154,7 @@
             "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
             "expected": {
               "unitId": "app/projects",
-              "buildMarker": "2ee91c84d7315283"
+              "buildMarker": "a139fc804f5af8c7"
             }
           }
         },
@@ -5182,7 +5182,7 @@
         "unitId": "app/projects",
         "packageName": "@app/projects",
         "version": "0.1.0",
-        "buildMarker": "2ee91c84d7315283",
+        "buildMarker": "a139fc804f5af8c7",
         "sourceRevision": "workspace"
       },
       "api": {
@@ -5391,7 +5391,7 @@
         "appId": "projects",
         "entryName": "index",
         "protocolVersion": 1,
-        "buildId": "2ee91c84d7315283"
+        "buildId": "a139fc804f5af8c7"
       },
       "rendererIdentities": {
         "index": {
@@ -5399,7 +5399,7 @@
           "appId": "projects",
           "entryName": "index",
           "protocolVersion": 1,
-          "buildId": "2ee91c84d7315283"
+          "buildId": "a139fc804f5af8c7"
         }
       },
       "rendererProfile": {
@@ -5415,9 +5415,9 @@
         },
         "router": {
           "name": "react-router",
-          "version": "8.5.1",
+          "version": "8.5.5",
           "coreName": "react-router",
-          "coreVersion": "8.5.1"
+          "coreVersion": "8.5.5"
         }
       },
       "routerBindings": {
@@ -8280,6 +8280,337 @@
           ]
         }
       }
+    },
+    {
+      "id": "channel-publication",
+      "kind": "vertical",
+      "renderer": "none",
+      "surfaceProfile": "api-only",
+      "domain": "channel-publication",
+      "package": "@app/channel-publication",
+      "path": "verticals/channel-publication",
+      "backendFederation": {
+        "role": "microvertical-server",
+        "name": "verticalChannelPublicationBackend",
+        "runtimeFramework": "effect",
+        "strictEffectApproach": true,
+        "deliveryUnit": {
+          "schemaVersion": 1,
+          "kind": "microvertical-delivery-unit",
+          "unitId": "app/channel-publication",
+          "packageName": "@app/channel-publication",
+          "version": "0.1.0",
+          "buildMarker": "4504cf492df49a68",
+          "sourceRevision": "workspace"
+        },
+        "exposes": {
+          "./effect-api": {
+            "contract": "verticals/channel-publication/shared/api.ts",
+            "runtime": "verticals/channel-publication/api/index.ts",
+            "client": "verticals/channel-publication/shared/channel-publication-client.ts",
+            "openapi": "/channel-publication-api/openapi.json",
+            "readiness": "/channel-publication-api/channel-publication/readiness"
+          }
+        },
+        "versionBoundary": {
+          "invariant": "web-and-api-same-build",
+          "identityRoot": "deliveryUnit",
+          "packageName": "@app/channel-publication",
+          "api": {
+            "readiness": "/channel-publication-api/channel-publication/readiness",
+            "buildMarker": "verticals/channel-publication/shared/ultramodern-build.ts",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION"
+          }
+        },
+        "executionSurfaces": {
+          "cloudflare": {
+            "kind": "cloudflare-worker-snapshot",
+            "workerName": "app-channel-publication",
+            "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION",
+            "api": {
+              "workerEntry": ".output/server/index.mjs",
+              "workerManifest": ".output/server/modern-worker-manifest.json",
+              "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+            },
+            "zephyr": {
+              "runtime": "api-worker",
+              "integration": "managed-cloudflare",
+              "snapshotIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_SNAPSHOT_ID",
+              "versionIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_VERSION_ID",
+              "applicationUidEnv": "ZEPHYR_CHANNEL_PUBLICATION_APPLICATION_UID"
+            },
+            "workerDispatch": {
+              "preferred": "service-binding",
+              "serviceBinding": "VERTICAL_CHANNEL_PUBLICATION_WORKER",
+              "serviceBindingEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_BINDING",
+              "dispatchNamespaceEnv": "VERTICAL_CHANNEL_PUBLICATION_DISPATCH_NAMESPACE",
+              "dispatchWorkerNameEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_NAME",
+              "requestInterface": "fetch"
+            }
+          },
+          "node": {
+            "kind": "node-mf-runtime",
+            "adapterVersion": "backend-mf-effect-v2",
+            "remoteName": "verticalChannelPublicationBackend",
+            "manifestEnv": "VERTICAL_CHANNEL_PUBLICATION_BACKEND_MF_MANIFEST",
+            "manifestUrl": "http://localhost:4124/backend-mf-manifest.json",
+            "containerEntry": "http://localhost:4124/backendRemoteEntry.cjs",
+            "remoteType": "commonjs-module",
+            "expose": "./effect-api",
+            "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+            "expected": {
+              "unitId": "app/channel-publication",
+              "buildMarker": "4504cf492df49a68"
+            }
+          }
+        },
+        "compatibility": {
+          "contractVersion": "microvertical-server-effect-v1",
+          "packageName": "@app/channel-publication",
+          "effectVersion": "4.1.4",
+          "moduleFederationVersion": "2.9.3"
+        },
+        "cache": {
+          "cloudflareSnapshot": "immutable",
+          "nodeManifest": "no-store",
+          "nodeVersionedContainer": "immutable",
+          "nodeUnpinnedContainer": "revalidate"
+        },
+        "fallback": {
+          "timeoutMs": 1500,
+          "failureEvent": "modernjs:microvertical-server-fallback",
+          "strategy": "typed-effect-error"
+        }
+      },
+      "deliveryUnit": {
+        "schemaVersion": 1,
+        "kind": "microvertical-delivery-unit",
+        "unitId": "app/channel-publication",
+        "packageName": "@app/channel-publication",
+        "version": "0.1.0",
+        "buildMarker": "4504cf492df49a68",
+        "sourceRevision": "workspace"
+      },
+      "api": {
+        "runtime": "effect",
+        "bff": {
+          "prefix": "/channel-publication-api",
+          "openapi": "/openapi.json",
+          "strictEffectApproach": true
+        },
+        "contract": {
+          "export": "./api",
+          "path": "verticals/channel-publication/shared/api.ts"
+        },
+        "client": {
+          "export": "./api/client",
+          "path": "verticals/channel-publication/shared/channel-publication-client.ts"
+        },
+        "serverEntry": "verticals/channel-publication/api/index.ts",
+        "basePath": "/channel-publication-api/channel-publication",
+        "consumedBy": [
+          "shell-super-app",
+          "channel-publication"
+        ],
+        "readiness": {
+          "endpoint": "/channel-publication/readiness",
+          "marker": {
+            "ui": "ultramodernUiMarker",
+            "api": "ultramodernApiMarker",
+            "skew": "none"
+          },
+          "checks": [
+            "moduleFederation",
+            "ssr",
+            "translations",
+            "api"
+          ]
+        },
+        "requestContext": {
+          "propagatedHeaders": [
+            "accept-language",
+            "authorization",
+            "traceparent",
+            "x-correlation-id",
+            "x-tenant-id",
+            "x-ultramodern-env",
+            "x-vertical-version-id"
+          ],
+          "source": "shell-to-vertical-api-client"
+        },
+        "domainOperations": {
+          "workspaceFeed": {
+            "client": "listChannelPublication",
+            "method": "GET",
+            "path": "/channel-publication",
+            "resource": "workspace-items",
+            "owner": "channel-publication"
+          },
+          "workspaceDetail": {
+            "client": "getChannelPublication",
+            "method": "GET",
+            "path": "/channel-publication/:id",
+            "resource": "workspace-item",
+            "owner": "channel-publication"
+          },
+          "workspaceCreate": {
+            "client": "createChannelPublication",
+            "method": "POST",
+            "path": "/channel-publication",
+            "resource": "channelPublication",
+            "owner": "channel-publication"
+          }
+        }
+      },
+      "cloudflare": {
+        "target": "cloudflare",
+        "workerName": "app-channel-publication",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION",
+        "compatibilityDate": "2026-06-02",
+        "compatibilityFlags": [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal"
+        ],
+        "assetsBinding": "ASSETS",
+        "routes": {
+          "apiReadiness": "/channel-publication-api/channel-publication/readiness"
+        },
+        "security": {
+          "enabled": true,
+          "headers": {
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "contentTypeOptions": "nosniff",
+            "permissionsPolicy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+          },
+          "contentSecurityPolicy": {
+            "mode": "report-only",
+            "directives": {
+              "base-uri": [
+                "'self'"
+              ],
+              "connect-src": [
+                "'self'",
+                "https:",
+                "http:",
+                "wss:",
+                "ws:"
+              ],
+              "default-src": [
+                "'self'"
+              ],
+              "font-src": [
+                "'self'",
+                "data:",
+                "https:",
+                "http:"
+              ],
+              "form-action": [
+                "'self'"
+              ],
+              "frame-ancestors": [
+                "'self'"
+              ],
+              "img-src": [
+                "'self'",
+                "data:",
+                "blob:",
+                "https:",
+                "http:"
+              ],
+              "manifest-src": [
+                "'self'",
+                "https:",
+                "http:"
+              ],
+              "object-src": [
+                "'none'"
+              ],
+              "script-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "'unsafe-eval'",
+                "https:",
+                "http:",
+                "blob:"
+              ],
+              "style-src": [
+                "'self'",
+                "'unsafe-inline'",
+                "https:",
+                "http:"
+              ],
+              "worker-src": [
+                "'self'",
+                "blob:"
+              ]
+            },
+            "reason": "Report-only by default so Cloudflare Module Federation SSR can prove remote script, style, and connect compatibility before enforcement."
+          },
+          "noindex": {
+            "workersDev": true,
+            "localhost": true,
+            "previewHostnames": []
+          }
+        },
+        "qualityGates": {
+          "publicRoutes": {
+            "requireSitemapWhenPresent": true,
+            "requireRobotsSitemapConsistency": true,
+            "requireWebManifestWhenPresent": true
+          },
+          "statusCodes": {
+            "notFoundRoute": "/__ultramodern-smoke-missing/nope",
+            "unknownRouteStatus": 404
+          },
+          "indexing": {
+            "previewNoindex": true,
+            "productionPublicRoutesIndexable": true
+          },
+          "assets": {
+            "cssPreloadRequired": true,
+            "cssResponseRequired": true,
+            "cacheControlRequiredForCss": true,
+            "sourcemapsPubliclyReferenced": false
+          },
+          "budgets": {
+            "ssrHtmlMaxBytes": 250000,
+            "mfManifestMaxBytes": 500000,
+            "localeJsonMaxBytes": 100000,
+            "sitemapXmlMaxBytes": 500000,
+            "cssAssetMaxBytes": 750000
+          },
+          "csp": {
+            "finalMode": "report-only-dogfood",
+            "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
+          }
+        },
+        "jsonSmokeChecks": [
+          {
+            "id": "channel-publication-readiness-smoke",
+            "route": "/channel-publication-api/channel-publication/readiness",
+            "expect": {
+              "status": "ready",
+              "checks.api": "ready",
+              "checks.moduleFederation": "ready",
+              "checks.ssr": "ready"
+            }
+          }
+        ]
+      },
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/channel-publication.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#channel-publication",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#channel-publication"
+          ]
+        }
+      }
     }
   ],
   "sharedPackages": [
@@ -8326,6 +8657,12 @@
       "description": "Customer-owned public Market affected-use and retirement reservation contracts."
     },
     {
+      "id": "commerce-market-catalog-contracts",
+      "package": "@app/commerce-market-catalog-contracts",
+      "path": "packages/commerce-market-catalog-contracts",
+      "description": "Market Catalog-owned public Market resolution contract and generated Effect client."
+    },
+    {
       "id": "email-delivery",
       "package": "@app/email-delivery",
       "path": "packages/email-delivery",
@@ -8342,6 +8679,12 @@
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
       "description": "Pricing-owned browser-safe Price Group Catalog resource, domain, evidence, and failure contracts."
+    },
+    {
+      "id": "tax-contracts",
+      "package": "@app/tax-contracts",
+      "path": "packages/tax-contracts",
+      "description": "Tax-owned public contracts of the gross amount Tax states of a public price."
     },
     {
       "id": "pricing-contracts",
@@ -8462,6 +8805,12 @@
       "package": "@app/counterparty-invitation-contracts",
       "path": "packages/counterparty-invitation-contracts",
       "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
+    },
+    {
+      "id": "channel-publication-contracts",
+      "package": "@app/channel-publication-contracts",
+      "path": "packages/channel-publication-contracts",
+      "description": "Channel Publication-owned public contracts that consumers of a published document address import."
     },
     {
       "id": "storefront-url-contracts",

@@ -82,6 +82,7 @@ import {
   channelRouteLimits,
   channelRoutes,
   isChangeForm,
+  PUBLISHED_CHANNEL_ROUTES,
 } from './channel-routes.ts';
 import type {
   ChangeRouteKey,
@@ -624,7 +625,7 @@ const challengeOf = (problem: StorefrontProblem): string =>
 
 const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, name, value)),
+    response.pipe(HttpServerResponse.setHeader(name, value), Effect.succeed),
   );
 
 /**
@@ -837,6 +838,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         tenantId: token.tenantId,
       };
       const registration = yield* requireCurrentApplication(application);
+      if (
+        PUBLISHED_CHANNEL_ROUTES.has(routeKey) &&
+        registration.publicPublicationChannels?.includes(channel) !== true
+      ) {
+        return yield* fail({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+      }
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = route.form === 'publicRead' || route.form === 'publicAction';
@@ -864,6 +871,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
               ...('guestSessionRef' in admittedHeaders
                 ? { guestSessionRef: admittedHeaders.guestSessionRef }
                 : undefined),
+              storefrontApplicationId: registration.storefrontApplicationId,
             }),
           ),
         ),

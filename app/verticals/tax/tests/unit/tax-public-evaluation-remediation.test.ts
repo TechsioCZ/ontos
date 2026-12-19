@@ -162,7 +162,7 @@ const readPublic = <Wire extends PublicTaxEvaluationWireInput>(
   trustedScope = scope,
 ) =>
   Schema.decodeUnknownEffect(TaxEvaluationRequestSchema)(wire).pipe(
-    Effect.tap(() => TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-10-13T12:00:00.000Z')))),
+    Effect.tap(() => DateTime.makeUnsafe('2026-10-13T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime)),
     Effect.flatMap(Schema.decodeUnknownEffect(taxEvaluationRead.descriptor.inputSchema)),
     Effect.flatMap((request) =>
       readTaxEvaluation(request, {

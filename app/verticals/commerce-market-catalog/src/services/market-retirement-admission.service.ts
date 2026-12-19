@@ -134,4 +134,4 @@ export const makePreparedMarketRetirementImpact = (
 };
 
 export const PreparedMarketRetirementImpactLive = (take: (typeof PreparedMarketRetirementImpact.Service)['take']) =>
-  Layer.succeed(PreparedMarketRetirementImpact, makePreparedMarketRetirementImpact(take));
+  take.pipe(makePreparedMarketRetirementImpact, Layer.succeed(PreparedMarketRetirementImpact));

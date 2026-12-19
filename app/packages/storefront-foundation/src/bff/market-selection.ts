@@ -61,7 +61,7 @@ const decodedOf = (value: string): string | undefined =>
  */
 export const selectionOfCookie = (header: string | null): StorefrontMarketSelection | undefined => {
   const read = readCookie(header, MARKET_SELECTION_COOKIE);
-  const value = read.outcome === 'PRESENT' ? decodedOf(Redacted.value(read.value)) : undefined;
+  const value = read.outcome === 'PRESENT' ? read.value.pipe(Redacted.value, decodedOf) : undefined;
   return value === undefined ? undefined : selectionOfValue(value);
 };
 

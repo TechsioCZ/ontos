@@ -188,6 +188,8 @@ import { PrivacyRetentionObligationsApi } from './shared/apis/privacy-retention-
 import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
 import { profileReconciliationCaseResourceDescriptor } from './shared/resources/profile-reconciliation-case.ts';
 import { ProfileReconciliationReadApi } from './shared/apis/profile-reconciliation-read.ts';
+import { PublicMinimumQuantityApi } from '@app/commerce-customer-context-contracts/public-minimum-quantity';
+import { publicMinimumQuantityRead } from './src/api/public-minimum-quantity.read.ts';
 import { purchaseApprovalRequestResourceDescriptor } from './shared/resources/purchase-approval-request.ts';
 import { PurchaseCurrencyPolicyCurrentApi } from './shared/apis/purchase-currency-policy-current.ts';
 import { purchaseCurrencyPolicyResourceDescriptor } from './shared/resources/purchase-currency-policy.ts';
@@ -533,6 +535,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
       'privacy-retention-obligations': PrivacyRetentionObligationsApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
+      'public-minimum-quantity': PublicMinimumQuantityApi,
       'purchase-currency-policy-current': PurchaseCurrencyPolicyCurrentApi,
       'purchase-currency-resolution': PurchaseCurrencyResolutionApi,
       'purchase-limit-evaluation': PurchaseLimitEvaluationApi,
@@ -799,6 +802,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'privacy-retention-obligations',
         operationKey: 'privacyRetentionObligations.execute',
         registration: privacyRetentionObligationsRead,
+      },
+      {
+        apiKey: 'public-minimum-quantity',
+        operationKey: 'publicMinimumQuantity.execute',
+        registration: publicMinimumQuantityRead,
       },
       {
         apiKey: 'purchasing-context-resolution',

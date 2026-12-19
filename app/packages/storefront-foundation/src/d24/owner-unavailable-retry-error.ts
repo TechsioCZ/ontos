@@ -24,5 +24,6 @@ export class OwnerUnavailableRetryError extends Schema.TaggedError<OwnerUnavaila
 const isRetryError = Schema.is(OwnerUnavailableRetryError);
 
 /** How long the owner asked to be left alone, if it said. */
-export const retryAfterOfUnavailable = (failure: OwnerUnavailableError): number | undefined =>
-  isRetryError(failure) ? failure.retryAfterSeconds : undefined;
+export const retryAfterOfUnavailable = (
+  failure: OwnerUnavailableError | OwnerUnavailableRetryError,
+): number | undefined => (isRetryError(failure) ? failure.retryAfterSeconds : undefined);

@@ -1006,23 +1006,21 @@ it.effect('interrupts an in-flight Current read when its retrieval session Scope
     const session = Context.get(services, RetrievalSession);
     const entered = yield* Deferred.make<true>();
     let interrupted = false;
-    const pending = yield* Effect.forkChild(
-      Effect.exit(
-        readRetrievalAuthority(scope, { batches: [], request: request() }).pipe(
-          Effect.provideService(RetrievalSession, session),
-          Effect.provideService(CoreRetrievalCurrentAuthorityRead, {
-            readCurrentAuthority: () =>
-              Deferred.succeed(entered, true).pipe(
-                Effect.andThen(Effect.never),
-                Effect.onInterrupt(() =>
-                  Effect.sync(() => {
-                    interrupted = true;
-                  }),
-                ),
-              ),
-          }),
-        ),
-      ),
+    const pending = yield* readRetrievalAuthority(scope, { batches: [], request: request() }).pipe(
+      Effect.provideService(RetrievalSession, session),
+      Effect.provideService(CoreRetrievalCurrentAuthorityRead, {
+        readCurrentAuthority: () =>
+          Deferred.succeed(entered, true).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                interrupted = true;
+              }),
+            ),
+          ),
+      }),
+      Effect.exit,
+      Effect.forkChild,
     );
     yield* Deferred.await(entered);
     yield* Scope.close(lifetime, Exit.void);

@@ -161,7 +161,7 @@ const pageTransaction = Effect.fn('CoreSearchStructuredStore.pageTransaction')(f
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
-      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+      failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
     ),
   );
   const rebuild = yield* readCoreSearchProjectionRebuild(transaction, request.unit);
@@ -232,7 +232,7 @@ export const makePostgresCoreSearchStructuredStore = (
     const read: AdmittedRead = { binding, lexicon: Option.getOrUndefined(lexicon), request, scope };
     return yield* runOwnedTransaction((transaction) => pageTransaction(transaction, read)).pipe(
       Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
-        Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+        failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
       ),
     );
   });
@@ -359,7 +359,7 @@ const staffPageTransaction = Effect.fn('CoreSearchStaffCorpus.pageTransaction')(
   yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(coreSearchPrivateQueryUnavailable));
   yield* installOperationalScope(transaction, scope).pipe(
     Effect.catchTag('OperationContextUnavailable', (failure) =>
-      Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+      failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
     ),
   );
   const structuredScope = yield* readStructuredScope(
@@ -425,7 +425,7 @@ export const makePostgresCoreSearchStaffCorpus = (
       };
       return yield* runOwnedTransaction((transaction) => staffPageTransaction(transaction, deployment, read)).pipe(
         Effect.catchTag('CoreSearchProjectionUnavailable', (failure) =>
-          Effect.fail(coreSearchPrivateQueryUnavailable(failure)),
+          failure.pipe(coreSearchPrivateQueryUnavailable, Effect.fail),
         ),
       );
     },

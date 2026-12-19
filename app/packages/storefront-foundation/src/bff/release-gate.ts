@@ -250,7 +250,7 @@ export const releaseGate = Effect.fn('ReleaseGate.releaseGate')(function* gate<
 >(options: ReleaseGateOptions<View, Failure, Requirements>) {
   const [took, decision] = yield* Effect.timed(decide(options));
   if (decision.kind === 'ANSWER' && decision.response.status === 404) {
-    yield* Effect.sleep(Duration.subtract(Duration.fromInputUnsafe(options.notFoundFloor ?? 0), took));
+    yield* Duration.fromInputUnsafe(options.notFoundFloor ?? 0).pipe(Duration.subtract(took), Effect.sleep);
   }
   return decision;
 });

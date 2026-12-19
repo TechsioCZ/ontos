@@ -121,8 +121,8 @@ export interface OperatorEnrollmentAudit extends OperatorEnrollmentTarget {
   readonly operator: string;
   readonly reason: string;
   readonly sessionUser: string | undefined;
-  /** Which storefront Principal was enrolled, as the audit names it. */
-  readonly subject: 'storefront-client';
+  /** Which Principal was enrolled, as the audit names it. */
+  readonly subject: 'channel-publication-integration' | 'storefront-client';
   readonly verb: 'registered' | 'revoked';
   readonly written: readonly Pick<OperatorEnrollmentBinding, 'bindingId' | 'workloadKey'>[];
 }
@@ -143,7 +143,7 @@ export const recordOperatorEnrollment = Effect.fn('OperatorEnrollment.record')(f
       reason: change.reason,
     },
     outcome: 'succeeded',
-    outcomeCode: `${change.subject.replace('-', '_')}_workloads_${change.verb}`,
+    outcomeCode: `${change.subject.replaceAll('-', '_')}_workloads_${change.verb}`,
     outcomeStage: 'system',
     targetModuleKey: 'core.identity',
     targetResourceId: change.principalId,

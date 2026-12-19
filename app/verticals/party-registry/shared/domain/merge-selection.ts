@@ -50,7 +50,7 @@ export const MergeSelectionEvidenceStepSchema = Schema.Struct({
   criterion: MergeSelectionEvidenceCriterionSchema,
   evidenceRefs: Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1)),
   explanation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  winnerPartyRef: Schema.toEncoded(Schema.OptionFromNullOr(PartyRefSchema)),
+  winnerPartyRef: PartyRefSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type MergeSelectionEvidenceStep = typeof MergeSelectionEvidenceStepSchema.Type;
 

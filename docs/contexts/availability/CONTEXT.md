@@ -54,6 +54,23 @@ established truthfully from the required owner evidence. It is neither implicit 
 authoritative negative.
 _Avoid_: fail-open, fail-to-zero, technical tie-break, last-known positive reused as Current.
 
+## Publication availability (proposed)
+
+Status: **proposed** (D27, #1722, #1731, #1745). No person has approved or reviewed it; the definitions above are
+unchanged.
+
+**Publication Availability Statement** — Availability's answer whether anyone may get one exact public offer now, for a
+publisher that has no Guest, buyer or cart. Its context is the Storefront, Channel, Market and Selling Legal Entity of
+the call, and it rests only on what each owner states to anyone: the Market the Storefront serves, the Catalog's
+selection meaning, Assortment's SHARED `PURCHASE` rules and the stock Inventory shares into that context. It is not an
+Availability Decision: it retains no Decision Evidence, no Bundle or Order may use it, and it says nothing about what an
+identified subject may buy. Read: `commerce.availability.api.publication-availability`.
+_Avoid_: synthetic Guest session for a feed, `INDETERMINATE` published as in or out of stock, a validity invented for
+stock, deriving a selection meaning the Catalog does not state.
+
+The Current Availability of a public offer asks the same two owners for a Guest. For an identified subject Assortment
+states no decision source yet, so that evaluation stays `INDETERMINATE`.
+
 ## Evidence and Currentness
 
 **Availability Decision Evidence** — Owner-qualified evidence supporting one exact Availability

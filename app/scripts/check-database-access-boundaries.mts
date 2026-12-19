@@ -1502,27 +1502,33 @@ const legacyReturnsExecutorValue = (
       return false;
     }
     return Match.value(expression).pipe(
-      Match.when({ type: 'Identifier' }, (value) => aliases.has(value.name)),
-      Match.whenOr(
-        { type: 'ParenthesizedExpression' },
-        { type: 'TSAsExpression' },
-        { type: 'TSSatisfiesExpression' },
-        { type: 'TSNonNullExpression' },
+      Match.discriminator('type')('Identifier', (value) => aliases.has(value.name)),
+      Match.discriminator('type')(
+        'ParenthesizedExpression',
+        'TSAsExpression',
+        'TSSatisfiesExpression',
+        'TSNonNullExpression',
         (value) => exposes(value.expression),
       ),
-      Match.when({ type: 'MemberExpression' }, (value) => !legacyScopeProjection(value) && exposes(value.object)),
-      Match.when({ type: 'ObjectExpression' }, (value) =>
+      Match.discriminator('type')(
+        'MemberExpression',
+        (value) => !legacyScopeProjection(value) && exposes(value.object),
+      ),
+      Match.discriminator('type')('ObjectExpression', (value) =>
         value.properties.some((property) =>
           exposes(property.type === 'SpreadElement' ? property.argument : property.value),
         ),
       ),
-      Match.when({ type: 'ArrayExpression' }, (value) =>
+      Match.discriminator('type')('ArrayExpression', (value) =>
         value.elements.some((element) => exposes(element?.type === 'SpreadElement' ? element.argument : element)),
       ),
-      Match.when({ type: 'ConditionalExpression' }, (value) => exposes(value.consequent) || exposes(value.alternate)),
-      Match.when({ type: 'LogicalExpression' }, (value) => exposes(value.left) || exposes(value.right)),
-      Match.when({ type: 'SequenceExpression' }, (value) => exposes(value.expressions.at(-1))),
-      Match.when({ type: 'CallExpression' }, (value) => {
+      Match.discriminator('type')(
+        'ConditionalExpression',
+        (value) => exposes(value.consequent) || exposes(value.alternate),
+      ),
+      Match.discriminator('type')('LogicalExpression', (value) => exposes(value.left) || exposes(value.right)),
+      Match.discriminator('type')('SequenceExpression', (value) => exposes(value.expressions.at(-1))),
+      Match.discriminator('type')('CallExpression', (value) => {
         const exposedArguments = value.arguments.map((argument) =>
           exposes(argument.type === 'SpreadElement' ? argument.argument : argument),
         );
@@ -1627,8 +1633,12 @@ const returnsExecutorValue = (
     if (state.remaining <= 0) {
       return true;
     }
+    // Oxc represents declarations and expressions with one Class interface rather than two discriminated members.
+    if (expression.type === 'ClassExpression') {
+      return expression.body.body.some((member) => member.type === 'PropertyDefinition' && exposes(member.value));
+    }
     return Match.value(expression).pipe(
-      Match.when({ type: 'Identifier' }, (value) => {
+      Match.discriminator('type')('Identifier', (value) => {
         if ([...aliases].some((alias) => alias === value.name || alias.startsWith(`${value.name}.`))) {
           return true;
         }
@@ -1661,15 +1671,15 @@ const returnsExecutorValue = (
         state.evaluatingCaptures.delete(captureKey);
         return exposed;
       }),
-      Match.whenOr(
-        { type: 'ChainExpression' },
-        { type: 'ParenthesizedExpression' },
-        { type: 'TSAsExpression' },
-        { type: 'TSSatisfiesExpression' },
-        { type: 'TSNonNullExpression' },
+      Match.discriminator('type')(
+        'ChainExpression',
+        'ParenthesizedExpression',
+        'TSAsExpression',
+        'TSSatisfiesExpression',
+        'TSNonNullExpression',
         (value) => exposes(value.expression),
       ),
-      Match.when({ type: 'MemberExpression' }, (value) => {
+      Match.discriminator('type')('MemberExpression', (value) => {
         if (nativeScopeMetadata(value, receivers)) {
           return false;
         }
@@ -1689,16 +1699,16 @@ const returnsExecutorValue = (
         }
         return exposes(value.object);
       }),
-      Match.whenOr({ type: 'YieldExpression' }, { type: 'AwaitExpression' }, (value) => exposes(value.argument)),
-      Match.when({ type: 'ObjectExpression' }, (value) =>
+      Match.discriminator('type')('YieldExpression', 'AwaitExpression', (value) => exposes(value.argument)),
+      Match.discriminator('type')('ObjectExpression', (value) =>
         value.properties.some((property) =>
           exposes(property.type === 'SpreadElement' ? property.argument : property.value),
         ),
       ),
-      Match.when({ type: 'ArrayExpression' }, (value) =>
+      Match.discriminator('type')('ArrayExpression', (value) =>
         value.elements.some((element) => exposes(element?.type === 'SpreadElement' ? element.argument : element)),
       ),
-      Match.whenOr({ type: 'ArrowFunctionExpression' }, { type: 'FunctionExpression' }, (value) => {
+      Match.discriminator('type')('ArrowFunctionExpression', 'FunctionExpression', (value) => {
         if (captures === undefined || value === node || nextVisiting.has(value)) {
           return false;
         }
@@ -1716,23 +1726,23 @@ const returnsExecutorValue = (
           captures,
         );
       }),
-      Match.when(
-        { type: 'NewExpression' },
+      Match.discriminator('type')(
+        'NewExpression',
         (value) =>
           exposes(value.callee) ||
           value.arguments.some((argument) => exposes(argument.type === 'SpreadElement' ? argument.argument : argument)),
       ),
-      Match.when(
-        { type: 'TaggedTemplateExpression' },
+      Match.discriminator('type')(
+        'TaggedTemplateExpression',
         (value) => exposes(value.tag) || value.quasi.expressions.some(exposes),
       ),
-      Match.when({ type: 'ClassExpression' }, (value) =>
-        value.body.body.some((member) => member.type === 'PropertyDefinition' && exposes(member.value)),
+      Match.discriminator('type')(
+        'ConditionalExpression',
+        (value) => exposes(value.consequent) || exposes(value.alternate),
       ),
-      Match.when({ type: 'ConditionalExpression' }, (value) => exposes(value.consequent) || exposes(value.alternate)),
-      Match.when({ type: 'LogicalExpression' }, (value) => exposes(value.left) || exposes(value.right)),
-      Match.when({ type: 'SequenceExpression' }, (value) => exposes(value.expressions.at(-1))),
-      Match.when({ type: 'CallExpression' }, (value) =>
+      Match.discriminator('type')('LogicalExpression', (value) => exposes(value.left) || exposes(value.right)),
+      Match.discriminator('type')('SequenceExpression', (value) => exposes(value.expressions.at(-1))),
+      Match.discriminator('type')('CallExpression', (value) =>
         executorCallExposes(
           value,
           aliases,

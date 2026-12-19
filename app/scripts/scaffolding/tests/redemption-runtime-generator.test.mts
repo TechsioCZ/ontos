@@ -1053,7 +1053,7 @@ it.live('switches the fail-closed seam to the generated runtime facade once the 
       const { dependencies } = yield* Schema.decodeUnknownEffect(PackageDependenciesSchema)(
         contentOf(runtime, packageManifest),
       );
-      expect(dependencies['@effect/sql-pg']).toBe('4.1.4');
+      expect(dependencies['@effect/sql-pg']).toBe('4.2.1');
       yield* applyMutations(runtime);
 
       expect(yield* planBoundary(root)).toEqual([]);
@@ -1252,6 +1252,6 @@ it.live('every vertical redemption runtime is the generator output byte for byte
       .map((entry) => entry.name)
       .toSorted();
     const regenerated = yield* Effect.forEach(verticals, regeneratedRuntime, { concurrency: 1 });
-    expect(regenerated.flat()).toHaveLength(22);
+    expect(regenerated.flat()).toHaveLength(23);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

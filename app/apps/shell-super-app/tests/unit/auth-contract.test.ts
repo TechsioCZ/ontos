@@ -25,6 +25,7 @@ import {
   shellAuthenticationApiContract,
 } from '../../shared/browser-api.ts';
 import { ShellAuthenticationApi as ShellServerApi, SymmyIngressGroup } from '../../shared/api.ts';
+import { PublicMediaGroup } from '../../shared/public-media-api.ts';
 import { SymmyAuthentication } from '../../api/symmy/authentication.ts';
 import { SymmySchemaError } from '../../api/symmy/contract.ts';
 import { SymmyDefectBoundary } from '../../api/symmy/defect-boundary.ts';
@@ -60,7 +61,8 @@ const problemTag = (schema: Schema.Top): SchemaAST.LiteralValue => {
 
 it('shares each browser group with the server and mounts the ingress groups only on the server contract', () => {
   expect(ShellServerApi.identifier).toBe(ShellAuthenticationApi.identifier);
-  expect(Object.keys(ShellServerApi.groups)).toEqual([
+  // The anonymous published image route (D27) is served by the Shell and called by no browser client.
+  expect(Object.keys(ShellServerApi.groups).filter((group) => group !== 'corePublicMedia')).toEqual([
     ...Object.keys(ShellAuthenticationApi.groups),
     'symmy',
     'paymentNotifications',
@@ -71,6 +73,7 @@ it('shares each browser group with the server and mounts the ingress groups only
     expect(ShellServerApi.groups[group.identifier]).toBe(group);
   }
   expect(ShellServerApi.groups.symmy).toBe(SymmyIngressGroup);
+  expect(ShellServerApi.groups.corePublicMedia).toBe(PublicMediaGroup);
 });
 
 it('wraps every assembled Symmy endpoint in its authentication inside the defect boundary', () => {
@@ -154,8 +157,10 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     executeAttachTenantTheme: '/core/actions/attach-tenant-theme',
     executeChangeDocumentLink: '/core/actions/change-document-link',
     executeConfirmAsset: '/core/actions/confirm-asset',
+    executeGrantPublicUse: '/core/actions/grant-public-use',
     executeLegalEntityDetail: '/core/reads/legal-entity-detail',
     executeRenameDisplayFilename: '/core/actions/rename-display-filename',
+    executeRevokePublicUse: '/core/actions/revoke-public-use',
     executeSaveTenantTheme: '/core/actions/save-tenant-theme',
     executeTenantTheme: '/core/reads/tenant-theme',
     executeUploadAsset: '/core/actions/upload-asset',

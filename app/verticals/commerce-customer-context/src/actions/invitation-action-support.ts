@@ -30,7 +30,7 @@ const requireExpiryWithinLifetime = (expiresAt: string): Effect.Effect<void, Cou
       if (expiresAt <= DateTime.formatIso(now)) {
         return invalidExpiry('An invitation must expire in the future');
       }
-      return expiresAt > DateTime.formatIso(DateTime.add(now, INVITATION_MAX_LIFETIME))
+      return expiresAt > now.pipe(DateTime.add(INVITATION_MAX_LIFETIME), DateTime.formatIso)
         ? invalidExpiry('An invitation must expire no later than 7 days from now')
         : Effect.void;
     }),

@@ -307,7 +307,7 @@ const rowsOf = (settled: readonly SettledEvidence[]) =>
   );
 
 const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
-  Exit.isSuccess(exit) ? undefined : Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  Exit.isSuccess(exit) ? undefined : exit.cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
 
 const allowedRow = { outcome: 'allowed', outcomeCode: 'read_allowed', outcomeStage: 'evidence' };
 const callRow = {
@@ -494,7 +494,7 @@ it.effect('keeps an owner denial whose transaction then fails to roll back', () 
               .pipe(
                 Effect.tapCause((cause) =>
                   Effect.sync(() => {
-                    moduleSaw = Option.getOrUndefined(Cause.findErrorOption(cause));
+                    moduleSaw = cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
                   }),
                 ),
                 Effect.map(answered),
@@ -721,7 +721,7 @@ it.effect('bounds a run that makes no call and opens no transaction by the budge
         ),
       );
       yield* TestClock.adjust(Duration.millis(READ_EXECUTION_BUDGET.maxDurationMillis));
-      const waited = yield* Effect.forkChild(Fiber.await(fiber).pipe(Effect.timeoutOption('1 second')));
+      const waited = yield* fiber.pipe(Fiber.await, Effect.timeoutOption('1 second'), Effect.forkChild);
       yield* TestClock.adjust('1 second');
       const exit = yield* Fiber.join(waited);
       expect(Option.isSome(exit)).toBe(true);

@@ -57,6 +57,8 @@
     "./manage-commitment-confirmation": "./src/actions/manage-commitment-confirmation.ts",
     "./manage-commitment-confirmation/api": "./src/apis/manage-commitment-confirmation-action.ts",
     "./manage-commitment-confirmation/client": "./src/api/manage-commitment-confirmation-client.ts",
+    "./public-offer-price": "./src/apis/public-offer-price.ts",
+    "./public-offer-price/client": "./src/api/public-offer-price-client.ts",
     "./quotation-verification": "./src/apis/quotation-verification.ts",
     "./quotation-verification/client": "./src/api/quotation-verification-client.ts",
     "./commitment-confirmation-verification": "./src/apis/commitment-confirmation-verification.ts",
@@ -72,7 +74,7 @@
     "@app/party-registry-contracts": "workspace:*",
     "@app/price-group-catalog-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
-    "effect": "4.1.4"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
@@ -86,7 +88,8 @@
       "current-supported-currencies",
       "price-definition",
       "commitment-confirmation-verification",
-      "quotation-verification"
+      "quotation-verification",
+      "public-offer-price"
     ],
     "moduleId": "commerce.pricing",
     "packageName": "@app/pricing"
