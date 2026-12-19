@@ -74,6 +74,7 @@ import { configurationRevisions } from '../../src/database/schema.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 
 const storefrontKey = 'commerce.search.storefront-search-configuration-draft.save';
+const tenantKey = 'commerce.search.tenant-search-configuration-draft.save';
 const moduleKey = saveStorefrontSearchConfigurationDraftAction.descriptor.owningModuleKey;
 // The gate decides before composition admission, so no authority row is published.
 const COMPOSITION_REVISION = 'c'.repeat(64);
@@ -304,6 +305,20 @@ it.live(
           ]),
         );
         expect(yield* scenario.revisionCount).toBe(0);
+
+        const tenantLayer = yield* scenario.saveTenant(restrictedId);
+        assert(Result.isFailure(tenantLayer));
+        expect(Schema.is(ActionPermissionDenied)(tenantLayer.failure)).toBe(true);
+        expect(yield* scenario.revisionCount).toBe(0);
+
+        const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a');
+        expect(Result.isFailure(granted) && Schema.is(ActionPermissionDenied)(granted.failure)).toBe(false);
+        expect(yield* scenario.decisionsOf(restrictedId)).toEqual(
+          expect.arrayContaining([
+            { capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-a' },
+            { capabilityKey: tenantKey, outcome: 'DENIED', target: null },
+          ]),
+        );
       }),
     ).pipe(
       Effect.provide(
