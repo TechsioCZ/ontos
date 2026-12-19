@@ -30,6 +30,8 @@ Six seam refusals are decided before the engine is read: `deny.declaration_missi
 
 `list` is how a row-scoped read enforces O25. The engine returns a `ListAccessPredicate`; the runtime passes it as the optional fourth parameter of the read's `ReadServiceFactory` and on the handler context as `listAccess`, and the owner applies it inside its own query. It is present exactly for a row-scoped read decided by the gate; it is absent for a detail or scope-wide read, and an owner factory that both an Action and a read build simply declares no fourth parameter. An empty `groups` list means every row of the scope is visible, and the gate never answers an allowed list without a predicate. An owner list query never fetches rows and filters them afterwards, and never sorts or filters by a field the actor cannot read.
 
+An Action that also needs a second capability asks this gate from inside its own transaction with `context.decideOwnAccess`. The `ActionRuntime` provides it, bound to the request's principal, scope and time, and an owner fails closed without it. It has two callers, both in Core Media: the document link (download permission) and the content disposal request (permission to record the outcome). See [Action Execution](ACTIONS.md#a-second-capability-of-the-same-request).
+
 ## Entrypoint classification
 
 Every descriptor declares exactly one `authorization` classification:
