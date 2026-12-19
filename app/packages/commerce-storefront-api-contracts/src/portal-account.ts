@@ -8,6 +8,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import { StorefrontCustomerEnrollmentStateSchema } from './customer-enrollments.ts';
 import { publicRead } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { StorefrontCurrencyCodeSchema } from './price.ts';
@@ -89,7 +90,7 @@ export type StorefrontPortalAccount = typeof StorefrontPortalAccountSchema.Type;
 /** Where the account's own enrollment stands; its Attempt, Party and provider identifiers stay with the realm. */
 export const StorefrontPortalEnrollmentSchema = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  state: Schema.Literals(['IN_PROGRESS', 'VERIFICATION_REQUIRED', 'COMPLETE', 'RECONCILIATION_REQUIRED', 'TERMINATED']),
+  state: StorefrontCustomerEnrollmentStateSchema,
 });
 export type StorefrontPortalEnrollment = typeof StorefrontPortalEnrollmentSchema.Type;
 

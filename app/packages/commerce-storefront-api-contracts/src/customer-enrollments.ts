@@ -51,6 +51,7 @@ export const StorefrontCustomerEnrollmentStateSchema = Schema.Literals([
   'COMPLETE',
   'RECONCILIATION_REQUIRED',
   'TERMINATED',
+  'FAILED',
 ]);
 
 export const StorefrontCustomerEnrollmentSchema = Schema.Struct({

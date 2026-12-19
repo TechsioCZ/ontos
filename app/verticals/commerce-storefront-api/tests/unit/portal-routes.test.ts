@@ -185,6 +185,16 @@ describe('demo portal routes: one fixed realm operation each', () => {
     }),
   );
 
+  it.live('RD-92: a failed enrollment is readable so the customer can explicitly restart it', () =>
+    Effect.gen(function* failedEnrollment() {
+      const owner = realm(new Map([['GET /enrollment/current', () => json(200, { ...enrollment, state: 'FAILED' })]]));
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owner);
+      const answer = yield* wire.send(read('/portal-account/enrollment'));
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual({ revision: 3, state: 'FAILED' });
+    }),
+  );
+
   it.live('RD-92 RD-93 RD-94: answers only the public fields of each read', () =>
     Effect.gen(function* reads() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, realm());
