@@ -3,6 +3,7 @@
 // @ontos-module-id commerce.storefront-api
 import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
+import type { HttpApi } from 'effect/http-api';
 // <generated-module-manifest-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
 import { CustomerEnrollmentDetailChannelApi } from '@app/commerce-storefront-api-contracts/customer-enrollment-detail';
@@ -35,41 +36,20 @@ import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts
 import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
 import { SearchChannelApi } from '@app/commerce-storefront-api-contracts/search';
 // </generated-module-manifest-imports>
+import type { StorefrontGroups } from '@app/commerce-storefront-api-contracts/storefront-api';
+
+/**
+ * The manifest's channel APIs, named by the one group union the contracts package defines: a key exists for each
+ * group identifier and the API under it mounts exactly that group. A channel API added to the union without being
+ * listed in the generated slot below fails this type instead of drifting from a hand-kept list.
+ */
+type StorefrontChannelApiMap = {
+  readonly [Group in StorefrontGroups as Group['identifier']]: HttpApi.HttpApi<string, Group>;
+};
 
 interface CommerceStorefrontApiManifest extends Omit<OntosModuleManifestInput, 'publicSurface'> {
   readonly publicSurface: Omit<OntosModuleManifestInput['publicSurface'], 'api'> & {
-    readonly api: {
-      readonly contents: typeof ContentsChannelApi;
-      readonly context: typeof ContextChannelApi;
-      readonly 'counterparty-access': typeof CounterpartyAccessChannelApi;
-      readonly 'counterparty-access-change': typeof CounterpartyAccessChangeChannelApi;
-      readonly 'counterparty-address-book': typeof CounterpartyAddressBookChannelApi;
-      readonly 'counterparty-invitation': typeof CounterpartyInvitationChannelApi;
-      readonly 'counterparty-invitation-detail': typeof CounterpartyInvitationDetailChannelApi;
-      readonly 'counterparty-payment-terms': typeof CounterpartyPaymentTermsChannelApi;
-      readonly 'counterparty-profile': typeof CounterpartyProfileChannelApi;
-      readonly 'customer-enrollment-detail': typeof CustomerEnrollmentDetailChannelApi;
-      readonly 'customer-enrollments': typeof CustomerEnrollmentsChannelApi;
-      readonly 'invitation-acceptance': typeof InvitationAcceptanceChannelApi;
-      readonly markets: typeof MarketsChannelApi;
-      readonly me: typeof MeChannelApi;
-      readonly 'portal-account': typeof PortalAccountChannelApi;
-      readonly 'portal-account-changes': typeof PortalAccountChangesChannelApi;
-      readonly products: typeof ProductsChannelApi;
-      readonly 'retail-address-book': typeof RetailAddressBookChannelApi;
-      readonly 'retail-consent-change': typeof RetailConsentChangeChannelApi;
-      readonly 'retail-consents': typeof RetailConsentsChannelApi;
-      readonly 'retail-payment-term-preference': typeof RetailPaymentTermPreferenceChannelApi;
-      readonly 'retail-payment-terms': typeof RetailPaymentTermsChannelApi;
-      readonly 'retail-product-price': typeof RetailProductPriceChannelApi;
-      readonly 'retail-profile': typeof RetailProfileChannelApi;
-      readonly search: typeof SearchChannelApi;
-      readonly 'storefront-catalog-reads': typeof StorefrontCatalogReadsChannelApi;
-      readonly 'storefront-inquiries': typeof StorefrontInquiriesChannelApi;
-      readonly 'storefront-live-changes': typeof StorefrontLiveChangesChannelApi;
-      readonly 'storefront-merchandise': typeof StorefrontMerchandiseChannelApi;
-      readonly 'storefront-orders': typeof StorefrontOrdersChannelApi;
-    };
+    readonly api: StorefrontChannelApiMap;
   };
 }
 
