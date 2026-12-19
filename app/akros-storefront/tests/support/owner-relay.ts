@@ -1,4 +1,4 @@
-import { akrosStorefrontKeyMayRead } from "@app/merchandise-storefront-contracts/storefront-records";
+import { akrosStorefrontKeyMayRead } from "@app/merchandise-storefront-contracts/storefront-records-access";
 import { Option, Result, Schema } from "effect";
 import { vi } from "vitest";
 

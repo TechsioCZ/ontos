@@ -35,6 +35,7 @@
     "./resources/sync-admission": "./shared/resources/sync-admission.ts",
     "./symmy-admission-owner-operations": "./shared/domain/symmy-admission-owner-operations.ts",
     "./symmy-internal-contracts": "./shared/symmy-internal-contracts.ts",
+    "./symmy-product-batch": "./shared/domain/symmy-product-batch.ts",
     "./symmy-route-original-workloads": "./shared/domain/symmy-route-workload-policy.ts",
     "./symmy-source-name-ownership": "./shared/domain/symmy-source-name-ownership.ts",
     "./symmy-source-selector": "./shared/domain/symmy-source-selector.ts",
