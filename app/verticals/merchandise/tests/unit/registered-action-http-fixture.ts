@@ -1,3 +1,4 @@
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { bindActionTestServices } from '@app/core-runtime/testing/actions';
 import type { ActionTestHarnessOptions } from '@app/core-runtime/testing/actions';
 import { Effect, Layer } from 'effect';
@@ -126,6 +127,7 @@ export const makeFixture = (options: Pick<ActionTestHarnessOptions, 'access' | '
         gateway.requestLayer,
         Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
         unusedStaffWriters,
+        Layer.mock(AccessDecisionGate, {}),
       ),
     );
     const router = yield* Effect.acquireRelease(

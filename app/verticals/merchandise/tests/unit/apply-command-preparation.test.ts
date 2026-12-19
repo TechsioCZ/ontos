@@ -1,3 +1,4 @@
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { cleanupDemoAction } from '../../src/actions/cleanup-demo.action.ts';
 import {
   ActiveApplicationCompositionService,
@@ -43,6 +44,7 @@ const payload = Schema.decodeUnknownSync(ManageCatalogPayloadSchema)({
 });
 const referenceBoundary = Layer.mergeAll(
   unusedStaffWriters,
+  Layer.mock(AccessDecisionGate, {}),
   Layer.succeed(
     ActiveApplicationCompositionService,
     makeActiveApplicationCompositionService(Effect.die('Unexpected active composition read')),

@@ -32,6 +32,7 @@ import { TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 
 const unusedRuntimeDependencies = Layer.mergeAll(
   unusedStaffWriters,
+  Layer.mock(AccessDecisionGate, {}),
   Layer.succeed(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
   Layer.succeed(
     ActiveApplicationCompositionService,

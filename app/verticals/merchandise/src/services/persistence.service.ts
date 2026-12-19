@@ -4641,6 +4641,37 @@ const productVersionAfter = (state: MerchandiseState, command: MerchandiseComman
   return product === undefined ? {} : { updatedAt: product.updatedAt };
 };
 
+const configureFeed = (
+  state: MerchandiseState,
+  command: Extract<MerchandiseCommand, { readonly _tag: 'ConfigureFeed' }>,
+): Effect.Effect<MerchandiseChange> => {
+  const { access, feed, marketId, storefrontAppId } = command;
+  const settings = state.storefrontCatalogSettings ?? {};
+  const current = settings[storefrontAppId];
+  const locks = current?.feedLocks ?? [];
+  const others = locks.filter((lock) => lock.feed !== feed || lock.marketId !== marketId);
+  if (others.length === locks.length && access === 'public') {
+    return Effect.succeed({ entityIds: [], state });
+  }
+  if (access !== 'public') {
+    others.push(marketId === undefined ? { feed, tokenDigest: access } : { feed, marketId, tokenDigest: access });
+  }
+  return Effect.succeed({
+    entityIds: [],
+    state: {
+      ...state,
+      storefrontCatalogSettings: {
+        ...settings,
+        [storefrontAppId]: {
+          mainSourceProductsOnly: mainSourceProductsOnlyFor(settings, storefrontAppId),
+          ...current,
+          feedLocks: others,
+        },
+      },
+    },
+  });
+};
+
 const commandChange = (
   state: MerchandiseState,
   command: MerchandiseCommand,
@@ -4667,34 +4698,8 @@ const commandChange = (
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
   }
-  // Outside the matcher because its pipe() is typed for at most 20 steps. Keeping the state reference when the value is
-  // already in force makes the command a no-op without a new revision.
   if (Predicate.isTagged(command, 'ConfigureFeed')) {
-    const { access, feed, marketId, storefrontAppId } = command;
-    const settings = state.storefrontCatalogSettings ?? {};
-    const current = settings[storefrontAppId];
-    const locks = current?.feedLocks ?? [];
-    const others = locks.filter((lock) => lock.feed !== feed || lock.marketId !== marketId);
-    if (others.length === locks.length && access === 'public') {
-      return Effect.succeed({ entityIds: [], state });
-    }
-    if (access !== 'public') {
-      others.push(marketId === undefined ? { feed, tokenDigest: access } : { feed, marketId, tokenDigest: access });
-    }
-    return Effect.succeed({
-      entityIds: [],
-      state: {
-        ...state,
-        storefrontCatalogSettings: {
-          ...settings,
-          [storefrontAppId]: {
-            mainSourceProductsOnly: mainSourceProductsOnlyFor(settings, storefrontAppId),
-            ...current,
-            feedLocks: others,
-          },
-        },
-      },
-    });
+    return configureFeed(state, command);
   }
   if (Predicate.isTagged(command, 'ConfigureStorefrontCatalog')) {
     return Effect.succeed({
