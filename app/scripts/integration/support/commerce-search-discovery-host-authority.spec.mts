@@ -82,7 +82,7 @@ const sharedStaffCapabilities = [
   'commerce.catalog.variant-attribute-override.set',
   'commerce.catalog.variant-allowed-values.govern',
 ];
-const capabilityKeys = [
+const grantedCapabilityKeys = [
   ...sharedStaffCapabilities,
   'commerce.search.search-lexicon-draft.save',
   'commerce.search.search-merchandising-draft.save',
@@ -151,7 +151,20 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   providerOrigin: string,
   /** Further owners started in this host, each with its own relay credential. */
   extraOwners: readonly 'party-registry'[] = [],
+  /** Install Search's address consumer identity and the Registry administration capabilities a link proof needs. */
+  options: { readonly links?: boolean } = {},
 ) {
+  const capabilityKeys =
+    options.links === true
+      ? [
+          ...grantedCapabilityKeys,
+          'commerce.storefront-registry.storefront-host.claim',
+          'commerce.storefront-registry.storefront-language.change',
+          'commerce.storefront-registry.storefront-application.revise',
+          'commerce.storefront-registry.storefront-address.change',
+          'commerce.storefront-registry.storefront-reader.manage',
+        ]
+      : grantedCapabilityKeys;
   const database = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
     mode: 'schema-only',
@@ -424,6 +437,25 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   }
   const { credentials } = initial;
   const bindingReaderKey = yield* managedKey('D26 CCC binding reader', bindingReaderId);
+  // A dedicated service Principal with its own managed key and address-reader workload, as Search uses on a deployment.
+  const searchAddressReader =
+    options.links === true
+      ? yield* Effect.gen(function* addressReader() {
+          const principalId = randomUUID();
+          yield* admin`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+            values (${principalId}, ${first.tenantId}, 'service', 'D26 Search address reader', 'active')`;
+          yield* admin`insert into core.access_workload_bindings
+              (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
+            values (${randomUUID()}, ${randomUUID()}, ${first.tenantId}, ${principalId},
+              'commerce.storefront-registry.address-reader', 'active')`;
+          const key = yield* managedKey('D26 Search address reader', PrincipalIdSchema.make(principalId));
+          return {
+            apiKey: Redacted.value(key.secret),
+            principalId,
+            tenantId: first.tenantId,
+          };
+        })
+      : undefined;
   // Business buyers: one access administrator of the companies and one buyer each for A, B and C, all signed out.
   const companyPeople = yield* Effect.cached(
     Effect.gen(function* companyPeople() {
@@ -508,6 +540,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         yield* PgClient.make({ url: Redacted.make(database.connections.runtime.connectionString) }),
       ),
     ),
+    searchAddressReader,
     second,
     signPreviewStaff: () =>
       shell.issueFixtureSetupGateway({ audience: searchAudience, legalEntityId: first.legalEntityId }).pipe(
