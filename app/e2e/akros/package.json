@@ -1,0 +1,26 @@
+{
+  "name": "akros-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Repeatable end-to-end regression suite for the AKROS and N1 storefronts, built on the e2e framework (deterministic steps only).",
+  "engines": {
+    "node": ">=24.8"
+  },
+  "scripts": {
+    "install:browser": "e2e-web install chromium",
+    "install:browser:ci": "e2e-web install chromium --with-deps",
+    "run": "e2e run",
+    "run:desktop": "e2e run --target desktop",
+    "run:mobile": "e2e run --target mobile",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@e2e-dev/core": "0.26.1",
+    "@e2e-dev/html-reporter": "0.0.4",
+    "@e2e-dev/web": "0.17.2",
+    "@types/node": "26.6.12",
+    "e2e": "0.26.1",
+    "typescript": "7.1.2"
+  }
+}
