@@ -22,7 +22,8 @@ import { typedPrefix } from './staff.mts';
  * Category or article. The proof checks the address Search returned, then opens it as an anonymous visitor (no token,
  * no cookie, redirects reported and never followed) and requires the page to be that exact record: its heading is
  * the hit's name, a Product page offers a Variant only that Product has, and an exact-Variant link opens with that
- * Variant marked current. Where the deployed storefront serves no such page the check is BLOCKED, never PASS.
+ * Variant marked current. Category and article links are followed on the suggestion groups' run Categories and Content.
+ * Where the deployed storefront serves no such page the check is BLOCKED, never PASS.
  */
 
 const PHASE = 'storefront';
@@ -216,12 +217,10 @@ const productTargets = (source: string, items: readonly StorefrontSearchProduct[
       : [];
   });
 
-/** Every hit kind an answer carries: the run Product, exact choices, Categories and articles. */
-export const linkTargets = (full: Exchange, suggestions: Exchange, product: LinkedProduct): readonly LinkTarget[] => {
-  const fromFull = Option.match(full.status === 200 ? fullAnswer(full.body) : Option.none(), {
+const groupTargets = (full: Exchange): LinkTarget[] =>
+  Option.match(full.status === 200 ? fullAnswer(full.body) : Option.none(), {
     onNone: (): LinkTarget[] => [],
-    onSome: ({ categories, content, products }) => [
-      ...productTargets(FULL_SEARCH, products.items, product),
+    onSome: ({ categories, content }) => [
       ...(categories.state === 'ready' ? categories.items : []).map((item): LinkTarget => ({
         id: item.categoryId,
         kind: 'category',
@@ -238,6 +237,12 @@ export const linkTargets = (full: Exchange, suggestions: Exchange, product: Link
       })),
     ],
   });
+/** Every hit kind an answer carries: the run Product, exact choices, Categories and articles. */
+export const linkTargets = (full: Exchange, suggestions: Exchange, product: LinkedProduct): readonly LinkTarget[] => {
+  const fromFull = Option.match(full.status === 200 ? fullAnswer(full.body) : Option.none(), {
+    onNone: (): LinkTarget[] => [],
+    onSome: ({ products }) => [...productTargets(FULL_SEARCH, products.items, product), ...groupTargets(full)],
+  });
   const fromSuggestions = Option.match(
     suggestions.status === 200 ? suggestionsAnswer(suggestions.body) : Option.none(),
     {
@@ -252,11 +257,8 @@ export const linkTargets = (full: Exchange, suggestions: Exchange, product: Link
 };
 
 const UNSEEN = {
-  category:
-    'a Category hit (category.mts grants a Guest Category label; the reference storefront renders no Category page)',
-  content: 'an article hit (content.mts publishes one)',
   variant: 'a hit with an exact Variant (a code search: exact-codes.mts)',
-} satisfies Readonly<Record<Exclude<LinkKind, 'product'>, string>>;
+} satisfies Readonly<Record<'variant', string>>;
 
 /**
  * Follows the link of every hit the run Product's full search and suggestions answer, and of the exact-Variant hits
@@ -283,6 +285,24 @@ export const runLinkChecks = (read: GuestRead, product: LinkedProduct, exactHits
     for (const [kind, needed] of Object.entries(UNSEEN)) {
       if (!targets.some((target) => target.kind === kind)) {
         yield* record(check(PHASE, `${kind} link`, 'BLOCKED', { expected: `${needed} in this run` }));
+      }
+    }
+  });
+
+const GROUP_UNSEEN = {
+  category: 'a ready Full Search Category group naming a run Category',
+  content: 'a ready Full Search Content group naming a run article',
+} as const;
+/** Follows every Category and article hit of the suggestion groups' run word. */
+export const runGroupLinkChecks = (full: Exchange) =>
+  Effect.gen(function* groupLinks() {
+    const targets = groupTargets(full);
+    for (const target of targets) {
+      yield* followLink(target);
+    }
+    for (const [kind, needed] of Object.entries(GROUP_UNSEEN)) {
+      if (!targets.some((target) => target.kind === kind)) {
+        yield* record(check(PHASE, `${kind} link`, 'BLOCKED', { expected: needed, ...httpStatusField(full.status) }));
       }
     }
   });

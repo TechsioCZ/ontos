@@ -13,7 +13,7 @@ import {
   judgeSuggestionsLeak,
   runLeakSuite,
 } from './leak.mts';
-import { judgeAddress, judgePage, runLinkChecks } from './links.mts';
+import { judgeAddress, judgePage, runGroupLinkChecks, runLinkChecks } from './links.mts';
 import type { LinkTarget } from './links.mts';
 import { Outcome, classifyAnswer, isCatchingUp, newTally, readAnswered, runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
@@ -434,16 +434,62 @@ it.effect('accepts only an available https address that keeps the exact choice a
   }),
 );
 
-it.effect('follows the run Product link of both routes anonymously and blocks the hit kinds this run did not see', () =>
-  Effect.gen(function* links() {
-    const url = 'https://shop.example.invalid/orchidej';
-    const linked = { ...hit(productId), link: { state: 'available', url } };
-    const { read } = scriptedReader([
-      full([linked], { total: 1 }),
-      suggestions([{ group: 'PRODUCTS', items: [linked] }]),
-    ]);
+it.effect(
+  'follows the run Product link of both routes anonymously and blocks an exact-Variant kind this run did not see',
+  () =>
+    Effect.gen(function* links() {
+      const url = 'https://shop.example.invalid/orchidej';
+      const linked = { ...hit(productId), link: { state: 'available', url } };
+      const { read } = scriptedReader([
+        full([linked], { total: 1 }),
+        suggestions([{ group: 'PRODUCTS', items: [linked] }]),
+      ]);
+      const opened: { readonly authorization: string | null; readonly url: string }[] = [];
+      const pages = [productPage(false), productPage(false, 'Jiný produkt')];
+      const http = HttpClient.make((request, address) => {
+        opened.push({ authorization: request.headers['authorization'] ?? null, url: address.href });
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(pages.shift() ?? '', { headers: { 'content-type': 'text/html' } }),
+          ),
+        );
+      });
+      yield* runLinkChecks(read, { marker, productId, productName, variantId }).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+      );
+      expect(opened).toEqual([
+        { authorization: null, url },
+        { authorization: null, url },
+      ]);
+      const recorder = yield* ProofRecorder;
+      expect((yield* recorder.checks).map(({ step, verdict }) => [step, verdict])).toEqual([
+        ['full search Product link opens that exact Product', 'PASS'],
+        ['suggestions Product link opens that exact Product', 'FAIL'],
+        ['variant link', 'BLOCKED'],
+      ]);
+      expect(yield* recorder.needsOnDev).toEqual([]);
+    }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
+it.effect("follows every Category and article link of the group word's Full Search", () =>
+  Effect.gen(function* groupLinks() {
+    const categoryUrl = 'https://shop.example.invalid/c';
+    const articleUrl = 'https://shop.example.invalid/a';
+    const answer = full([], {
+      categories: ready([{ categoryId, link: { state: 'available', url: categoryUrl }, name: 'Misky' }]),
+      content: ready([
+        {
+          contentId: 'c-1',
+          language: 'cs',
+          link: { state: 'available', url: articleUrl },
+          name: 'Péče',
+          useKey: 'navod',
+        },
+      ]),
+    });
     const opened: { readonly authorization: string | null; readonly url: string }[] = [];
-    const pages = [productPage(false), productPage(false, 'Jiný produkt')];
+    const pages = ['<main><h1>Misky</h1></main>', '<main><h1>Péče</h1></main>'];
     const http = HttpClient.make((request, address) => {
       opened.push({ authorization: request.headers['authorization'] ?? null, url: address.href });
       return Effect.succeed(
@@ -453,21 +499,27 @@ it.effect('follows the run Product link of both routes anonymously and blocks th
         ),
       );
     });
-    yield* runLinkChecks(read, { marker, productId, productName, variantId }).pipe(
-      Effect.provideService(HttpClient.HttpClient, http),
-    );
+    yield* runGroupLinkChecks(answer).pipe(Effect.provideService(HttpClient.HttpClient, http));
     expect(opened).toEqual([
-      { authorization: null, url },
-      { authorization: null, url },
+      { authorization: null, url: categoryUrl },
+      { authorization: null, url: articleUrl },
     ]);
     const recorder = yield* ProofRecorder;
     expect((yield* recorder.checks).map(({ step, verdict }) => [step, verdict])).toEqual([
-      ['full search Product link opens that exact Product', 'PASS'],
-      ['suggestions Product link opens that exact Product', 'FAIL'],
+      ['full search Category link opens that exact Category', 'PASS'],
+      ['full search article link opens that exact article', 'PASS'],
+    ]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+it.effect('blocks the Category and article link when Full Search turned those groups off', () =>
+  Effect.gen(function* disabledLinks() {
+    yield* runGroupLinkChecks(full([], { categories: disabled, content: disabled })).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+    );
+    const recorder = yield* ProofRecorder;
+    expect((yield* recorder.checks).map(({ step, verdict }) => [step, verdict])).toEqual([
       ['category link', 'BLOCKED'],
       ['content link', 'BLOCKED'],
-      ['variant link', 'BLOCKED'],
     ]);
-    expect(yield* recorder.needsOnDev).toEqual([]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
