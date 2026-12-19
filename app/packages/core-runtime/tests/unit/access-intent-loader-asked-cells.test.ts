@@ -36,6 +36,23 @@ const scripted =
     if (statement.includes('current_user')) {
       return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenant }]);
     }
+    if (statement.includes('"access_catalog_snapshots"')) {
+      // One release holds the asked capability, so a cell can rest on its lineage.
+      return Effect.succeed([
+        {
+          catalogSnapshotId: '00000000-0000-4000-8000-000000000011',
+          entry: {
+            key: 'finance.invoice.void',
+            kind: 'action',
+            modes: ['run'],
+            moduleKey: 'finance.invoice',
+            placement: { group: 'invoices', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+        },
+      ]);
+    }
     if (statement.includes('"access_role_revisions"')) {
       revisionReads.push({ params, statement });
       return Effect.succeed([]);
