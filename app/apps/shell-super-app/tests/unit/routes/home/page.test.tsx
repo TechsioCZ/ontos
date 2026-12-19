@@ -407,6 +407,39 @@ it.live('a late answer for the same text in an older composition or locale never
   }).pipe(Effect.provide(bff.browser));
 });
 
+it.live('a suggestion answered under an older composition or locale leaves the panel when the context changes', () => {
+  const first = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const second = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const third = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const gates = [first, second, third] as const;
+  let requested = 0;
+  const bff = makeShellBff({
+    suggestions: () => {
+      const gate = gates[requested];
+      requested += 1;
+      return gate === undefined ? Effect.die('Unexpected suggestion request') : Deferred.await(gate);
+    },
+  });
+  return Effect.gen(function* contextSwitch() {
+    const view = render(suggestionProbe('1'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
+    yield* Deferred.succeed(first, suggestionAnswer('unit-first', 'Unit first'));
+    yield* Effect.promise(() => screen.findByText('Unit first'));
+    view.rerender(suggestionProbe('2'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
+    // The answer of the previous composition is not shown while the new composition asks.
+    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit first')).toBeNull()));
+    yield* Deferred.succeed(second, suggestionAnswer('unit-second', 'Unit second'));
+    yield* Effect.promise(() => screen.findByText('Unit second'));
+    view.rerender(suggestionProbe('2'.repeat(64), 'cs'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(3)));
+    // Neither is the answer of the previous locale shown while the new locale asks.
+    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit second')).toBeNull()));
+    yield* Deferred.succeed(third, suggestionAnswer('unit-third', 'Unit third'));
+    yield* Effect.promise(() => screen.findByText('Unit third'));
+  }).pipe(Effect.provide(bff.browser));
+});
+
 it.live('a suggestion opens the record page its owner declared', () => {
   const unitId = Schema.decodeUnknownSync(ResourceIdSchema)('unit-1');
   const bff = makeShellBff({
