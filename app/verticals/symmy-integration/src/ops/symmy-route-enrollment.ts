@@ -49,6 +49,7 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updatePartyOperation,
 } from '../persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../persistence/symmy-price-list-plan.ts';
@@ -57,6 +58,8 @@ import {
   provisionStockItemOperation,
   readinessOperations,
   confirmGtinOperation,
+  bindInitialVariantOperation,
+  correctProductOperation,
   createProductOperation,
   createVariantOperation,
   updateProductOperation,
@@ -87,6 +90,9 @@ const priceGroupModule = 'pricing.price-group-catalog';
 const partyModule = 'party.registry';
 const customerModule = 'commerce.customer-context';
 const customerProfileSourceRead = 'commerce.customer-context.api.customer-profile-source';
+const partyProfileExportRead = 'party.registry.api.source-profile-export';
+const organizationRecordFactsRead = 'party.registry.api.organization-record-facts';
+const organizationIcoRead = 'commerce.customer-context.api.organization-customer-profile-ico';
 const priceWrites: ReadonlySet<string> = new Set([priceOperation.entrypointKey, reviseOperation.entrypointKey]);
 /** The price reads `readSymmyPriceBatchFacts` requires of the price list read route before it admits a REVISE price. */
 const revisionReads: readonly SymmyOwnerOperation[] = [
@@ -232,10 +238,10 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *
  * - productsBatch: the operations `buildSymmyProductPlan` and `priceContextOf` look up by entity kind; the Catalog
  *   source lookup the adapters make before and after a Catalog write (`readCatalogSourceProduct`,
- *   `verifyExistingCatalogTarget`) and the Shell makes with the integration principal for the Variant ids Catalog
- *   holds for a named product before it admits (`readSymmyProductCatalogFacts`); the association read the Shell makes
+ *   `verifyExistingCatalogTarget`) and the Shell makes with the integration principal for what Catalog holds for
+ *   each product before it admits (`readSymmyProductCatalogFacts`); the association read the Shell makes
  *   for a price that names a price group (`readSymmyProductPriceGroupFacts`). A products route enrolled without the
- *   Catalog source lookup replays what it admitted and admits no named product until it is enrolled again.
+ *   Catalog source lookup replays what it admitted and admits nothing new until it is enrolled again.
  * - priceListsBatchUpsert: the Price Group create and Price define `buildSymmyPriceListPlan` looks up; the catalog
  *   head read before a create (`readCatalogHead`) and the association read that resolves a created list
  *   (`readCreatedPriceGroup`).
@@ -349,18 +355,23 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
       admissionOperations: customerIntakeOperations,
       companyRequired: true,
       completePlans: [
-        [createPartyOperation, retailProfileOperation],
-        [createPartyOperation, onboardOperation, counterpartyProfileOperation],
+        [createPartyOperation, updatePartyOperation, retailProfileOperation],
+        [createPartyOperation, updatePartyOperation, onboardOperation, counterpartyProfileOperation],
       ],
       family: 'customers',
       operations: [
         executor(createPartyOperation, { required: true }),
         executor(onboardOperation),
-        executor(addContactOperation),
+        executor(updatePartyOperation, {
+          reads: [read(partyProfileExportRead), read(organizationRecordFactsRead)],
+        }),
+        executor(addContactOperation, { reads: [read(partyProfileExportRead)] }),
         executor(retailProfileOperation),
         executor(counterpartyProfileOperation),
         executor(addAddressOperation),
-        executor(organizationIcoOperation, { reads: [read(customerProfileSourceRead)] }),
+        executor(organizationIcoOperation, {
+          reads: [read(customerProfileSourceRead), read(organizationIcoRead)],
+        }),
       ],
       uniformEntityKind: true,
     },
@@ -416,6 +427,12 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
       family: 'products',
       operations: [
         executor(createProductOperation, { entityKind: 'PRODUCT', reads: [catalogSourceProducts], required: true }),
+        executor(bindInitialVariantOperation, {
+          entityKind: 'PRODUCT',
+          reads: [catalogSourceProducts],
+          required: true,
+        }),
+        executor(correctProductOperation, { entityKind: 'PRODUCT', reads: [catalogSourceProducts], required: true }),
         executor(categoryAssignmentOperation, { entityKind: 'PRODUCT', reads: [catalogSourceProducts] }),
         executor(updateProductOperation, { entityKind: 'PRODUCT', reads: [catalogSourceProducts] }),
         ...readinessOperations.flatMap((operation) =>

@@ -11,7 +11,6 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { ProductUuidSchema } from '@app/catalog/domain/product';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -32,7 +31,7 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
-import { assert, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { readSymmyProductCatalogFacts } from '../../apps/shell-super-app/api/symmy/product-batch-facts.ts';
 import { mapSymmyProductsBatchRequest } from '../../apps/shell-super-app/api/symmy/products-batch-public-contract.ts';
@@ -52,10 +51,7 @@ import {
 } from '../../verticals/catalog/shared/actions/create-variant.ts';
 import type { CreateVariantPayload } from '../../verticals/catalog/shared/actions/create-variant.ts';
 import { catalogApi } from '../../verticals/catalog/shared/api.ts';
-import {
-  CreateProductActionCommitIndeterminateProblemSchema,
-  CreateProductActionConflictProblemSchema,
-} from '../../verticals/catalog/shared/apis/create-product-action.ts';
+import { CreateProductActionCommitIndeterminateProblemSchema } from '../../verticals/catalog/shared/apis/create-product-action.ts';
 import { ultramodernApiMarker } from '../../verticals/catalog/shared/ultramodern-build.ts';
 import { createProductAction } from '../../verticals/catalog/src/actions/create-product.action.ts';
 import { createVariantAction } from '../../verticals/catalog/src/actions/create-variant.action.ts';
@@ -67,7 +63,6 @@ import { catalogRegistration } from '../../verticals/catalog/vertical.registrati
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import type { SymmyProductRows } from '../../verticals/symmy-integration/shared/domain/symmy-product-batch.ts';
-import { uuidFromDigest } from '../../verticals/symmy-integration/src/persistence/derived-identity.ts';
 import { buildSymmyProductPlan } from '../../verticals/symmy-integration/src/persistence/symmy-product-plan.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
@@ -80,8 +75,10 @@ const digest = (value: string) => Effect.succeed(createHash('sha256').update(val
 const sourceRouteId = '66666666-6666-4666-8666-666666666666';
 const namespace = 'variant-identity-products';
 const catalogModule = 'commerce.catalog';
+/** The plan of a held product when nothing differs. */
+const bindKey = 'product-bind';
+const boundOnly = [bindKey];
 const mappingVersion = 'mapping-v1';
-const productRecord = 'product:erpId:P-1';
 
 const operation = (entrypointKey: string, schemaVersion: string) => ({
   entrypointKey,
@@ -89,13 +86,20 @@ const operation = (entrypointKey: string, schemaVersion: string) => ({
   schemaVersion,
 });
 const templateOf = (issuerId: string) => {
-  const item = (entityKind: string, entrypointKey: string) => ({
-    effects: [{ effectKey: 'enrolled', operation: operation(entrypointKey, '2') }],
+  const item = (entityKind: string, operations: readonly ReturnType<typeof operation>[]) => ({
+    effects: operations.map((enrolled, index) => ({ effectKey: `enrolled-${index}`, operation: enrolled })),
     itemKey: `enrolled-${entityKind.toLowerCase()}`,
     source: { entityKind, issuerId, sourceNamespace: namespace, sourceRecordId: `enrolled-${entityKind}` },
   });
   return Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
-    items: [item('PRODUCT', 'commerce.catalog.create-product'), item('VARIANT', 'commerce.catalog.create-variant')],
+    items: [
+      item('PRODUCT', [
+        operation('commerce.catalog.create-product', '2'),
+        operation('commerce.catalog.bind-initial-variant-source', '1'),
+        operation('commerce.catalog.correct-product', '1'),
+      ]),
+      item('VARIANT', [operation('commerce.catalog.create-variant', '2')]),
+    ],
     sourceMappingVersion: mappingVersion,
     sourceRouteId,
   });
@@ -105,15 +109,18 @@ type ProductsBody = (typeof SymmyProductsBatchRequestSchema)['Encoded'];
 const body = (name: string, variants: EffectArray.NonEmptyReadonlyArray<string>): ProductsBody => ({
   products: [
     {
-      identifier: { type: 'erpId' as const, value: 'P-1' },
       name,
+      sku: 'P-1',
       variants: pipe(
         variants,
-        EffectArray.map((value) => ({ identifier: { type: 'variantId' as const, value } })),
+        EffectArray.map((sku) => ({ sku })),
       ),
     },
   ],
 });
+
+const effectKeysOf = (plan: SymmyFixtureExecutionPlan) =>
+  plan.items.flatMap(({ effects }) => effects.map(({ effectKey }) => effectKey));
 
 /** The Catalog payloads of a planned product: its create, and each further variant once the Product exists. */
 const plannedCreate = (plan: SymmyFixtureExecutionPlan) =>
@@ -341,7 +348,7 @@ it.live(
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch), Effect.map(Option.getOrThrow));
       const rowsOf = Effect.fn('VariantIdentity.rows')(function* rows(request: ProductsBody) {
         const decoded = yield* Schema.decodeUnknownEffect(SymmyProductsBatchRequestSchema)(request);
-        return yield* mapSymmyProductsBatchRequest(decoded, tenantId);
+        return yield* mapSymmyProductsBatchRequest(decoded);
       });
       /** One fresh admission: the facts as Catalog holds them now, then the plan built from them. */
       const admit = Effect.fn('VariantIdentity.admit')(function* admit(
@@ -390,9 +397,6 @@ it.live(
           Effect.flatMap(Schema.decodeUnknownEffect(Counts)),
           Effect.map(([row]) => row),
         );
-      const conflictOf = (plan: SymmyFixtureExecutionPlan) =>
-        plannedCreate(plan).pipe(Effect.flatMap(createProduct), Effect.flip);
-
       // The same record texts of two issuers are two Products with their own Variants.
       const first = yield* execute(yield* admit('issuer-a', 'key-a'));
       const second = yield* execute(yield* admit('issuer-b', 'key-b'));
@@ -400,69 +404,37 @@ it.live(
       expect(second.productId).not.toBe(first.productId);
       expect(yield* counts()).toEqual({ products: 2, variants: 4 });
 
-      // A Product created by an earlier plan, whose Variant ids did not name the source.
-      const unqualified = (variantRecord: string) =>
-        uuidFromDigest(
-          createHash('sha256')
-            .update(`variant\u0000${tenantId}\u0000${productRecord}\u0000${variantRecord}`)
-            .digest('hex'),
-        );
-      const legacyIds = ['variant:variantId:V-1', 'variant:variantId:V-2'].map(unqualified);
-      const [legacyInitial, legacyFurther] = legacyIds;
-      assert.isDefined(legacyInitial);
-      assert.isDefined(legacyFurther);
-      const nothingHeld = {
-        issuerId: 'issuer-c',
-        products: [],
-        recordNamespace: namespace,
-        routeScope: sourceRouteId,
-      };
-      const legacyPlan = yield* admit('issuer-c', 'key-legacy', undefined, {
-        ...nothingHeld,
-        products: [
-          {
-            recordId: productRecord,
-            variants: [
-              {
-                recordId: 'variant:variantId:V-1',
-                variantId: yield* Schema.decodeUnknownEffect(ProductUuidSchema)(legacyInitial),
-              },
-              {
-                recordId: 'variant:variantId:V-2',
-                variantId: yield* Schema.decodeUnknownEffect(ProductUuidSchema)(legacyFurther),
-              },
-            ],
-          },
-        ],
-      });
-      const legacy = yield* execute(legacyPlan);
-      expect(legacy.variantIds).toEqual(legacyIds);
-      const afterLegacy = yield* counts();
-      // A new id alone would change the create intent Catalog recorded.
-      const hashedAgain = yield* conflictOf(yield* admit('issuer-c', 'key-hashed', undefined, nothingHeld));
-      expect(Schema.is(CreateProductActionConflictProblemSchema)(hashedAgain)).toBe(true);
-      // Reading what Catalog holds keeps the targets under a new key.
-      expect(yield* execute(yield* admit('issuer-c', 'key-resent'))).toEqual(legacy);
-      expect(yield* counts()).toEqual(afterLegacy);
+      const afterFirst = yield* counts();
+      const heldIssuer = 'issuer-a';
+      const reordered = ['V-2', 'V-1'] as const;
+      // A re-send under a new key reads what Catalog holds and writes nothing.
+      expect(effectKeysOf(yield* admit(heldIssuer, 'key-resent'))).toEqual(boundOnly);
+      // A changed name is a correction of the same Product, and the cards in another order change nothing.
+      expect(effectKeysOf(yield* admit(heldIssuer, 'key-renamed', body('Renamed chair', reordered)))).toEqual([
+        bindKey,
+        'product-correct',
+      ]);
+      expect(effectKeysOf(yield* admit(heldIssuer, 'key-swapped', body('Chair', reordered)))).toEqual(boundOnly);
 
-      // A changed product and another initial variant are typed conflicts, never a second Product.
-      for (const changed of [body('Renamed chair', ['V-1', 'V-2']), body('Chair', ['V-2', 'V-1'])]) {
-        const conflict = yield* conflictOf(yield* admit('issuer-c', 'key-changed', changed));
-        expect(Schema.is(CreateProductActionConflictProblemSchema)(conflict)).toBe(true);
-      }
-      expect(yield* counts()).toEqual(afterLegacy);
-
-      // The create commits and its response is lost: a re-send reads the Product and asks for the same targets.
-      const lostPlan = yield* admit('issuer-d', 'key-lost');
-      const lostCreate = yield* plannedCreate(lostPlan);
+      // The create commits and its response is lost: a re-send reads the Product and creates only what is missing.
+      const lostCreate = yield* plannedCreate(yield* admit('issuer-d', 'key-lost'));
       fixture.faultNextTransaction('lost-ack');
       const lost = yield* createProduct(lostCreate).pipe(Effect.flip);
       expect(Schema.is(CreateProductActionCommitIndeterminateProblemSchema)(lost)).toBe(true);
       const resentPlan = yield* admit('issuer-d', 'key-after-loss');
-      expect((yield* plannedCreate(resentPlan)).variantId).toBe(lostCreate.variantId);
-      const recovered = yield* execute(resentPlan);
-      expect(recovered.variantIds[0]).toBe(lostCreate.variantId);
-      expect(yield* counts()).toEqual({ products: afterLegacy.products + 1, variants: afterLegacy.variants + 2 });
+      expect(effectKeysOf(resentPlan)).toEqual([bindKey, 'variant-create']);
+      const productRef = resentPlan.items[0]?.effects[0]?.originalTarget;
+      yield* Effect.forEach(
+        plannedVariants(resentPlan),
+        (payload) =>
+          Schema.decodeUnknownEffect(Schema.toType(CreateVariantPayloadSchema))({
+            ...payload,
+            classification: { ...payload.classification, productRef },
+            productRef,
+          }).pipe(Effect.flatMap(createVariant)),
+        { concurrency: 1 },
+      );
+      expect(yield* counts()).toEqual({ products: afterFirst.products + 1, variants: afterFirst.variants + 2 });
 
       // A refused read admits nothing.
       deniedAccess.deny(fixture.manager.principalId, 'commerce.catalog.catalog-source-products.read');

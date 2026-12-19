@@ -489,10 +489,10 @@ const stockUnitRef = {
 };
 const stockRow = (itemKey: string, observedAt = '2026-01-01T10:00:00Z') => ({
   businessObservedAt: observedAt,
-  itemKey,
   locationKey: 'warehouse-1',
-  quantity: { amount: '12.5', unitId: stockUnitRef.resourceId },
-  revision: 'r1',
+  quantity: '12.5',
+  revision: '1',
+  sku: itemKey,
   sourceReference: `erp-${itemKey}`,
 });
 /** What the transport hands to the dispatch: the decoded public rows, before any reference is built. */
@@ -588,13 +588,13 @@ const priceBatchJson = (prices: readonly unknown[]) => ({
 
 /** The public products body, and the rows the owner admission receives for it. */
 const publicProduct = {
-  identifier: { type: 'sku', value: 'SKU-1' },
   name: 'Public source product',
+  sku: 'SKU-1',
   variants: [
     {
-      identifier: { type: 'sku', value: 'SKU-1-A' },
       localized: [{ locale: 'en', name: 'Variant name' }],
       prices: [{ amount: '10.5', currencyCode: 'CZK' }],
+      sku: 'SKU-1-A',
     },
   ],
 };
@@ -671,6 +671,11 @@ const customersJson = (body: Schema.Json = publicCustomersBody) => ({
 });
 
 const texts = (count: number) => Array.from({ length: count }, (_, index) => ({ locale: `l${index}`, name: 'N' }));
+const pricedProduct = (index: number) => ({
+  name: 'P',
+  sku: `P-${index}`,
+  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK' }], sku: `P-${index}` }],
+});
 const productsJson = (body: Schema.Json = publicProductsBody) => ({
   body: JSON.stringify(body),
   headers: { 'content-type': 'application/json' },
@@ -789,14 +794,16 @@ it.effect('rejects the internal plan, authority overrides and credentials nested
       400,
     );
     expect((yield* submit({ products: [{ ...product, unknownField: true }] })).status).toBe(400);
-    expect((yield* submit({ products: [{ identifier: product.identifier, variants: product.variants }] })).status).toBe(
-      400,
-    );
+    expect((yield* submit({ products: [{ sku: product.sku, variants: product.variants }] })).status).toBe(400);
     expect((yield* submit({ products: [{ ...product, variants: [] }] })).status).toBe(400);
     expect((yield* submit({ products: [] })).status).toBe(400);
     expect(
       (yield* submit({
-        products: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => ({ name: 'P', variants: [{}] })),
+        products: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, (_, index) => ({
+          name: 'P',
+          sku: `P-${index}`,
+          variants: [{ sku: `P-${index}` }],
+        })),
       })).status,
     ).toBe(400);
     expect((yield* submit(publicProductsBody, '?contractVersion=INTERNAL_C14')).status).toBe(400);
@@ -823,10 +830,13 @@ it.effect(
             method: 'POST',
           }),
         );
-      expect((yield* submit({ products: [{ name: 'P', variants: [{ localized: texts(33) }] }] })).status).toBe(400);
-      const priced = { name: 'P', variants: [{ prices: [{ amount: '1', currencyCode: 'CZK' }] }] };
+      expect(
+        (yield* submit({ products: [{ name: 'P', sku: 'P', variants: [{ localized: texts(33), sku: 'P' }] }] })).status,
+      ).toBe(400);
       const overOnePlan = Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1;
-      expect((yield* submit({ products: Array.from({ length: overOnePlan }, () => priced) })).status).toBe(400);
+      expect(
+        (yield* submit({ products: Array.from({ length: overOnePlan }, (_, index) => pricedProduct(index)) })).status,
+      ).toBe(400);
       expect(server.authAttempts).toEqual([validKey, validKey]);
     }),
 );
@@ -2270,8 +2280,8 @@ it.effect('uses each approved route’s declared success status for internal fix
           items: isStock
             ? expectedItems.map((item, index) => ({
                 ...item,
-                itemKey: `item-${index + 1}`,
                 locationKey: 'warehouse-1',
+                sku: `item-${index + 1}`,
               }))
             : expectedItems.map((item, index) => ({ ...item, code: `group-${index + 1}` })),
         },
@@ -2366,8 +2376,8 @@ it.effect('serves the public stock batch route with one keyed result per row and
     const body = yield* Effect.promise(() => response.json());
     expect(body).toEqual({
       items: [
-        { ...accepted, itemKey: 'item-2', locationKey: 'warehouse-1', outcome: 'accepted' },
-        { ...stale, itemKey: 'item-1', locationKey: 'warehouse-9', outcome: 'not_accepted' },
+        { ...accepted, locationKey: 'warehouse-1', outcome: 'accepted', sku: 'item-2' },
+        { ...stale, locationKey: 'warehouse-9', outcome: 'not_accepted', sku: 'item-1' },
       ],
     });
     expect(JSON.stringify(body)).not.toContain('contractVersion');
@@ -2426,22 +2436,21 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
     expect((yield* post(valid, { 'idempotency-key': idempotencyKey })).status).toBe(401);
     const [row] = [stockRow('item-1')];
     const { quantity: _quantity, ...withoutQuantity } = row;
+    const { businessObservedAt: _observed, ...withoutObservedAt } = row;
     const bodies = [
-      ['a unit id that is not a UUID', { stock: [{ ...row, quantity: { amount: '1', unitId: 'u' } }] }],
-      ['a unit reference object', { stock: [{ ...row, quantity: { amount: '1', unitRef: stockUnitRef } }] }],
+      ['a quantity with a unit', { stock: [{ ...row, quantity: { amount: '1', unitId: stockUnitRef.resourceId } }] }],
+      ['a unit reference', { stock: [{ ...row, unitRef: stockUnitRef }] }],
       ['a row without quantity', { stock: [withoutQuantity] }],
       ['a row with a null field', { stock: [{ ...row, revision: null }] }],
       ['a contractVersion property', { contractVersion: 'INTERNAL_C14', stock: [row] }],
       ['a fixture identity', { fixtureId: 'internal-c14-fixture' }],
-      [
-        'a non-canonical amount',
-        { stock: [{ ...row, quantity: { amount: '12.50', unitId: stockUnitRef.resourceId } }] },
-      ],
-      ['a numeric amount', { stock: [{ ...row, quantity: { amount: 12, unitId: stockUnitRef.resourceId } }] }],
+      ['a non-canonical amount', { stock: [{ ...row, quantity: '12.50' }] }],
+      ['a numeric amount', { stock: [{ ...row, quantity: 12 }] }],
+      ['a revision without its observed time', { stock: [withoutObservedAt] }],
       ['a reservedQuantity property', { stock: [{ ...row, reservedQuantity: '1' }] }],
       ['an internal plan', { contractVersion: 'INTERNAL_C14', plan: { items: [] } }],
       ['an unknown property', { stock: [row], unknown: true }],
-      ['an unknown row property', { stock: [{ ...row, sku: 'a' }] }],
+      ['an unknown row property', { stock: [{ ...row, itemKey: 'a' }] }],
       ['an empty stock list', { stock: [] }],
       ['no stock list', {}],
       ['more rows than one plan holds', { stock: Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS + 1 }, () => row) }],
@@ -2452,7 +2461,7 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
     expect((yield* post(valid, authorized, '?contractVersion=INTERNAL_C14')).status).toBe(400);
     expect((yield* post(valid, authorized, '?limit=1')).status).toBe(400);
     expect((yield* post(valid, { ...authorized, 'idempotency-key': 'not a key' })).status).toBe(400);
-    const reflected = yield* post(JSON.stringify({ stock: [{ ...row, itemKey: validKey }] }), authorized);
+    const reflected = yield* post(JSON.stringify({ stock: [{ ...row, sku: validKey }] }), authorized);
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);
     expect(calls).toBe(0);
@@ -3287,7 +3296,7 @@ it.effect('maps a typed submit payload SchemaError to HTTP 400 after authenticat
     );
     const response = yield* Effect.promise(() =>
       server.request(SYMMY_ROUTES.productsBatch.path, {
-        body: JSON.stringify({ products: [{ name: 'Schema boundary', variants: [{}] }] }),
+        body: JSON.stringify({ products: [{ name: 'Schema boundary', sku: 'S', variants: [{ sku: 'S' }] }] }),
         headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
         method: 'POST',
       }),
@@ -3646,7 +3655,7 @@ it.effect('requires an exact idempotency key and rejects reflected credentials b
     expect((yield* submit({ ...common, 'idempotency-key': `job-${validKey}` })).status).toBe(400);
     const reflected = yield* submit(
       { ...common, 'idempotency-key': idempotencyKey },
-      productsJson({ products: [{ name: validKey, variants: [{}] }] }).body,
+      productsJson({ products: [{ name: validKey, sku: 'S', variants: [{ sku: 'S' }] }] }).body,
     );
     expect(reflected.status).toBe(400);
     expect(yield* Effect.promise(() => reflected.text())).not.toContain(validKey);

@@ -125,7 +125,12 @@ const withStore = <A, E>(
     Effect.scoped,
   );
 const source = { issuerId: 'identity-issuer', recordNamespace: 'identity-products' };
-const unnamed = { name: 'Unnamed chair', unsupported: [], variants: [{ localized: [], prices: [] }] };
+const table = {
+  identifier: { type: 'sku', value: 'TABLE' },
+  name: 'Table',
+  unsupported: [],
+  variants: [{ identifier: { type: 'sku', value: 'TABLE-1' }, localized: [], prices: [] }],
+};
 const chair = {
   identifier: { type: 'sku', value: 'CHAIR' },
   name: 'Chair',
@@ -144,27 +149,50 @@ const plannedVariantIds = (plan: SymmyPinnedJobPlan) =>
         ),
       ),
     );
+const plannedEffectKeys = (plan: SymmyPinnedJobPlan) =>
+  plan.items.flatMap(({ effects }) => effects.map(({ effectKey }) => effectKey));
 const heldVariantId = '99999999-9999-4999-8999-999999999999';
 
 type Catalog = readonly { readonly recordId: string; readonly variantId: string }[];
 const held: Catalog = [{ recordId: 'variant:sku:CHAIR-RED', variantId: heldVariantId }];
-const catalogFactsOf = (routeId: string, variants: Catalog) => ({
+const catalogFactsOf = (tenantId: string, routeId: string, variants: Catalog) => ({
   ...source,
-  products: variants.length === 0 ? [] : [{ recordId: 'product:sku:CHAIR', variants }],
+  products:
+    variants.length === 0
+      ? []
+      : [
+          {
+            createInvocationId: '88888888-8888-4888-8888-888888888888',
+            initialVariantId: heldVariantId,
+            lifecycle: 'DRAFT',
+            name: 'Chair',
+            productRef: {
+              moduleId: 'commerce.catalog',
+              resourceId: '77777777-7777-4777-8777-777777777777',
+              resourceType: 'commerce.catalog.product',
+              tenantId,
+            },
+            recordId: 'product:sku:CHAIR',
+            revision: 1,
+            variants: variants.map((variant) => ({ ...variant, lifecycle: 'WORK_IN_PROGRESS' })),
+          },
+        ],
   routeScope: routeId,
 });
 type Facts = ReturnType<typeof catalogFactsOf>;
-const admissionBody = (idempotencyKey: string, facts: Facts | undefined, product: typeof chair | typeof unnamed) => {
+const admissionBody = (idempotencyKey: string, facts: Facts | undefined, product: typeof chair | typeof table) => {
   const body = { idempotencyKey, priceGroupFacts: [], products: [product], routeKey: 'productsBatch' };
   return facts === undefined ? body : { ...body, catalogFacts: facts };
 };
-const decodedBody = (key: string, product: typeof chair | typeof unnamed) =>
+const decodedBody = (key: string, product: typeof chair | typeof table) =>
   Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(admissionBody(key, undefined, product));
 const enrolledPlan = Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
   items: [
     {
       effects: [
         ['create', 'commerce.catalog.create-product', '2'],
+        ['bind', 'commerce.catalog.bind-initial-variant-source', '1'],
+        ['correct', 'commerce.catalog.correct-product', '1'],
         ['read', 'commerce.catalog.api.catalog-source-products', '1'],
       ].map(([effectKey, entrypointKey, schemaVersion]) => ({
         effectKey,
@@ -267,13 +295,13 @@ const productsEnvironment = Effect.fn('ProductsIdentity.environment')(function* 
     caller: { readonly company: boolean; readonly routeId: string },
     idempotencyKey: string,
     facts: Catalog | null,
-    product: typeof chair | typeof unnamed = chair,
+    product: typeof chair | typeof table = chair,
     issuerId = source.issuerId,
   ) =>
     Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
       admissionBody(
         idempotencyKey,
-        facts === null ? undefined : { ...catalogFactsOf(caller.routeId, facts), issuerId },
+        facts === null ? undefined : { ...catalogFactsOf(tenantId, caller.routeId, facts), issuerId },
         product,
       ),
     ).pipe(
@@ -297,7 +325,7 @@ const productsEnvironment = Effect.fn('ProductsIdentity.environment')(function* 
 });
 
 it.live(
-  'keeps the Variant ids of an admitted plan and admits no named product without Catalog facts',
+  'keeps the plan of an admitted key and admits no product without Catalog facts',
   () =>
     Effect.gen(function* admittedIdentity() {
       const { admin, admit: admitAs, enroll, manager: scope, runtime, tenantId } = yield* productsEnvironment();
@@ -306,7 +334,7 @@ it.live(
       const admit = (
         key: string,
         facts: Catalog | null,
-        product: typeof chair | typeof unnamed = chair,
+        product: typeof chair | typeof table = chair,
         issuerId?: string,
       ) => admitAs(route, key, facts, product, issuerId);
       const savedVariantId = (jobId: string) =>
@@ -321,18 +349,17 @@ it.live(
         expect(yield* admit('first-key', facts)).toEqual(admitted);
       }
       expect(yield* savedVariantId(admitted.jobId)).toEqual(planned);
-      // A new key takes the id Catalog holds.
+      // A new key over a held product writes nothing but the binding.
       const resent = yield* admit('second-key', held);
-      expect(yield* savedVariantId(resent.jobId)).toEqual([heldVariantId]);
-      // Without facts, or with facts of another source, no named product is admitted.
+      const resentJob = yield* loadJob(runtime, scope, resent.jobId);
+      expect(plannedEffectKeys(Option.getOrThrow(resentJob).plan)).toEqual(['product-bind']);
+      // Without facts, or with facts of another source, no product is admitted.
       expect(yield* admit('refused-key', null).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
       expect(yield* admit('refused-key', held, chair, 'another-issuer').pipe(Effect.flip)).toMatchObject({
         code: 'route_denied',
       });
-      // A product the body does not name needs nothing from Catalog.
-      const anonymous = yield* admit('anonymous-key', null, unnamed);
-      expect(yield* savedVariantId(anonymous.jobId)).toHaveLength(1);
-      expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(3);
+      expect(yield* admit('other-key', null, table).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
+      expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(2);
       // A key the route admitted resolves to a context that reads nothing from any owner and admits nothing new.
       const context = (key: string) => routeContextOf(runtime, scope, key);
       const saved = yield* context('first-key');
@@ -399,7 +426,7 @@ it.live(
         ).toMatchObject({ inserted: false, jobId: admitted.jobId });
         expect(
           yield* withStore(runtime, caller, (store) =>
-            decodedBody('company-key', unnamed).pipe(Effect.flatMap(store.admit)),
+            decodedBody('company-key', table).pipe(Effect.flatMap(store.admit)),
           ).pipe(Effect.flip),
         ).toMatchObject({ code: 'idempotency_conflict' });
       }

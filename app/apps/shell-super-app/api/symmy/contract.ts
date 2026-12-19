@@ -34,15 +34,6 @@ const stockRowProblemFields = {
   itemKey: SymmyStockRowSchema.fields.itemKey,
   locationKey: SymmyStockRowSchema.fields.locationKey,
 };
-export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStockInputProblem', 422, {
-  ...stockRowProblemFields,
-  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'STOCK_ITEM_RETIRED', 'UNIT_NOT_ENROLLED']),
-});
-export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
-  'SymmyStockDependencyNotReadyProblem',
-  503,
-  { ...stockRowProblemFields, reason: Schema.Literals(['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND']) },
-);
 export const SymmyStockSourceUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockSourceUnavailableProblem',
   503,
@@ -192,8 +183,6 @@ export const ingressProblems = [
   GatewayRateLimitedProblemSchema,
   GatewayUnavailableProblemSchema,
   SymmyUnavailableProblemSchema,
-  SymmyStockInputProblemSchema,
-  SymmyStockDependencyNotReadyProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,
   SymmyInvalidProblemSchema,
   SymmyUnsupportedProblemSchema,

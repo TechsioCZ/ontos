@@ -258,7 +258,8 @@ const acquireScopedRouteContext = Effect.fn('SymmyGovernedDispatch.acquireScoped
 /**
  * What a synchronous admission carries besides its key and route. Stock and group routes send their rows and fresh public owner facts. The group route
  * sends its groups and, for a new admission, what the owner holds for each code, which the owner admission fences its
- * plan on. The owner resolves a key that already has a saved group admission to that admission first, even on a route
+ * plan on. The price list route sends the list's code, the customers and, for a new admission, the list's price group
+ * and each customer's current profile. The owner resolves a key that already has a saved group admission to that admission first, even on a route
  * still configured, and such a context enrolls no read: the groups go alone, and the owner answers from that admission
  * or refuses a different body as a conflict.
  */
@@ -269,8 +270,8 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
 ) {
   if ('stock' in request) {
-    // A replay builds the same references, so the owner compares the same rows as on the first admission.
-    const stock = mapSymmyStockBatchRequest({ stock: request.stock }, route.tenantId);
+    // A replay sends the same rows, so the owner compares the same intent as on the first admission.
+    const stock = mapSymmyStockBatchRequest({ stock: request.stock });
     if (route.replayIdempotencyDigest !== undefined) {
       return { stock };
     }
@@ -296,8 +297,8 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
  * here for the tenant of the admitted route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
  * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
- * list each price group code names, read the same way, and the Variant ids Catalog holds for each named product, unless
- * the key is one the route already admitted. The customers carry nothing more: the route enrollment and the route
+ * list each price group code names, read the same way, and what Catalog holds for each product, unless the key is one
+ * the route already admitted. The customers carry nothing more: the route enrollment and the route
  * scope the owner admission reads give it the source and the selling legal entity.
  */
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
@@ -328,7 +329,7 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     if (selected === undefined) {
       return yield* unavailable();
     }
-    const products = yield* mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
+    const products = yield* mapSymmyProductsBatchRequest({ products: request.products });
     // A key the route already admitted is answered from its saved job, so nothing is read from any owner for it.
     if (selected.route.replayIdempotencyDigest !== undefined) {
       return { priceGroupFacts: [], products };

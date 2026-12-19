@@ -15,12 +15,12 @@ const proposal = InventorySourceAssertionProposalSchema.fields;
  * meaning and the whole source scope are fixed by the route enrollment, never sent by the caller.
  */
 export const SymmyStockRowSchema = Schema.Struct({
-  businessObservedAt: proposal.businessObservedAt,
+  businessObservedAt: Schema.optionalKey(proposal.businessObservedAt),
   itemKey: SourceExternalKeySchema,
   locationKey: SourceExternalKeySchema,
-  quantity: proposal.quantity,
-  revision: boundedText,
-  sourceReference: proposal.sourceReference,
+  quantity: proposal.quantity.fields.amount,
+  revision: Schema.optionalKey(boundedText),
+  sourceReference: Schema.optionalKey(proposal.sourceReference),
 });
 export type SymmyStockRow = typeof SymmyStockRowSchema.Type;
 

@@ -101,6 +101,8 @@ const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const customerItemKey = 'customer-0';
 const privacyApiPrefix = '/privacy-api';
 const partyCreateEffectKey = 'party-create';
+/** The name update: it calls no owner when Party states that the supplied facts agree. */
+const partyNamesEffectKey = 'party-names';
 const symmyAppId = 'symmy-integration';
 const commerceModuleId = 'commerce.customer-context';
 const partyModuleId = 'party.registry';
@@ -926,7 +928,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     // The worker retries the uncertain effect after its delivery backoff, at most 30 seconds.
     const completed = yield* observeUntil(
       onlyLostPartyCreateUncertain,
-      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
       1800,
     ).pipe(
       Effect.tapError(() =>
@@ -1223,7 +1225,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${roundTripJob.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 2 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1236,7 +1238,11 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         ]),
       ),
     );
-    expect(roundTripEffects.every(({ owner_invocation_id }) => Option.isSome(owner_invocation_id))).toBe(true);
+    expect(
+      roundTripEffects
+        .filter(({ effect_key }) => effect_key !== partyNamesEffectKey)
+        .every(({ owner_invocation_id }) => Option.isSome(owner_invocation_id)),
+    ).toBe(true);
     const roundTripStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${roundTripJob.jobId}`, {
       headers,
     });
@@ -1245,9 +1251,9 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const [matched] = yield* tenantRows;
     // The same customer sent again matched its Party and profile: nothing was created a second time.
     expect(matched).toEqual({ parties: 1, profiles: 1 });
-    const retainedNativeIds = [...completed, ...roundTripEffects].map((effect) =>
-      Option.getOrThrow(effect.owner_invocation_id),
-    );
+    const retainedNativeIds = [...completed, ...roundTripEffects]
+      .filter(({ effect_key }) => effect_key !== partyNamesEffectKey)
+      .map((effect) => Option.getOrThrow(effect.owner_invocation_id));
     expect(new Set(retainedNativeIds).size).toBe(4);
     const [allWrites] = yield* ownerWrites;
     expect(allWrites).toEqual({ party: 2, profile: 2 });
@@ -1278,7 +1284,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${secondAccepted.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
+      (rows) => rows.length === 4 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1296,7 +1302,11 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     assert.isOk(secondPartyEffect);
     assert.isOk(secondProfileEffect);
     const secondParty = yield* Schema.decodeUnknownEffect(partyReceiptSchema)(secondPartyEffect.owner_receipt);
-    expect(secondEffects.every((effect) => Option.isSome(effect.owner_invocation_id))).toBe(true);
+    expect(
+      secondEffects
+        .filter(({ effect_key }) => effect_key !== partyNamesEffectKey)
+        .every((effect) => Option.isSome(effect.owner_invocation_id)),
+    ).toBe(true);
     expect(secondParty.partyRef.resourceId).not.toBe(partyReceipt.partyRef.resourceId);
     const secondProfileRows =
       yield* admin`select a.action_invocation_id as "actionInvocationId",a.action_key as "actionKey",
@@ -1323,7 +1333,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       admin`select effect_id,effect_key,owner_invocation_id,owner_receipt,state from symmy_integration.job_effects where job_id=${resend.jobId}`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(effectSchema))),
       ),
-      (rows) => rows.length === 3 && rows.every((row) => row.state === 'settled'),
+      (rows) => rows.length === 4 && rows.every((row) => row.state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1335,13 +1345,12 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     );
     const resentContact = resent.find(({ effect_key }) => effect_key === 'contact-add');
     assert.isOk(resentContact !== undefined);
-    // A new occurrence cannot ADD an already-bound source contact again. The permanent owner refusal settles,
-    // but supplies no committed receipt or native success identity; the person and profile still match normally.
+    // Party already holds the contact point, so nothing is added and the unchanged customer ends fully accepted.
     expect(Option.isNone(resentContact.owner_invocation_id)).toBe(true);
     expect(resentContact.owner_receipt).toBeNull();
     expect(
       resent
-        .filter(({ effect_key }) => effect_key !== 'contact-add')
+        .filter(({ effect_key }) => effect_key !== 'contact-add' && effect_key !== partyNamesEffectKey)
         .every((effect) => Option.isSome(effect.owner_invocation_id)),
     ).toBe(true);
     const resendStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${resend.jobId}`, { headers });
@@ -1349,8 +1358,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const resendStatus = yield* resendStatusResponse.json.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
     );
-    expect(resendStatus).toMatchObject({ status: 'completed_partial' });
-    expect(resendStatus.items.flatMap(({ effects }) => effects).some(({ status }) => status === 'denied')).toBe(true);
+    expect(resendStatus).toMatchObject({ status: 'completed_all' });
     expect((yield* tenantRows)[0]).toEqual({ parties: 2, profiles: 2 });
     const [contactCount] = yield* admin<{
       count: number;
@@ -1361,8 +1369,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     yield* secondWorker.child.kill();
     yield* secondWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-roundtrip-and-search-accepted' });
-    // The first customer sent again with a changed name. Create is not an update: Party states that the supplied
-    // facts differ and keeps its name, so the Symmy effect is a typed conflict and no dependent effect runs.
+    // The first customer sent again with a changed name: Party keeps its name on create, the name update effect
+    // writes the ERP's name, and the dependent effects run.
     const changedKey = 'INTERNAL_C14_CUSTOMER_CHANGED_NAME';
     const changedJob = yield* submitFor(
       changedKey,
@@ -1379,7 +1387,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         outcome_status: string | null;
         state: string;
       }>`select effect_key,state,outcome->>'status' as outcome_status from symmy_integration.job_effects where job_id=${changedJob.jobId}`,
-      (rows) => rows.some(({ effect_key, state }) => effect_key === partyCreateEffectKey && state === 'settled'),
+      (rows) => rows.length === 3 && rows.every(({ state }) => state === 'settled'),
     ).pipe(
       Effect.tapError(() =>
         Effect.all([
@@ -1388,20 +1396,19 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
         ]),
       ),
     );
-    expect(
-      changedEffects.filter(({ effect_key }) => effect_key === partyCreateEffectKey).map((row) => row.outcome_status),
-    ).toEqual(['conflict']);
-    expect(changedEffects.filter(({ outcome_status }) => outcome_status === 'accepted_change')).toEqual([]);
+    expect(Object.fromEntries(changedEffects.map((row) => [row.effect_key, row.outcome_status]))).toMatchObject({
+      [partyCreateEffectKey]: 'accepted_no_change',
+      [partyNamesEffectKey]: 'accepted_change',
+    });
     const [keptName] = yield* admin<{
       first_name: string;
       last_name: string;
       revision: number;
     }>`select first_name,last_name,revision from party.parties
           where tenant_id=${tenantId} and party_id=${partyReceipt.partyRef.resourceId}`;
-    expect(keptName).toEqual({ first_name: 'Internal', last_name: 'Customer', revision: 1 });
+    expect(keptName).toEqual({ first_name: 'Internal', last_name: 'Renamed', revision: 2 });
     expect((yield* tenantRows)[0]).toEqual({ parties: 2, profiles: 2 });
-    // The profile was not ensured again: only the Party create ran, and it matched without changing anything.
-    expect((yield* ownerWrites)[0]).toEqual({ party: 5, profile: 4 });
+    expect((yield* ownerWrites)[0]).toEqual({ party: 5, profile: 5 });
     const changedStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${changedJob.jobId}`, {
       headers,
     });
@@ -1409,8 +1416,7 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     const changedStatus = yield* changedStatusResponse.json.pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
     );
-    expect(changedStatus).toMatchObject({ status: 'completed_none' });
-    expect(changedStatus.items.flatMap(({ effects }) => effects).map(({ status }) => status)).toContain('conflict');
+    expect(changedStatus).toMatchObject({ status: 'completed_all' });
     yield* changedWorker.child.kill();
     yield* changedWorker.child.exitCode;
     const admittedBeforeDisable = yield* submitFor(beforeDisableKey);
@@ -1435,8 +1441,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and status='succeeded' and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')`;
-    // Eight owner writes before, and the Party create the changed-name resend committed without changing the Party.
-    expect(afterDisableWrites?.count).toBe(9);
+    // Eight owner writes before, and the Party create and the profile of the changed-name resend.
+    expect(afterDisableWrites?.count).toBe(10);
     yield* disabledWorker.child.kill();
     yield* disabledWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-scenario-complete' });

@@ -8,17 +8,18 @@ import { Array as EffectArray, DateTime, Effect, Option, Schema } from 'effect';
 
 import {
   SYMMY_ADDRESS_REASON,
-  SYMMY_ADDRESS_SOURCE_ORDER,
-  SYMMY_ADDRESS_SOURCE_REVISION,
   SYMMY_CONTACT_PROVENANCE,
   SYMMY_COUNTERPARTY_PROVENANCE_METHOD,
   SYMMY_CUSTOMER_EVIDENCE_METHOD,
   SYMMY_CUSTOMER_EVIDENCE_REF,
+  SYMMY_CUSTOMER_PARTY_EFFECT_KEY,
   SYMMY_CUSTOMER_PERSON_STATEMENT,
   SYMMY_CUSTOMER_SOURCE_REVISION_STEM,
   SYMMY_EFFECT_ASSIGNED_AT_ADMISSION,
   symmyCustomerAddressRecordSeed,
   symmyCustomerContactRecordSeed,
+  symmyCustomerIdentityOccurrence,
+  symmyCustomerNamesOccurrence,
   symmyCustomerOccurrenceSeed,
 } from '../../shared/domain/symmy-customer-batch.ts';
 import type {
@@ -37,6 +38,7 @@ const commerce = 'commerce.customer-context';
 const operation = (moduleId: string, entrypointKey: string) =>
   ({ entrypointKey, moduleId, schemaVersion: '1' }) as const;
 export const createPartyOperation = operation(party, 'party.registry.create-party');
+export const updatePartyOperation = operation(party, 'party.registry.update-party');
 export const addContactOperation = operation(party, 'party.registry.add-contact-point');
 export const onboardOperation = operation(party, 'party.registry.counterparty-customer-onboard');
 export const retailProfileOperation = operation(commerce, 'commerce.customer-context.ensure-retail-customer-profile');
@@ -50,7 +52,9 @@ export const organizationIcoOperation = operation(
   'commerce.customer-context.change-organization-customer-profile-ico',
 );
 
-const partyKey = 'party-create';
+const partyKey = SYMMY_CUSTOMER_PARTY_EFFECT_KEY;
+const namesKey = 'party-names';
+const identityKey = 'party-identity';
 const retailProfileKey = 'retail-profile';
 const onboardKey = 'counterparty-onboard';
 const counterpartyProfileKey = 'counterparty-profile';
@@ -164,6 +168,53 @@ const partyCreateIntent = (facts: ItemFacts, row: SymmyCustomerRow) => {
     },
   };
 };
+
+/** Party never updates a matched Party on create, so the ERP's names are written by an effect of their own. */
+const namesEffect = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) => {
+  const { candidate } = partyCreateIntent(
+    { ...facts, occurrenceId: symmyCustomerNamesOccurrence(facts.occurrenceId) },
+    row,
+  ).payload;
+  const names =
+    row.kind === 'PERSON' ? { firstName: row.firstName, lastName: row.lastName } : { businessName: row.businessName };
+  return {
+    dependsOn: [partyKey],
+    effectKey: namesKey,
+    intent: {
+      _tag: 'AlignPartyNamesFromParty',
+      fromPartyEffect: { effectKey: partyKey, itemKey },
+      payload: {
+        ...names,
+        provenanceMethod: candidate.provenance.method,
+        provenanceSource: candidate.provenance.source,
+        subjectEvidence: candidate.subjectEvidence,
+        validFrom: candidate.validFrom,
+      },
+      sourceReference: sourceReference(facts),
+    },
+    operation: updatePartyOperation,
+  };
+};
+
+/**
+ * A person's official identifier can differ along with the name, which the name update cannot fix and would hide.
+ * Asking Party again after the update keeps that difference visible. An organization's Party holds no identifier
+ * from this source.
+ */
+const identityEffects = (facts: ItemFacts, row: SymmyCustomerRow) =>
+  row.kind === 'PERSON' && row.officialIdentifiers.some(({ identifierType }) => identifierType !== 'ICO')
+    ? [
+        {
+          dependsOn: [namesKey],
+          effectKey: identityKey,
+          intent: partyCreateIntent(
+            { ...facts, occurrenceId: symmyCustomerIdentityOccurrence(facts.occurrenceId) },
+            row,
+          ),
+          operation: createPartyOperation,
+        },
+      ]
+    : [];
 
 /** The one ICO an organization states, or none when it states none or states two different ones. */
 const organizationIco = (row: SymmyCustomerRow): Option.Option<string> => {
@@ -307,6 +358,8 @@ const customerItem = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) 
       intent: partyCreateIntent(facts, row),
       operation: createPartyOperation,
     },
+    namesEffect(facts, row, itemKey),
+    ...identityEffects(facts, row),
     ...profileEffects(facts, row, itemKey),
   ],
   itemKey,
@@ -336,9 +389,10 @@ const addressItem = (
       effectId: SYMMY_EFFECT_ASSIGNED_AT_ADMISSION,
       identity: { ...sourceIdentity(facts), occurrenceId: facts.occurrenceId, recordId: facts.recordId },
       mappingRevision: facts.context.mappingRevision,
-      order: SYMMY_ADDRESS_SOURCE_ORDER,
+      // Advances with each admission, so Commerce answers that it already holds this address record.
+      order: facts.context.order,
       purposes: address.purposes,
-      revision: SYMMY_ADDRESS_SOURCE_REVISION,
+      revision: facts.context.revision,
       routeRevision: facts.context.routeRevision,
     },
   };
@@ -473,6 +527,7 @@ export const enrolledCustomerSource = (
   }
   const { source } = creation;
   const required = [
+    updatePartyOperation,
     ...(rows.some(({ kind }) => kind === 'PERSON') ? [retailProfileOperation] : []),
     ...(rows.some(({ kind }) => kind === 'ORGANIZATION') ? [onboardOperation, counterpartyProfileOperation] : []),
     ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),

@@ -103,6 +103,10 @@ import {
   executeEnsureRetailCustomerProfileWithAuthorization,
   executeUpdateCustomerGroupWithAuthorization,
 } from '@app/commerce-customer-context/api/client';
+import { executeSourceProfileExportWithAuthorization } from '@app/party-registry/apis/source-profile-export/client';
+import { SourceProfileExportRequestSchema } from '@app/party-registry/apis/source-profile-export';
+import { executeOrganizationRecordFactsWithAuthorization } from '@app/party-registry/apis/organization-record-facts/client';
+import { OrganizationRecordFactsRequestSchema } from '@app/party-registry/apis/organization-record-facts';
 import { CustomerGroupDefinitionSourceRequestSchema } from '@app/commerce-customer-context/api/customer-group-definition-source';
 import { executeCustomerGroupDefinitionSourceWithAuthorization } from '@app/commerce-customer-context/api/customer-group-definition-source/client';
 import { CustomerGroupMembershipSourceReceiptRequestSchema } from '@app/commerce-customer-context/api/customer-group-membership-source-receipt';
@@ -132,9 +136,14 @@ import {
   resolveSymmyCounterpartySavedAddress,
   resolveSymmyCounterpartySavedAddressFromProfile,
   resolveSymmyOrganizationProfileIco,
+  resolveSymmyAlignedPartyNames,
   symmyMembershipCustomerSource,
 } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-commerce-intents.ts';
+import {
+  SYMMY_CUSTOMER_PARTY_EFFECT_KEY,
+  isSymmyCustomerOccurrence,
+} from '../../shared/domain/symmy-customer-batch.ts';
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyEffectAdapter, SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
 import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
@@ -167,6 +176,13 @@ const traceProfileStage = Effect.fn('SymmyPartyCommerceAdapters.traceProfileStag
 });
 
 const createPartyActionKey = 'party.registry.create-party';
+const addSavedAddressActionKey = 'commerce.customer-context.add-saved-address';
+const sourceProfileExportDeclaration = 'party.registry.source-profile-export.read';
+const sourceProfileExportKey = 'party.registry.api.source-profile-export';
+const organizationRecordFactsDeclaration = 'party.registry.organization-record-facts.read';
+const organizationRecordFactsKey = 'party.registry.api.organization-record-facts';
+const organizationIcoDeclaration = 'commerce.customer-context.organization-customer-profile-ico.read';
+const organizationIcoKey = 'commerce.customer-context.api.organization-customer-profile-ico';
 const party = 'party.registry';
 const commerce = 'commerce.customer-context';
 const customerProfileSourceDeclaration = 'commerce.customer-context.customer-profile-source.read';
@@ -351,7 +367,8 @@ const partyEvidenceMatches = (
       item.source !== undefined &&
       item.recordId !== undefined &&
       item.occurrenceId !== undefined &&
-      sourceMatches(input, item.source, item.recordId, item.occurrenceId),
+      isSymmyCustomerOccurrence(input.effect.ref.occurrence.occurrenceId, item.occurrenceId) &&
+      sourceMatches(input, item.source, item.recordId, input.effect.ref.occurrence.occurrenceId),
   );
 
 const targetMatches = (input: IntentScope, target: { readonly resourceId: string; readonly tenantId: string }) =>
@@ -458,6 +475,7 @@ export const symmyPartyCommerceIntentMatchesEffect = (input: IntentScope, intent
       AddSavedCounterpartyAddressFromProfileEffect: () => false,
       AddSavedRetailAddressFromOwnerReceipts: () => false,
       AddSavedRetailAddressFromProfileEffect: () => false,
+      AlignPartyNamesFromParty: () => false,
       AssignCounterpartyPriceGroup: ({ authorizationSubject, payload }) =>
         targetMatches(input, payload.profile) &&
         profileSourceMatches(input, payload.source) &&
@@ -555,6 +573,14 @@ const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(functi
   input: SymmyEffectAdapterInput,
   cause: unknown,
 ) {
+  // Commerce holds this exact address record of the source already: nothing is left to write.
+  if (
+    input.effect.ref.operation.entrypointKey === addSavedAddressActionKey &&
+    Option.getOrUndefined(Schema.decodeUnknownOption(ownerFailureSchema)(cause))?.code ===
+      'saved_address_source_target_already_bound'
+  ) {
+    return yield* outcome(input, 'accepted_no_change');
+  }
   if (
     Schema.is(UpdateCustomerGroupActionIneligibleProblemSchema)(cause) &&
     cause.code === 'customer_group_definition_change_requires_new_group'
@@ -620,6 +646,7 @@ const nativeIdentityForIntent = (intent: SymmyPartyCommerceIntent) =>
       AddSavedCounterpartyAddressFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
       AddSavedRetailAddressFromOwnerReceipts: () => Effect.fail(symmyJobWorkerUnavailable()),
       AddSavedRetailAddressFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
+      AlignPartyNamesFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
       AssignCounterpartyPriceGroup: (selected) => assignCounterpartyPriceGroupRequestIdentity(selected.payload),
       AssignCustomerPriceGroup: (selected) => assignCustomerPriceGroupRequestIdentity(selected.payload),
       CreateCounterpartyProfile: (selected) => createCounterpartyPurchasingProfileRequestIdentity(selected.payload),
@@ -878,6 +905,7 @@ const operationForIntent = (intent: SymmyPartyCommerceIntent) =>
       AddSavedCounterpartyAddressFromProfileEffect: () => operations[16],
       AddSavedRetailAddressFromOwnerReceipts: () => operations[16],
       AddSavedRetailAddressFromProfileEffect: () => operations[16],
+      AlignPartyNamesFromParty: () => operations[2],
       AssignCounterpartyPriceGroup: () => operations[11],
       AssignCustomerPriceGroup: () => operations[10],
       CreateCounterpartyProfile: () => operations[9],
@@ -919,12 +947,17 @@ const unavailableRecovery = { status: 'unavailable' as const };
 const changedStatus = (changed: boolean): Status => (changed ? 'accepted_change' : 'accepted_no_change');
 /**
  * Create is not an update. A source record Party already holds, resent with names that differ from the Party's
- * current ones, left the Party unchanged: that is a conflict, never an accepted no-change.
+ * current ones, left the Party unchanged: that is a conflict, never an accepted no-change. The customer import is
+ * the exception: its name update effect follows the matched Party and reports what stays different.
  */
-const createdPartyStatus = (value: typeof CreatePartyResultSchema.Type): Status =>
+const keepsDifferingParty = (input: SymmyEffectAdapterInput) =>
+  input.routeKey === 'customersBatch' && input.effect.effectKey === SYMMY_CUSTOMER_PARTY_EFFECT_KEY;
+const createdPartyStatus = (input: SymmyEffectAdapterInput, value: typeof CreatePartyResultSchema.Type): Status =>
   Match.value(value).pipe(
     Match.when({ outcome: 'CREATED' }, () => 'accepted_change' as const),
-    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, () => 'conflict' as const),
+    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, () =>
+      keepsDifferingParty(input) ? ('accepted_no_change' as const) : ('conflict' as const),
+    ),
     Match.when({ outcome: 'MATCHED_EXISTING' }, () => 'accepted_no_change' as const),
     Match.when({ outcome: 'AMBIGUOUS' }, () => 'ambiguous' as const),
     Match.exhaustive,
@@ -1008,7 +1041,17 @@ const recordCreatedParty = (
       return saveOwnerReceipt(input, actionInvocationId === undefined ? receipt : { ...receipt, actionInvocationId });
     }),
     // No owner receipt for a Party whose facts the source contradicts: dependents settle only on an accepted parent.
-    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, () => Effect.void),
+    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, (matched) => {
+      if (!keepsDifferingParty(input)) {
+        return Effect.void;
+      }
+      const receipt: PartyMatchedReceipt = {
+        _tag: 'PartyMatched',
+        partyRef: matched.partyRef,
+        suppliedFactsDiffer: true,
+      };
+      return saveOwnerReceipt(input, actionInvocationId === undefined ? receipt : { ...receipt, actionInvocationId });
+    }),
     Match.when({ outcome: 'MATCHED_EXISTING' }, (matched) => {
       const receipt: PartyMatchedReceipt = { _tag: 'PartyMatched', partyRef: matched.partyRef };
       return saveOwnerReceipt(input, actionInvocationId === undefined ? receipt : { ...receipt, actionInvocationId });
@@ -1024,7 +1067,7 @@ const sendPartyCreate = Effect.fn('SymmyPartyCommerceAdapters.PartyCreate')(func
   const payload = yield* Schema.decodeUnknownEffect(CreatePartyPayloadSchema)(intent.payload);
   const result = yield* createPartyWithAuthorization(payload, context.authorization, context.partyOptions);
   yield* recordCreatedParty(input, result, actionInvocationId);
-  return yield* outcome(input, createdPartyStatus(result));
+  return yield* outcome(input, createdPartyStatus(input, result));
 });
 const recordMatchedParty = Effect.fn('SymmyPartyCommerceAdapters.recordMatchedParty')(function* recordMatchedParty(
   input: SymmyEffectAdapterInput,
@@ -1129,7 +1172,7 @@ const recoverParty = Effect.fn('SymmyPartyCommerceAdapters.recoverParty')(functi
     Match.orElse(() => Effect.void),
   );
   const status = Match.value(receipt).pipe(
-    Match.when({ operation: 'CREATE' }, (created) => createdPartyStatus(created.result)),
+    Match.when({ operation: 'CREATE' }, (created) => createdPartyStatus(input, created.result)),
     Match.when({ operation: 'MATCH' }, (matched) => matchedPartyStatus(matched.result.outcome)),
     Match.when({ operation: 'ONBOARD_COUNTERPARTY_CUSTOMER' }, (original) =>
       changedStatus(original.result.counterpartyCreated || original.result.rolePeriodCreated),
@@ -1298,21 +1341,267 @@ const organizationResolvedIntent = Effect.fn('SymmyPartyCommerceAdapters.organiz
     return { ...native.value, payload: { ...native.value.payload, sourceOrganizationWitness: witness } };
   },
 );
+/** What a dependent effect turns into once the owner state is known: a command, or nothing left to write. */
+type OwnerStateResolution = { readonly intent: SymmyPartyCommerceIntent } | { readonly status: Status };
+const ownerStateStatus = (status: Status): OwnerStateResolution => ({ status });
+const ownerStateIntent = (intent: SymmyPartyCommerceIntent): OwnerStateResolution => ({ intent });
+type ResolvedInput = SymmyEffectAdapterInput & { readonly settledStatus?: Status };
+type PartyRef = PartyCreatedReceipt['partyRef'];
+type CustomerSourceReference = (typeof SourceProfileExportRequestSchema.Encoded)['sourceReference'];
+const matchedParty = (receipt: typeof SymmyPartyCommerceOwnerReceiptSchema.Type) =>
+  Match.value(receipt).pipe(
+    Match.tag('PartyMatched', (matched) => Option.some(matched)),
+    Match.orElse(() => Option.none()),
+  );
+
+const readCustomerParty = Effect.fn('SymmyPartyCommerceAdapters.readCustomerParty')(function* readCustomerParty(
+  crypto: SecureRandom.SecureRandom['Service'],
+  input: SymmyEffectAdapterInput,
+  partyRef: PartyRef,
+  sourceReference: CustomerSourceReference,
+) {
+  const request = yield* Schema.decodeUnknownEffect(SourceProfileExportRequestSchema)({
+    partyRef,
+    sourceReference,
+  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  const context = yield* freshOwnerContext(
+    crypto,
+    input,
+    sourceProfileExportDeclaration,
+    party,
+    false,
+    undefined,
+    sourceProfileExportKey,
+  );
+  return yield* executeSourceProfileExportWithAuthorization(
+    request,
+    context.authorization,
+    context.requestCorrelation,
+    context.options,
+  );
+});
+
+const alignPartyNames = Effect.fn('SymmyPartyCommerceAdapters.alignPartyNames')(function* alignPartyNames(
+  crypto: SecureRandom.SecureRandom['Service'],
+  input: SymmyEffectAdapterInput,
+  pending: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AlignPartyNamesFromParty' }>,
+) {
+  const receipt = yield* partyDependencyReceipt(input, pending.fromPartyEffect);
+  const matched = matchedParty(receipt).pipe(Option.filter(({ suppliedFactsDiffer }) => suppliedFactsDiffer === true));
+  if (Option.isNone(matched)) {
+    return ownerStateStatus('accepted_no_change');
+  }
+  const { partyRef } = matched.value;
+  const { businessName, firstName, lastName } = pending.payload;
+  if (businessName !== undefined) {
+    // An organization's matched Party differs in its business name only: the revision is all that is needed.
+    const request = yield* Schema.decodeUnknownEffect(OrganizationRecordFactsRequestSchema)({
+      partyRef,
+      target: 'PARTY',
+    }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    const context = yield* freshOwnerContext(
+      crypto,
+      input,
+      organizationRecordFactsDeclaration,
+      party,
+      false,
+      undefined,
+      organizationRecordFactsKey,
+    );
+    const facts = yield* executeOrganizationRecordFactsWithAuthorization(
+      request,
+      context.authorization,
+      context.requestCorrelation,
+      context.options,
+    );
+    return facts.outcome === 'NOT_CURRENT_ORGANIZATION'
+      ? ownerStateStatus('unresolved')
+      : ownerStateIntent(resolveSymmyAlignedPartyNames(pending, partyRef, facts.partyRevision));
+  }
+  const current = yield* readCustomerParty(crypto, input, partyRef, pending.sourceReference);
+  if (current.outcome !== 'AVAILABLE') {
+    return ownerStateStatus('unresolved');
+  }
+  // Names that already agree leave an official identifier as the difference, which this update cannot write.
+  return current.firstName === firstName && current.lastName === lastName
+    ? ownerStateStatus('conflict')
+    : ownerStateIntent(resolveSymmyAlignedPartyNames(pending, partyRef, current.revision));
+});
+
+/** The customer observation the parent Party effect cites: Party proves a source read by it. */
+const parentSourceReference = (input: SymmyEffectAdapterInput, reference: { readonly itemKey: string }) =>
+  Option.fromUndefinedOr(input.dependencies.find((parent) => parent.itemKey === reference.itemKey)).pipe(
+    Option.flatMap((parent) => Schema.decodeUnknownOption(SymmyPartyCommerceIntentSchema)(parent.effect.intent)),
+    Option.flatMap((intent) =>
+      Match.value(intent).pipe(
+        Match.tag('PartyCreate', ({ payload }) =>
+          Option.fromUndefinedOr(
+            payload.candidate.subjectEvidence?.find((item) => item.kind === 'CLIENT_SOURCE_ASSERTION'),
+          ),
+        ),
+        Match.orElse(() => Option.none()),
+      ),
+    ),
+    Option.map(({ occurrenceId, recordId, source }) => ({ occurrenceId, recordId, source })),
+  );
+
+/** A contact point Party already holds is not added again. A read that cannot answer leaves the add to Party. */
+const addContactUnlessHeld = Effect.fn('SymmyPartyCommerceAdapters.addContactUnlessHeld')(
+  function* addContactUnlessHeld(
+    crypto: SecureRandom.SecureRandom['Service'],
+    input: SymmyEffectAdapterInput,
+    pending: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AddPartyContactPointFromParty' }>,
+  ) {
+    const receipt = yield* partyDependencyReceipt(input, pending.fromPartyEffect);
+    const add = ownerStateIntent(resolveSymmyContactPointParty(pending, receipt));
+    const sourceReference = parentSourceReference(input, pending.fromPartyEffect);
+    const { contactPoint } = pending.payload;
+    // A Party this job just created holds no contact point, and the export shows no phone extension.
+    if (
+      Option.isNone(matchedParty(receipt)) ||
+      Option.isNone(sourceReference) ||
+      contactPoint.type === 'ADDRESS' ||
+      (contactPoint.type === 'PHONE' && contactPoint.extension !== undefined)
+    ) {
+      return add;
+    }
+    const held = yield* readCustomerParty(crypto, input, receipt.partyRef, sourceReference.value).pipe(
+      Effect.map(
+        (current) =>
+          current.outcome === 'AVAILABLE' &&
+          current.contactPoints.some(
+            ({ displayValue, normalizedValue, type }) =>
+              type === contactPoint.type &&
+              (displayValue === contactPoint.value.trim() || normalizedValue === contactPoint.value.trim()),
+          ),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    return held ? ownerStateStatus('accepted_no_change') : add;
+  },
+);
+
+/** An unchanged company ICO is not written again; a changed one corrects the current assertion at its revision. */
+const writeOrganizationIco = Effect.fn('SymmyPartyCommerceAdapters.writeOrganizationIco')(
+  function* writeOrganizationIco(
+    crypto: SecureRandom.SecureRandom['Service'],
+    input: SymmyEffectAdapterInput,
+    pending: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'OrganizationCustomerProfileIcoFromProfileEffect' }>,
+  ) {
+    const profile = yield* Match.value(yield* dependencyReceipt(input, pending.fromProfileEffect)).pipe(
+      Match.tag('CounterpartyProfileCreated', (value) => Effect.succeed(value)),
+      Match.orElse(() => Effect.fail(symmyJobWorkerUnavailable())),
+    );
+    const resolved = resolveSymmyOrganizationProfileIco(pending, profile, input.effect.ref.effectId);
+    const request = yield* Schema.decodeUnknownEffect(OrganizationCustomerProfileIcoRequestSchema)({
+      profileRef: profile.profileRef,
+    }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+    const context = yield* freshOwnerContext(
+      crypto,
+      input,
+      organizationIcoDeclaration,
+      commerce,
+      false,
+      undefined,
+      organizationIcoKey,
+    );
+    const current = yield* executeOrganizationCustomerProfileIcoWithAuthorization(
+      request,
+      context.authorization,
+      context.requestCorrelation,
+      context.options,
+    );
+    const write = (operation: 'CORRECT' | 'SET', expectedRevision: number) =>
+      ownerStateIntent({
+        _tag: 'OrganizationCustomerProfileIco',
+        payload: {
+          ...pending.payload,
+          effectId: input.effect.ref.effectId,
+          expectedRevision,
+          operation,
+          profileRef: profile.profileRef,
+        },
+        sourceReference: pending.sourceReference,
+      });
+    return Match.value(current).pipe(
+      Match.tag('PRESENT', ({ current: assertion, revision }) =>
+        assertion.normalizedValue === pending.payload.originalInput.padStart(8, '0')
+          ? ownerStateStatus('accepted_no_change')
+          : write('CORRECT', revision),
+      ),
+      Match.tag('ABSENT', ({ revision }) => write('SET', revision)),
+      Match.orElse(() => ownerStateIntent(resolved)),
+    );
+  },
+);
+
+/** Whether this attempt may still turn a dependent effect into its command. */
+const mayResolve = (input: SymmyEffectAdapterInput) =>
+  input.canExecuteNewEffects &&
+  input.originalExecutorPrincipalId === undefined &&
+  input.originalInvocationId === undefined &&
+  input.originalRequestHash === undefined &&
+  input.effect.ref.originalTarget === undefined;
+
+const pinResolvedEffect = Effect.fn('SymmyPartyCommerceAdapters.pinResolvedEffect')(function* pinResolvedEffect(
+  input: SymmyEffectAdapterInput,
+  resolved: SymmyPartyCommerceIntent,
+) {
+  // The company ICO and the name update write one existing target, which their resolved effect names.
+  const resolvedTarget = Match.value(resolved).pipe(
+    Match.tag('OrganizationCustomerProfileIco', (value) => ({ originalTarget: value.payload.profileRef })),
+    Match.tag('PartyUpdate', (value) => ({ originalTarget: value.payload.partyRef })),
+    Match.orElse(() => ({})),
+  );
+  const effect = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+    ...input.effect,
+    intent: yield* organizationResolvedIntent(input, resolved),
+    ref: { ...input.effect.ref, ...resolvedTarget },
+  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  if (
+    !symmyPartyCommerceIntentMatchesEffect(
+      { ...input, effect },
+      effect.intent === undefined
+        ? resolved
+        : yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema)(effect.intent).pipe(
+            Effect.mapError(symmyJobWorkerUnavailable),
+          ),
+    )
+  ) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  yield* input.recordResolvedEffect(effect);
+  return { ...input, effect };
+});
+
 const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDependencies')(function* resolveDependencies(
+  crypto: SecureRandom.SecureRandom['Service'],
   input: SymmyEffectAdapterInput,
 ) {
   const intent = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(
     input.effect.intent,
   ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  const ownerState = Match.value(intent).pipe(
+    Match.tags({
+      AddPartyContactPointFromParty: (pending) => addContactUnlessHeld(crypto, input, pending),
+      AlignPartyNamesFromParty: (pending) => alignPartyNames(crypto, input, pending),
+      OrganizationCustomerProfileIcoFromProfileEffect: (pending) => writeOrganizationIco(crypto, input, pending),
+    }),
+    Match.orElse(() => null),
+  );
+  if (ownerState !== null) {
+    if (!mayResolve(input)) {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    const answer = yield* ownerState;
+    if ('status' in answer) {
+      const settled: ResolvedInput = { ...input, settledStatus: answer.status };
+      return settled;
+    }
+    return yield* pinResolvedEffect(input, answer.intent);
+  }
   const resolved = yield* Match.value(intent).pipe(
     Match.tags({
-      AddPartyContactPointFromParty: Effect.fn('SymmyPartyCommerceAdapters.resolveContact')(
-        function* resolveContact(pending) {
-          return Option.some<SymmyPartyCommerceIntent>(
-            resolveSymmyContactPointParty(pending, yield* partyDependencyReceipt(input, pending.fromPartyEffect)),
-          );
-        },
-      ),
       AddSavedCounterpartyAddressFromOwnerReceipts: Effect.fn('SymmyPartyCommerceAdapters.resolveCounterpartyAddress')(
         function* resolveCounterpartyAddress(pending) {
           const found = yield* dependencyReceipt(input, pending.fromProfileEffect);
@@ -1407,56 +1696,16 @@ const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDepende
           );
         },
       ),
-      OrganizationCustomerProfileIcoFromProfileEffect: Effect.fn('SymmyPartyCommerceAdapters.resolveProfileIco')(
-        function* resolveProfileIco(pending) {
-          const profile = yield* Match.value(yield* dependencyReceipt(input, pending.fromProfileEffect)).pipe(
-            Match.tag('CounterpartyProfileCreated', (value) => Effect.succeed(value)),
-            Match.orElse(() => Effect.fail(symmyJobWorkerUnavailable())),
-          );
-          return Option.some<SymmyPartyCommerceIntent>(
-            resolveSymmyOrganizationProfileIco(pending, profile, input.effect.ref.effectId),
-          );
-        },
-      ),
     }),
     Match.orElse(() => Effect.succeed(Option.none<SymmyPartyCommerceIntent>())),
   );
   if (Option.isNone(resolved)) {
     return input;
   }
-  if (
-    !input.canExecuteNewEffects ||
-    input.originalExecutorPrincipalId !== undefined ||
-    input.originalInvocationId !== undefined ||
-    input.originalRequestHash !== undefined ||
-    input.effect.ref.originalTarget !== undefined
-  ) {
+  if (!mayResolve(input)) {
     return yield* symmyJobWorkerUnavailable();
   }
-  // The company ICO is a write to one profile, so its resolved effect names that profile as its original target.
-  const resolvedTarget = Match.value(resolved.value).pipe(
-    Match.tag('OrganizationCustomerProfileIco', (value) => ({ originalTarget: value.payload.profileRef })),
-    Match.orElse(() => ({})),
-  );
-  const effect = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
-    ...input.effect,
-    intent: yield* organizationResolvedIntent(input, resolved.value),
-    ref: { ...input.effect.ref, ...resolvedTarget },
-  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
-  if (
-    !symmyPartyCommerceIntentMatchesEffect(
-      { ...input, effect },
-      effect.intent === undefined
-        ? resolved.value
-        : yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema)(effect.intent).pipe(
-            Effect.mapError(symmyJobWorkerUnavailable),
-          ),
-    )
-  ) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  yield* input.recordResolvedEffect(effect);
-  return { ...input, effect };
+  return yield* pinResolvedEffect(input, resolved.value);
 });
 
 const captureAcknowledgedNativeInvocation = Effect.fn('SymmyPartyCommerceAdapters.captureAcknowledgedInvocation')(
@@ -1731,7 +1980,10 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
     operation: Operation,
     originalInput: SymmyEffectAdapterInput,
   ) {
-    const input = yield* resolveDependencies(originalInput);
+    const input: ResolvedInput = yield* resolveDependencies(crypto, originalInput);
+    if (input.settledStatus !== undefined) {
+      return yield* outcome(input, input.settledStatus);
+    }
     if (!input.canExecuteNewEffects) {
       return yield* symmyJobWorkerUnavailable();
     }
@@ -1824,6 +2076,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
         AddSavedCounterpartyAddressFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
         AddSavedRetailAddressFromOwnerReceipts: () => Effect.fail(symmyJobWorkerUnavailable()),
         AddSavedRetailAddressFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
+        AlignPartyNamesFromParty: () => Effect.fail(symmyJobWorkerUnavailable()),
         AssignCounterpartyPriceGroup: Effect.fn('SymmyPartyCommerceAdapters.AssignCounterpartyPriceGroup')(
           function* invokeCounterpartyPriceGroup(
             intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AssignCounterpartyPriceGroup' }>,
@@ -2692,6 +2945,7 @@ const recoverIntent = Effect.fn('SymmyPartyCommerceAdapters.recover')(function* 
       AddSavedCounterpartyAddressFromProfileEffect: () => Effect.succeed(unavailableRecovery),
       AddSavedRetailAddressFromOwnerReceipts: () => Effect.succeed(unavailableRecovery),
       AddSavedRetailAddressFromProfileEffect: () => Effect.succeed(unavailableRecovery),
+      AlignPartyNamesFromParty: () => Effect.succeed(unavailableRecovery),
       AssignCounterpartyPriceGroup: (selected) => recoverAssignment(crypto, input, selected),
       AssignCustomerPriceGroup: (selected) => recoverAssignment(crypto, input, selected),
       CreateCounterpartyProfile: (selected) => recoverProfile(crypto, input, selected),
@@ -2755,7 +3009,7 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
     if (original.status !== 'committed') {
       return original;
     }
-    const input = yield* resolveDependencies(originalInput);
+    const input = yield* resolveDependencies(crypto, originalInput).pipe(Effect.mapError(symmyJobWorkerUnavailable));
     if (input.originalInvocationId === undefined) {
       yield* input.recordInvocationId(original.invocationId);
     }

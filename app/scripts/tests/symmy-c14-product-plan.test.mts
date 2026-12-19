@@ -42,13 +42,12 @@ it.effect('admits the original category-free Product recovery fixture without Ca
       priceGroups: [],
       receivedAt: DateTime.makeUnsafe('2026-11-22T12:00:00.000Z'),
       route: { mappingVersion: 'INTERNAL_C14_MAPPING_V1', routeId: '55555555-5555-4555-8555-555555555555' },
-      rows: yield* mapSymmyProductsBatchRequest(body, tenantId),
+      rows: yield* mapSymmyProductsBatchRequest(body),
       template,
       tenantId,
     } satisfies Parameters<typeof buildSymmyProductPlan>[0];
     const plan = yield* buildSymmyProductPlan(input);
     expect(Option.isSome(plan)).toBe(true);
-    expect(body.products.every(({ categoryIds }) => categoryIds === undefined)).toBe(true);
     const effects = Option.getOrThrow(plan).items.flatMap(({ effects: itemEffects }) => itemEffects);
     expect(effects.some(({ operation }) => operation.entrypointKey === 'commerce.catalog.create-product')).toBe(true);
     expect(effects.some(({ operation }) => operation.entrypointKey === 'commerce.pricing.define-price')).toBe(true);
@@ -56,13 +55,7 @@ it.effect('admits the original category-free Product recovery fixture without Ca
       effects.some(({ operation }) => operation.entrypointKey === 'commerce.catalog.add-product-category-assignment'),
     ).toBe(false);
     const [first, ...rest] = input.rows;
-    expect(first.unsupported).toEqual([
-      'AttributeHint',
-      'MediaHint',
-      'VariantUpdateHint',
-      'DescriptiveHint',
-      'ClassificationHint',
-    ]);
+    expect(first.unsupported).toEqual(['DescriptiveHint']);
     const unassignedCategory = yield* buildSymmyProductPlan({
       ...input,
       rows: [

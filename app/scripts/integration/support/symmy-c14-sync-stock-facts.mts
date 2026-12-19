@@ -115,6 +115,8 @@ const enrollment = (input: {
   const operations = input.product
     ? [
         operation('commerce.catalog.create-product', catalogModule, '2'),
+        operation('commerce.catalog.bind-initial-variant-source', catalogModule),
+        operation('commerce.catalog.correct-product', catalogModule),
         ...[
           'add-product-category-assignment',
           'govern-variant-axes',
@@ -217,13 +219,12 @@ export const makeInternalStockRow = (input: {
   readonly itemKey: string;
   readonly revision: string;
   readonly sourceReference: string;
-  readonly unitRef: typeof ProductUnitRefSchema.Encoded;
 }) => ({
   businessObservedAt: input.businessObservedAt,
-  itemKey: input.itemKey,
   locationKey,
-  quantity: { amount: input.amount, unitId: input.unitRef.resourceId },
+  quantity: input.amount,
   revision: input.revision,
+  sku: input.itemKey,
   sourceReference: input.sourceReference,
 });
 

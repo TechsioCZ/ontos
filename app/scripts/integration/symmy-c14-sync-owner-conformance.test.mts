@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { executeSourceStockPositionResolutionWithAuthorization } from '@app/inventory/api/client';
 import {
@@ -91,8 +91,8 @@ const stockResponseSchema = Schema.Struct({
   items: Schema.NonEmptyArray(
     Schema.Struct({
       ...responseSchema.fields.items.value.fields,
-      itemKey: SymmyStockRowSchema.fields.itemKey,
       locationKey: SymmyStockRowSchema.fields.locationKey,
+      sku: SymmyStockRowSchema.fields.itemKey,
     }),
   ),
 });
@@ -104,6 +104,12 @@ const groupResponseSchema = Schema.Struct({
 type JsonBody = ReturnType<typeof HttpBody.json>;
 type StockRequestRow = ReturnType<typeof makeInternalStockRow>;
 const stockBody = (rows: readonly StockRequestRow[]) => HttpBody.json({ stock: rows });
+const refusedStockRow = ({ locationKey, sku }: Pick<StockRequestRow, 'locationKey' | 'sku'>) => ({
+  effects: [expect.objectContaining({ branchKind: 'StockProvisioningHint', status: 'unsupported' })],
+  locationKey,
+  outcome: 'not_accepted',
+  sku,
+});
 type GroupRequestRow = typeof SymmyCustomerGroupRowSchema.Encoded;
 const groupBody = (rows: readonly GroupRequestRow[]) => HttpBody.json({ customerGroups: rows });
 const groupOperation = (entrypointKey: string) => ({
@@ -716,7 +722,6 @@ it.live(
             ...input,
             businessObservedAt: DateTime.formatIso(observedAt),
             itemKey: input.itemKey ?? internalStockItemKeys[0],
-            unitRef: unitResult.unit,
           });
         const stockRevision2 = stockRow({
           amount: '12',
@@ -733,25 +738,8 @@ it.live(
         });
         yield* admin`insert into symmy_integration.job_routes(route_id,tenant_id,principal_id,legal_entity_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
           values(${productRouteId},${tenantId},${integration.principalId},${legalEntityId},true,array['INTERNAL_C14'],${yield* json(yield* Schema.decodeUnknownEffect(Schema.Json)(productEnrollment))}::jsonb,${internalSyncSource.mappingVersion},'productsBatch',${internalSyncSource.routeRevision},${yield* json(productPolicy)}::jsonb)`;
-        const early = yield* putStockRaw(stockBody([stockRevision2]), 'INTERNAL_C14_EARLY_STOCK');
-        expect(early.status).toBe(503);
-        const earlyProblem = yield* early.json.pipe(
-          Effect.flatMap((body) =>
-            decodeInternalSyncProblem({
-              body,
-              phase: 'stock-before-provisioning',
-              schema: syncNegativeResponseSchemas.stockDependency,
-              status: early.status,
-            }),
-          ),
-        );
-        expect(earlyProblem).toMatchObject({
-          itemKey: stockRevision2.itemKey,
-          locationKey: stockRevision2.locationKey,
-          reason: 'ITEM_NOT_PROVISIONED',
-          retryable: true,
-          status: 503,
-        });
+        const early = yield* submitStock('INTERNAL_C14_EARLY_STOCK', [stockRevision2]);
+        expect(early.items).toEqual([expect.objectContaining(refusedStockRow(stockRevision2))]);
         expect(JSON.stringify(stockEnrollment)).not.toContain(internalStockItemKeys[0]);
         expect(JSON.stringify(stockEnrollment)).not.toContain(internalStockItemKeys[1]);
         expect(JSON.stringify(productEnrollment)).not.toContain(internalStockItemKeys[0]);
@@ -1156,71 +1144,15 @@ it.live(
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(countSchema))),
           Effect.map(([calls]) => calls?.count),
         );
-        // Acceptance 4: one unenrolled row rejects the whole request and no owner call is made for either row.
-        const substituted = yield* putStockRaw(
-          stockBody([stockRevision2, { ...stockRevision2, itemKey: 'INTERNAL_C14_UNENROLLED_ITEM' }]),
-          'INTERNAL_C14_STOCK_UNENROLLED_ROW',
-        );
-        expect(substituted.status).toBe(503);
-        const substitutedProblem = yield* substituted.json.pipe(
-          Effect.flatMap((body) =>
-            decodeInternalSyncProblem({
-              body,
-              phase: 'stock-unprovisioned-row',
-              schema: syncNegativeResponseSchemas.stockDependency,
-              status: substituted.status,
-            }),
-          ),
-        );
-        expect(substitutedProblem).toMatchObject({
-          itemKey: 'INTERNAL_C14_UNENROLLED_ITEM',
-          locationKey: stockRevision2.locationKey,
-          reason: 'ITEM_NOT_PROVISIONED',
-          retryable: true,
-          status: 503,
-        });
-        const unenrolledLocation = yield* putStockRaw(
-          stockBody([{ ...stockRevision2, locationKey: 'INTERNAL_C14_UNENROLLED_LOCATION' }]),
-          'INTERNAL_C14_STOCK_UNENROLLED_LOCATION',
-        );
-        expect(unenrolledLocation.status).toBe(422);
-        const locationProblem = yield* unenrolledLocation.json.pipe(
-          Effect.flatMap((body) =>
-            decodeInternalSyncProblem({
-              body,
-              phase: 'stock-unenrolled-location',
-              schema: syncNegativeResponseSchemas.stockInput,
-              status: unenrolledLocation.status,
-            }),
-          ),
-        );
-        expect(locationProblem).toMatchObject({
-          itemKey: stockRevision2.itemKey,
-          locationKey: 'INTERNAL_C14_UNENROLLED_LOCATION',
-          reason: 'LOCATION_NOT_ENROLLED',
-          status: 422,
-        });
-        const unenrolledUnit = yield* putStockRaw(
-          stockBody([{ ...stockRevision2, quantity: { ...stockRevision2.quantity, unitId: randomUUID() } }]),
-          randomUUID(),
-        );
-        expect(unenrolledUnit.status).toBe(422);
-        const unitProblem = yield* unenrolledUnit.json.pipe(
-          Effect.flatMap((body) =>
-            decodeInternalSyncProblem({
-              body,
-              phase: 'stock-unenrolled-unit',
-              schema: syncNegativeResponseSchemas.stockInput,
-              status: unenrolledUnit.status,
-            }),
-          ),
-        );
-        expect(unitProblem).toMatchObject({
-          itemKey: stockRevision2.itemKey,
-          locationKey: stockRevision2.locationKey,
-          reason: 'UNIT_NOT_ENROLLED',
-          status: 422,
-        });
+        // Acceptance 4: a row the owners cannot apply is refused alone and no owner call is made for it.
+        const refusedRows = [
+          { ...stockRevision2, sku: 'INTERNAL_C14_UNENROLLED_ITEM' },
+          { ...stockRevision2, locationKey: 'INTERNAL_C14_UNENROLLED_LOCATION' },
+        ];
+        const refused = yield* submitStock('INTERNAL_C14_STOCK_REFUSED_ROWS', refusedRows);
+        expect(refused.items).toHaveLength(refusedRows.length);
+        expect(refused.items).toMatchObject(refusedRows.map(refusedStockRow));
+        expect(yield* submitStock('INTERNAL_C14_STOCK_REFUSED_ROWS', refusedRows)).toEqual(refused);
         expect(yield* importCalls).toBe(0);
         // Acceptance 6 and 5: the key is required, and the retired internal bodies are invalid on the public route.
         expect((yield* putStockRaw(stockBody([stockRevision2]))).status).toBe(428);
@@ -1280,15 +1212,16 @@ it.live(
         // Acceptance 1: one accepted effect for the one enrolled row, answered with the keys of that row.
         expect(stockResult.items).toHaveLength(1);
         expect(stockResult.items[0]).toMatchObject({
-          itemKey: stockRevision2.itemKey,
           locationKey: stockRevision2.locationKey,
           outcome: 'accepted',
+          sku: stockRevision2.sku,
         });
         expect(stockResult.items[0].effects).toEqual([
           expect.objectContaining({ owner: inventoryOwner, status: 'accepted_change' }),
         ]);
         const originalStockAdmissions =
-          yield* admin`select admission_id::text from symmy_integration.sync_admissions where tenant_id=${tenantId} and route_id=${stockRouteId}`.pipe(
+          yield* admin`select admission_id::text from symmy_integration.sync_admissions where tenant_id=${tenantId} and route_id=${stockRouteId}
+            and idempotency_digest=${createHash('sha256').update(stockRevision2Key).digest('hex')}`.pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(admissionRowSchema))),
           );
         expect(originalStockAdmissions).toHaveLength(1);
@@ -1315,10 +1248,7 @@ it.live(
         assert.isDefined(nativeReplayInvocation);
         expect(nativeReplayInvocation.action_invocation_id).not.toBe(originalStockAdmission.admission_id);
         // Acceptance 2: the same key with a different figure is a conflict, and only the exact retry reaches the owner.
-        const changedRetry = yield* putStockRaw(
-          stockBody([{ ...stockRevision2, quantity: { ...stockRevision2.quantity, amount: '13' } }]),
-          stockRevision2Key,
-        );
+        const changedRetry = yield* putStockRaw(stockBody([{ ...stockRevision2, quantity: '13' }]), stockRevision2Key);
         expect(changedRetry.status).toBe(409);
         const changedRetryFingerprints = yield* retryTransport.bodyFingerprints;
         expect(changedRetryFingerprints).toHaveLength(3);
@@ -1332,8 +1262,8 @@ it.live(
         expect(stale.items[0].outcome).toBe('not_accepted');
         expect(stale.items[0].effects[0].status).toBe('stale');
         expect(stale.items[0]).toMatchObject({
-          itemKey: stockRevision2.itemKey,
           locationKey: stockRevision2.locationKey,
+          sku: stockRevision2.sku,
         });
         // Operator observation of committed owner facts; import leaves the base Position snapshot alone.
         const stockLedger = yield* admin`select l.assertion_id::text, l.status, l.ordering_evidence_value,
@@ -1391,7 +1321,7 @@ it.live(
           sourceReference: secondSkuKey,
         });
         const secondSkuStock = yield* submitStock(secondSkuKey, [secondSkuRow]);
-        expect(secondSkuStock.items[0]).toMatchObject({ itemKey: internalStockItemKeys[1], outcome: 'accepted' });
+        expect(secondSkuStock.items[0]).toMatchObject({ outcome: 'accepted', sku: internalStockItemKeys[1] });
         expect(secondSkuStock.items[0].effects[0].status).toBe('accepted_change');
         expect(yield* submitStock(secondSkuKey, [secondSkuRow])).toEqual(secondSkuStock);
         const persistedSkuStock = yield* admin`select c.external_value as item_key,a.quantity_amount as amount
@@ -1518,7 +1448,7 @@ it.live(
         });
         const plainRows = [plainRow];
         const plain = yield* submitStock(plainKey, plainRows);
-        expect(plain.items[0]).toMatchObject({ itemKey: stockRevision2.itemKey, outcome: 'accepted' });
+        expect(plain.items[0]).toMatchObject({ outcome: 'accepted', sku: stockRevision2.sku });
         expect(plain.items[0].effects).toEqual([
           expect.objectContaining({ owner: inventoryOwner, status: 'accepted_change' }),
         ]);
@@ -1617,12 +1547,11 @@ it.live(
           body: yield* HttpBody.json({
             products: [
               {
-                identifier: { type: 'sku', value: 'INTERNAL_C14_CATEGORY_FREE_NEGATIVE' },
                 lifecycle: 'ACTIVE',
                 name: 'INTERNAL_C14_CATEGORY_FREE_NEGATIVE',
+                sku: 'INTERNAL_C14_CATEGORY_FREE_NEGATIVE',
                 variants: [
                   {
-                    identifier: { type: 'sku', value: 'INTERNAL_C14_CATEGORY_FREE_NEGATIVE' },
                     prices: [
                       { amount: '25', currencyCode: 'CZK', effectiveFrom: priceEffectiveFrom },
                       {
@@ -1632,6 +1561,7 @@ it.live(
                         priceGroupCode: internalSyncListCode,
                       },
                     ],
+                    sku: 'INTERNAL_C14_CATEGORY_FREE_NEGATIVE',
                   },
                 ],
               },

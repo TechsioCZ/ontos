@@ -696,6 +696,54 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: commerceCatalogSymmyProductImport,
   },
+  // symmy-c14-product-owner-conformance.test.mts — a re-sent Product is bound to its initial Variant and corrected
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.product.correct',
+    entrypointKey: 'commerce.catalog.correct-product',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
+  // symmy-c14-product-owner-conformance.test.mts — a re-sent Product is bound to its initial Variant and corrected
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.initial-variant-source.bind',
+    entrypointKey: 'commerce.catalog.bind-initial-variant-source',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
+  // symmy-c14-product-owner-conformance.test.mts — a re-sent Product is bound to its initial Variant and corrected
+  {
+    allowHistoricalDeliveryRecovery: true,
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.correct-product-recovery.read',
+    entrypointKey: 'commerce.catalog.api.correct-product-recovery',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    recoveryOf: { actionKey: 'commerce.catalog.correct-product', jobKey: integrationSymmyExecuteSymmyJob },
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductRead,
+  },
+  // symmy-c14-product-owner-conformance.test.mts — a re-sent Product is bound to its initial Variant and corrected
+  {
+    allowHistoricalDeliveryRecovery: true,
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.bind-initial-variant-source-recovery.read',
+    entrypointKey: 'commerce.catalog.api.bind-initial-variant-source-recovery',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    recoveryOf: { actionKey: 'commerce.catalog.bind-initial-variant-source', jobKey: integrationSymmyExecuteSymmyJob },
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductRead,
+  },
   // origin/main 5608aae1d: symmy-c14-product-owner-conformance.test.mts — INTERNAL_C14 actual Shell and durable worker create one Catalog Product with two Variants and recover the original committed effect
   {
     audience: 'catalog',
@@ -1002,6 +1050,37 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: partyRegistrySourceRead,
+  },
+  // services/symmy-party-commerce-adapters.ts: what the customer import reads before it writes names, contacts, ICO
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.source-profile-export.read',
+    entrypointKey: 'party.registry.api.source-profile-export',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.organization-record-facts.read',
+    entrypointKey: 'party.registry.api.organization-record-facts',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
+    audience: commerceCustomerContext,
+    declarationKey: 'commerce.customer-context.organization-customer-profile-ico.read',
+    entrypointKey: 'commerce.customer-context.api.organization-customer-profile-ico',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCustomerContextSourceRead,
   },
   // symmy lost-response recovery: services/symmy-party-commerce-adapters.ts PartyUpdate -> recoverParty
   {

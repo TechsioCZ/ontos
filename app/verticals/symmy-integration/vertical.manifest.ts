@@ -114,6 +114,8 @@ const ownerOperationProviders = [
       { entrypointKey: 'party.registry.update-contact-point', schemaVersion: '1' },
       { entrypointKey: 'party.registry.end-contact-point', schemaVersion: '1' },
       { entrypointKey: 'party.registry.api.party-source-effect-receipt', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.source-profile-export', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' },
     ],
   },
   {

@@ -1,8 +1,15 @@
 import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-variant-localized-facts-action';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
-import { ProductDescriptionSchema, ProductNameSchema, ProductUuidSchema } from '@app/catalog/domain/product';
+import {
+  ProductDescriptionSchema,
+  ProductNameSchema,
+  ProductRevisionSchema,
+  ProductUuidSchema,
+  ProductVariantLifecycleSchema,
+} from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
+import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { SYMMY_BATCH_MAX_PLAN_ITEMS } from '@app/shared-contracts/symmy';
@@ -45,6 +52,9 @@ export type SymmyProductHintKind = typeof SymmyProductHintKindSchema.Type;
 const ProductLifecycleSchema = Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED']);
 const identifierValue = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
+/** The ERP key that names a product or a variant: the grouping code of the stock cards, or a card's own code. */
+const SymmyProductIdentifierSchema = Schema.Struct({ type: Schema.Literal('sku'), value: identifierValue });
+
 const SymmyProductLocalizedSchema = Schema.Struct({
   description: localized.facts.fields.description,
   locale: localized.locale,
@@ -78,9 +88,8 @@ const SymmyProductVariantSchema = Schema.Struct({
       effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
     }),
   ),
-  identifier: Schema.optionalKey(
-    Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
-  ),
+  identifier: SymmyProductIdentifierSchema,
+  lifecycle: Schema.optionalKey(ProductVariantLifecycleSchema),
   localized: Schema.Array(SymmyProductLocalizedSchema),
   prices: Schema.Array(SymmyProductPriceSchema),
 });
@@ -99,9 +108,7 @@ export const SymmyProductRowSchema = Schema.Struct({
     ),
   ),
   description: Schema.optionalKey(ProductDescriptionSchema),
-  identifier: Schema.optionalKey(
-    Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: identifierValue }),
-  ),
+  identifier: SymmyProductIdentifierSchema,
   lifecycle: Schema.optionalKey(ProductLifecycleSchema),
   name: ProductNameSchema,
   unsupported: Schema.Array(SymmyProductHintKindSchema).check(
@@ -194,16 +201,30 @@ export type SymmyProductPriceGroupFacts = typeof SymmyProductPriceGroupFactsSche
 const sourceKey = CatalogSourceCorrelationSchema.fields;
 
 /**
- * The Variant ids Catalog holds for the named products of one qualified source, read when the request arrives. They
- * are facts of the owner, never caller intent: a source Variant record Catalog already holds keeps its id. A named
- * product Catalog does not hold has no entry.
+ * What Catalog holds for the products of one qualified source, read when the request arrives. They are facts of the
+ * owner, never caller intent: a source record Catalog already holds keeps its ids, and every write to it is fenced
+ * with these revisions. A product Catalog does not hold has no entry. `initialVariantId` is the Variant created with
+ * the product, whatever order the body lists the variants in.
  */
 export const SymmyProductCatalogFactsSchema = Schema.Struct({
   issuerId: sourceKey.issuerId,
   products: Schema.Array(
     Schema.Struct({
+      createInvocationId: ProductUuidSchema,
+      description: Schema.optionalKey(ProductDescriptionSchema),
+      initialVariantId: ProductUuidSchema,
+      lifecycle: ProductLifecycleSchema,
+      name: Schema.optionalKey(ProductNameSchema),
+      productRef: ProductRefSchema,
       recordId: sourceKey.recordId,
-      variants: Schema.Array(Schema.Struct({ recordId: sourceKey.recordId, variantId: ProductUuidSchema })),
+      revision: ProductRevisionSchema,
+      variants: Schema.Array(
+        Schema.Struct({
+          lifecycle: ProductVariantLifecycleSchema,
+          recordId: sourceKey.recordId,
+          variantId: ProductUuidSchema,
+        }),
+      ),
     }),
   ).check(Schema.isMaxLength(SYMMY_BATCH_MAX_PLAN_ITEMS)),
   recordNamespace: sourceKey.recordNamespace,

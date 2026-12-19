@@ -1270,10 +1270,15 @@ const retainedRouteContext = Effect.fn('SymmyJobStore.retainedRouteContext')(fun
   original: SymmyPinnedJobPlan,
   digest: string,
   template: SourceRouteAuthority | null = null,
+  enrolled?: Pick<SymmyFixtureExecutionPlan['items'][number]['source'], 'issuerId' | 'sourceNamespace'>,
 ): Effect.fn.Return<ConfiguredRouteContext, SymmyJobStoreError> {
   // A membership job may hold no effect at all when no customer it names was sent; its selector names its source.
+  // A stock admission whose every row was refused holds none either; its enrollment names its source.
   const [effect] = original.items.flatMap(({ effects }) => effects);
-  const record = original.selector?.source ?? effect?.ref.occurrence.record;
+  const record =
+    original.selector?.source ??
+    effect?.ref.occurrence.record ??
+    (enrolled === undefined ? undefined : { ...enrolled, route: { tenantId: row.tenantId } });
   const replayIdempotencyDigest = yield* Schema.decodeUnknownEffect(
     SymmyRouteContextResponseSchema.fields.replayIdempotencyDigest,
   )(digest).pipe(Effect.mapError(unavailable));
@@ -1339,7 +1344,16 @@ const qualifyRetainedSyncRoute = Effect.fn('SymmyJobStore.qualifyRetainedSyncRou
   const original = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.executionPlan).pipe(
     Effect.mapError(unavailable),
   );
-  return Option.some(yield* retainedRouteContext(row, original, digest, yield* decodeRouteTemplate(row)));
+  const template = yield* decodeRouteTemplate(row);
+  return Option.some(
+    yield* retainedRouteContext(
+      row,
+      original,
+      digest,
+      template,
+      row.routeKey === 'inventoryStockBatch' ? template?.items[0].source : undefined,
+    ),
+  );
 });
 
 /**
@@ -1550,8 +1564,8 @@ const syncPlanSource = Effect.fn('SymmyJobStore.syncPlanSource')(function* syncP
   if (input.stock === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
   }
-  // Every row needs a current public Inventory resolution under the one source policy.
-  // One unresolved or out-of-policy row rejects the batch before any native command is pinned.
+  // Every enrolled row needs a current public Inventory answer under the one source policy. A row the owner cannot
+  // apply is refused alone; an out-of-policy answer rejects the batch before any native command is pinned.
   return yield* buildSymmyStockPlan({
     digest: hash,
     facts: input.stockFacts,

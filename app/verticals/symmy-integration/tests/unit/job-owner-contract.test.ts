@@ -100,16 +100,8 @@ describe('Symmy internal job owner contracts', () => {
       businessObservedAt: '2026-01-01T10:00:00.000Z',
       itemKey: 'item-1',
       locationKey: 'warehouse-1',
-      quantity: {
-        amount: '12.5',
-        unitRef: {
-          moduleId: 'commerce.catalog',
-          resourceId: '33333333-3333-4333-8333-333333333333',
-          resourceType: 'commerce.catalog.product-unit',
-          tenantId: '11111111-1111-4111-8111-111111111111',
-        },
-      },
-      revision: 'r1',
+      quantity: '12.5',
+      revision: '1',
       sourceReference: 'erp-1',
     };
     const stock = { idempotencyKey: 'stock-key', routeKey: 'inventoryStockBatch', stock: [stockRow] };

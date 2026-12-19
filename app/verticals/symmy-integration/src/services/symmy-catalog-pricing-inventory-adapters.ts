@@ -701,9 +701,15 @@ interface ProductEffectReference {
   readonly itemKey: string;
 }
 
+/** The effects whose receipt names a Product: its create, or the binding that starts the plan of a held one. */
+const productRootOperation = Schema.Literals([
+  'commerce.catalog.create-product',
+  'commerce.catalog.bind-initial-variant-source',
+]);
+
 /**
- * The receipt of the Product create effect a dependent effect names: the parent must be this job's settled Product
- * create, declared in the dependent's own dependencies, and its receipt must belong to the route's tenant.
+ * The receipt of the Product effect a dependent effect names: the parent must be this job's settled Product
+ * create or binding, declared in the dependent's own dependencies, and its receipt must belong to the route's tenant.
  */
 const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreatedProductParent')(function* createdParent(
   input: SymmyEffectAdapterInput,
@@ -719,7 +725,7 @@ const requireCreatedProductParent = Effect.fn('SymmyOwnerAdapters.requireCreated
     parent.state !== 'settled' ||
     Option.isNone(parent.outcome) ||
     parent.effect.ref.operation.moduleId !== catalogModuleId ||
-    parent.effect.ref.operation.entrypointKey !== 'commerce.catalog.create-product'
+    !Schema.is(productRootOperation)(parent.effect.ref.operation.entrypointKey)
   ) {
     return yield* symmyJobWorkerInvalid();
   }
@@ -770,8 +776,8 @@ const readinessReceipt = Effect.fn('SymmyOwnerAdapters.readinessReceipt')(functi
 
 /**
  * The Variant a text or a price of the Product is about: the further Variant its `variantParent` create effect
- * settled on (the owner's own answer, so a replayed source record keeps its Variant) or, without one, the initial
- * Variant of the Product the create receipt names.
+ * settled on (the owner's own answer, so a replayed source record keeps its Variant), the held further Variant it
+ * names, or else the initial Variant of the Product the parent receipt names.
  */
 const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVariant')(function* createdVariant(
   input: SymmyEffectAdapterInput,
@@ -780,7 +786,11 @@ const requireCreatedVariant = Effect.fn('SymmyOwnerAdapters.requireCreatedVarian
 ) {
   const reference = intent.variantParent;
   if (reference === undefined) {
-    return product.initialVariantRef;
+    const held = intent.variantRef;
+    if (held !== undefined && held.tenantId !== product.productRef.tenantId) {
+      return yield* symmyJobWorkerInvalid();
+    }
+    return held ?? product.initialVariantRef;
   }
   const parents = input.dependencies.filter(
     (dependency) => dependency.itemKey === reference.itemKey && dependency.effect.effectKey === reference.effectKey,
@@ -1269,6 +1279,32 @@ const recordCurrentNativeInvocation = Effect.fn('SymmyOwnerAdapters.recordCurren
     return original.value.actionInvocationId;
   },
 );
+/**
+ * A binding answers with the Product and its initial Variant, which its dependents read as they would read a create
+ * receipt. The invocation it names is the original create, never the binding's own.
+ */
+const captureBoundProduct = Effect.fn('SymmyOwnerAdapters.captureBoundProduct')(function* captureBinding(
+  input: SymmyEffectAdapterInput,
+  result: { readonly originalCreateInvocationId: string; readonly productId: string; readonly variantId: string },
+) {
+  const target = input.effect.ref.originalTarget;
+  if (target === undefined || target.resourceId !== result.productId) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0])({
+    _tag: 'ProductCreated',
+    actionInvocationId: result.originalCreateInvocationId,
+    initialVariantRef: {
+      moduleId: catalogModuleId,
+      resourceId: result.variantId,
+      resourceType: 'commerce.catalog.variant',
+      tenantId: target.tenantId,
+    },
+    productRef: target,
+  }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  return yield* input.recordOwnerReceipt(receipt);
+});
+
 const createdSourceOutcome = (
   input: SymmyEffectAdapterInput,
   currentInvocationId: string,
@@ -1503,6 +1539,7 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
             requestCorrelation,
             options,
           ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+          yield* captureBoundProduct(input, result);
           return initialVariantBindingOutcome(input, result);
         },
       ),
@@ -1920,7 +1957,11 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
             requestCorrelation,
             options,
           );
-          return 'variantId' in result ? initialVariantBindingOutcome(input, result) : safeOutcome(input, 'unresolved');
+          if (!('variantId' in result)) {
+            return safeOutcome(input, 'unresolved');
+          }
+          yield* captureBoundProduct(input, result);
+          return initialVariantBindingOutcome(input, result);
         },
       ),
       CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.confirmGtin')(function* confirmGtin({ payload: candidate }) {

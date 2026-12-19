@@ -1773,6 +1773,13 @@ describe('Symmy native public owner adapter transport', () => {
         expect(recovered).toMatchObject({ outcome: { status }, status: 'settled' });
         expect(h.events.filter((event) => event === 'owner-write')).toHaveLength(1);
         expect(h.events.filter((event) => event === 'owner-recovery')).toHaveLength(1);
+        // The dependents of a held Product read the binding's receipt as they would read a create receipt.
+        expect(h.receipts.every(Schema.is(SymmyCatalogPricingInventoryReceiptSchema.members[0]))).toBe(true);
+        expect(h.receipts[0]).toMatchObject({
+          actionInvocationId: invocationId,
+          initialVariantRef: variantRef,
+          productRef,
+        });
       }),
     );
   });
@@ -2896,6 +2903,37 @@ describe('Symmy commands on the Product the same job creates', () => {
       const other = yield* resolutionOf(priceEffectOf(), [parentState], '10000000-0000-4000-8000-0000000000bb');
       expect(Exit.isFailure(other.exit)).toBe(true);
       expect(other.h.resolvedEffects).toHaveLength(0);
+    }),
+  );
+
+  it.effect('resolves from the binding of a held Product, to the held further Variant the command names', () =>
+    Effect.gen(function* resolvesHeld() {
+      const bound = {
+        ...parentState,
+        effect: { ...bindInitialVariantEffect, effectKey: parentState.effect.effectKey },
+      };
+      const planned = factsEffectOf();
+      const named = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...planned,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(planned.intent),
+          variantRef: furtherVariantRef,
+        },
+      });
+      const { h } = yield* resolutionOf(named, [bound]);
+      const [resolved] = h.resolvedEffects;
+      expect(resolvedIntentOf(resolved).payload).toMatchObject({ productRef, variantRef: furtherVariantRef });
+      expect(resolved?.ref.originalTarget).toEqual(furtherVariantRef);
+      const foreign = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...named,
+        intent: {
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(named.intent),
+          variantRef: { ...furtherVariantRef, tenantId: '10000000-0000-4000-8000-0000000000aa' },
+        },
+      });
+      const refused = yield* resolutionOf(foreign, [bound]);
+      expect(Exit.isFailure(refused.exit)).toBe(true);
+      expect(refused.h.resolvedEffects).toHaveLength(0);
     }),
   );
 

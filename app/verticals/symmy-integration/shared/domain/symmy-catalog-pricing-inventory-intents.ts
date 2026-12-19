@@ -212,6 +212,8 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
     /** The Product create effect, which supplies the Product and, without `variantParent`, its initial Variant. */
     parent: productEffectReference,
     request: productDependentRequest,
+    /** A further Variant Catalog already holds, which a text, a GTIN, a price or a stock item of this job is about. */
+    variantRef: Schema.optionalKey(VariantRefSchema),
     /** The create effect of a further Variant, which supplies the Variant a text or a price is about. */
     variantParent: Schema.optionalKey(productEffectReference),
   }),

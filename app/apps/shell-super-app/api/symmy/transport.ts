@@ -636,8 +636,8 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
         ? Effect.succeed({
             items: EffectArray.zipWith(projectItems(items), input.request.stock, (item, row) => ({
               ...item,
-              itemKey: row.itemKey,
               locationKey: row.locationKey,
+              sku: row.sku,
             })),
           })
         : syncItemCountMismatch,

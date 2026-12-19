@@ -16,8 +16,6 @@ export const SYMMY_CUSTOMER_PERSON_STATEMENT =
   'The Symmy customer record explicitly asserts this named concrete person';
 export const SYMMY_CUSTOMER_SOURCE_REVISION_STEM = 'symmy-customer-revision';
 export const SYMMY_ADDRESS_REASON = 'Qualified Symmy source explicitly imports this postal address';
-export const SYMMY_ADDRESS_SOURCE_REVISION = 'symmy-address-revision-1';
-export const SYMMY_ADDRESS_SOURCE_ORDER = 1;
 /** The placeholder the owner replaces with the actual effect id when it pins the plan. */
 export const SYMMY_EFFECT_ASSIGNED_AT_ADMISSION = 'SYMMY_ASSIGNED_AT_ADMISSION';
 export const SYMMY_CONTACT_PROVENANCE = {
@@ -34,6 +32,20 @@ export const SYMMY_CUSTOMER_EVIDENCE_METHOD = 'APPROVED_PURCHASING_RELATIONSHIP'
  */
 export const symmyCustomerOccurrenceSeed = (idempotencyKey: string, itemKey: string): string =>
   `occurrence\u0000${idempotencyKey}\u0000${itemKey}`;
+
+/** The effect of the customer item that creates or matches the Party of the customer. */
+export const SYMMY_CUSTOMER_PARTY_EFFECT_KEY = 'party-create';
+
+/**
+ * The name update and the identity check are further uses of the customer's observation. Party refuses a create and
+ * an update that cite one occurrence, so each cites an occurrence derived from the one of the item.
+ */
+export const symmyCustomerNamesOccurrence = (occurrenceId: string): string => `${occurrenceId}:names`;
+export const symmyCustomerIdentityOccurrence = (occurrenceId: string): string => `${occurrenceId}:identity`;
+export const isSymmyCustomerOccurrence = (itemOccurrenceId: string, occurrenceId: string): boolean =>
+  occurrenceId === itemOccurrenceId ||
+  occurrenceId === symmyCustomerNamesOccurrence(itemOccurrenceId) ||
+  occurrenceId === symmyCustomerIdentityOccurrence(itemOccurrenceId);
 
 /** The text whose digest names the source record of a customer id the owners cannot take as it is. */
 export { symmyCustomerRecordSeed } from '@app/shared-contracts/symmy';
@@ -137,7 +149,9 @@ interface SizedCustomer {
 export const symmyCustomerPlanSize = ({ addresses, contacts, kind }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
-    effects: (kind === 'PERSON' ? 2 : 3) + (contacts?.length ?? 0) + addressCount,
+    // At most: the Party, its name update and identity check, its profile and, for an organization, its
+    // counterparty role and company ICO.
+    effects: (kind === 'PERSON' ? 4 : 5) + (contacts?.length ?? 0) + addressCount,
     items: 1 + (contacts?.length ?? 0) + addressCount,
   };
 };

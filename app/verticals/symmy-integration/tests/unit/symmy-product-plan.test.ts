@@ -10,6 +10,7 @@ import { priceSourceFactFingerprint } from '../../../pricing/src/services/price-
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobRejected } from '../../shared/domain/symmy-job-admission.ts';
 import { mapAdmitSymmyJobBusinessProblem } from '../../shared/domain/admit-symmy-job-business-problems.ts';
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
+import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
@@ -92,12 +93,29 @@ const product = (extra: Fields = {}, variants: readonly Json[] = [variant()]) =>
   variants,
   ...extra,
 });
-const rowsOf = (...rows: readonly Json[]) => Schema.decodeUnknownSync(SymmyProductRowsSchema)(rows);
+const sku = (value: string) => ({ type: 'sku', value });
+const fieldsOf = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+/** Names every product and variant a test leaves unnamed by its place. */
+const rowsOf = (...rows: readonly Json[]) =>
+  Schema.decodeUnknownSync(SymmyProductRowsSchema)(
+    rows.map((row, index) => {
+      const fields = fieldsOf(row);
+      const variants = Schema.decodeUnknownSync(Schema.Array(Schema.Json))(fields['variants']);
+      return {
+        identifier: sku(`P-${index}`),
+        ...fields,
+        variants: variants.map((entry, position) => ({
+          identifier: sku(`P-${index}-V-${position}`),
+          ...fieldsOf(entry),
+        })),
+      };
+    }),
+  );
 const texts = (count: number): readonly Json[] =>
   Array.from({ length: count }, (_, index) => ({ locale: `en-x-l${index}`, name: 'Chair' }));
 
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
-/** The source the default template writes under, and what Catalog holds for its named products. */
+/** The source the default template writes under, and what Catalog holds for its products. */
 const catalogSourceKey = {
   issuerId: 'route-issuer',
   recordNamespace: 'route-namespace',
@@ -492,26 +510,25 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
-  it.effect('derives every identity from the idempotency key and the position, so a replay is the same plan', () =>
-    Effect.gen(function* derives() {
-      const rows = rowsOf(product({}, [variant({ prices: [price()] }), variant()]), product());
-      const first = Option.getOrThrow(yield* build(rows));
-      const second = Option.getOrThrow(yield* build(rows));
-      const other = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-2' }));
-      const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
-      expect(encode(second)).toEqual(encode(first));
-      expect(encode(other)).not.toEqual(encode(first));
-      expect(first.items[0]?.source.sourceRecordId).toMatch(/^symmy-product:[0-9a-f]{64}$/u);
-    }),
+  it.effect(
+    'derives every request identity from the idempotency key and the position, so a replay is the same plan',
+    () =>
+      Effect.gen(function* derives() {
+        const rows = rowsOf(product({}, [variant({ prices: [price()] }), variant()]), product());
+        const first = Option.getOrThrow(yield* build(rows));
+        const second = Option.getOrThrow(yield* build(rows));
+        const other = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-2' }));
+        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
+        expect(encode(second)).toEqual(encode(first));
+        expect(encode(other)).not.toEqual(encode(first));
+        expect(first.items[0]?.source.sourceRecordId).toBe('product:sku:P-0');
+      }),
   );
 
-  it.effect('keeps the business intent of a named product the same under another key, so a re-send is a replay', () =>
+  it.effect('keeps the business intent of a new product the same under another key, so a re-send is a replay', () =>
     Effect.gen(function* replays() {
       const rows = rowsOf(
-        product({ identifier: { type: 'erpId', value: 'P-1' } }, [
-          variant({ identifier: { type: 'variantId', value: 'V-1' } }),
-          variant({ identifier: { type: 'variantId', value: 'V-2' } }),
-        ]),
+        product({ identifier: sku('P-1') }, [variant({ identifier: sku('V-1') }), variant({ identifier: sku('V-2') })]),
       );
       const first = Option.getOrThrow(yield* build(rows));
       const again = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'another-key' }));
@@ -527,9 +544,9 @@ describe('Symmy product plan from the public rows', () => {
   it.effect('keeps one native Price source fact across new-key deliveries without reusing request identities', () =>
     Effect.gen(function* replaysPriceSourceFact() {
       const rows = rowsOf(
-        product({ identifier: { type: 'erpId', value: 'P-1' } }, [
+        product({ identifier: sku('P-1') }, [
           variant({
-            identifier: { type: 'variantId', value: 'V-1' },
+            identifier: sku('V-1'),
             prices: [price({ effectiveFrom: '2026-01-01T10:00:00.000Z' })],
           }),
         ]),
@@ -794,12 +811,8 @@ describe('Symmy product plan from the public rows', () => {
   );
 });
 
-const named = { identifier: { type: 'erpId', value: 'P-1' } };
-const identified = (value: string, extra: Fields = {}) =>
-  variant({ identifier: { type: 'variantId', value }, ...extra });
-/** A variant without an identifier that says its own text and price. */
-const unidentifiedWithFacts = (text: string) =>
-  variant({ localized: [{ locale: 'en', name: text }], prices: [price({ amount: text.length.toString() })] });
+const named = { identifier: sku('P-1') };
+const identified = (value: string, extra: Fields = {}) => variant({ identifier: sku(value), ...extra });
 const initialVariantId = (plan: SymmyFixtureExecutionPlan) =>
   createPayloadOf(effectOf(plan, 'product-0', 'product-create'))?.variantId;
 const createdVariantId = (plan: SymmyFixtureExecutionPlan, position: number) =>
@@ -847,7 +860,7 @@ describe('Symmy product Variant identity', () => {
           ),
       );
       expect(new Set(ids.flat()).size).toBe(8);
-      expect(ids.flat()).not.toContain(unqualifiedVariantId('product:erpId:P-1', 'variant:variantId:V-1'));
+      expect(ids.flat()).not.toContain(unqualifiedVariantId('product:sku:P-1', 'variant:sku:V-1'));
       // The parts are length prefixed, so moving a character between two of them is another source.
       const shifted = yield* Effect.forEach(
         [
@@ -864,7 +877,7 @@ describe('Symmy product Variant identity', () => {
     }),
   );
 
-  it.effect('keeps each named Variant on its id when the body reorders the further variants', () =>
+  it.effect('keeps each SKU on its Variant id when a new product lists the further variants in another order', () =>
     Effect.gen(function* reordered() {
       const first = Option.getOrThrow(
         yield* build(rowsOf(product(named, [identified('V-1'), identified('V-2'), identified('V-3')]))),
@@ -879,142 +892,224 @@ describe('Symmy product Variant identity', () => {
       expect(createdVariantId(second, 2)).toBe(createdVariantId(first, 1));
     }),
   );
+});
 
-  it.effect('reuses the id Catalog holds for a source Variant record, whatever made it', () =>
-    Effect.gen(function* reuses() {
-      const held = [
-        {
-          recordId: 'variant:variantId:V-1',
-          variantId: unqualifiedVariantId('product:erpId:P-1', 'variant:variantId:V-1'),
-        },
-        { recordId: 'variant:variantId:V-2', variantId: '99999999-9999-5999-8999-999999999999' },
-      ];
-      const catalog = catalogFacts([{ recordId: 'product:erpId:P-1', variants: held }]);
-      const plan = Option.getOrThrow(yield* build(rows, { catalog }));
-      expect(initialVariantId(plan)).toBe(held[0]?.variantId);
-      expect(createdVariantId(plan, 1)).toBe(held[1]?.variantId);
-      // A reorder that moves another record first keeps its own id: Catalog then answers the changed create intent.
-      const swapped = Option.getOrThrow(
-        yield* build(rowsOf(product(named, [identified('V-2'), identified('V-1')])), { catalog }),
-      );
-      expect(initialVariantId(swapped)).toBe(held[1]?.variantId);
-      expect(createdVariantId(swapped, 1)).toBe(held[0]?.variantId);
-      // Another product's records are not this product's.
-      const other = Option.getOrThrow(
-        yield* build(rows, { catalog: catalogFacts([{ recordId: 'product:erpId:P-2', variants: held }]) }),
-      );
-      expect(initialVariantId(other)).not.toBe(held[0]?.variantId);
-    }),
-  );
+const bind = operation('commerce.catalog', 'commerce.catalog.bind-initial-variant-source', '1');
+const correct = operation('commerce.catalog', 'commerce.catalog.correct-product', '1');
+const confirmGtin = operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1');
+/** A route that enrolls what an upsert of a held product needs. */
+const upsertTemplate = (extra: Fields = {}) => {
+  const source = templateInput(priceDefaults);
+  return decodeTemplate({
+    ...source,
+    ...extra,
+    items: [
+      enroll('PRODUCT', 'enrolled-product', createProduct, updateProduct, bind, correct),
+      enroll('VARIANT', 'enrolled-variant', createVariant, variantFacts, confirmGtin),
+      source.items[2],
+    ],
+  });
+};
+const productRef = {
+  ...ref('commerce.catalog', 'commerce.catalog.product', '41'),
+  moduleId: 'commerce.catalog',
+  resourceType: 'commerce.catalog.product',
+} as const;
+const heldVariant = (value: string, suffix: string, lifecycle: 'ACTIVE' | 'WORK_IN_PROGRESS' = 'WORK_IN_PROGRESS') => ({
+  lifecycle,
+  recordId: `variant:sku:${value}`,
+  variantId: `33333333-3333-4333-8333-${suffix.padStart(12, '0')}`,
+});
+const initialHeld = heldVariant('V-1', '51');
+const furtherHeld = heldVariant('V-2', '52');
+const heldCatalog = (extra: Partial<CatalogFacts['products'][number]> = {}) =>
+  catalogFacts([
+    {
+      createInvocationId: '33333333-3333-4333-8333-000000000061',
+      initialVariantId: initialHeld.variantId,
+      lifecycle: 'DRAFT',
+      name: 'Chair',
+      productRef,
+      recordId: 'product:sku:P-1',
+      revision: 7,
+      variants: [initialHeld, furtherHeld],
+      ...extra,
+    },
+  ]);
+const unchanged = rowsOf(product(named, [identified('V-1'), identified('V-2')]));
+const effectKeys = (plan: SymmyFixtureExecutionPlan) =>
+  plan.items.flatMap(({ effects, itemKey }) => effects.map(({ effectKey }) => `${itemKey}/${effectKey}`));
+const bindParent = { effectKey: 'product-bind', itemKey: 'product-0' };
 
-  it.effect('asks the same create of a changed product, never another Product', () =>
-    Effect.gen(function* changed() {
-      const original = Option.getOrThrow(yield* build(rows));
-      const catalog = catalogFacts([
-        {
-          recordId: 'product:erpId:P-1',
-          variants: [{ recordId: 'variant:variantId:V-1', variantId: initialVariantId(original) ?? '' }],
+/** The plan of a later run over a product Catalog holds. */
+const held = (
+  rows: ReturnType<typeof rowsOf>,
+  catalog: CatalogFacts = heldCatalog(),
+  selected: SymmyFixtureExecutionPlan = upsertTemplate(),
+) => build(rows, { catalog, idempotencyKey: 'a-later-run', template: selected }).pipe(Effect.map(Option.getOrThrow));
+
+describe('Symmy product upsert of a product Catalog holds', () => {
+  it.effect('writes nothing but the binding of the initial Variant when nothing differs', () =>
+    Effect.gen(function* noop() {
+      const plan = yield* held(unchanged);
+      expect(effectKeys(plan)).toEqual(['product-0/product-bind']);
+      const effect = effectOf(plan, 'product-0', 'product-bind');
+      expect(effect.originalTarget).toEqual(productRef);
+      expect(Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[4])(effect.intent)).toBe(true);
+      expect(effect.intent).toMatchObject({
+        payload: {
+          expectedCreateInvocationId: '33333333-3333-4333-8333-000000000061',
+          initialVariantRecordId: 'variant:sku:V-1',
+          productSource: { mappingRevision: 'mapping-v1', recordId: 'product:sku:P-1' },
         },
-      ]);
-      const renamed = Option.getOrThrow(
-        yield* build(rowsOf(product({ ...named, name: 'Renamed chair' }, [identified('V-1'), identified('V-2')])), {
-          catalog,
-          idempotencyKey: 'another-key',
-        }),
-      );
-      expect(createPayloadOf(effectOf(renamed, 'product-0', 'product-create'))).toEqual({
-        ...createPayloadOf(effectOf(original, 'product-0', 'product-create')),
-        name: 'Renamed chair',
       });
-      expect(renamed.items[0]?.source.sourceRecordId).toBe('product:erpId:P-1');
+      expect(plan.items[0]?.unsupportedBranches).toBeUndefined();
     }),
   );
+
+  it.effect('corrects a changed name and description, fenced by the current revision, before the lifecycle', () =>
+    Effect.gen(function* renamed() {
+      const plan = yield* held(
+        rowsOf(
+          product({ ...named, description: 'New', lifecycle: 'RETIRED', name: 'Renamed chair' }, [identified('V-1')]),
+        ),
+        heldCatalog({ description: 'Old' }),
+      );
+      expect(effectOf(plan, 'product-0', 'product-correct')).toMatchObject({
+        intent: {
+          payload: {
+            classification: { affectsOpenSelection: true, kind: 'COSMETIC_CORRECTION' },
+            description: 'New',
+            expectedRevision: 7,
+            name: 'Renamed chair',
+            productRef,
+          },
+        },
+        originalTarget: productRef,
+      });
+      const update = effectOf(plan, 'product-0', 'product-update');
+      expect(update.dependsOn).toEqual(['product-bind', 'product-correct']);
+      expect(dependentOf(update)?.request).toMatchObject({ payload: { expectedRevision: 8 } });
+      const nameOnly = yield* held(
+        rowsOf(product({ ...named, name: 'Renamed chair' }, [identified('V-1')])),
+        heldCatalog({ description: 'Old' }),
+      );
+      const { intent } = effectOf(nameOnly, 'product-0', 'product-correct');
+      expect(intent).toMatchObject({ payload: { classification: { affectsOpenSelection: false } } });
+      expect(intent).not.toHaveProperty('payload.description');
+    }),
+  );
+
+  it.effect('creates only the new SKU, on the current revision, and keeps a held price on its own Variant', () =>
+    Effect.gen(function* added() {
+      // The body lists the cards in another order than Catalog created them, and adds one.
+      const plan = yield* held(
+        rowsOf(
+          product({ ...named, name: 'Renamed chair' }, [
+            identified('V-3', { prices: [price()] }),
+            identified('V-2', { prices: [price()] }),
+            identified('V-1', { prices: [price()] }),
+          ]),
+        ),
+      );
+      const created = { effectKey: 'variant-create', itemKey: 'product-0-variant-0' };
+      expect(variantCreateOf(effectOf(plan, 'product-0-variant-0', 'variant-create'))).toMatchObject({
+        parent: bindParent,
+        payload: { expectedProductRevision: 7 },
+      });
+      expect(effectKeys(plan).filter((key) => key.endsWith('/variant-create'))).toEqual([
+        'product-0-variant-0/variant-create',
+      ]);
+      expect(effectOf(plan, 'product-0', 'product-correct').dependsOn).toEqual([bindParent, created]);
+      const appended = dependentOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'));
+      expect(appended?.variantParent).toEqual(created);
+      expect(appended?.variantRef).toBeUndefined();
+      const further = dependentOf(effectOf(plan, 'product-0-variant-1-price-0', 'price-define'));
+      expect(further?.variantRef?.resourceId).toBe(furtherHeld.variantId);
+      expect(further?.parent).toEqual(bindParent);
+      const initial = dependentOf(effectOf(plan, 'product-0-variant-2-price-0', 'price-define'));
+      expect(initial?.variantRef).toBeUndefined();
+      expect(initial?.variantParent).toBeUndefined();
+    }),
+  );
+
+  it.effect('writes each text and GTIN to the Variant with that SKU, whatever order the body uses', () =>
+    Effect.gen(function* reorderedFacts() {
+      const gtin = {
+        candidateJson: yield* encodeSymmyGtinCandidate('4006381333931'),
+        effectiveAt: '2026-01-01T00:00:00.000Z',
+      };
+      const plan = yield* held(
+        rowsOf(
+          product(named, [
+            identified('V-2', { gtin, localized: [{ locale: 'en', name: 'Second' }] }),
+            identified('V-1', { localized: [{ locale: 'en', name: 'First' }] }),
+          ]),
+        ),
+      );
+      for (const effectKey of ['variant-facts-0', 'variant-gtin']) {
+        const second = dependentOf(effectOf(plan, 'product-0-variant-0', effectKey));
+        expect(second?.variantRef?.resourceId).toBe(furtherHeld.variantId);
+        expect(second?.parent).toEqual(bindParent);
+      }
+      expect(dependentOf(effectOf(plan, 'product-0-variant-1', 'variant-facts-0'))?.variantRef).toBeUndefined();
+    }),
+  );
+
+  it.effect('binds by the record of the initial Variant even when the request does not list it', () =>
+    Effect.gen(function* unlisted() {
+      const plan = yield* held(rowsOf(product(named, [identified('V-2')])));
+      expect(effectKeys(plan)).toEqual(['product-0/product-bind']);
+      expect(effectOf(plan, 'product-0', 'product-bind').intent).toMatchObject({
+        payload: { initialVariantRecordId: 'variant:sku:V-1' },
+      });
+    }),
+  );
+
+  it.effect('reports a variant lifecycle Catalog does not already hold, and no other', () =>
+    Effect.gen(function* lifecycles() {
+      const catalog = heldCatalog({ variants: [heldVariant('V-1', '51', 'ACTIVE'), furtherHeld] });
+      const same = yield* held(rowsOf(product(named, [identified('V-1', { lifecycle: 'ACTIVE' })])), catalog);
+      expect(same.items[0]?.unsupportedBranches).toBeUndefined();
+      const other = yield* held(rowsOf(product(named, [identified('V-2', { lifecycle: 'ACTIVE' })])), catalog);
+      expect(other.items[0]?.unsupportedBranches?.map(({ kind }) => kind)).toEqual(['VariantUpdateHint']);
+    }),
+  );
+
+  it.effect('updates a held product without the readiness chain of a new one', () =>
+    Effect.gen(function* noReadiness() {
+      const source = templateInput(priceDefaults);
+      const ready = decodeTemplate({
+        ...source,
+        catalogReadiness: { divisible: false, kind: 'AXIS_FREE_UNTYPED', locale: 'cs-CZ', unitRef },
+        items: [
+          enroll('PRODUCT', 'enrolled-product', createProduct, ...readinessOperations, bind, correct),
+          ...source.items.slice(1),
+        ],
+      });
+      const rows = rowsOf(product({ ...named, lifecycle: 'ACTIVE' }, [identified('V-1')]));
+      const draft = yield* held(rows, heldCatalog(), ready);
+      expect(effectKeys(draft)).toEqual(['product-0/product-bind', 'product-0/product-update']);
+      const active = yield* held(rows, heldCatalog({ lifecycle: 'ACTIVE' }), ready);
+      expect(effectKeys(active)).toEqual(['product-0/product-bind']);
+    }),
+  );
+
+  it.effect('yields no plan for a held product when the route enrolls no binding and correction', () =>
+    Effect.gen(function* unenrolled() {
+      expect(Option.isNone(yield* build(unchanged, { catalog: heldCatalog() }))).toBe(true);
+    }),
+  );
+});
+
+describe('Symmy product source qualification', () => {
+  const rows = rowsOf(product(named, [identified('V-1'), identified('V-2')]));
 
   it.effect('yields no plan for facts read from another source', () =>
     Effect.gen(function* foreignFacts() {
       for (const source of [{ issuerId: 'other' }, { recordNamespace: 'other' }, { routeScope: 'other' }]) {
         expect(Option.isNone(yield* build(rows, { catalog: catalogFacts([], source) }))).toBe(true);
       }
-    }),
-  );
-
-  it.effect('reports a further variant of a named product that the body does not identify, and writes none of it', () =>
-    Effect.gen(function* keyless() {
-      const unnamed = variant({ localized: [{ locale: 'en', name: 'Chair' }], prices: [price()] });
-      const first = Option.getOrThrow(
-        yield* build(rowsOf(product(named, [identified('V-1'), unnamed, identified('V-3')]))),
-      );
-      expect(itemKeys(first)).toEqual(['product-0', 'product-0-variant-2']);
-      expect(first.items[0]?.unsupportedBranches).toEqual(
-        ['VariantUpdateHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
-      );
-      expect(createdVariantId(first, 2)).toBeDefined();
-      // The initial variant is named by its role, not by an identifier of its own.
-      const initialOnly = Option.getOrThrow(yield* build(rowsOf(product(named, [variant({ prices: [price()] })]))));
-      expect(itemKeys(initialOnly)).toEqual(['product-0', 'product-0-variant-0-price-0']);
-      expect(initialOnly.items[0]?.unsupportedBranches).toBeUndefined();
-      // A product the body does not name is new with every request, so its variants are all planned.
-      const anonymous = Option.getOrThrow(yield* build(rowsOf(product({}, [variant(), variant()]))));
-      expect(itemKeys(anonymous)).toEqual(['product-0', 'product-0-variant-1']);
-    }),
-  );
-
-  it.effect('writes nothing the body says about an initial variant that only its place tells apart', () =>
-    Effect.gen(function* ambiguousInitial() {
-      const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
-      const plans = yield* Effect.forEach(
-        [
-          [unidentifiedWithFacts('Red'), unidentifiedWithFacts('Green')],
-          [unidentifiedWithFacts('Green'), unidentifiedWithFacts('Red')],
-        ],
-        (variants) => build(rowsOf(product(named, variants))).pipe(Effect.map(Option.getOrThrow)),
-      );
-      const [first, reordered] = plans;
-      if (first === undefined || reordered === undefined) {
-        return yield* Effect.die('Expected both plans');
-      }
-      // The initial Variant is still created with its Product, and a reorder asks nothing different of any owner.
-      expect(itemKeys(first)).toEqual(['product-0']);
-      expect(encode(reordered)).toEqual(encode(first));
-      // The caller is told which kinds of its facts were left out: texts, prices.
-      expect(itemOf(first, 'product-0').unsupportedBranches).toEqual(
-        ['VariantUpdateHint', 'DescriptiveHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
-      );
-      // Only what the initial variant actually said is reported.
-      const priceOnly = Option.getOrThrow(
-        yield* build(rowsOf(product(named, [variant({ prices: [price()] }), variant()]))),
-      );
-      expect(itemOf(priceOnly, 'product-0').unsupportedBranches).toEqual(
-        ['VariantUpdateHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
-      );
-      const said = variant({
-        gtin: {
-          candidateJson: yield* encodeSymmyGtinCandidate('4006381333931'),
-          effectiveAt: '2026-01-01T00:00:00.000Z',
-        },
-      });
-      const source = templateInput(priceDefaults);
-      const withGtin = decodeTemplate({
-        ...source,
-        items: [
-          source.items[0],
-          enroll(
-            'VARIANT',
-            'enrolled-variant',
-            createVariant,
-            variantFacts,
-            operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1'),
-          ),
-          source.items[2],
-        ],
-      });
-      const gtinOnly = Option.getOrThrow(
-        yield* build(rowsOf(product(named, [said, variant()])), { template: withGtin }),
-      );
-      expect(itemOf(gtinOnly, 'product-0').unsupportedBranches).toEqual(
-        ['VariantUpdateHint', 'DescriptiveHint'].map((kind) => ({ branchKey: kind, kind })),
-      );
-      return yield* Effect.void;
     }),
   );
 
@@ -1102,13 +1197,9 @@ describe('Symmy product Variant identity', () => {
       }),
   );
 
-  it.effect('needs no Catalog facts for a request that names no product', () =>
+  it.effect('yields no plan without Catalog facts', () =>
     Effect.gen(function* withoutFacts() {
-      expect(Option.isSome(yield* build(rowsOf(product({}, [variant(), variant()])), { withoutCatalog: true }))).toBe(
-        true,
-      );
       expect(Option.isNone(yield* build(rows, { withoutCatalog: true }))).toBe(true);
-      expect(Option.isNone(yield* build(rowsOf(product(), product(named)), { withoutCatalog: true }))).toBe(true);
     }),
   );
 
@@ -1225,8 +1316,7 @@ describe('Symmy product plan size', () => {
           ...source.items.slice(1),
         ],
       });
-      const input = (count: number) =>
-        rowsOf(product({ categories: categories.slice(0, count), identifier: { type: 'sku', value: 'budget-sku' } }));
+      const input = (count: number) => rowsOf(product({ categories: categories.slice(0, count) }));
       const failure = yield* build(input(31), { template: selected }).pipe(Effect.flip);
       expect(Schema.is(SymmyProductPlanLimitError)(failure)).toBe(true);
       const fits = Option.getOrThrow(yield* build(input(30), { template: selected }));
@@ -1259,17 +1349,15 @@ describe('Symmy product plan size', () => {
   });
 
   it('accepts a product of 32 effects and rejects one of 33', () => {
-    const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
-    expect(Result.isSuccess(decode([product({}, [variant({ localized: texts(31) })])]))).toBe(true);
-    expect(Result.isFailure(decode([product({}, [variant({ localized: texts(32) })])]))).toBe(true);
+    expect(() => rowsOf(product({}, [variant({ localized: texts(31) })]))).not.toThrow();
+    expect(() => rowsOf(product({}, [variant({ localized: texts(32) })]))).toThrow();
   });
 
   it('rejects a request that needs more plan items than one plan holds', () => {
-    const decode = Schema.decodeUnknownResult(SymmyProductRowsSchema);
-    expect(Result.isSuccess(decode(Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => product())))).toBe(true);
+    expect(() => rowsOf(...Array.from({ length: SYMMY_BATCH_MAX_PLAN_ITEMS }, () => product()))).not.toThrow();
     const priced = Array.from({ length: Math.floor(SYMMY_BATCH_MAX_PLAN_ITEMS / 2) + 1 }, () =>
       product({}, [variant({ prices: [price()] })]),
     );
-    expect(Result.isFailure(decode(priced))).toBe(true);
+    expect(() => rowsOf(...priced)).toThrow();
   });
 });

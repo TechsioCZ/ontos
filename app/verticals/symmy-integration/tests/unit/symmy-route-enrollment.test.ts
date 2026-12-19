@@ -10,11 +10,14 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updatePartyOperation,
 } from '../../src/persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../../src/persistence/symmy-price-list-plan.ts';
 import {
   confirmGtinOperation,
+  bindInitialVariantOperation,
+  correctProductOperation,
   createProductOperation,
   createVariantOperation,
   updateProductOperation,
@@ -73,6 +76,8 @@ const operation = (moduleId: string, entrypointKey: string, schemaVersion = '1')
 });
 const createProduct = operation('commerce.catalog', 'commerce.catalog.create-product', '2');
 const createVariant = operation('commerce.catalog', 'commerce.catalog.create-variant', '2');
+const bindSource = operation('commerce.catalog', 'commerce.catalog.bind-initial-variant-source');
+const correctProduct = operation('commerce.catalog', 'commerce.catalog.correct-product');
 const definePrice = operation('commerce.pricing', 'commerce.pricing.define-price', '2');
 const revisePrice = operation('commerce.pricing', 'commerce.pricing.revise-price', '2');
 const productPage = operation('commerce.catalog', 'commerce.catalog.api.catalog-source-product-page');
@@ -87,6 +92,7 @@ const groupDefinition = operation(
 );
 const createPriceGroup = operation('pricing.price-group-catalog', 'pricing.price-group-catalog.create-price-group');
 const createParty = operation('party.registry', 'party.registry.create-party');
+const updateParty = operation('party.registry', 'party.registry.update-party');
 const onboard = operation('party.registry', 'party.registry.counterparty-customer-onboard');
 const retailProfile = operation(
   'commerce.customer-context',
@@ -185,7 +191,10 @@ const valid = {
     ...write,
     configuration: { items: [item('CUSTOMER_GROUP', [createGroup, groupDefinitionSource])] },
   }),
-  customersBatch: () => ({ ...write, configuration: { items: [item('CUSTOMER', [createParty, retailProfile])] } }),
+  customersBatch: () => ({
+    ...write,
+    configuration: { items: [item('CUSTOMER', [createParty, updateParty, retailProfile])] },
+  }),
   priceListPricesBatch: () => ({
     ...write,
     configuration: { items: [item('PRICE', [definePrice, revisePrice, associations])], ...priceSource },
@@ -199,7 +208,7 @@ const valid = {
     ...write,
     configuration: {
       items: [
-        item('PRODUCT', [createProduct, sourceProducts]),
+        item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts]),
         item('VARIANT', [createVariant]),
         item('PRICE', [definePrice]),
       ],
@@ -421,6 +430,8 @@ describe('Symmy route inventories', () => {
       string | undefined,
     ])[] = [
       ['productsBatch', createProductOperation, 'PRODUCT'],
+      ['productsBatch', bindInitialVariantOperation, 'PRODUCT'],
+      ['productsBatch', correctProductOperation, 'PRODUCT'],
       ['productsBatch', updateProductOperation, 'PRODUCT'],
       ['productsBatch', createVariantOperation, 'VARIANT'],
       ['productsBatch', variantFactsOperation, 'VARIANT'],
@@ -431,6 +442,7 @@ describe('Symmy route inventories', () => {
       ['priceListPricesBatch', priceOperation, 'PRICE'],
       ['priceListPricesBatch', reviseOperation, 'PRICE'],
       ['customersBatch', createPartyOperation, undefined],
+      ['customersBatch', updatePartyOperation, undefined],
       ['customersBatch', onboardOperation, undefined],
       ['customersBatch', addContactOperation, undefined],
       ['customersBatch', retailProfileOperation, undefined],
@@ -524,21 +536,27 @@ describe('Symmy route request refusals', () => {
     expect(
       codes(
         withConfiguration('productsBatch', {
-          items: [item('PRODUCT', [createProduct, sourceProducts, productPage]), item('PRICE', [definePrice])],
+          items: [
+            item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts, productPage]),
+            item('PRICE', [definePrice]),
+          ],
         }),
       ),
     ).toEqual(['operation_not_in_route_inventory']);
     expect(
       codes(
         withConfiguration('productsBatch', {
-          items: [item('PRODUCT', [createProduct, sourceProducts, createVariant]), item('PRICE', [definePrice])],
+          items: [
+            item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts, createVariant]),
+            item('PRICE', [definePrice]),
+          ],
         }),
       ),
     ).toEqual(['operation_entity_kind_mismatch']);
     expect(
       codes(
         withConfiguration('customersBatch', {
-          items: [item('CUSTOMER', [createParty]), item('PERSON', [retailProfile])],
+          items: [item('CUSTOMER', [createParty, updateParty]), item('PERSON', [retailProfile])],
         }),
       ),
     ).toEqual(['operation_entity_kind_mismatch']);
@@ -548,14 +566,20 @@ describe('Symmy route request refusals', () => {
     expect(
       codes(
         withConfiguration('productsBatch', {
-          items: [item('PRODUCT', [sourceProducts]), item('VARIANT', [createVariant]), item('PRICE', [definePrice])],
+          items: [
+            item('PRODUCT', [bindSource, correctProduct, sourceProducts]),
+            item('VARIANT', [createVariant]),
+            item('PRICE', [definePrice]),
+          ],
         }),
       ),
     ).toEqual(['required_operation_missing']);
     // A products route that cannot read the Variants Catalog already holds is enrolled again with that read.
     expect(
       requestRefusals(
-        withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct]), item('PRICE', [definePrice])] }),
+        withConfiguration('productsBatch', {
+          items: [item('PRODUCT', [createProduct, bindSource, correctProduct]), item('PRICE', [definePrice])],
+        }),
       ),
     ).toEqual([
       'required_operation_missing: productsBatch cannot serve a request without commerce.catalog.api.catalog-source-products@1',
@@ -573,14 +597,19 @@ describe('Symmy route request refusals', () => {
   it('names the price source and source system exactly when the route writes prices', () => {
     expect(codes(withConfiguration('productsBatch', {}, ['priceSource']))).toEqual(['price_source_mismatch']);
     expect(
-      codes(withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct, sourceProducts])] })),
+      codes(
+        withConfiguration('productsBatch', {
+          items: [item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts])],
+        }),
+      ),
     ).toEqual(['price_source_mismatch']);
     expect(
       codes(
-        withConfiguration('productsBatch', { items: [item('PRODUCT', [createProduct, sourceProducts])] }, [
-          'priceSource',
-          'pricingSourceSystem',
-        ]),
+        withConfiguration(
+          'productsBatch',
+          { items: [item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts])] },
+          ['priceSource', 'pricingSourceSystem'],
+        ),
       ),
     ).toEqual([]);
   });
@@ -629,7 +658,7 @@ describe('Symmy route request refusals', () => {
     expect(
       codes(
         withConfiguration('customersBatch', {
-          items: [item('CUSTOMER', [createParty, onboard, counterpartyProfile])],
+          items: [item('CUSTOMER', [createParty, updateParty, onboard, counterpartyProfile])],
         }),
       ),
     ).toEqual([]);
@@ -640,7 +669,7 @@ describe('Symmy route request refusals', () => {
       codes(
         withConfiguration('productsBatch', {
           items: [
-            item('PRODUCT', [createProduct, sourceProducts], 'OTHER'),
+            item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts], 'OTHER'),
             item('VARIANT', [createVariant]),
             item('PRICE', [definePrice]),
           ],
@@ -675,7 +704,7 @@ it('requires every readiness action and a tenant-local Unit when the Product rou
   const complete = withConfiguration('productsBatch', {
     catalogReadiness,
     items: [
-      item('PRODUCT', [createProduct, sourceProducts, ...readinessOperations]),
+      item('PRODUCT', [createProduct, bindSource, correctProduct, sourceProducts, ...readinessOperations]),
       item('VARIANT', [createVariant]),
       item('PRICE', [definePrice]),
     ],
@@ -683,7 +712,10 @@ it('requires every readiness action and a tenant-local Unit when the Product rou
   expect(codes(complete)).toEqual([]);
   const foreign = withConfiguration('productsBatch', {
     catalogReadiness: { ...catalogReadiness, unitRef: { ...unitRef, tenantId: otherLegalEntityId } },
-    items: [item('PRODUCT', [createProduct, ...readinessOperations]), item('PRICE', [definePrice])],
+    items: [
+      item('PRODUCT', [createProduct, bindSource, correctProduct, ...readinessOperations]),
+      item('PRICE', [definePrice]),
+    ],
   });
   expect(codes(foreign)).toContain('configuration_field_not_allowed');
 });

@@ -241,18 +241,19 @@ it.live(
         // Scenario 1: the customer exists, the same customer is sent with a new address and a contact.
         const existing = yield* submitFor(existingKey, customer([billingAddress], [billingContact]));
         expect(yield* submitFor(existingKey, customer([billingAddress], [billingContact]))).toEqual(existing);
-        const existingRows = yield* settle(fixture, worker, existing.jobId, 4);
+        const existingRows = yield* settle(fixture, worker, existing.jobId, 5);
         expect(existingRows.map(({ effect_key }) => effect_key)).toEqual([
           'address-add',
           'contact-add',
           'party-create',
+          'party-names',
           'retail-profile',
         ]);
         const existingStatus = yield* jobStatus(fixture, existing.jobId);
         expect(existingStatus.status).toBe('completed_all');
         // One customer in the request is one item, whatever contacts and addresses the plan binds beside it.
         expect(existingStatus.items.map(({ outcome }) => outcome)).toEqual(['accepted']);
-        expect(existingStatus.items[0]?.effects).toHaveLength(4);
+        expect(existingStatus.items[0]?.effects).toHaveLength(5);
         const [contacts] = yield* admin<{
           count: number;
         }>`select count(*)::integer as count from party.party_contact_points
@@ -276,17 +277,14 @@ it.live(
 
         // The same customer again with the same address and one more: nothing is duplicated, the new one is saved.
         const resend = yield* submitFor(resendKey, customer([billingAddress, deliveryAddress]));
-        const resendRows = yield* settle(fixture, worker, resend.jobId, 4);
+        const resendRows = yield* settle(fixture, worker, resend.jobId, 5);
         expect(resendRows.find(({ effect_key }) => effect_key === 'party-create')?.state).toBe('settled');
         expect(yield* ownerCounts(fixture)).toEqual([{ parties: 1, profiles: 1 }]);
         expect(yield* savedAddresses(fixture)).toEqual([streetOf(billingStreet), streetOf(deliveryStreet)]);
         const resendStatus = yield* jobStatus(fixture, resend.jobId);
-        expect(resendStatus.status).toBe('completed_partial');
-        expect(resendStatus.items.map(({ outcome }) => outcome)).toEqual(['partial']);
-        // The address sent again is the same source record: the owner refuses it and the job goes on.
-        expect(
-          resendStatus.items.flatMap(({ effects }) => effects.filter(({ status }) => status === 'conflict')),
-        ).toEqual([{ status: 'conflict' }]);
+        // The address sent again is the same source record Commerce already holds: an accepted no-change.
+        expect(resendStatus.status).toBe('completed_all');
+        expect(resendStatus.items.map(({ outcome }) => outcome)).toEqual(['accepted']);
 
         // No address without its customer: a customer the Party owner cannot match or create (its name belongs to
         // another Party) saves no address and gets no profile; the other customer of the same request is created.
@@ -294,8 +292,8 @@ it.live(
           ambiguousKey,
           customersBody(person(ambiguousRecord, 'Internal', [billingAddress]), person(siblingRecord, 'Sibling', [])),
         );
-        // ambiguous: party, profile, address; sibling: party, profile.
-        const ambiguousRows = yield* settle(fixture, worker, ambiguous.jobId, 5);
+        // ambiguous: party, names, profile, address; sibling: party, names, profile.
+        const ambiguousRows = yield* settle(fixture, worker, ambiguous.jobId, 7);
         const ambiguousStatus = yield* jobStatus(fixture, ambiguous.jobId);
         expect(ambiguousStatus.status).toBe('completed_partial');
         // items[n] is customers[n]: the ambiguous customer first, its sibling second.
@@ -304,8 +302,8 @@ it.live(
           outcome === 'not_accepted' ? effects.map(({ status }) => status) : [],
         );
         // The Party owner refuses the ambiguous name under this fixture policy; its dependents end unsupported.
-        expect(sortedStrings(dependents)).toEqual(['denied', 'unsupported', 'unsupported']);
-        expect(ambiguousRows.map(({ state }) => state)).toEqual(Array.from({ length: 5 }, () => 'settled'));
+        expect(sortedStrings(dependents)).toEqual(['denied', 'unsupported', 'unsupported', 'unsupported']);
+        expect(ambiguousRows.map(({ state }) => state)).toEqual(Array.from({ length: 7 }, () => 'settled'));
         // The sibling is created, the ambiguous customer is not and neither is its address.
         expect(yield* ownerCounts(fixture)).toEqual([{ parties: 2, profiles: 2 }]);
         expect(yield* savedAddresses(fixture)).toEqual([streetOf(billingStreet), streetOf(deliveryStreet)]);
@@ -313,13 +311,13 @@ it.live(
         // Scenario 2: the customer does not exist. It is created, its profile is created, then its address is saved.
         // The address follows its customer's native admission and real owner proofs, without a fixture Data Subject.
         const created = yield* submitFor(createdKey, customersBody(person(createdRecord, 'Fresh', [billingAddress])));
-        const createdRows = yield* settle(fixture, worker, created.jobId, 3);
+        const createdRows = yield* settle(fixture, worker, created.jobId, 4);
         const profileEffect = createdRows.find(({ effect_key }) => effect_key === 'retail-profile');
         if (profileEffect === undefined) {
           return yield* unavailable('The new customer profile effect is required');
         }
         const createdProfile = yield* Schema.decodeUnknownEffect(profileReceiptSchema)(profileEffect.owner_receipt);
-        expect(createdRows.map(({ state }) => state)).toEqual(['settled', 'settled', 'settled']);
+        expect(createdRows.map(({ state }) => state)).toEqual(['settled', 'settled', 'settled', 'settled']);
         const createdStatus = yield* jobStatus(fixture, created.jobId);
         expect(createdStatus.status).toBe('completed_all');
         expect(createdStatus.items.map(({ outcome }) => outcome)).toEqual(['accepted']);

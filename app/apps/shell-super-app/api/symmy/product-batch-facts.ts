@@ -1,5 +1,6 @@
 import { CatalogSourceProductsRequestSchema } from '@app/catalog/api/catalog-source-products';
 import type { CatalogSourceProductsResponse } from '@app/catalog/api/catalog-source-products';
+import type { ProductVariantLifecycle as VariantLifecycle } from '@app/catalog/domain/product';
 import { executeCatalogSourceProductsWithAuthorization } from '@app/catalog/api/catalog-source-products-client';
 import { executePriceGroupSourceAssociationsWithAuthorization } from '@app/price-group-catalog/api/client';
 import { symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
@@ -11,6 +12,7 @@ import type {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { Effect, Option, Redacted, Schema } from 'effect';
+import type { Types } from 'effect';
 
 import { symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
@@ -111,6 +113,36 @@ const sameSource = (left: CatalogSource, right: CatalogSource) =>
   left.recordNamespace === right.recordNamespace &&
   left.routeScope === right.routeScope;
 
+type HeldItem = CatalogSourceProductsResponse['items'][number];
+
+const heldFacts = (
+  {
+    lifecycles,
+    product,
+  }: { readonly lifecycles: ReadonlyMap<string, VariantLifecycle>; readonly product: HeldItem['product'] },
+  item: HeldItem,
+): SymmyProductCatalogFacts['products'][number] => {
+  const facts: Types.Mutable<SymmyProductCatalogFacts['products'][number]> = {
+    createInvocationId: item.originalActionInvocationId,
+    initialVariantId: item.variantId,
+    lifecycle: product.lifecycle,
+    productRef: product.productRef,
+    recordId: item.source.recordId,
+    revision: product.revision,
+    variants: item.variantSources.flatMap(({ source, variantId }) => {
+      const lifecycle = lifecycles.get(variantId);
+      return lifecycle === undefined ? [] : [{ lifecycle, recordId: source.recordId, variantId }];
+    }),
+  };
+  if (product.description !== undefined) {
+    facts.description = product.description;
+  }
+  if (product.name !== undefined) {
+    facts.name = product.name;
+  }
+  return facts;
+};
+
 /** What Catalog answered for one source product record, or the refusal of an answer about anything else. */
 const heldProduct = (
   answer: CatalogSourceProductsResponse,
@@ -120,28 +152,35 @@ const heldProduct = (
   if (answer.outcome === 'NOT_FOUND' && item === undefined) {
     return Effect.succeed(Option.none<SymmyProductCatalogFacts['products'][number]>());
   }
+  const current =
+    item === undefined
+      ? undefined
+      : {
+          lifecycles: new Map<string, VariantLifecycle>(
+            item.product.variants.map(({ lifecycle, variantId }) => [variantId, lifecycle]),
+          ),
+          product: item.product,
+        };
   return answer.outcome === 'FOUND' &&
     answer.items.length === 1 &&
     item !== undefined &&
+    current !== undefined &&
     item.entityKind === 'PRODUCT' &&
     item.source.recordId === asked.recordId &&
     item.product.productRef.tenantId === asked.tenantId &&
     sameSource(item.source, asked) &&
-    item.variantSources.every(({ source }) => sameSource(source, asked))
-    ? Effect.succeed(
-        Option.some({
-          recordId: item.source.recordId,
-          variants: item.variantSources.map(({ source, variantId }) => ({ recordId: source.recordId, variantId })),
-        }),
-      )
+    item.variantSources.every(
+      ({ source, variantId }) => sameSource(source, asked) && current.lifecycles.has(variantId),
+    ) &&
+    item.variantSources.some(({ variantId }) => variantId === item.variantId)
+    ? Effect.succeed(Option.some(heldFacts(current, item)))
     : Effect.fail(symmyUnavailableProblem);
 };
 
 /**
- * Reads the Variant ids Catalog holds for each product the body names, under the issuer, namespace and source route of
- * the products route, so the admission asks a re-sent product's Variants by the ids they already have. A product
- * without an identifier is new with every request and is not asked about. A route that enrolls no Catalog source read
- * gives no facts: the owner admission still answers a key it already admitted, and admits no new named product.
+ * Reads what Catalog holds for each product of the body under the issuer, namespace and source route of the products
+ * route, so the admission writes only what differs and keeps the ids Catalog already has. A route that enrolls no
+ * Catalog source read gives no facts: the owner admission still answers a key it already admitted and admits nothing new.
  */
 export const readSymmyProductCatalogFacts = Effect.fn('SymmyProductBatch.catalogFacts')(function* catalogFacts(
   input: ProductBatchFactsInput,
@@ -154,12 +193,12 @@ export const readSymmyProductCatalogFacts = Effect.fn('SymmyProductBatch.catalog
     routeScope: routeScope.sourceRouteId ?? routeScope.routeId,
   };
   const named = yield* Effect.forEach(
-    products.flatMap(({ identifier }) => (identifier === undefined ? [] : [identifier])),
-    (identifier) => symmyNamedSourceRecordId('product', identifier, digest),
+    products,
+    ({ identifier }) => symmyNamedSourceRecordId('product', identifier, digest),
     { concurrency: 1 },
   );
   const recordIds = [...new Set(named)];
-  if (recordIds.length > 0 && !routeAllows(routeScope, catalogModule, sourceProductsRead)) {
+  if (!routeAllows(routeScope, catalogModule, sourceProductsRead)) {
     return Option.none();
   }
   const held = yield* Effect.forEach(

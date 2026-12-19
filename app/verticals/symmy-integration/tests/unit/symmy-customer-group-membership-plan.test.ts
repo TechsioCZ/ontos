@@ -315,6 +315,14 @@ describe('Symmy group membership plan from the public customers', () => {
                 },
               },
               {
+                effectKey: 'names',
+                operation: {
+                  entrypointKey: 'party.registry.update-party',
+                  moduleId: 'party.registry',
+                  schemaVersion: '1',
+                },
+              },
+              {
                 effectKey: 'profile',
                 operation: {
                   entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',

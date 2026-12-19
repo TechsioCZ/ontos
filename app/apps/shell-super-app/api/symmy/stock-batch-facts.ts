@@ -8,11 +8,7 @@ import type { SymmyStockPositionFacts, SymmyStockRows } from '@app/symmy-integra
 import { Effect, Match, Redacted, Schema } from 'effect';
 
 import { forEachOwnerRead } from './bounded-owner-reads.ts';
-import {
-  SymmyStockDependencyNotReadyProblemSchema,
-  SymmyStockInputProblemSchema,
-  SymmyStockSourceUnavailableProblemSchema,
-} from './contract.ts';
+import { SymmyStockSourceUnavailableProblemSchema } from './contract.ts';
 import type { SymmyIngressProblem, symmyUnavailableProblem } from './contract.ts';
 import { acquireSymmyReadAssertion, mapSymmyOwnerReadProblem, requireRouteRead } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
@@ -32,25 +28,10 @@ const sourceUnavailable = (
     type: 'https://ontos.dev/problems/symmy-stock-source-unavailable',
   });
 
-const invalidRowDetail = {
-  LOCATION_NOT_ENROLLED: 'Use a location key enrolled for this integration.',
-  STOCK_ITEM_RETIRED:
-    'This item key names a retired stock item. Do not resend the row until its item correlation is corrected.',
-  UNIT_NOT_ENROLLED: 'Use the stock unit enrolled for this integration.',
-} as const satisfies Record<typeof SymmyStockInputProblemSchema.Type.reason, string>;
-
-const invalidRow = (reason: typeof SymmyStockInputProblemSchema.Type.reason, row: SymmyStockRows[number]) =>
-  SymmyStockInputProblemSchema.make({
-    detail: invalidRowDetail[reason],
-    itemKey: row.itemKey,
-    locationKey: row.locationKey,
-    reason,
-    status: SymmyStockInputProblemSchema.fields.status.literal,
-    title: 'Invalid stock row',
-    type: 'https://ontos.dev/problems/symmy-stock-input',
-  });
-
-/** Fresh stock admission resolves Inventory's current position; replays never enter this reader. */
+/**
+ * Fresh stock admission resolves Inventory's current position; replays never enter this reader. An answer that
+ * refuses only its row travels with the facts; a problem is raised for what is wrong with the route or the owner.
+ */
 export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts')(function* facts(
   input: {
     readonly admission: SymmyIngressAdmission;
@@ -68,17 +49,13 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
   if (source.policyRef.tenantId !== routeScope.tenantId) {
     return yield* Effect.fail(sourceUnavailable('TENANT_SCOPE_MISMATCH', rows[0]));
   }
-  // Reject caller errors before acquiring owner authority for any row.
-  for (const row of rows) {
-    if (row.quantity.unitRef.resourceId !== source.unitRef.resourceId) {
-      return yield* Effect.fail(invalidRow('UNIT_NOT_ENROLLED', row));
-    }
-    if (!source.locations.some(({ locationKey }) => locationKey === row.locationKey)) {
-      return yield* Effect.fail(invalidRow('LOCATION_NOT_ENROLLED', row));
-    }
-  }
+  // An unenrolled location has no owner question to ask; the owner admission refuses that row alone.
   const unique = new Map(
-    rows.map((row) => [`${row.itemKey.length}:${row.itemKey}${row.locationKey.length}:${row.locationKey}`, row]),
+    rows.flatMap((row) =>
+      source.locations.some(({ locationKey }) => locationKey === row.locationKey)
+        ? [[`${row.itemKey.length}:${row.itemKey}${row.locationKey.length}:${row.locationKey}`, row] as const]
+        : [],
+    ),
   );
   return yield* forEachOwnerRead(
     unique.values(),
@@ -109,26 +86,13 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
         }),
       );
       return yield* Match.value(resolution).pipe(
-        Match.tag('UNRESOLVED', ({ reason }) => {
-          if (reason === 'STOCK_ITEM_RETIRED') {
-            return Effect.fail(invalidRow(reason, row));
-          }
-          if (reason === 'ITEM_NOT_PROVISIONED' || reason === 'POSITION_NOT_FOUND') {
-            return Effect.fail(
-              SymmyStockDependencyNotReadyProblemSchema.make({
-                detail: 'Wait for product stock provisioning to complete before retrying this row.',
-                itemKey: row.itemKey,
-                locationKey: row.locationKey,
-                reason,
-                retryable: true,
-                status: SymmyStockDependencyNotReadyProblemSchema.fields.status.literal,
-                title: 'Stock dependency not ready',
-                type: 'https://ontos.dev/problems/symmy-stock-dependency-not-ready',
-              }),
-            );
-          }
-          return Effect.fail(sourceUnavailable(reason, row));
-        }),
+        Match.tag('UNRESOLVED', (unresolved) =>
+          unresolved.reason === 'ITEM_NOT_PROVISIONED' ||
+          unresolved.reason === 'POSITION_NOT_FOUND' ||
+          unresolved.reason === 'STOCK_ITEM_RETIRED'
+            ? Effect.succeed({ request, resolution: unresolved })
+            : Effect.fail(sourceUnavailable(unresolved.reason, row)),
+        ),
         Match.tag('RESOLVED', (resolved) => {
           const location = source.locations.find(({ locationKey }) => locationKey === row.locationKey);
           return resolved.policyRef.resourceId === source.policyRef.resourceId &&
