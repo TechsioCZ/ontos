@@ -446,4 +446,116 @@ describe('Stock in the Product listing (#1687, #1696, #1767)', () => {
       expect(calls).toEqual([]);
     }),
   );
+
+  it.effect('keeps only in-stock Products under a stock filter and counts them in total', () =>
+    Effect.gen(function* inStockFilter() {
+      const { calls, outcome } = yield* exchange('search.list', {
+        ...stocked,
+        filters: { stock: { inStock: true } },
+      });
+      const answer = listingAnswerOf(outcome);
+      expect(answer.items.map(({ productId }) => productId)).toStrictEqual([productA]);
+      expect(answer.total).toBe(1);
+      expect(searchCallOf(calls)['filters'] ?? {}).toStrictEqual({});
+    }),
+  );
+
+  it.effect('filters listed Products by an exact minimum amount in the Variant Unit', () =>
+    Effect.gen(function* minimumFilter() {
+      const above = yield* exchange('search.list', {
+        ...stocked,
+        filters: { stock: { minimum: '6' } },
+      });
+      const aboveAnswer = listingAnswerOf(above.outcome);
+      expect(aboveAnswer.items).toEqual([]);
+      expect(aboveAnswer.total).toBe(0);
+      const exact = yield* exchange('search.list', {
+        ...stocked,
+        filters: { stock: { minimum: '5' } },
+      });
+      const exactAnswer = listingAnswerOf(exact.outcome);
+      expect(exactAnswer.items.map(({ productId }) => productId)).toStrictEqual([productA]);
+      expect(exactAnswer.total).toBe(1);
+    }),
+  );
+
+  it.effect('refuses a stock filter with PRODUCT_DATA_UNAVAILABLE when Availability is out', () =>
+    Effect.gen(function* filterOutage() {
+      const { outcome } = yield* exchange(
+        'search.list',
+        { ...stocked, filters: { stock: { inStock: true } } },
+        { availability: 'outage' },
+      );
+      expect(refusalOfResult(outcome)).toBe('PRODUCT_DATA_UNAVAILABLE');
+    }),
+  );
+
+  it.effect('refuses a stock filter over an answer with a next page as too large and asks Availability', () =>
+    Effect.gen(function* filteredNextPage() {
+      const filtered = yield* exchange(
+        'search.list',
+        { ...stocked, filters: { stock: { inStock: true } } },
+        { next: 'products-2' },
+      );
+      expect(refusalOfResult(filtered.outcome)).toBe('REQUEST_TOO_LARGE');
+      expect(filtered.audiences).not.toContain('availability');
+      const unfiltered = yield* exchange('search.list', stocked, { next: 'products-2' });
+      const items = listedItems(unfiltered.outcome);
+      expect(items.map(({ stock }) => stock?.state)).toStrictEqual(['IN_STOCK', 'OUT_OF_STOCK']);
+    }),
+  );
+
+  it.effect(
+    'adds the in_stock facet count to a complete faceted answer and turns facets unavailable under a filter',
+    () =>
+      Effect.gen(function* inStockFacet() {
+        const faceted = yield* exchange('search.list', { ...stocked, facets: true }, { facets: true });
+        expect(listingAnswerOf(faceted.outcome).facets).toStrictEqual({
+          items: [{ count: 1, key: { kind: 'stock' }, kind: 'in_stock' }],
+          state: 'ready',
+        });
+        const filtered = yield* exchange(
+          'search.list',
+          { ...stocked, facets: true, filters: { stock: { inStock: true } } },
+          { facets: true },
+        );
+        const filteredAnswer = listingAnswerOf(filtered.outcome);
+        expect(filteredAnswer.facets).toStrictEqual({ state: 'unavailable' });
+        expect(filteredAnswer.total).toBe(1);
+      }),
+  );
+
+  it.effect('answers a signed-in Retail shopper stock read in the display context of the Market', () =>
+    Effect.gen(function* retailStock() {
+      const { audiences, calls, outcome } = yield* exchange(
+        'search.list',
+        {
+          ...stocked,
+          retail: { marketId, retailProfileId: '80000000-0000-4000-8000-000000000001' },
+        },
+        { customer: true },
+      );
+      const items = listedItems(outcome);
+      expect(items.map(({ productId }) => productId)).toStrictEqual([productA, productB]);
+      expect(items[0]?.stock).toStrictEqual({
+        state: 'IN_STOCK',
+        variants: [{ available: { amount: '5', unitId }, state: 'IN_STOCK', variantId: a1 }],
+      });
+      expect(items[1]?.stock?.state).toBe('OUT_OF_STOCK');
+      expect(audiences).toEqual([
+        'customer:commerce-customer-context',
+        'commerce-search',
+        'commerce-customer-context',
+        'availability',
+      ]);
+      const searchCall = searchCallOf(calls);
+      expect(searchCall['retail']).toStrictEqual({
+        discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567',
+        marketId,
+      });
+      expect(searchCall['stock']).toBe('current');
+      const contextCall = calls.find(({ pathname }) => pathname.endsWith('/storefront-purchasing-context'));
+      expect(contextCall?.body).toStrictEqual({ channel: 'B2C', marketId });
+    }),
+  );
 });
