@@ -119,7 +119,7 @@ It is not `continue-on-error`: nothing reads DEV run conclusions, so a red suite
 
 | Credential                                         | Source                                                                                                              |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `AKROS_STAFF_PASSWORD` (`eshop@akros.demo` on DEV) | the accounts file of the `STABLE_BOOTSTRAP_JSON` secret, the file DEV's accounts are reconciled from                |
+| `AKROS_STAFF_PASSWORD` (`eshop@akros.demo` on DEV) | `members.akros` in the `DEV_EXTRA_ACCOUNTS_JSON` secret                                                             |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD`  | secrets `AKROS_E2E_CUSTOMER_EMAIL`, `AKROS_E2E_CUSTOMER_PASSWORD`: a DEV storefront customer with a verified e-mail |
 
 DEV seeds no storefront shopper, so those two secrets exist only once someone registers one on DEV and verifies the

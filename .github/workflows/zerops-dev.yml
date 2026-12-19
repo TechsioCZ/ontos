@@ -672,7 +672,7 @@ jobs:
       - name: Collect the suite's credentials
         id: credentials
         env:
-          STABLE_BOOTSTRAP_JSON: ${{ secrets.STABLE_BOOTSTRAP_JSON }}
+          DEV_EXTRA_ACCOUNTS_JSON: ${{ secrets.DEV_EXTRA_ACCOUNTS_JSON }}
           AKROS_E2E_CUSTOMER_EMAIL: ${{ secrets.AKROS_E2E_CUSTOMER_EMAIL }}
           AKROS_E2E_CUSTOMER_PASSWORD: ${{ secrets.AKROS_E2E_CUSTOMER_PASSWORD }}
         run: |
@@ -680,11 +680,11 @@ jobs:
           umask 077
           missing=()
           if ! jq -er --arg email eshop@akros.demo '
-              [.accounts.tenants[]? | select(.slug == "akros") | .accounts[]?
+              [.members.akros[]?
                 | select((.email // "" | ascii_downcase) == $email) | .password]
-              | if length == 1 then .[0] else empty end' <<<"$STABLE_BOOTSTRAP_JSON" >"$RUNNER_TEMP/akros-staff-password" 2>/dev/null; then
+              | if length == 1 then .[0] | strings | select(length > 0) else empty end' <<<"$DEV_EXTRA_ACCOUNTS_JSON" >"$RUNNER_TEMP/akros-staff-password" 2>/dev/null; then
             : >"$RUNNER_TEMP/akros-staff-password"
-            echo "::error title=AKROS regression suite lacks the back-office login::the accounts file of the STABLE_BOOTSTRAP_JSON secret of the sales-stable environment does not hold eshop@akros.demo once, with its password"
+            echo "::error title=AKROS regression suite lacks the back-office login::members.akros of the DEV_EXTRA_ACCOUNTS_JSON secret of the sales-stable environment does not hold eshop@akros.demo once, with its password"
             missing+=(eshop@akros.demo)
           fi
           for name in AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD; do

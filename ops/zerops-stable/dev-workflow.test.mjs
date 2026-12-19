@@ -97,12 +97,12 @@ test('the release packages the build uploads are the ones the deploy downloads',
   assert.equal(upload.with.name, download.with.name);
 });
 
-test('the AKROS regression job reads only its own credentials and the account bundle, never deploy secrets, and records no traces', () => {
+test('the AKROS regression job reads only its own credentials and DEV extra accounts, never deploy secrets, and records no traces', () => {
   const suites = jobs.filter(([, job]) => secretsOf(job).some((name) => name.startsWith('AKROS_E2E_')));
   assert.ok(suites.length > 0);
   for (const [name, job] of suites) {
     for (const secret of secretsOf(job)) {
-      assert.ok(secret.startsWith('AKROS_E2E_') || secret === 'STABLE_BOOTSTRAP_JSON', `${name} receives ${secret}`);
+      assert.ok(secret.startsWith('AKROS_E2E_') || secret === 'DEV_EXTRA_ACCOUNTS_JSON', `${name} receives ${secret}`);
     }
   }
   // A trace or video of the sign-in would record the typed password into an uploaded artifact.
@@ -111,14 +111,14 @@ test('the AKROS regression job reads only its own credentials and the account bu
   assert.match(config, /trace:\s*'off'/u);
 });
 
-test('the staff password the DEV suite reads is the accounts file entry of eshop@akros.demo, once, and never reaches a log', () => {
-  const collect = steps.find((step) => step.env?.AKROS_E2E_CUSTOMER_EMAIL !== undefined && step.env?.STABLE_BOOTSTRAP_JSON !== undefined);
+test('the staff password the DEV suite reads is the AKROS member entry of eshop@akros.demo, once, and never reaches a log', () => {
+  const collect = steps.find((step) => step.env?.AKROS_E2E_CUSTOMER_EMAIL !== undefined && step.env?.DEV_EXTRA_ACCOUNTS_JSON !== undefined);
   assert.ok(collect, 'the step that collects the suite credentials');
   const directory = mkdtempSync(join(tmpdir(), 'ontos-dev-e2e-credentials-'));
   let calls = 0;
   try {
-    const bundle = (accounts) => JSON.stringify({ accounts: { tenants: [{ slug: 'akros', accounts }, { slug: 'n1', accounts: [{ email: 'eshop@akros.demo', password: 'wrong-tenant' }] }] } });
-    const collectWith = (bootstrap, customer = { email: 'c@example.com', password: 'customer-password' }) => {
+    const extras = (accounts) => JSON.stringify({ members: { akros: accounts, n1: [{ email: 'eshop@akros.demo', password: 'wrong-tenant' }] } });
+    const collectWith = (extraAccounts, customer = { email: 'c@example.com', password: 'customer-password' }) => {
       const output = join(directory, `output-${++calls}`);
       const result = spawnSync('bash', ['-c', collect.run], {
         encoding: 'utf8',
@@ -126,21 +126,21 @@ test('the staff password the DEV suite reads is the accounts file entry of eshop
           PATH: process.env.PATH,
           RUNNER_TEMP: directory,
           GITHUB_OUTPUT: output,
-          STABLE_BOOTSTRAP_JSON: bootstrap,
+          DEV_EXTRA_ACCOUNTS_JSON: extraAccounts,
           AKROS_E2E_CUSTOMER_EMAIL: customer.email,
           AKROS_E2E_CUSTOMER_PASSWORD: customer.password,
         },
       });
       return { ...result, password: readFileSync(join(directory, 'akros-staff-password'), 'utf8'), output: readFileSync(output, 'utf8') };
     };
-    const found = collectWith(bundle([{ email: 'ESHOP@akros.demo', password: 'staff-password' }, { email: 'expedice@akros.demo', password: 'other' }]));
+    const found = collectWith(extras([{ email: 'ESHOP@akros.demo', password: 'staff-password' }, { email: 'expedice@akros.demo', password: 'other' }]));
     assert.equal(found.password, 'staff-password\n');
     assert.equal(found.output, 'missing=\n');
     assert.doesNotMatch(found.stdout + found.stderr, /staff-password|customer-password/u);
-    const absent = collectWith(bundle([{ email: 'expedice@akros.demo', password: 'other' }]), { email: '', password: '' });
+    const absent = collectWith(extras([{ email: 'expedice@akros.demo', password: 'other' }]), { email: '', password: '' });
     assert.equal(absent.password, '');
     assert.equal(absent.output, 'missing=eshop@akros.demo AKROS_E2E_CUSTOMER_EMAIL AKROS_E2E_CUSTOMER_PASSWORD\n');
-    const twice = collectWith(bundle([{ email: 'eshop@akros.demo', password: 'secret-one-xyz' }, { email: 'eshop@akros.demo', password: 'secret-two-xyz' }]));
+    const twice = collectWith(extras([{ email: 'eshop@akros.demo', password: 'secret-one-xyz' }, { email: 'eshop@akros.demo', password: 'secret-two-xyz' }]));
     assert.equal(twice.password, '');
     assert.match(twice.output, /^missing=eshop@akros\.demo\b/u);
     assert.doesNotMatch(twice.stdout + twice.stderr, /secret-(one|two)-xyz/u);
