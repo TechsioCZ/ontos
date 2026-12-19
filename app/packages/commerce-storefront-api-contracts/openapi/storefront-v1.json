@@ -42755,6 +42755,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.portal-auth-customer-account",
@@ -43737,6 +43738,7 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
+        "x-ontos-owner-attempt-budget": 3,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.portal-auth-customer-account",
@@ -47193,12 +47195,6 @@
                               "NOT_OFFERED_IN_MARKET"
                             ]
                           },
-                          "field": {
-                            "type": "string",
-                            "enum": [
-                              "billingCompany.dic"
-                            ]
-                          },
                           "currentUnitPriceMinor": {
                             "type": "integer",
                             "minimum": 0,
@@ -47208,6 +47204,12 @@
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "field": {
+                            "type": "string",
+                            "enum": [
+                              "billingCompany.dic"
+                            ]
                           },
                           "message": {
                             "type": "string"

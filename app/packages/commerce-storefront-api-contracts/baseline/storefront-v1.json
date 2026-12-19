@@ -19773,6 +19773,13 @@
           "required": false,
           "type": "integer"
         },
+        "200.issues[].field": {
+          "enum": [
+            "billingCompany.dic"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.issues[].message": {
           "enum": [],
           "required": true,
