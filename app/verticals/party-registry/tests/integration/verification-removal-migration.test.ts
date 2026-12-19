@@ -16,6 +16,7 @@ import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyContactPoints, partyOfficialIdentifiers } from '../../src/db/schema.ts';
 
 import { historicalContactsMigrationFolder } from '../fixtures/historical-contacts-migrations.ts';
+import { historicalIdentifierColumns } from '../fixtures/historical-official-identifier.ts';
 import { makeGovernedContactFixture } from '../support/governed-contact.fixture.ts';
 import {
   makePartyReconciliationGateway,
@@ -228,7 +229,7 @@ it.layer(nativeServices, { excludeTestServices: true })('verification removal up
         );
         const readAssertion = () =>
           admin
-            .select()
+            .select(historicalIdentifierColumns)
             .from(partyOfficialIdentifiers)
             .where(eq(partyOfficialIdentifiers.officialIdentifierId, identifierId));
         const [before] = yield* readAssertion();

@@ -29,6 +29,7 @@ import { addPartyOfficialIdentifierAction } from '../../src/actions/add-party-of
 import { partyOfficialIdentifierHistoryRead } from '../../src/api/party-official-identifier-history.read.ts';
 import { makePartyDatabase } from '../../src/db/client.ts';
 import { partyOfficialIdentifiers } from '../../src/db/schema.ts';
+import { historicalIdentifierColumns } from '../fixtures/historical-official-identifier.ts';
 import {
   makePartyReconciliationGateway,
   preparePartyReconciliationNative,
@@ -215,7 +216,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
       yield* migrate(admin, { ...migrationOptions, migrationsFolder: baselineDirectory });
       expect((yield* journalCount())[0]?.count).toBe(4);
       const [upgraded] = yield* admin
-        .select()
+        .select(historicalIdentifierColumns)
         .from(partyOfficialIdentifiers)
         .where(eq(partyOfficialIdentifiers.officialIdentifierId, identifierId));
       assert.isOk(upgraded);
@@ -266,7 +267,7 @@ it.layer(nativeServices, { excludeTestServices: true })('original ICO input upgr
       }).pipe(Effect.provideContext(context));
       expect(reused.officialIdentifierRef.resourceId).toBe(identifierId);
       const retained = yield* admin
-        .select()
+        .select(historicalIdentifierColumns)
         .from(partyOfficialIdentifiers)
         .where(
           and(eq(partyOfficialIdentifiers.tenantId, fixture.tenantId), eq(partyOfficialIdentifiers.partyId, partyId)),
