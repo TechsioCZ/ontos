@@ -59,5 +59,5 @@ export const answerPurchase = Effect.fn('StorefrontBff.answerPurchase')(function
     yield* Effect.promise(next).pipe(Effect.timeoutOption(RENDER_TIMEOUT));
     return Option.none<Response>();
   }
-  return Option.some(purchaseResponseOf(yield* releasedPageOf(context)));
+  return (yield* releasedPageOf(context)).pipe(purchaseResponseOf, Option.some);
 });

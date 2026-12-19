@@ -26,6 +26,11 @@ export interface CompanyRelease {
   readonly discoveryProof: string;
 }
 
+/** The keyed check of the request's group hits, run inside the release's Search transaction. */
+interface GroupCheck {
+  readonly read: (services: DiscoveryContextServices) => Effect.Effect<void>;
+}
+
 export type DiscoveryReleaseContext = Pick<
   ReadRunContext<unknown, DiscoveryQueryCallSet, NoAccessQuestions>,
   'call' | 'scope'
@@ -36,15 +41,9 @@ export type DiscoveryReleaseContext = Pick<
   /** Present only inside the storefront fast path: the release is decided by one fence statement. */
   readonly fast?: { readonly core: CoreSearchPublicGenerationPin; readonly handle: StorefrontFastHandle } | undefined;
   /**
-   * Reads of the same request that decide nothing about coverage (Full Search's and suggestions' Category and Content
-   * routine reads), run by the fast path inside its fence transaction. Their outcome is the caller's to read.
+   * The keyed owner check of the request's Category and Content hits, run inside the release's Search transaction.
    */
-  readonly groupReads?:
-    | {
-        readonly checkCategories: boolean;
-        readonly read: (services: DiscoveryContextServices) => Effect.Effect<unknown>;
-      }
-    | undefined;
+  readonly groupReads?: GroupCheck | undefined;
 };
 
 export interface DiscoveryReleaseIdentity {

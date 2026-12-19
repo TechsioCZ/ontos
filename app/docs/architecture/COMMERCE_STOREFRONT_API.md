@@ -1476,6 +1476,19 @@ mounted while the [Questions amendment](#rest-conventions) of ADR-0037 is propos
   one priced batch holds (30): the Retail roster is read in full like any selection read, Catalog answers `too_many`
   from it before any price is read, Search (still within its pricing deadline and Catalog basis) releases the page
   without `retailPricing` and with `retailPricingDeclined: "TOO_MANY_SELECTIONS"`, and no Pricing is asked.
+- **Stock** (#1687, #1696, #1767; #874). B2C `stock: { marketId }` is asked on `search.list` and `search.full`,
+  never with `retail.pricing` or `b2b`, and with `retail` only in its Market. Search returns the Catalog roster of
+  relevant non-package Variants and their Units, and keeps no stock. The edge reads Customer Context’s display
+  purchasing context and asks Availability `current-availability-set` once per page. Each item’s `stock` carries a
+  Product state (`IN_STOCK` if a Variant is, `OUT_OF_STOCK` if all are, else `UNKNOWN`) and per Variant a state and
+  an amount in that Variant’s own Unit, never summed. A `filters.stock` filter (`inStock`, `minimum`) applies only
+  over a complete answer (no `nextCursor`, `total` equal to `items`), with `total` the matches; otherwise it answers
+  `REQUEST_TOO_LARGE`, as does a `too_many` roster or a page with more than 30 Variants. Facets are `unavailable`
+  under a stock filter; otherwise a complete faceted answer adds one
+  `{ count, key: { kind: "stock" }, kind: "in_stock" }` group. When Availability is down the answer states
+  `stock: { state: "unavailable" }` without item stock, or answers `PRODUCT_DATA_UNAVAILABLE` under a stock filter.
+  Owner attempts stay at 8 for `search.list` and rise from 3 to 5 for `search.full`; below that a stocked question answers
+  `STOREFRONT_CONFIGURATION_UNAVAILABLE`. Nothing is cached.
 - **Disclosure.** Search distinguishes the full observed Catalog receipt (one complete page of 1–30 Products)
   from the serving generation’s exact indexed inventory. Identified, signed-in Assortment must partition every
   observed Product exactly once into public inclusions and proven exclusions. Every inclusion must be indexed.

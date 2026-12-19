@@ -40,7 +40,8 @@ import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/st
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
 import { activateTenantSearchConfigurationAction } from '../../src/actions/activate-tenant-search-configuration.action.ts';
 import { SecureRandom } from 'effect/crypto';
-import { validateSearchConfigurationAction } from '../../src/actions/validate-search-configuration.action.ts';
+import { validateStorefrontSearchConfigurationAction } from '../../src/actions/validate-storefront-search-configuration.action.ts';
+import { validateTenantSearchConfigurationAction } from '../../src/actions/validate-tenant-search-configuration.action.ts';
 import {
   CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
@@ -48,7 +49,7 @@ import {
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import { ConfigurationPersistenceUnavailable } from '../../src/configuration/lifecycle/errors.ts';
 import { configurationCommandsForContext } from '../../src/configuration/lifecycle/operations.ts';
 import type { ConfigurationCommandContext } from '../../src/configuration/lifecycle/operations.ts';
@@ -94,7 +95,17 @@ import {
   retailPricingCall,
 } from '../../src/requirements/query-calls.ts';
 import type { DiscoveryQueryCallSet } from '../../src/requirements/query-calls.ts';
-import { storefrontGroupRoutineReads } from '../../src/query/group-readers.ts';
+import {
+  CommerceSearchCategoryHitSchema,
+  CommerceSearchContentHitSchema,
+} from '@app/commerce-search-contracts/domain/identity';
+import {
+  categoryIndexHit,
+  contentIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
 import { getReadCalls, getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { storefrontProductSearchOperation } from '@app/commerce-search-contracts/storefront-product-search';
@@ -122,6 +133,7 @@ import {
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
+import type { CoreSearchStructuredGroupPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -137,18 +149,25 @@ import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 
 const draftRisks = new Map([
-  ['commerce.search.save-search-configuration-draft', 'routine'],
-  ['commerce.search.save-search-lexicon-draft', 'sensitive'],
-  ['commerce.search.save-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-storefront-search-configuration-draft', 'routine'],
+  ['commerce.search.save-tenant-search-configuration-draft', 'routine'],
+  ['commerce.search.save-storefront-search-lexicon-draft', 'sensitive'],
+  ['commerce.search.save-tenant-search-lexicon-draft', 'sensitive'],
+  ['commerce.search.save-storefront-search-merchandising-draft', 'sensitive'],
+  ['commerce.search.save-tenant-search-merchandising-draft', 'sensitive'],
 ]);
 const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
   'commerce.search.activate-tenant-search-configuration',
   'commerce.search.request-search-projection-work',
-  'commerce.search.save-search-configuration-draft',
-  'commerce.search.save-search-lexicon-draft',
-  'commerce.search.save-search-merchandising-draft',
-  'commerce.search.validate-search-configuration',
+  'commerce.search.save-storefront-search-configuration-draft',
+  'commerce.search.save-tenant-search-configuration-draft',
+  'commerce.search.save-storefront-search-lexicon-draft',
+  'commerce.search.save-tenant-search-lexicon-draft',
+  'commerce.search.save-storefront-search-merchandising-draft',
+  'commerce.search.save-tenant-search-merchandising-draft',
+  'commerce.search.validate-storefront-search-configuration',
+  'commerce.search.validate-tenant-search-configuration',
 ];
 
 const storefrontApiKeys = ['storefront-product-search', 'storefront-search', 'storefront-search-suggestions'];
@@ -247,7 +266,14 @@ describe('native Commerce Search consumer module', () => {
         'commerce.search.activate-tenant-search-configuration',
         ['commerce.search.tenant-search-configuration.activate', 'critical'],
       ],
-      ['commerce.search.validate-search-configuration', ['commerce.search.search-configuration.validate', 'routine']],
+      [
+        'commerce.search.validate-storefront-search-configuration',
+        ['commerce.search.storefront-search-configuration.validate', 'routine'],
+      ],
+      [
+        'commerce.search.validate-tenant-search-configuration',
+        ['commerce.search.tenant-search-configuration.validate', 'routine'],
+      ],
     ]);
     expect(
       getVerticalRuntimeActions(commerceSearchRegistration)
@@ -275,9 +301,12 @@ describe('native Commerce Search consumer module', () => {
       'activateTenantSearchConfigurationAction',
       'guestPreview',
       'requestSearchProjectionWorkAction',
-      'saveSearchConfigurationDraftAction',
-      'saveSearchLexiconDraftAction',
-      'saveSearchMerchandisingDraftAction',
+      'saveStorefrontSearchConfigurationDraftAction',
+      'saveTenantSearchConfigurationDraftAction',
+      'saveStorefrontSearchLexiconDraftAction',
+      'saveTenantSearchLexiconDraftAction',
+      'saveStorefrontSearchMerchandisingDraftAction',
+      'saveTenantSearchMerchandisingDraftAction',
       'searchConfigurationActivationStatus',
       'searchConfigurationCapabilities',
       'searchConfigurationCurrent',
@@ -288,7 +317,8 @@ describe('native Commerce Search consumer module', () => {
       'storefrontProductSearch',
       'storefrontSearch',
       'storefrontSearchSuggestions',
-      'validateSearchConfigurationAction',
+      'validateStorefrontSearchConfigurationAction',
+      'validateTenantSearchConfigurationAction',
     ]);
     expect(Object.keys(commerceSearchApi.groups.foundation.endpoints)).toEqual(['readiness']);
     const readKeys = [
@@ -367,7 +397,7 @@ describe('native Commerce Search consumer module', () => {
       modes: ['run'],
       placement: { group: 'staff-preview-authorize', level: 'basic' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     });
     expect(descriptor.accessActor).toBeUndefined();
     expect(Object.hasOwn(descriptor, 'accessWorkload')).toBe(false);
@@ -753,12 +783,22 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
 
 const storefrontAction = activateStorefrontSearchConfigurationAction;
 const tenantAction = activateTenantSearchConfigurationAction;
-const validateAction = validateSearchConfigurationAction;
+const validateStorefrontAction = validateStorefrontSearchConfigurationAction;
+const validateTenantAction = validateTenantSearchConfigurationAction;
 const operation = (validationId: string) => ({ kind: 'ACTIVATE' as const, revisionId, validationId });
-const validatePayload = (
-  expectedGeneration: number,
-  target: Schema.Codec.Encoded<typeof validateAction.descriptor.payloadSchema>['target'],
-) => Schema.decodeUnknownSync(validateAction.descriptor.payloadSchema)({ expectedGeneration, revisionId, target });
+type StorefrontTarget = Schema.Codec.Encoded<typeof validateStorefrontAction.descriptor.payloadSchema>['target'];
+const validateStorefrontPayload = (expectedGeneration: number, target: StorefrontTarget) =>
+  Schema.decodeUnknownSync(validateStorefrontAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target,
+  });
+const validateTenantPayload = (expectedGeneration: number) =>
+  Schema.decodeUnknownSync(validateTenantAction.descriptor.payloadSchema)({
+    expectedGeneration,
+    revisionId,
+    target: tenantTarget,
+  });
 
 it.effect('activates only the authorized lane scopes and replays without current facts', () =>
   Effect.gen(function* verifyBindings() {
@@ -768,8 +808,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const validateAllId = identifier(2);
     const tenantActivationId = identifier(3);
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-    const scoped = yield* getActionHandler(validateAction)(
-      validatePayload(0, target),
+    const scoped = yield* getActionHandler(validateStorefrontAction)(
+      validateStorefrontPayload(0, target),
       harness.context(validateId),
     ).pipe(Effect.provide(harness.registry));
     expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
@@ -781,8 +821,8 @@ it.effect('activates only the authorized lane scopes and replays without current
     const activated = yield* runStorefront;
     expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
     expect(harness.calls).toEqual([storefrontAppId]);
-    const all = yield* getActionHandler(validateAction)(
-      validatePayload(1, tenantTarget),
+    const all = yield* getActionHandler(validateTenantAction)(
+      validateTenantPayload(1),
       harness.context(validateAllId),
     ).pipe(Effect.provide(harness.registry));
     expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
@@ -809,8 +849,8 @@ it.effect('activates only the authorized lane scopes and replays without current
 it.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
   Effect.gen(function* verifyUnavailableEvidence() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
-    const validate = (id: string) => getActionHandler(validateAction)(payload, harness.context(id));
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const validate = (id: string) => getActionHandler(validateStorefrontAction)(payload, harness.context(id));
     const blocked = yield* validate(identifier(4)).pipe(Effect.provide(harness.registryWithoutCatalog));
     expect(blocked).toMatchObject({
       outcome: 'BLOCKED',
@@ -843,9 +883,9 @@ it.effect('distinguishes missing non-target scope facts from missing Catalog att
 it.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
   Effect.gen(function* verifyInvalidLayout() {
     const harness = yield* bindingsHarness();
-    const payload = validatePayload(0, { kind: 'STOREFRONT', storefrontAppId });
+    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
     const validate = (id: string) =>
-      getActionHandler(validateAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
+      getActionHandler(validateStorefrontAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
     yield* validate(identifier(4));
     const before = harness.validation();
     const lanes = harness.lanes();
@@ -878,7 +918,8 @@ const mountConfigurationHttp = Effect.fn('test.mountConfigurationHttp')(function
     expectedDeployment,
     ownerRegistration: commerceSearchRegistration,
     services: [
-      bindActionTestServices(validateAction, services),
+      bindActionTestServices(validateStorefrontAction, services),
+      bindActionTestServices(validateTenantAction, services),
       bindActionTestServices(storefrontAction, services),
       bindActionTestServices(tenantAction, services),
     ],
@@ -995,20 +1036,21 @@ it.live('says once from the assembled host that no storefront address lookup is 
       Logger.layer([Logger.make(({ message }) => warnings.push(message))]),
     );
     const candidate = { expectedGeneration: 0, revisionId, target: { kind: 'STOREFRONT', storefrontAppId } } as const;
-    yield* send('validate-search-configuration', 11, candidate);
-    yield* send('validate-search-configuration', 12, candidate);
+    yield* send('validate-storefront-search-configuration', 11, candidate);
+    yield* send('validate-storefront-search-configuration', 12, candidate);
     expect(warnings.flat().filter((message) => message === STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED)).toHaveLength(1);
   }),
 );
 
 it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
   Effect.gen(function* verifyConfigurationHttp() {
-    const validateSlug = 'validate-search-configuration';
+    const validateSlug = 'validate-storefront-search-configuration';
+    const validateTenantSlug = 'validate-tenant-search-configuration';
     const target = { kind: 'STOREFRONT', storefrontAppId } as const;
     const candidate = { expectedGeneration: 0, revisionId, target };
     const production = yield* bindingsHarness();
     const sendProduction = yield* mountConfigurationHttp(production, false);
-    const decodeValidation = Schema.decodeUnknownEffect(validateAction.descriptor.resultSchema);
+    const decodeValidation = Schema.decodeUnknownEffect(validateStorefrontAction.descriptor.resultSchema);
     // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
     const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
     expect(shipped.outcome).toBe('READY');
@@ -1029,7 +1071,7 @@ it.live('supplies assessment evidence on the assembled HTTP router for all confi
     expect(storefront).toMatchObject({ generation: 1, revisionId });
     expect(attested.lanes()).toEqual([identifier(2), null]);
     const all = yield* decodeValidation(
-      yield* send(validateSlug, 14, {
+      yield* send(validateTenantSlug, 14, {
         expectedGeneration: 1,
         revisionId,
         target: tenantTarget,
@@ -1183,22 +1225,39 @@ const pipelineFamily = { digest: 'c'.repeat(64), state: 'PRESENT' };
 const pipelineEmpty = { ...pipelineFamily, state: 'ESTABLISHED_EMPTY' };
 const pipelineSection = { layers: [], schemaVersion: 1 } as const;
 
-/** The rows Catalog's and Content's published group routines answer for the pipeline's query. */
-const pipelineRoutineRows = {
-  public_category_search: [{ categoryId: pipelineCategories[0]?.resourceId, title: 'Tables' }],
-  published_content_search: [
-    {
-      contentId: pipelineId('7'),
-      revisionId: pipelineId('8'),
-      title: 'Table care',
-      useKey: 'table-care',
-      variantId: pipelineId('9'),
-    },
+/** The Category and Content hits the owners hold for the pipeline's query. */
+const pipelineGroupHits = {
+  categories: [
+    Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+      identity: { categoryRef: pipelineCategories[0], kind: 'category' },
+      title: 'Tables',
+    }),
   ],
-} satisfies Readonly<Record<string, readonly unknown[]>>;
+  content: [
+    Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+      identity: {
+        contentRef: {
+          moduleId: 'commerce.content',
+          resourceId: pipelineId('7'),
+          resourceType: 'commerce.content.content',
+          tenantId: pipelineTenant,
+        },
+        kind: 'content',
+        language: pipelineLanguage,
+        pageUse: 'table-care',
+        publicationRevision: pipelineId('8'),
+        publicationScope: 'TENANT',
+        representationId: pipelineId('9'),
+      },
+      title: 'Table care',
+    }),
+  ],
+};
 
-const pipelineRowsOf = (name: string): readonly unknown[] =>
-  name === 'public_category_search' || name === 'published_content_search' ? pipelineRoutineRows[name] : [];
+const pipelineGroupPages = (group: 'CATEGORIES' | 'CONTENT') =>
+  group === 'CATEGORIES'
+    ? pipelineGroupHits.categories.map((hit) => categoryIndexHit(hit))
+    : pipelineGroupHits.content.map(contentIndexHit);
 
 const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   entrypointKey: (typeof storefrontReads)[number]['entrypointKey'],
@@ -1237,21 +1296,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   // Capture the order across Search's transactions and the intervening Assortment call.
   const releaseSteps: (readonly [string, readonly unknown[]])[] = [];
   let contentPublished = true;
-  const groups = storefrontGroupRoutineReads({
-    invoke: <RowSchema extends Schema.ConstraintDecoder<object>>(
-      routine: { readonly name: string; readonly resultSchema: RowSchema },
-      values: readonly unknown[],
-    ) =>
-      Effect.sync(() => releaseSteps.push([routine.name, values])).pipe(
-        Effect.andThen(
-          Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
-            routine.name === 'published_content_search' && !contentPublished ? [] : pipelineRowsOf(routine.name),
-          ),
-        ),
-        Effect.orDie,
-      ),
-    scope: { tenantId: pipelineTenant },
-  });
+  const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
   const guest = Schema.decodeUnknownSync(
     GuestStorefrontDiscoveryContextSchema,
     pipelineParse,
@@ -1309,6 +1354,18 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     metrics: [],
     options,
   });
+  const pointers = groupPointersOf(profile);
+  const groupHits = ownerGroupChecks(
+    {
+      categories: () => pipelineGroupHits.categories,
+      content: () => (contentPublished ? pipelineGroupHits.content : []),
+      observed: (question) =>
+        Effect.sync(() => {
+          releaseSteps.push(['groupHits', [question]]);
+        }),
+    },
+    pointers,
+  );
   const unit = yield* discoveryProjectionUnit({ laneId: pipelineLane, tenantId: pipelineTenant });
   const {
     moduleId,
@@ -1561,6 +1618,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
               Option.liftPredicate(
                 {
                   configurationGeneration,
+                  groupUnits: pointers,
                   lane: {
                     analyzerIdentity: 'none',
                     attributeRoleBindings: {},
@@ -1594,13 +1652,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
               ),
             ),
         },
-        groups,
+        groupHits,
         storefrontFence: {
-          catalogStamp: () =>
-            Effect.sync(() => {
-              releaseSteps.push(['catalogStamp', []]);
-              return Option.some(`${catalogBasis.incarnation}:${catalogBasis.sourceEpoch}`);
-            }),
           generations: () => Effect.die('Unexpected memoized admission'),
           observe: () => Effect.die('Unexpected fast-path release'),
         },
@@ -1612,6 +1665,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
+    groupQuestions: () => releaseSteps.flatMap(([name, values]) => (name === 'groupHits' ? values : [])),
+    groupRequests,
     index: { memory, profileFingerprint: coreSearchStructuredProfileFingerprint(profile), unit, worker },
     inputs: (name: string) =>
       standIn.steps.flatMap((step) => (step.kind === 'call' && step.name === name ? [step.input] : [])),
@@ -1620,12 +1675,13 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
         Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
         Effect.provideService(
           DiscoveryReadStores,
-          DiscoveryReadStores.of({ forLane: () => Effect.succeed(memory.structuredStore) }),
+          DiscoveryReadStores.of({
+            forLane: () => Effect.succeed(withGroupPages(memory.structuredStore, pipelineGroupPages, groupRequests)),
+          }),
         ),
         Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
       ),
     releaseReads: () => releaseSteps.map(([name]) => name),
-    routineInputs: (name: string) => releaseSteps.flatMap(([asked, values]) => (asked === name ? [values] : [])),
     withdrawContent: Effect.sync(() => {
       contentPublished = false;
     }),
@@ -1636,13 +1692,7 @@ const listingKey = 'commerce.search.api.storefront-product-search';
 const fullSearchKey = 'commerce.search.api.storefront-search';
 const suggestionsKey = 'commerce.search.api.storefront-search-suggestions';
 const pipelineCalls = ['coverage'];
-const groupedReleaseReads = [
-  'catalogStamp',
-  'coverage',
-  'public_category_search',
-  'published_content_search',
-  'catalogStamp',
-];
+const groupedReleaseReads = ['coverage', 'groupHits'];
 const tableQuery = { languageTag: pipelineLanguage, query: 'table' };
 const isListingResponse = Schema.is(storefrontProductSearchOperation.response);
 const captureGuestTiming = () => {
@@ -2236,19 +2286,22 @@ describe('storefront reads on the discovery pipeline', () => {
     }),
   );
 
-  it.effect(
-    'asks the group owners with the effective word-prefix setting, and no owner whose title is not matched',
-    () =>
-      Effect.gen(function* groupMatchingPolicy() {
-        const pipeline = yield* storefrontPipeline(fullSearchKey, {
-          patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
-        });
-        const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
-        expect(pipeline.routineInputs('public_category_search')).toEqual([[pipelineLanguage, 'table', false, 24]]);
-        expect(result).toMatchObject({ content: { hits: [], state: 'ready' } });
-        expect(pipeline.calls()).toEqual(['coverage']);
-        expect(pipeline.releaseReads()).toEqual(['catalogStamp', 'coverage', 'public_category_search', 'catalogStamp']);
-      }),
+  it.effect('reads both group pages with the effective word-prefix setting and checks them with the owners', () =>
+    Effect.gen(function* groupMatchingPolicy() {
+      const pipeline = yield* storefrontPipeline(fullSearchKey, {
+        patch: { fields: [{ enabled: false, key: { kind: 'CONTENT_TITLE' } }], wordPrefixEnabled: false },
+      });
+      const { result } = yield* pipeline.provide(runStorefrontSearch(tableQuery, pipeline.context));
+      expect(pipeline.groupRequests.map(({ pageSize }) => pageSize)).toEqual([24, 24]);
+      expect(pipeline.groupRequests.every(({ lexical }) => !lexical.request.policy.prefix)).toBe(true);
+      expect(pipeline.groupQuestions()[0]).toMatchObject({
+        categories: { ids: [pipelineCategories[0]?.resourceId], labelRevisions: [1] },
+        languageTag: pipelineLanguage,
+      });
+      expect(pipeline.releaseReads()).toEqual(groupedReleaseReads);
+      expect(result).toMatchObject({ content: { state: 'ready' } });
+      expect(pipeline.calls()).toEqual(['coverage']);
+    }),
   );
 
   it.effect('answers default suggestions with every group in the configured order', () =>

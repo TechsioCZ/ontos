@@ -1,3 +1,26 @@
+import { outboxTopic as enrolmentTopic } from '@app/commerce-customer-context-contracts/outbox/commerce-customer-context-b2b-discovery-enrolment-changed';
+import { observeCustomerContextB2bDiscoveryEnrolmentChangedWorker } from '../../src/workers/observe-customer-context-b2b-discovery-enrolment-changed.worker.ts';
+import { observeStorefrontRegistryStorefrontApplicationChangedWorker } from '../../src/workers/observe-storefront-registry-storefront-application-changed.worker.ts';
+import { outboxTopic as applicationChangedTopic } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
+import { observeMarketCatalogStorefrontAssociatedWorker } from '../../src/workers/observe-market-catalog-storefront-associated.worker.ts';
+import { outboxTopic as StorefrontAssociatedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-associated-v1';
+import { observeMarketCatalogStorefrontAssociationRemovedWorker } from '../../src/workers/observe-market-catalog-storefront-association-removed.worker.ts';
+import { outboxTopic as StorefrontAssociationRemovedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-association-removed-v1';
+import { observeMarketCatalogStorefrontAssociationRevisedWorker } from '../../src/workers/observe-market-catalog-storefront-association-revised.worker.ts';
+import { outboxTopic as StorefrontAssociationRevisedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-storefront-association-revised-v1';
+import { observeMarketCatalogMarketActivatedWorker } from '../../src/workers/observe-market-catalog-market-activated.worker.ts';
+import {
+  outboxProducerModuleKey as marketProducerModuleKey,
+  outboxTopic as MarketActivatedTopic,
+} from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-market-activated-v1';
+import { observeMarketCatalogMarketCreatedWorker } from '../../src/workers/observe-market-catalog-market-created.worker.ts';
+import { outboxTopic as MarketCreatedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-market-created-v1';
+import { observeMarketCatalogMarketDefinitionRevisedWorker } from '../../src/workers/observe-market-catalog-market-definition-revised.worker.ts';
+import { outboxTopic as MarketDefinitionRevisedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-market-definition-revised-v1';
+import { observeMarketCatalogMarketRetiredWorker } from '../../src/workers/observe-market-catalog-market-retired.worker.ts';
+import { outboxTopic as MarketRetiredTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-market-retired-v1';
+import { observeMarketCatalogMarketSuspendedWorker } from '../../src/workers/observe-market-catalog-market-suspended.worker.ts';
+import { outboxTopic as MarketSuspendedTopic } from '@app/commerce-market-catalog-contracts/outbox/commerce-market-catalog-market-suspended-v1';
 import { observeCatalogProductCategoryChangedWorker } from '../../src/workers/observe-catalog-product-category-changed.worker.ts';
 import { observeCatalogProductDescriptionChangedWorker } from '../../src/workers/observe-catalog-product-description-changed.worker.ts';
 import { observeCatalogProductLifecycleChangedWorker } from '../../src/workers/observe-catalog-product-lifecycle-changed.worker.ts';
@@ -590,6 +613,27 @@ const sellerWake = {
   workerKey: 'commerce.search.run-search-projection-work',
 };
 
+it.effect('a company enrolment notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* enrolmentWakesTheRunner() {
+    const worker = observeCustomerContextB2bDiscoveryEnrolmentChangedWorker;
+    expect(outboxWorkers).toContain(worker);
+    const { descriptor } = worker;
+    expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+      'commerce.customer-context',
+      enrolmentTopic,
+      'required',
+    ]);
+    const delivered = yield* deliverNotice(worker, tenantId);
+    expect(delivered.noted).toEqual([
+      `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(delivered.advanced).toEqual([sellerWake]);
+    const other = yield* deliverNotice(worker, otherTenantId);
+    expect(other.noted).toEqual([`${otherTenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`]);
+  }),
+);
+
 it.effect('a Catalog Product rename notice wakes the runner of every verified seller whose runner it latched', () =>
   Effect.gen(function* renameWakesTheRunner() {
     const { descriptor } = observeCatalogProductDescriptionChangedWorker;
@@ -620,6 +664,81 @@ it.effect('a Catalog Product lifecycle notice wakes the runner of every verified
       `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
     ]);
     expect(delivered.advanced).toEqual([sellerWake]);
+  }),
+);
+
+it.effect('a storefront application notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* applicationWakesTheRunner() {
+    const { descriptor } = observeStorefrontRegistryStorefrontApplicationChangedWorker;
+    expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+      'commerce.storefront-registry',
+      applicationChangedTopic,
+      'required',
+    ]);
+    expect(outboxWorkers).toContain(observeStorefrontRegistryStorefrontApplicationChangedWorker);
+    const delivered = yield* deliverNotice(observeStorefrontRegistryStorefrontApplicationChangedWorker, tenantId);
+    expect(delivered.noted).toEqual([
+      `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(delivered.advanced).toEqual([sellerWake]);
+    expect(yield* deliverNotice(observeStorefrontRegistryStorefrontApplicationChangedWorker, tenantId)).toEqual(
+      delivered,
+    );
+  }),
+);
+
+it.effect('every Market fact notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* marketWakesTheRunner() {
+    expect(marketProducerModuleKey).toBe('commerce.market-catalog');
+    for (const [worker, topic] of [
+      [observeMarketCatalogMarketActivatedWorker, MarketActivatedTopic],
+      [observeMarketCatalogMarketCreatedWorker, MarketCreatedTopic],
+      [observeMarketCatalogMarketDefinitionRevisedWorker, MarketDefinitionRevisedTopic],
+      [observeMarketCatalogMarketRetiredWorker, MarketRetiredTopic],
+      [observeMarketCatalogMarketSuspendedWorker, MarketSuspendedTopic],
+    ] as const) {
+      expect(outboxWorkers).toContain(worker);
+      const { descriptor } = worker;
+      expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+        marketProducerModuleKey,
+        topic,
+        'required',
+      ]);
+      const delivered = yield* deliverNotice(worker, tenantId);
+      expect(delivered.noted).toEqual([
+        `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+        `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+      ]);
+      expect(delivered.advanced).toEqual([sellerWake]);
+    }
+  }),
+);
+
+it.effect('every storefront association notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* associationWakesTheRunner() {
+    expect(marketProducerModuleKey).toBe('commerce.market-catalog');
+    for (const [worker, topic] of [
+      [observeMarketCatalogStorefrontAssociatedWorker, StorefrontAssociatedTopic],
+      [observeMarketCatalogStorefrontAssociationRemovedWorker, StorefrontAssociationRemovedTopic],
+      [observeMarketCatalogStorefrontAssociationRevisedWorker, StorefrontAssociationRevisedTopic],
+    ] as const) {
+      expect(outboxWorkers).toContain(worker);
+      const { descriptor } = worker;
+      expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+        marketProducerModuleKey,
+        topic,
+        'required',
+      ]);
+      const delivered = yield* deliverNotice(worker, tenantId);
+      expect(delivered.noted).toEqual([
+        `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+        `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+      ]);
+      expect(delivered.advanced).toEqual([sellerWake]);
+    }
+    const other = yield* deliverNotice(observeMarketCatalogStorefrontAssociatedWorker, otherTenantId);
+    expect(other.noted).toEqual([`${otherTenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`]);
   }),
 );
 
@@ -657,6 +776,7 @@ it('registers Catalog description, lifecycle and Category, Assortment policy and
       'commerce.catalog.product-lifecycle-changed.v1',
       'commerce.catalog.product-category-changed.v1',
       'commerce.assortment.binding-replaced.v1',
+      'commerce.customer-context.b2b-discovery-enrolment.changed',
       'commerce.customer-context.market-bootstrap-policy.changed',
     ]),
   );

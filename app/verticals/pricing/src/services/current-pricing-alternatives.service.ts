@@ -57,7 +57,7 @@ const catalogBoundary = ({ catalog }: PricingLine) =>
 
 /** One canonical text form of an owner's instant, so instants of different owners compare as text. */
 const canonicalInstant = (instant: string) =>
-  Option.getOrUndefined(Option.map(DateTime.make(instant), DateTime.formatIso));
+  DateTime.make(instant).pipe(Option.map(DateTime.formatIso), Option.getOrUndefined);
 
 /** When the evaluation proved the absence: the instant its owner proofs were verified together. */
 const provenAt = ({ proof }: PricingNoApplicablePrice) => canonicalInstant(proof.currentness.verifiedAt);

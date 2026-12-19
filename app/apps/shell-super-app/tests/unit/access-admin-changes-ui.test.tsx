@@ -34,6 +34,8 @@ import {
   canPreviewDecision,
   isBatchEligible,
   previewMatchesSelection,
+  followsWithoutDecision,
+  targetRoles,
 } from '../../src/routes/access-admin/changes/changes-model.ts';
 import type { ChangeItemView, ChangePreviewView } from '../../src/routes/access-admin/changes/changes-model.ts';
 import {
@@ -1029,6 +1031,130 @@ const declaredAfter: typeof AccessDeclarationFactsSchema.Encoded = {
   risk: 'routine',
   selectors: ['all', 'assigned'],
 };
+
+it('shows automatic Full access separately from selectable roles', () => {
+  show([
+    {
+      ...sensitive,
+      automaticRoleIds: ['role-full'],
+      declaration: { after: Schema.decodeUnknownSync(AccessDeclarationFactsSchema)(declaredAfter) },
+      followingRoleIds: ['role-full'],
+      roleNames: { 'role-full': 'Plný přístup', 'role-readers': 'Readers' },
+      suggestedRoleIds: [],
+      suggestedRoles: [],
+    },
+  ]);
+  expect(screen.getByText(`${key('automaticRoles')}Plný přístup`)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: 'Plný přístup' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Readers' })).toBeTruthy();
+});
+
+it('names the next access release step for Full access the release step has not followed yet', () => {
+  show([
+    {
+      ...sensitive,
+      automaticPendingRoleIds: ['role-full'],
+      automaticRoleIds: [],
+      declaration: { after: Schema.decodeUnknownSync(AccessDeclarationFactsSchema)(declaredAfter) },
+      followingRoleIds: ['role-full'],
+      roleNames: { 'role-full': 'Plný přístup', 'role-readers': 'Readers' },
+      suggestedRoleIds: [],
+      suggestedRoles: [],
+    },
+  ]);
+  expect(screen.getByText(`${key('automaticRolesPending')}Plný přístup`)).toBeTruthy();
+  expect(screen.queryByText(`${key('automaticRoles')}Plný přístup`)).toBeNull();
+  expect(screen.queryByRole('checkbox', { name: 'Plný přístup' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: 'Readers' })).toBeTruthy();
+});
+
+const followed: ChangeItemView = {
+  ...routine,
+  automaticPendingRoleIds: [],
+  automaticRoleIds: ['role-full'],
+  batchEligible: false,
+  followingRoleIds: ['role-full'],
+  id: 'followed',
+  roleNames: { 'role-full': 'Plný přístup' },
+  suggestedRoleIds: [],
+  suggestedRoles: [],
+};
+
+it('shows an item only Full access receives as applied, with nothing to decide', () => {
+  show([followed]);
+  expect(screen.getByText(key('appliedByRelease'))).toBeTruthy();
+  expect(screen.getByText(`${key('automaticRoles')}Plný přístup`)).toBeTruthy();
+  expect(screen.queryByText(key('noSuggestedRole'))).toBeNull();
+  expect(screen.queryByRole('button', { name: key('previewDecline') })).toBeNull();
+  expect(screen.queryByRole('button', { name: key('previewAdopt') })).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('excludes a batch-eligible item only Full access receives from batch selection', () => {
+  show([{ ...followed, batchEligible: true }, another]);
+  expect(screen.queryByRole('checkbox', { name: `${key('selectItem')}${followed.capabilityKey}` })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: `${key('selectItem')}${another.capabilityKey}` })).toBeTruthy();
+});
+
+it('keeps an item waiting for the access release step pending, still with nothing to decide', () => {
+  show([{ ...followed, automaticPendingRoleIds: ['role-full'], automaticRoleIds: [] }]);
+  expect(screen.getByText(key('status.pending'))).toBeTruthy();
+  expect(screen.getByText(`${key('automaticRolesPending')}Plný přístup`)).toBeTruthy();
+  expect(screen.queryByText(key('appliedByRelease'))).toBeNull();
+  expect(screen.queryByRole('button', { name: key('previewDecline') })).toBeNull();
+});
+
+it('shows no automatic line on a decided item', () => {
+  show([
+    { ...routine, automaticRoleIds: ['role-full'], roleNames: { 'role-full': 'Plný přístup' }, status: 'adopted' },
+  ]);
+  expect(screen.queryByText(`${key('automaticRoles')}Plný přístup`)).toBeNull();
+});
+
+it('requires a pending automatic change without an adoption target to skip a decision', () => {
+  expect(followsWithoutDecision(followed)).toBe(true);
+  expect(
+    followsWithoutDecision({
+      ...followed,
+      declaration: { after: Schema.decodeUnknownSync(AccessDeclarationFactsSchema)(declaredAfter) },
+      roleNames: { ...followed.roleNames, 'role-readers': 'Readers' },
+    }),
+  ).toBe(false);
+  expect(followsWithoutDecision({ ...followed, status: 'declined' })).toBe(false);
+  expect(followsWithoutDecision({ ...followed, automaticRoleIds: [] })).toBe(false);
+  expect(followsWithoutDecision({ ...followed, supersededByCatalogSnapshotId: 'catalog-2' })).toBe(false);
+});
+
+it('takes the automatic Full access facts from Core and keeps that role out of adoption', () => {
+  const FULL = '10000000-0000-4000-8000-00000000000a';
+  const COPY = '10000000-0000-4000-8000-00000000000b';
+  for (const item of wireList(false, {
+    automaticPendingRoleIds: [FULL],
+    automaticRoleIds: [],
+    declaration: { after: declaredAfter },
+    suggestedRoleIds: [],
+  }).items) {
+    const full = {
+      ...wireRole(FULL, 'Plný přístup'),
+      cells: [{ capabilityKey: item.capabilityKey, mode: 'run', selector: { _tag: 'all' } }],
+      provenance: 'template',
+      templateKey: 'full_access',
+    } as const;
+    const copy = { ...full, id: COPY, provenance: 'customer_changed' };
+    const view = changeItemView(item, [full, copy]);
+    expect([view.automaticRoleIds, view.automaticPendingRoleIds]).toEqual([[], [FULL]]);
+    expect(view.followingRoleIds).toEqual([FULL]);
+    expect(targetRoles(view)).not.toContain(FULL);
+    expect(targetRoles(view)).toContain(COPY);
+  }
+  for (const item of wireList(false, { automaticPendingRoleIds: [], automaticRoleIds: [FULL] }).items) {
+    expect(
+      changeItemView(item, [
+        { ...wireRole(FULL, 'Plný přístup'), cells: [], provenance: 'template', templateKey: 'full_access' },
+      ]).automaticRoleIds,
+    ).toEqual([FULL]);
+  }
+});
 
 it.effect('asks for a stated effect, or a cleared Role, when a selected Role has nothing to preserve', () =>
   Effect.gen(function* emptyRoleNeedsEffect() {

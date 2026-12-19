@@ -103,6 +103,9 @@ export const CsLexiconDataSchema = Schema.Struct({
 });
 export type CsLexiconData = typeof CsLexiconDataSchema.Encoded;
 
+/** What identity readers need of a data version: no forms. */
+export type CsLexiconVersion = Pick<CsLexiconData, 'coverage' | 'dataVersion' | 'formatVersion'>;
+
 const CsLexiconInvalidCodeSchema = Schema.Literals([
   'columns',
   DATA_INVALID,

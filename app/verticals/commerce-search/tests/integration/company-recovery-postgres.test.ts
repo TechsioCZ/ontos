@@ -49,6 +49,7 @@ import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/
 import {
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
+  CoreSearchStructuredProfileSchema,
 } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -70,7 +71,7 @@ import {
 } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { runStorefrontProductSearch } from '../../src/api/storefront-product-search.read.ts';
-import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { CommerceSearchCapabilitiesLive, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
@@ -81,6 +82,7 @@ import {
   discoveryProjectionUnit,
   discoveryProjectionWorker,
 } from '../../src/projection/run/registration.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { claimRunnerLease, makeRunState } from '../../src/projection/run/run-state.ts';
 import { maintainCompanySlices } from '../../src/projection/runner/plan-step.ts';
 import type { SliceMutation } from '../../src/projection/runner/plan-step.ts';
@@ -89,10 +91,12 @@ import { runFullSearch } from '../../src/query/full-search.ts';
 import {
   DiscoveryGenerationRegistrationsLive,
   DiscoveryGenerationStoreLive,
+  DiscoveryReadStores,
   DiscoveryReadStoresLive,
 } from '../../src/query/lane-store.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withGroupPages } from '../support/group-page-fakes.ts';
 import { admitStorefrontCompany } from '../../src/services/company-admission.ts';
 import type { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 
@@ -102,6 +106,8 @@ const runnerId = 'company-recovery-runner';
 const leaseDurationMs = 600_000;
 const relations = defineRelations({});
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
+const encodeGroupProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
+const emptyCoreGroupPages = () => [];
 const storefrontAppId = Schema.decodeUnknownSync(StorefrontApplicationIdSchema)('company-recovery-shop');
 const productTitle = discoveryFieldRole({ kind: 'PRODUCT_TITLE' });
 const categoryKey = facetKeyOf({ kind: 'category' });
@@ -138,9 +144,6 @@ interface Buyer {
 interface CurrentOwnerFacts {
   readonly enrolled: ReadonlyMap<string, CoverageSeal>;
 }
-
-/** Category and Content are owner reads outside these proofs: both answer an empty group. */
-const emptyOptionalGroups = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
 
 const b2b = (buyer: Buyer) => ({ b2b: { ...buyer, marketId } });
 const ownerCallsOf = (steps: readonly ExecutionStandInStep[]) =>
@@ -215,6 +218,18 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
+  // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+  const groupUnits = yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': installed,
+      'content.publication': installed,
+    },
+    options,
+    scope: { languageTag, storefrontAppId },
+  });
   const lexicalScope = yield* discoveryLexicalScope({ language: languageTag, storefrontAppId, tenantId });
   const facetDictionaryBinding = facetMappingBinding(yield* facetOptionsOf(options));
   const coreDatabase = () =>
@@ -395,7 +410,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
         attributeRoleBindings: {},
         expectedConfigurationGeneration: 0,
         expectedProfileFingerprint,
-        groupUnits: [],
+        groupUnits,
         laneId,
       }),
     );
@@ -445,6 +460,17 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
     yield* admin`insert into commerce_search.slice_lanes
       (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
+    yield* Effect.forEach(
+      groupUnits,
+      (unit) => admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
+         ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
+         1, 0, 0, clock_timestamp())
+        on conflict do nothing`,
+      { concurrency: 1, discard: true },
+    );
     return { laneId, sliceId };
   });
 
@@ -572,11 +598,26 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
   const searchOwners = makeExecutionStandIn(searchCalls, script);
   const suggestionOwners = makeExecutionStandIn(suggestionCalls, script);
   const listingOwners = makeExecutionStandIn(listingCalls, script);
+  /*
+   * The Core group page is served empty, exactly as the old empty owner fakes did: the slice pointers and the keyed
+   * owner check statement (`catalog.public_category_hits`, `content.published_page_hits` and the unit rows) still run
+   * in PostgreSQL, and Core's own tests prove group page reads.
+   */
+  const queryStores = Layer.effect(
+    DiscoveryReadStores,
+    Effect.gen(function* queryStores() {
+      const live = yield* DiscoveryReadStores;
+      return DiscoveryReadStores.of({
+        forLane: (structured) =>
+          live.forLane(structured, []).pipe(Effect.map((store) => withGroupPages(store, emptyCoreGroupPages))),
+      });
+    }),
+  ).pipe(Layer.provide(DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive))));
   /** The host's storefront read services; no fast-path memo, so each read takes the full release check. */
   const queryLayer = Layer.mergeAll(
     CommerceSearchCapabilitiesLive,
     EffectiveConfigurationCacheLive,
-    DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
+    queryStores,
     DiscoveryGenerationStoreLive.pipe(Layer.provide(DiscoveryGenerationRegistrationsLive)),
   ).pipe(Layer.provide(Layer.succeed(CoreDatabase, readerDb)));
   const queryServices = yield* Layer.build(queryLayer);
@@ -635,7 +676,6 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
                 { ...intent, languageTag: company.context.languageTag },
                 { ...storefrontFullSearchQueryOptions, requestedMarketId: company.context.marketId },
                 { ...context, company },
-                emptyOptionalGroups,
               ),
             ),
           ),
@@ -662,7 +702,6 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
                 { ...intent, languageTag: company.context.languageTag },
                 { ...storefrontSuggestionsQueryOptions, requestedMarketId: company.context.marketId },
                 { ...context, company },
-                emptyOptionalGroups,
               ),
             ),
           ),

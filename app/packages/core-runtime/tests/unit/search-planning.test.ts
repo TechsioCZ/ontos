@@ -657,7 +657,7 @@ it.effect('rejects a prototype getter that inverts the explicit stock filter bef
     const computedStock = Schema.Struct({
       ...stockSchema.fields,
       value: stockSchema.fields.value.pipe(
-        Schema.decodeTo(Schema.declare(Schema.is(stockSchema.fields.value)), {
+        Schema.decodeTo(stockSchema.fields.value.pipe(Schema.is, Schema.declare), {
           decode: SchemaGetter.transform(({ value }) => new InvertedStock(value)),
           encode: SchemaGetter.transform(({ kind, value }) => ({ kind, value })),
         }),
@@ -707,7 +707,7 @@ it.effect('retains the original stock filter when an owner decoder reuses its ou
     const sharedStock = Schema.Struct({
       ...stockSchema.fields,
       value: stockValue.pipe(
-        Schema.decodeTo(Schema.declare(Schema.is(stockValue)), {
+        Schema.decodeTo(stockValue.pipe(Schema.is, Schema.declare), {
           decode: SchemaGetter.transform((value) => Object.assign(scratch, value)),
           encode: SchemaGetter.transform((value) => value),
         }),

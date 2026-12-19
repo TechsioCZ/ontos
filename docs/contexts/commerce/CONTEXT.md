@@ -60,9 +60,10 @@ Counterparty access, customer-facing history, and their relationships. It is not
 Contract Identity, database aggregate, Party type, Permission, or per-purchase context.
 
 **Commerce Purchasing Context** — Trusted context for one Current purchase. It identifies Tenant,
-Selling Legal Entity, Channel, Storefront, Commerce Market, Purchasing Subject, acting Principal or
-Guest, Cart, locale, Current choices, and operation time needed by the decision. It is resolved per
-operation and is not a durable profile or authorization grant. Client-supplied identifiers are
+Selling Legal Entity, Channel, Storefront, Commerce Market, the **Purchasing Subject** and acting
+Principal or the **Guest Purchase Context** and acting **Guest**, the proposed purchase or existing
+**Cart**, locale, choices and operation time needed by the decision. It is resolved per operation
+and is not a durable profile or authorization grant. Client-supplied identifiers are
 requests to resolve context, never trusted authority. Storefront may be present for routing,
 presentation, audit, security, or Market resolution, but it is not a Pricing monetary selector.
 
@@ -124,8 +125,11 @@ Each owner retains its canonical facts and business effects. The edge owns no du
 The approved native Commerce Storefront API excludes this facade. Its public contract and
 versioning apply to native OntOS operations.
 
-**Commerce Operations** — Purpose-built staff application for permissioned Commerce workflows and
-Assisted Support over public module contracts. It is not Shell/Core or a fact owner.
+**Commerce Operations** — Commerce-specific staff capabilities presented in the existing OntOS
+Admin over public owner contracts. They retain the existing staff authentication and authorization
+boundary, remain distinct from Shell/Core platform responsibilities and **Storefront Applications**,
+and own neither canonical business facts nor a second administration system.
+_Avoid_: separate Commerce Operations application or MicroVertical, central Commerce workflow owner.
 
 **Commerce Portal Account** — Commerce-governed authentication account represented by one stable
 Commerce Portal Account Subject in the dedicated Commerce Authentication Namespace. It is not
@@ -227,6 +231,73 @@ _Avoid_: whole Tenant as site, all hosts of an application as one implicit publi
 their relevant address dispositions in an explicitly authorized scope. Completeness of this set
 does not by itself prove completeness of currently disclosable, indexable or purchasable targets.
 _Avoid_: Product listing as complete URL inventory, public eligible set as the durable address state.
+
+## Channel Publication
+
+**Channel Publication** — Commerce capability that derives and issues public machine-readable
+representations from the authoritative facts and public-use decisions of their owners. It owns
+the output and its issuance while each source retains authority over its facts and their use.
+_Avoid_: Content Publication, a second source of commercial truth.
+
+**Publication Target** — Stable identity of one output for a **Tenant**, purpose,
+**Publication Recipient** and **Publication Context**. An ordinary configuration change preserves
+the target, while a materially different recipient or context requires a distinct target.
+_Avoid_: a separate target for each language or file of one sitemap.
+
+**Publication Recipient** — Intended consumer or class of consumers of a **Publication Target**.
+Its rules determine how an offer is identified and which set of entries a replacement covers.
+_Avoid_: recipient as a B2C or B2B Channel, recipient account as a disclosure grant.
+
+**Publication Context** — Exact public scope within one **Tenant**. A product feed has one
+**Storefront Application**, actual language, **Channel**, **Commerce Market**, **Selling Legal Entity**,
+currency, purpose and public audience, while a sitemap covers one **Storefront Site Scope** across
+all its eligible actual languages, even when none currently qualify.
+_Avoid_: Commerce Purchasing Context, worker permission, Storefront as a price selector.
+
+**Publication Configuration** — Governed settings of a **Publication Target** within its approved
+**Publication Context**, including format, mappings, exclusions, explicitly selected product
+configurations, compatible recipient registration and update settings. The settings are distinct
+from the intent to issue the output and confer no **Publication Eligibility**.
+
+**Publication Item** — One entry of a **Publication Target** representing either an exact
+**Storefront Route Target** in its actual language or an offered **Catalog Selection** with the
+relevant **Quantity** and **Unit**. Its identity survives temporary ineligibility or a change of
+address for the same subject and remains distinct from the recipient's key.
+_Avoid_: URL, Product, SKU, GTIN or a target-local identifier as an automatic recipient key.
+
+**Publication Eligibility** — Current suitability of a **Publication Item** or **Publication Target**
+for its exact representation under the required owner decisions and recipient rules. A target
+also needs evidence of the required coverage and compatibility of the output as a whole, even
+when every included item qualifies.
+_Avoid_: a second Assortment decision, permission to read a source, unknown as confirmed absence.
+
+**Publication Generation Attempt** — One attempt to construct an output for a **Publication Target**
+and **Publication Configuration**. Its outcome is distinct from creation, issuance or receipt of a
+**Publication Revision**.
+
+**Publication Revision** — Completed, immutable representation for one **Publication Target** with
+its **Publication Context**, **Publication Configuration** and distinguishable supporting evidence.
+A sitemap index and all its parts belong to one revision.
+_Avoid_: file contents alone as revision identity, historical evidence as continuing permission.
+
+**Published Revision** — The **Publication Revision** currently issued at the entry point of a
+**Publication Target** under valid intent, **Publication Eligibility** and required owner evidence.
+The target can exist without a Published Revision.
+_Avoid_: a completed attempt, access to an earlier part, or a retrieval as proof of current issuance.
+
+**Publication Withdrawal** — Authorized end of issuance of a **Publication Target** until a new
+authorized intent and Current evidence permit issuance again. It is distinct from loss of an item's
+**Publication Eligibility**, temporary unavailability, **Content Withdrawal**, **Storefront URL
+Retirement** and physical disposition.
+_Avoid_: guaranteed deletion of a recipient's copy.
+
+**Publication Reconciliation** — Re-establishment of agreement between a derived output, the
+verified intent and **Publication Configuration** of its target, and the Current facts and complete
+relevant scope of its owners. Source facts alone cannot restore an earlier publication decision.
+
+**Recipient Acknowledgement** — Evidence from a **Publication Recipient** identifying the stage of
+receipt or acceptance of a particular **Publication Revision**. Issuance or retrieval alone does
+not establish remote import, indexing or removal.
 
 ## Commerce Search
 
@@ -563,7 +634,8 @@ It is not the only permitted address and never rewrites Accepted Orders or billi
 
 **Delivery Destination** — Postal or pickup destination selected for one purchase and validated by
 Current delivery rules. It may originate from a Commerce Saved Address or be a permitted one-time
-choice. Order Snapshots the Accepted destination.
+choice. An **Order** retains the Accepted destination when delivery applies. An explicit decision
+that delivery is unnecessary is distinct from a missing destination or a zero Shipping charge.
 
 **Default Delivery Destination** — Optional `0..1` persistent pointer from a Commerce Customer
 Profile to a reusable Delivery Destination candidate. It is a preference, not a guarantee that the
@@ -596,8 +668,9 @@ Catalog; changing them requires security review and migration/rollout evidence.
 **Counterparty Buyer** — Principal whose Counterparty Buyer authority group permits profile read,
 purchase preparation/submission, and use of permitted address-book candidates in the exact
 Counterparty/Storefront scope. It does not imply history, settings management, access administration,
-Purchase Limit management, Approval Hierarchy management, or approval decision. `Approval Required`
-does not remove the right to submit the exact proposal into Purchasing Approval.
+Purchase Limit management, Approval Hierarchy management, or approval decision. In the deferred
+approval path, `Approval Required` does not remove the right to submit the exact proposal into
+Purchasing Approval.
 
 **Counterparty Approver** — Principal whose Counterparty Approver authority group permits bounded
 request/proposal read and approval decision when the Purchase Approval Request's Current Approval
@@ -954,6 +1027,9 @@ Quantity in a trusted Commerce Purchasing Context, retaining rule/assignment rev
 basis. It distinguishes permitted quantity, known violated commercial conditions and explicit
 missing/conflicting/unverifiable inputs. It never silently changes the requested Quantity or creates
 Permission, Price, Availability or an Order.
+Within a **Cart**, the rule applies to the total of Catalog-prepared quantities for selections
+whose equivalence and quantity basis **Catalog** confirms, preserving each independent
+**Purchase Demand Occurrence**.
 
 **Public Minimum Quantity** — The smallest Quantity of one exact offer that anyone may buy in one
 selling scope, stated by Customer Commerce Policy from the SHARED Commerce Quantity Rules alone,
@@ -1028,20 +1104,37 @@ The accepted examples use two NET lines, 100.00 @ 21% and 100.00 @ 12%: Shipping
 `200.00 + 99.00 + 49.51 = 348.51`, using published Tax rather than exact `49.507…`; Shipping 99.00
 GROSS gives `200.00 + 99.00 + 33.00 = 332.00`, never `346.02` with Shipping VAT counted twice.
 For a NON_PAYER, `1,000.00 + 99.00 + 0.00 = 1,099.00`; zero Tax does not remove the Shipping charge.
-Purchase Payable Amount does not transfer Pricing, Delivery/Shipping or TAX ownership, is not Purchase
+Purchase Payable Amount does not transfer Pricing, Delivery or TAX ownership, is not Purchase
 Value, and is not a Payment authorization/settlement fact.
 _Avoid_: adding a component already included in Pricing's total, using carrier cost as the Shipping
 charge, adding the entire Purchase Tax Total to GROSS Shipping, Purchase Value including VAT, Pricing
 owning Tax, TAX owning the commercial total, Payment recalculating Price/Tax, Storefront locally
 adding Price + Shipping + Tax.
 
-**Purchase Value** — Non-negative Monetary Amount used only for purchasing-limit assessment. Pricing
-contributes its authoritative `pricing_net_commercial_total`, which already includes Pricing-owned
-Commercial Fees, Pricing-owned Discounts, Promotion allocations, any governed ZERO_FLOOR
-adjustments, and Pricing line rounding. Purchase Value then adds only separately owner-issued
-Delivery/Shipping and other commercial components not already included, and excludes VAT and other
-taxes. A Pricing Fee total is breakdown evidence and must never be added again. Purchase Value carries
-the source evidence required by its owners and does not transfer Pricing or FX ownership.
+**Purchase Value** — Non-negative Monetary Amount used for amount-based **Permission** checks.
+The deferred **Purchase Limit Evaluation**, **Purchasing Approval** and **Approval Hierarchy**
+use the same amount when applicable.
+For Launch, Purchase Value is Pricing's authoritative `pricing_net_commercial_total`, which already
+includes Pricing-owned Commercial Fees and Discounts, Promotion allocations, governed ZERO_FLOOR
+adjustments and Pricing line rounding. Retain its currency, source and rounding rule revision. A
+Pricing Fee breakdown must never be added again.
+
+Purchase Value excludes Shipping charges, VAT and other taxes regardless of the buyer's VAT status
+or the NET or GROSS basis of the charge.
+In both two-line examples above, Purchase Value is 200.00 CZK. Checkout includes the Shipping charge
+once in the **Purchase Payable Amount**.
+
+Purchase Value carries the source evidence required by its owners and does not transfer Pricing or
+FX ownership. An amount-based **Permission** check on the same value does not determine the
+**Purchase Limit Evaluation** or the **Purchase Payable Amount**.
+
+**Launch scope** — An authorized **Counterparty Buyer** submits a purchase directly for the
+selected Counterparty. Verify the active purchasing profile, Storefront scope and current
+Permission to submit. Personal and company purchase limits and the approval workflow are deferred.
+Direct purchases do not require a limit configuration, evaluation, proposal, request or approval,
+including any independent approval trigger. Do not synthesize `UNLIMITED` or a Within Limit outcome.
+Retain the original evidence for previously approved purchases. The definitions below describe those
+records and the deferred workflow.
 
 **Purchase Limit Policy** — Explicit Current amount-driven purchasing policy for a Counterparty or a
 Principal + Counterparty pair. It is either `MONETARY_LIMIT(non-negative amount, currency)` or
@@ -1085,9 +1178,10 @@ Permissions, commercial checks, and independent approval policies still apply.
 than the Effective Purchase Limit. It requires a Purchase Approval Request and is not rejection,
 blocking, approval, or an Order.
 
-**Purchase Approval Trigger** — Boundary transition from Approval Required into Purchasing Approval.
-It is the canonical meaning previously described by the planning alias `Approval Threshold`; there
-is no second stored Approval Threshold amount or currency.
+**Purchase Approval Trigger** — Amount-driven transition from **Approval Required** into
+**Purchasing Approval** when the policy applies. The trigger uses the **Effective Purchase Limit**
+without a second stored threshold amount or currency. Launch purchases skip this evaluation.
+_Avoid_: Approval Threshold, treating Within Limit as an exemption from every approval policy.
 
 **Purchase Demand Occurrence** — Stable immutable value identity for one independent demand occurrence in one exact prospective purchase, carrying one exact Catalog Selection and requested Quantity + Unit. The same occurrence identity is preserved into the Order Acceptance Decision Bundle and is the upstream identity consumed by Pricing and Inventory; equal-valued occurrences remain distinct.
 _Avoid_: array position as identity, assuming Cart line identity is automatically equivalent, Pricing Line owning the occurrence identity, or merging equal Catalog Selection + Quantity values.
@@ -1123,7 +1217,9 @@ Counterparty Approver Permission, Purchase Limits, Cart, Pricing, or Order. An a
 authorizes only the exact proposal revision to attempt final Order acceptance.
 
 **Approval Revalidation** — Check that an approved Purchase Proposal Revision still matches the Cart
-and Current acceptance inputs. A material change to Purchasing Subject, Buyer, Catalog Selection,
+and Current acceptance inputs. A change to the Shipping price alone does not change Purchase Value
+or trigger a new amount-based request. Check the actual Delivery terms and any required Buyer
+reconfirmation separately. A material change to Purchasing Subject, Buyer, Catalog Selection,
 Quantity, proposed price/discount/fee/tax, currency, Payment Term, Invoice Recipient, Delivery
 Destination, Purchase Value or applicable approval policy supersedes approval and requires a new
 revision and route. Owner-attested non-material source changes may retain approval, not fabricate
@@ -1217,13 +1313,14 @@ or remitted to the merchant. Launch preserves authoritative settlement/remittanc
 available but does not require active merchant-payout matching.
 _Avoid_: customer collection as proof of merchant settlement.
 
-**Payment Authorization** — Payment-owned proof that the required Payment method/amount/currency is
-authorized for one exact Order Commitment Attempt under the resolved Payment Term. For prepaid methods
-the exact required Payment coverage must be Current, not merely historically collected; a pending or
-confirmed refund/reversal/compensation affecting that coverage makes the prepaid proof unusable until
-the owner again proves sufficient Current coverage. For accepted deferred/handover methods the exact
-method condition may satisfy the proof without pre-collection. It is distinct from provider
-preauthorization, collection, settlement, refund, Principal authorization, and Order. It has explicit
+**Payment Authorization** — Payment-owned proof that the **Payment Method**,
+**Purchase Payable Amount** and currency are authorized for one exact **Order Commitment Attempt**
+under the resolved **Payment Term**. For prepaid methods the exact required Payment coverage must
+be Current. A pending or confirmed refund, reversal or compensation affecting that coverage makes
+the proof unusable until the owner again proves sufficient Current coverage. For accepted deferred
+or handover methods the exact method condition may satisfy the proof without pre-collection.
+It is distinct from provider preauthorization, collection, settlement, refund, Principal
+authorization, and Order. It has explicit
 Payment/evidence correlation, idempotency, Current status, and validity; secrets or payment instruments
 never enter Commerce business payloads.
 
@@ -1267,13 +1364,17 @@ universal proof renewal permission.
 
 **Order Acceptance Decision Bundle** — Immutable, versioned, canonical-hashable **pre-attempt**
 representation of one exact final purchase candidate and the owner-issued decisions/evidence that
-define that purchase meaning at one Order Commitment Time. It includes trusted scope, Purchasing
-Subject/Actor, Cart revision, exact Purchase Demand Occurrences and their Catalog Selections +
-Quantities + Units, Monetary Amounts, Pricing/currency, the final Tax Decision/Tax Result for that
-Order Commitment Time, Payment Term, Invoice Recipient, Delivery Destination, Purchase Value/limit
-result, Assortment and other prospective source evidence. It excludes any proof whose meaning
-requires an Order Commitment Attempt. A later customer/operator edit is a new purchase candidate and
-therefore a new Bundle and new commitment; the old Bundle is never patched.
+define that purchase meaning at one **Order Commitment Time**. It preserves the trusted
+**Commerce Purchasing Context**, including the **Purchasing Subject** and acting Principal or the
+**Guest Purchase Context** and acting **Guest**. It identifies the source **Cart Revision**,
+each **Purchase Demand Occurrence** with its **Catalog Selection**, **Quantity** and **Unit**, Pricing,
+currency, the final Tax Decision and Tax Result for that instant, **Purchase Payable Amount**,
+**Payment Method**, **Payment Term**, **Invoice Recipient**, applicable delivery terms and
+destination, **Purchase Value**, Assortment and other prospective evidence. Retain applicable
+limit and approval decisions for previously approved purchases. Proofs requiring an
+**Order Commitment Attempt** belong to its **Order Commitment Proof Set**. An edit before acceptance
+requires a new confirmed purchase candidate, Bundle and commitment. The original Bundle remains
+immutable.
 _Avoid_: attempt-bound Confirmation inside the Bundle hash, recomputing Tax for an unchanged Bundle,
 Bundle mutated after Attempt creation, generic `Decision Bundle` when this exact cross-owner purchase
 representation is intended.
@@ -1281,7 +1382,9 @@ representation is intended.
 **Order Commitment Attempt** — Durable idempotency and recovery anchor bound permanently to one exact
 Order Acceptance Decision Bundle hash/version and used to attempt at most one Order. It tracks
 preparation correlations, Current attempt-bound proof state, commit proof, compensation/reconciliation
-state and conflicts. A different Bundle cannot reuse the same Attempt identity.
+state and conflicts. A different Bundle cannot reuse the same Attempt identity. One confirmed
+submission can produce at most one **Order**, even across retries with different callers or keys.
+Separate confirmed purchases with identical contents retain separate identities.
 
 **Order Commitment Proof Set** — Exact set of owner-issued validations/confirmations used to prove one
 Order Commitment Attempt + its exact Bundle through the commitment boundary. It may include Approval
@@ -1304,10 +1407,11 @@ new commitment.
 **Order Commitment Reconciliation** — Owner-governed recovery that first proves whether Order commit
 occurred, then converges the exact Attempt's proof/preparation state and provisional
 reservation/Payment effects without duplicating Orders or provider operations. Definite pre-commit
-failure may trigger idempotent release/void; a proven committed Order is never erased as false
-rollback. Where an owning contract legitimately supports renewal, a renewed attempt-bound proof never
-mutates the Attempt's Bundle identity; Inventory Reservation Confirmation itself is not renewable in
-Launch.
+failure permits compensation or replacement only once the absence of an **Order** is proven and
+late commitment of the original Attempt is ruled out. A timeout alone proves neither condition.
+A proven committed **Order** survives recovery. Where the issuing owner permits renewal, a renewed
+proof preserves the Attempt's Bundle identity. The Inventory **Reservation Confirmation**
+cannot be renewed in Launch.
 
 ## History, archive, and repeat purchase
 
@@ -1339,11 +1443,93 @@ not the statutory accounting or tax archive, retention owner, duplicate record s
 Selections on a best-effort basis. Every line is resolved and revalidated as a new Current Catalog
 Selection; no historical SKU, successor relation, Set component, Package Content Revision or Product
 Configuration rule silently substitutes a Current alternative. Current Permissions, Assortment,
-Quantities, Pricing, Availability, currency, Invoice Recipient, Delivery Destination, Payment Terms,
-Purchase Limits and approval policy apply; historical terms and authority are not reinstated.
+Quantities, Pricing, Availability, currency, Invoice Recipient, Delivery Destination and Payment
+Terms apply. A repeat purchase follows the same direct Launch path and inherits no past authority.
+Replacing any open **Cart**, even an empty one, requires explicit confirmation of that exact
+**Cart Revision**. Only successful creation with at least one admitted line closes the previous
+**Cart** as part of the same change.
 
 **Assisted Support** — Audited staff capability exposing customer context without silently assuming
 customer identity. Customer-affecting Actions remain explicit and attributed to the operator.
+
+## Pre-order delivery
+
+**Delivery** — Commerce capability owning **Delivery Methods**, **Delivery Offers**, service
+eligibility for an exact purchase and the customer-charged **Shipping charge**. **Availability**
+establishes the general purchase promise. **Checkout** coordinates final **Delivery Destination** resolution, selection,
+confirmation and revalidation.
+
+**Carrier Service** — A specific contracted service of a carrier, qualified by its actual source,
+account and environment. The carrier name alone establishes neither service eligibility nor support
+for **Cash on Delivery**.
+
+**Delivery Method** — Reusable merchant choice of one **Carrier Service** or collection at one
+merchant location. Replacing the carrier, service or merchant location changes the method identity.
+Changing a name or tariff preserves identity. An enabled method still requires permission in the
+selling scope and eligibility for the purchase.
+_Avoid_: carrier name as method, method reference as offer.
+
+**Pickup Destination** — Identifiable carrier point, locker or merchant location where goods can
+be collected. A stable place reference is separate from its Current address, status, suitability
+for a service and support for payment there. A selected and validated place can serve as the
+**Delivery Destination** of one purchase.
+
+**Delivery Offer** — Revisioned terms issued by **Delivery** for one **Delivery Method**, the
+exact purchase in its **Commerce Purchasing Context** and the applicable destination. The purchase
+preserves every **Purchase Demand Occurrence**, including independently equal selections. Where
+delivery is required, **Checkout** selects one eligible offer covering the entire purchase.
+_Avoid_: a Cart preference, a general price indication, proof of shipment.
+
+**Delivery Offer Discovery** — Evaluation of permitted choices and completeness for a prospective
+purchase. A proven restriction, missing purchase input and unavailable evidence have different
+meanings. An incomplete result can still contain independently verified choices.
+
+**Delivery Offer Verification** — Current assessment of the selected **Delivery Offer** and its
+revision against the same purchase, destination and applicable terms. A material change, including
+a price change in either direction, requires renewed confirmation or selection. Expired evidence
+cannot establish unchanged terms. **Accepted** terms survive later changes.
+
+**Shipping Tariff** — Merchant-approved fixed price or price per applicable weight band for a
+**Delivery Method** and destination country in the selling scope. The shared tariff is the
+default. A manually configured B2B tariff takes precedence for matching purchases in the
+**B2B Channel**. It cannot authorize an ineligible service.
+
+For a carrier's weight-based method, the **Carrier Service** determines the applicable band,
+including its exact boundaries, and service eligibility. The merchant sets the customer price
+for that band. Tariff weight is the sum of each selection's shipping weight times the requested
+quantity in compatible units, without an extra packaging allowance. It does not establish
+the packed dimensions or actual parcel weight required by the service.
+
+**Carrier Cost** — Merchant expense for a **Carrier Service**, separate from the customer price.
+
+**Carrier Quote** — Prospective price quoted by the carrier to the merchant. It does not set the
+**Shipping charge** under the merchant tariff.
+
+**Shipping charge** — **Monetary Amount** issued by **Delivery** for the selected **Delivery Offer**
+with its own currency, explicit [Shipping amount basis](../tax/CONTEXT.md), revision and
+affected **Purchase Demand Occurrences**. The applicable tariff precedes any
+[Free-shipping Entitlement](../promotion/GLOSSARY.md). Applying the entitlement preserves its
+exact offer target and separately identifies the resulting amount. Customer-facing Delivery Offer
+and Checkout recap present Shipping on the same NET/GROSS basis as the merchandise. For a VAT-payer
+seller this is GROSS for B2C and non-VAT-payer B2B buyers, and NET for VAT-payer B2B buyers.
+A non-VAT-payer seller adds no VAT. This presentation preserves the owner-issued monetary facts:
+Checkout composes the Shipping charge in its actual NET or GROSS source basis under
+[ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md) and the **Purchase Payable
+Amount** definition. Internal Pricing remains NET, and TAX supplies the actual tax components.
+A proven zero, a missing amount and a purchase requiring no delivery are distinct.
+_Avoid_: **Carrier Cost**, **Pricing Commercial Fee**, a second merchandise discount.
+
+**Cash on Delivery** — **Payment Method** for collection by a carrier. Payment at a merchant pickup
+location is pay-on-pickup/on-site. **Delivery** supplies support for the exact offer, place,
+collection modality, **Purchase Payable Amount** and currency. The **Payment domain family** decides applicability
+and owns authorization and collection evidence.
+
+**Shipping Adapter** — Boundary translating service, pickup and collection facts from the
+configured **Integration Route** while preserving source, scope and validity. A provider outage
+does not establish ineligibility or authorize a different route.
+
+**Shipment** — Physical dispatch under **Fulfillment** after **Order** acceptance. A pre-order
+**Delivery Offer** does not establish shipment, stock protection or payment.
 
 ## Commerce domains
 
@@ -1484,7 +1670,7 @@ the activation threshold, with no separate minimum-purchase parameter or carried
 
 **Whole-purchase Contractual Eligible Basis** — Sum of strictly positive merchandise line values after
 Price/Tier, Fees and every line-scoped Pricing-owned Discount, but before the whole-purchase
-contribution and Promotion. Shipping/Delivery and non-positive lines are not recipients or weights;
+contribution and Promotion. The **Shipping charge** and non-positive lines are excluded from allocation;
 these intermediate values are not the final published Line Commercial Values.
 
 **Whole-purchase Contractual Allocation** — Deterministic proportional distribution of one applicable
@@ -1572,17 +1758,117 @@ Available, and Availability does not own Inventory Reservation guarantees, exact
 Destination/carrier/method decisions, or Order acceptance. Detailed canonical language lives in
 [Availability](../availability/CONTEXT.md).
 
-**Cart** — Mutable prospective collection of Catalog Selections, Quantities and Current choices in
-one Commerce Purchasing Context. Incomplete preparation may be retained but is not a validated
-complete selection for submission. A Cart is not an Order, approval, Reservation Confirmation,
-quotation or Accepted historical fact.
+**Cart** — Mutable prospective purchase holding **Purchase Demand Occurrences** and explicit
+choices in one **Cart Scope**. The first successful addition, **Repeat Order** or a transfer
+without an existing target opens a Cart. Removing the last line leaves it open and closure is final.
+_Avoid_: **Order**, **Pricing Quotation**, **Reservation Confirmation**, approval, saved list.
 
-**Checkout** — Process coordinating Current validation, customer choices, Cart submission and the
-handoff to Purchasing Approval or Order Commitment Gate. It owns no source facts or resulting Order.
+**Cart Scope** — Stable combination of Tenant, **Selling Legal Entity**, Channel, Storefront,
+**Commerce Market** and either the exact **Purchasing Subject** and acting Principal or the
+**Guest** with verified continuity. At most one customer Cart is open per scope, even across
+devices, and each operation requires a fresh **Commerce Purchasing Context** and authority.
+_Avoid_: shared Counterparty basket, locale or price as Cart identity, possession as permission.
 
-**Order** — Durable Accepted purchase and Snapshot of Accepted Catalog Selections, Quantities,
-commercial terms, source evidence and Actor attribution. It remains the System of Record for the
-historical purchase even when Current Catalog or other source definitions later change.
+**Cart Draft** — Working representation of the same **Cart**, including retained preparation
+that may be incomplete or no longer valid. A new addition requires an exact **Catalog Selection**,
+valid **Quantity** and **Unit**, affirmative **Assortment** purchase eligibility and **Availability**
+for the demand, and verified **Pricing** for the resulting purchase.
+
+**Cart Revision** — Immutable state of a **Cart** after one successful change of intent or lifecycle.
+A read, a fresh commercial evaluation or recovery of the same change creates no new revision.
+
+**Cart Line** — Presentation of a requested selection and quantity in a **Cart**. A material change
+to the selection, requested **Quantity** or **Unit** creates a new **Purchase Demand Occurrence**
+while unchanged and independently equal occurrences retain their distinct identities.
+_Avoid_: row position, SKU or **Pricing Line** as demand identity.
+
+**Cart Readiness** — Current decision on entering **Checkout** with one authorized, non-empty,
+open **Cart Revision**. It requires valid selections and quantities, purchase eligibility,
+**Availability**, applicable whole-purchase **Pricing** or a matching valid **Pricing Quotation**,
+verified prospective merchandise tax, usable currency, and resolved required choices and
+**Price Reconfirmation**. An unchosen **Payment Term** is required here only if a necessary
+commercial decision depends on it. Shipping and final **Payment Method** selection belong to
+**Checkout**.
+_Avoid_: a durable status, final **Purchase Payable Amount**, permission to submit, stock protection.
+
+**Cart Expiration** — Final closure at the inactivity limit measured from the last successful
+change of purchase intent. **Guest session** expiry ends access through that session independently,
+and closure makes content subject to retention review without implying immediate erasure.
+
+**Guest-to-Retail Cart Transfer** — Authorized transfer of a **Guest** purchase intent into the
+**Cart Scope** of a **Retail Customer** after validation there, closing the source only on success.
+If both Carts contain lines, the user chooses one set of contents, without an automatic merge
+or transfer of authority, prices or identity.
+_Avoid_: **Guest Order Claim**, account linking, replacing a Cart merely on sign-in.
+
+**Preapproval Cart Observation** — Evidence of an exact open **Cart Revision** and acting
+**Counterparty Buyer** for preparing a **Purchase Proposal Revision**. It neither freezes
+the Cart nor grants approval.
+
+**Final Cart Candidate** — Frozen representation of one confirmed purchase and its exact source
+**Cart Revision**, retained with its submission identity and **Order Commitment Time**. The direct
+Launch path requires no approved **Purchase Proposal Revision**. On the existing approved
+Counterparty path, the candidate also retains the approved revision and the Cart is closed
+atomically when the candidate is created. Recovery preserves the original candidate and time.
+_Avoid_: general Cart read, submission by every channel, proof of Order acceptance.
+
+**Checkout** — Process coordinating **Current** validation, choices, **Cart** submission and the
+handoff to the **Order Commitment Gate**. Entry leaves the Cart editable. Submission requires the
+exact confirmed revision and revalidation of affected choices.
+
+At Launch a first-time **Guest** can buy one in-stock item at its Current Price without a login,
+customer account, existing customer profile, **Pricing Quotation**, discount or Promotion.
+The Guest selects delivery and confirms the full **Purchase Payable Amount**. The ordinary price
+uses a **Current-backed Pricing Confirmation**. Verify online card collection and Payment coverage
+for the full payable and protect the stock reservation through commitment. Return the
+**Order Number** only after acceptance to the verified Guest bound to the original submission.
+Retrying or recovering the same submission returns the same result without a second collection
+or Order. Registered retail customers and authorized Counterparty Buyers use the same direct path.
+
+**Order** — Durable purchase created by successful commitment. It remains the System of Record for
+the Accepted purchase, independently of subsequent Payment, Fulfillment and Billing outcomes.
+The successful Order write establishes acceptance for every purchasing path. Consumption of a
+legacy purchasing approval alone does not establish a completed, paid or fulfilled Order. Staff
+detail, list and search use acceptance consistently.
+
+**Order Number** — Permanent customer-facing number assigned at acceptance from one increasing
+digits-only sequence per **Selling Legal Entity** within a Tenant, across all channels. Gaps are
+allowed. The sequence never resets and cancellation never frees a number for reuse. Where a valid
+legacy Order has no assigned number, retain that absence without deriving a number from its identity.
+_Avoid_: internal ResourceRef, buyer's purchase order reference, invoice number, proof of access.
+
+**Order Line** — One Accepted **Purchase Demand Occurrence** within a specific **Order**. It retains
+the Accepted **Catalog Selection**, **Quantity**, **Unit** and their source revisions. Equal
+occurrences stay distinct. Product Configuration, Package Content Revision and Set Composition
+Revision describe the purchased whole without creating additional commercial lines. Partial
+shipment or cancellation retains the original Order and Order Line identities and Accepted Quantity.
+
+**Accepted Order Snapshot** — The immutable **Snapshot** of the seller, purchase attribution,
+each **Order Line**, commercial terms and evidence actually used at commitment. It preserves the exact
+**Order Acceptance Decision Bundle** and the **Order Commitment Proof Set** used with it. An
+approved **Purchase Proposal Revision** alone describes a prospective purchase.
+
+For a Counterparty, preserve the **Counterparty Buyer** and the shared
+**Commerce Counterparty Purchasing Profile**. For authenticated retail, preserve the
+**Retail Portal Principal** and **Commerce Retail Customer Profile**. For **Guest Checkout**,
+preserve the acting **Guest**, the original **Guest Purchase Context**, the attributed Party and
+the **Commerce Retail Customer Profile** for the seller. This attribution grants no access to
+**Retail Customer Order History**. The Principal invoking a technical operation and any
+**Counterparty Approver** retain their own roles.
+
+**Partial Order cancellation** — An Order-owned change after acceptance recorded manually by a staff
+Principal with explicit Current Permission in the relevant Tenant, seller and Order scope. The
+staff member chooses the line, quantity and reason and confirms the change. Cancellation applies
+only to the quantity still available for cancellation in the original Unit, after subtracting
+shipped and previously cancelled quantities. Fulfillment supplies authoritative dispatch facts.
+Missing or changed facts and concurrent dispatch prevent cancellation until the remaining quantity
+can be safely established and confirmed. For an Order Line of ten units with four shipped, six may
+be cancelled, leaving zero outstanding. Retain one Order and Order Number, its original line of
+ten, original commercial terms, and the attributed cancellation record. A repeated action creates
+no second cancellation. Order records the commercial change; Fulfillment, Inventory, Payment and
+Billing retain their own execution authority. Cancellation by itself releases no stock, issues no
+refund (including Shipping) and makes no billing correction. The manual change is independent of Checkout,
+purchase approval and failed-attempt compensation.
 
 **Payment domain family** — Owns reusable Payment Term definitions plus canonical Payment intents,
 Payment Operations, Payment Observations, collection/refund outcomes, settlement/remittance

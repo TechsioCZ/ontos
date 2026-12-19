@@ -15,8 +15,8 @@ import type { ReadLaneFacets } from '../src/query/listing-facets.ts';
 import type { SignedInSelectionDenied } from '../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../src/query/outcome.ts';
 import type { DiscoveryResponse, QueryInvalid } from '../src/query/outcome.ts';
-import { storefrontGroupRoutineReads } from '../src/query/group-readers.ts';
-import type { GroupRoutineReads } from '../src/query/group-readers.ts';
+import type { GroupHitChecks } from '../src/query/group-readers.ts';
+import { makeGroupHitChecks } from '../src/query/group-hit-checks.ts';
 import { makeReleasedPopulationReader } from '../src/query/released-population.ts';
 import type { ReleasedPopulationReader } from '../src/query/released-population.ts';
 import { makeSliceDirectory, makeStorefrontFenceReads } from '../src/query/slice-directory.ts';
@@ -75,7 +75,7 @@ export const storefrontSuggestionsQueryOptions = { resolveTerms: resolveScopeTer
 export interface DiscoveryQueryServices {
   readonly configuration: QueryConfigurationReads;
   readonly directory: SliceDirectory;
-  readonly groups?: GroupRoutineReads;
+  readonly groupHits?: GroupHitChecks;
   readonly releasedPopulation?: ReleasedPopulationReader;
   readonly storefrontFence?: StorefrontFenceReads;
 }
@@ -89,7 +89,7 @@ export const discoveryQueryServiceFactory: ReadServiceFactory<DiscoveryQueryServ
       }),
     ),
     directory: makeSliceDirectory(transaction),
-    groups: storefrontGroupRoutineReads(transaction),
+    groupHits: makeGroupHitChecks(transaction),
     releasedPopulation: makeReleasedPopulationReader(transaction),
     storefrontFence: makeStorefrontFenceReads(transaction),
   }));

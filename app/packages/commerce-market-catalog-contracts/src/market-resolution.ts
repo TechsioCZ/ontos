@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { DateTime, Schema } from 'effect';
 
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
 
@@ -37,6 +37,19 @@ const StorefrontTenantIdSchema = checkedUuid.pipe(
 );
 
 export const MarketChannelSchema = Schema.Literals(['B2C', 'B2B']);
+export const InitialMarketLifecycleSchema = Schema.Literals(['ACTIVE', 'SUSPENDED']);
+
+export const EffectivePeriodSchema = Schema.Struct({
+  endsAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  startsAt: Schema.DateTimeUtcFromString,
+}).check(
+  Schema.makeFilter(({ endsAt, startsAt }) =>
+    endsAt === undefined || DateTime.toEpochMillis(endsAt) > DateTime.toEpochMillis(startsAt)
+      ? undefined
+      : { issue: 'endsAt must be later than startsAt', path: ['endsAt'] },
+  ),
+);
+export type EffectivePeriod = typeof EffectivePeriodSchema.Type;
 
 export const SellingLegalEntityRefSchema = Schema.Struct({
   moduleId: Schema.Literal('core.identity'),

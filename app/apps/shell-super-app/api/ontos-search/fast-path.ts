@@ -128,15 +128,18 @@ const keepVerdict = (
 
 /** Why a warm answer was not released, as the timing line names it. */
 const missReasonOf = (exit: Exit.Exit<unknown, unknown>): StaffSearchMissReason =>
-  Option.match(Exit.findErrorOption(exit), {
-    onNone: () => 'failed',
-    onSome: (failure) => {
-      if (isRefused(failure)) {
-        return failure.reason;
-      }
-      return Predicate.isTagged(failure, 'ReadEvidencePersistenceError') ? 'evidence' : 'failed';
-    },
-  });
+  exit.pipe(
+    Exit.findErrorOption,
+    Option.match({
+      onNone: () => 'failed',
+      onSome: (failure) => {
+        if (isRefused(failure)) {
+          return failure.reason;
+        }
+        return Predicate.isTagged(failure, 'ReadEvidencePersistenceError') ? 'evidence' : 'failed';
+      },
+    }),
+  );
 
 /** The read's own evidence row, as the governed read writes it for a released answer. */
 const evidenceRow = (scope: OperationalScope, resultCount: number): StaffSearchEvidenceRow => ({

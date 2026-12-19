@@ -123,6 +123,24 @@ const expectSingleEvent = (
   expect(material.outboxMessages[0]?.message.topic).toBe(topic);
 };
 
+const expectEnrolmentNotice = (
+  material: {
+    readonly domainEvents: readonly unknown[];
+    readonly outboxMessages: readonly {
+      readonly domainEventIndex: number;
+      readonly message: { readonly payloadJson: unknown; readonly topic: string };
+    }[];
+  },
+  topic: string,
+) => {
+  expect(material.domainEvents).toHaveLength(1);
+  expect(material.outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic])).toEqual([
+    [0, topic],
+    [0, 'commerce.customer-context.b2b-discovery-enrolment.changed'],
+  ]);
+  expect(material.outboxMessages[1]?.message.payloadJson).toEqual({ changed: true });
+};
+
 const commonGrantPayload = {
   catalogVersion: '1',
   counterpartyRef,
@@ -297,7 +315,10 @@ it.effect('publishes the granted event only for a grant this Action applied', ()
       scope,
     };
     const grant = { ...commonGrantPayload, grantedAt, grantedBy: actor, state: 'ACTIVE' as const };
-    const run = (outcome: 'APPLIED' | 'ALREADY_ACTIVE') => {
+    const run = (
+      outcome: 'APPLIED' | 'ALREADY_ACTIVE',
+      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+    ) => {
       const collector = createActionCollector(
         grantCounterpartyCommerceAccessAction.descriptor.domainEvents,
         'commerce.customer-context',
@@ -305,11 +326,15 @@ it.effect('publishes the granted event only for a grant this Action applied', ()
         grantCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
       );
       return getActionHandler(grantCounterpartyCommerceAccessAction)(
-        payload,
-        actionContext(collector, { grant: () => Effect.succeed({ grant, outcome }) }),
+        { ...payload, permission },
+        actionContext(collector, { grant: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
       ).pipe(Effect.map(() => collector.snapshot()));
     };
 
+    expectEnrolmentNotice(
+      yield* run('APPLIED', 'counterparty.profile.read'),
+      'commerce.customer-context.counterparty-access-granted.v1',
+    );
     const material = yield* run('APPLIED');
     expectSingleEvent(material, 'commerce.customer-context.counterparty-access-granted.v1');
     expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
@@ -486,7 +511,10 @@ it.effect('publishes the revoked event only for a grant this Action revoked', ()
       revokedBy: actor,
       state: 'REVOKED' as const,
     };
-    const run = (outcome: 'REVOKED' | 'ALREADY_REVOKED') => {
+    const run = (
+      outcome: 'REVOKED' | 'ALREADY_REVOKED',
+      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+    ) => {
       const collector = createActionCollector(
         revokeCounterpartyCommerceAccessAction.descriptor.domainEvents,
         'commerce.customer-context',
@@ -494,11 +522,15 @@ it.effect('publishes the revoked event only for a grant this Action revoked', ()
         revokeCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
       );
       return getActionHandler(revokeCounterpartyCommerceAccessAction)(
-        payload,
-        actionContext(collector, { revoke: () => Effect.succeed({ grant, outcome }) }),
+        { ...payload, permission },
+        actionContext(collector, { revoke: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
       ).pipe(Effect.map(() => collector.snapshot()));
     };
 
+    expectEnrolmentNotice(
+      yield* run('REVOKED', 'counterparty.profile.read'),
+      'commerce.customer-context.counterparty-access-revoked.v1',
+    );
     const material = yield* run('REVOKED');
     expectSingleEvent(material, 'commerce.customer-context.counterparty-access-revoked.v1');
     expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
@@ -900,7 +932,15 @@ it.effect('publishes the claimed event only for a claim this Action completed', 
       revision: 3,
       state: 'CLAIMED' as const,
     };
-    const run = (claimed: boolean) => {
+    const run = (
+      claimed: boolean,
+      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+    ) => {
+      const claimResult = {
+        ...claimedInvitation,
+        grantProgress: claimedInvitation.grantProgress.map((progress) => ({ ...progress, permission })),
+        intendedPermissions: [permission],
+      };
       const collector = createActionCollector(
         claimCounterpartyAccessInvitationAction.descriptor.domainEvents,
         'commerce.customer-context',
@@ -915,8 +955,8 @@ it.effect('publishes the claimed event only for a claim this Action completed', 
             claim: () =>
               Effect.succeed(
                 claimed
-                  ? { attestation, invitation: claimedInvitation, outcome: 'CLAIMED' as const }
-                  : { invitation: claimedInvitation, outcome: 'ALREADY_CLAIMED' as const },
+                  ? { attestation, invitation: claimResult, outcome: 'CLAIMED' as const }
+                  : { invitation: claimResult, outcome: 'ALREADY_CLAIMED' as const },
               ),
           },
           recipient.principalId,
@@ -924,6 +964,10 @@ it.effect('publishes the claimed event only for a claim this Action completed', 
       ).pipe(Effect.map(() => collector.snapshot()));
     };
 
+    expectEnrolmentNotice(
+      yield* run(true, 'counterparty.profile.read'),
+      'commerce.customer-context.counterparty-access-invitation-claimed.v1',
+    );
     const material = yield* run(true);
     expect(material.domainEvents).toHaveLength(1);
     expect(material.outboxMessages).toHaveLength(1);

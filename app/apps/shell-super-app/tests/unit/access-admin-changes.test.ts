@@ -98,6 +98,8 @@ const tenantScope: OperationalScope = {
 
 const itemView = (overrides: Partial<AccessChangesItemView> = {}): AccessChangesItemView => ({
   addedCells: [],
+  automaticPendingRoleIds: [],
+  automaticRoleIds: [],
   batchEligible: false,
   capabilityKey: CAPABILITY,
   catalogSnapshotId: CATALOG,

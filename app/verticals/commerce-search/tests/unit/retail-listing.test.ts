@@ -63,6 +63,7 @@ import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import { observeGuestRefusal } from '../support/guest-refusal.ts';
+import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -289,6 +290,7 @@ interface Scenario {
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
   readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
+  readonly stock?: 'named' | 'too_many' | 'unavailable';
   /**
    * Catalog states the priced Products have more selections than one priced batch holds; `late` answers so only once
    * the pricing deadline has passed, `rolled-back` with the clock stepped back behind the Catalog call.
@@ -343,6 +345,32 @@ const pricedCatalog = (pricing: Scenario['pricing'], handoff: Scenario['handoff'
     pricing: { ...selections, handoffs: handoff ? [bare.handoff] : [] },
     selections,
   });
+};
+
+interface StockAsked {
+  readonly expectedBasis: unknown;
+  readonly productRefs: readonly unknown[];
+}
+
+const stockRosterReader =
+  (kind: NonNullable<Scenario['stock']>, asked: StockAsked[]): CatalogStockRosterRead =>
+  (productRefs, expectedBasis) =>
+    Effect.sync(() => {
+      asked.push({ expectedBasis, productRefs });
+      if (kind === 'named') {
+        return { kind, products: productRefs.map((productRef) => ({ productRef, selections: [] })) };
+      }
+      return { kind };
+    });
+
+const stockScenario = (stock: Scenario['stock'], asked: StockAsked[]) => {
+  if (stock === undefined) {
+    return { options: {}, request: {} };
+  }
+  return {
+    options: { stockRoster: stockRosterReader(stock, asked) },
+    request: { stock: 'current' as const },
+  };
 };
 
 const fixture = Effect.fnUntraced(function* fixture() {
@@ -477,6 +505,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
     pricing,
     renewed = approved,
     sort = listing.sort,
+    stock,
     tooMany,
   }: Scenario = {}) => {
     const current = serving;
@@ -539,7 +568,6 @@ const fixture = Effect.fnUntraced(function* fixture() {
       },
       releasedPopulation: { read },
       storefrontFence: {
-        catalogStamp: () => Effect.die('A source stamp alone does not establish current classification or policy'),
         generations: () => Effect.die('Unexpected Guest fast-path admission'),
         observe: (key, selectedLane, catalog) =>
           Effect.sync(() => {
@@ -657,9 +685,15 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }
         return tooMany === undefined ? catalog : ({ kind: 'too_many' } as const);
       });
-    const query = { ...listing, filters, pageSize, sort };
+    const stockAsked: StockAsked[] = [];
+    const stockPlan = stockScenario(stock, stockAsked);
+    const query = { ...listing, filters, pageSize, sort, ...stockPlan.request };
     const request = cursor === undefined ? query : { ...query, cursor };
-    const options = { ...storefrontListingQueryOptions(request), requestedMarketId: context.marketId };
+    const options = {
+      ...storefrontListingQueryOptions(request),
+      requestedMarketId: context.marketId,
+      ...stockPlan.options,
+    };
     const admitted = { context, disclose };
     const queryContext = {
       call: standIn.call,
@@ -692,7 +726,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }),
       ),
     );
-    return { catalog, context, events, result };
+    return { catalog, context, events, result, stockAsked };
   };
   return Object.assign(attempt, {
     publishT2: () =>
@@ -1334,5 +1368,30 @@ it.effect('refuses listing terms without scope facts and names ScopeFactsMissing
     expect(observed.refusal).toBe('ScopeFactsMissing');
     expect(Schema.is(QueryUnavailable)(observed.failure)).toBe(true);
     expect(observed.failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
+  }),
+);
+
+it.effect('names the page stock roster from Catalog only when stock is asked (#1767)', () =>
+  Effect.gen(function* checkStock() {
+    const attempt = yield* fixture();
+    const named = attempt({ stock: 'named' });
+    const page = yield* named.result;
+    expect(page.state).toBe('results');
+    if (page.state !== 'results') {
+      return;
+    }
+    const productRefs = page.products.hits.map(({ identity }) => identity.productRef);
+    expect(named.stockAsked).toEqual([{ expectedBasis: catalogBasis, productRefs }]);
+    expect(page.products.stock).toEqual({
+      products: productRefs.map((productRef) => ({ productRef, variants: [] })),
+      state: 'named',
+    });
+    for (const kind of ['too_many', 'unavailable'] as const) {
+      expect(yield* attempt({ stock: kind }).result).toMatchObject({ products: { stock: { state: kind } } });
+    }
+    const plain = attempt();
+    const unasked = yield* plain.result;
+    expect(plain.stockAsked).toEqual([]);
+    expect(unasked).not.toHaveProperty('products.stock');
   }),
 );

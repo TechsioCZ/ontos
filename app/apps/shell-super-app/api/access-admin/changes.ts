@@ -333,6 +333,8 @@ const plainChangeFields = (item: AccessChangesItemView) => {
     addedCells: item.addedCells.map(plainCellChange),
     affectedAgentCount: agents,
     affectedHumanCount: humans,
+    automaticPendingRoleIds: [...item.automaticPendingRoleIds],
+    automaticRoleIds: [...item.automaticRoleIds],
     batchEligible: item.batchEligible,
     capabilityKey: item.capabilityKey,
     catalogSnapshotId: item.catalogSnapshotId,
@@ -432,9 +434,11 @@ interface ReadableChanges {
   readonly roles: readonly RoleSummary[];
 }
 
-/** Core names unchangeable Roles across the whole tenant, so an item carries only the shown ones. */
+/** Core names unchangeable and automatic Roles across the whole tenant, so an item carries only the shown ones. */
 const withinShownRoles = (item: AccessChangesItemView, roleIds: ReadonlySet<string>): AccessChangesItemView => ({
   ...item,
+  automaticPendingRoleIds: item.automaticPendingRoleIds.filter((roleId) => roleIds.has(roleId)),
+  automaticRoleIds: item.automaticRoleIds.filter((roleId) => roleIds.has(roleId)),
   unchangeableRoleIds: item.unchangeableRoleIds.filter((roleId) => roleIds.has(roleId)),
 });
 

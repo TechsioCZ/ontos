@@ -237,7 +237,7 @@ export const ownerFactsOf = (
   return facts;
 };
 
-const noticed = { notices: Schema.optionalKey(Schema.Array(Schema.Struct({ code: noticeCode }))) };
+const noticed = { notices: Schema.Struct({ code: noticeCode }).pipe(Schema.Array, Schema.optionalKey) };
 
 /**
  * What a successful answer states it could not resolve: notices of its resources, an unavailable section, or prices a
@@ -247,7 +247,7 @@ const decodeAnswerGaps = Schema.decodeUnknownOption(
   Schema.Struct({
     ...noticed,
     completeness: Schema.optionalKey(Schema.String),
-    items: Schema.optionalKey(Schema.Array(Schema.Struct(noticed))),
+    items: Schema.Struct(noticed).pipe(Schema.Array, Schema.optionalKey),
     pricing: Schema.optionalKey(Schema.Struct({ state: Schema.String })),
   }),
 );
@@ -300,25 +300,24 @@ const countRequest = (
   { partialReason, routeKey }: Pick<ChannelRequestRecord, 'partialReason' | 'routeKey'>,
   outcomeClass: OutcomeClass,
 ) =>
-  Metric.update(Metric.withAttributes(requestsTotal, { routeKey }), 1).pipe(
+  requestsTotal.pipe(
+    Metric.withAttributes({ routeKey }),
+    Metric.update(1),
     Effect.andThen(
       errorClasses.has(outcomeClass)
-        ? Metric.update(Metric.withAttributes(errorsTotal, { outcomeClass, routeKey }), 1)
+        ? errorsTotal.pipe(Metric.withAttributes({ outcomeClass, routeKey }), Metric.update(1))
         : Effect.void,
     ),
     Effect.andThen(
       outcomeClass === 'limit'
-        ? Metric.update(Metric.withAttributes(limitsReachedTotal, { routeKey }), 1)
+        ? limitsReachedTotal.pipe(Metric.withAttributes({ routeKey }), Metric.update(1))
         : Effect.void,
     ),
     Effect.andThen(
       outcomeClass === 'partial'
-        ? Metric.update(
-            Metric.withAttributes(
-              partialsTotal,
-              partialReason === undefined ? { routeKey } : { partialReason, routeKey },
-            ),
-            1,
+        ? partialsTotal.pipe(
+            Metric.withAttributes(partialReason === undefined ? { routeKey } : { partialReason, routeKey }),
+            Metric.update(1),
           )
         : Effect.void,
     ),

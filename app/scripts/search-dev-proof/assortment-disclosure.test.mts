@@ -3,7 +3,7 @@ import { HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { COMPANY_SESSION_NEED, judgeFullProducts, runDisclosureChecks } from './assortment-disclosure.mts';
+import { judgeFullProducts, runDisclosureChecks } from './assortment-disclosure.mts';
 import type { Exchange, JsonValue } from './http.mts';
 import { newTally } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
@@ -91,6 +91,9 @@ const runScripted = (answers: Exchange[], committed = true) =>
     yield* TestClock.adjust(Duration.seconds(60));
     yield* Fiber.join(fiber);
     const recorder = yield* ProofRecorder;
+    expect((yield* recorder.checks).map(({ step }) => step)).not.toContain(
+      'disclosure: the same answers for a company',
+    );
     return {
       hides,
       needs: yield* recorder.needsOnDev,
@@ -98,7 +101,7 @@ const runScripted = (answers: Exchange[], committed = true) =>
     };
   });
 
-it.effect('passes Guest answers that count only the visible Products after the rule and blocks the company side', () =>
+it.effect('passes Guest answers that count only the visible Products after the rule', () =>
   Effect.gen(function* disclosed() {
     const { hides, needs, verdicts } = yield* runScripted([
       listing([...visible, hidden], 3, 1),
@@ -109,8 +112,8 @@ it.effect('passes Guest answers that count only the visible Products after the r
       full(visible),
     ]);
     expect(hides).toBe(1);
-    expect(verdicts).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'BLOCKED']);
-    expect(needs).toEqual([COMPANY_SESSION_NEED]);
+    expect(verdicts).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
+    expect(needs).toEqual([]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -122,7 +125,7 @@ it.effect('fails a total or bucket that still counts the hidden Product once its
       ...Array.from({ length: 3 }, () => listing(visible, 2, 1, 3)),
       ...Array.from({ length: 3 }, () => full(visible, 3)),
     ]);
-    expect(verdicts).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL', 'BLOCKED']);
+    expect(verdicts).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -145,7 +148,7 @@ it.effect('fails a header or a hit name that leaks the hidden Product after the 
       ...Array.from({ length: 3 }, () => listing(visible, 2, 1)),
       ...Array.from({ length: 3 }, () => fullBodyLeak),
     ]);
-    expect(verdicts).toEqual(['PASS', 'FAIL', 'PASS', 'FAIL', 'BLOCKED']);
+    expect(verdicts).toEqual(['PASS', 'FAIL', 'PASS', 'FAIL']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
@@ -153,9 +156,9 @@ it.effect('never hides a Product the storefront did not serve first, nor judges 
   Effect.gen(function* notServed() {
     const neverServed = yield* runScripted(Array.from({ length: 3 }, () => listing(visible, 2, 1)));
     expect(neverServed.hides).toBe(0);
-    expect(neverServed.verdicts).toEqual(['FAIL', 'BLOCKED', 'BLOCKED']);
+    expect(neverServed.verdicts).toEqual(['FAIL', 'BLOCKED']);
     const refused = yield* runScripted([listing([...visible, hidden], 3, 1)], false);
-    expect(refused.verdicts.slice(3)).toEqual(['PASS', 'BLOCKED', 'BLOCKED']);
+    expect(refused.verdicts.slice(2)).toEqual(['PASS', 'BLOCKED']);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 

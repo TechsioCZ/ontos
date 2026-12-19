@@ -51,11 +51,8 @@ import {
   StorefrontSuggestionsResponseSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
 
-import {
-  commerceSearchCapabilitiesRevision,
-  commerceSearchCapabilityKeys,
-  commerceSearchCapabilityStates,
-} from '../../src/capabilities/registry.ts';
+import { commerceSearchCapabilitiesRevision, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { commerceSearchCapabilityKeys } from '../../shared/configuration/capabilities.ts';
 import { fingerprintConfigurationSection } from '../../src/configuration/lifecycle/fingerprint.ts';
 import { makeConfigurationRepository } from '../../src/configuration/persistence/configuration-persistence.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';

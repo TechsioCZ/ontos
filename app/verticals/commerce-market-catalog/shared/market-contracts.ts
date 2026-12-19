@@ -1,8 +1,9 @@
-import { DateTime, Schema } from 'effect';
+import { Schema } from 'effect';
 
 import {
   boundedText,
   positiveRevision,
+  EffectivePeriodSchema,
   EligibleMarketTupleSchema,
   MarketChannelSchema,
   MarketSupportedLocalesSchema,
@@ -16,7 +17,9 @@ import { MarketDefinitionRevisionRefSchema } from './resources/market-definition
 import { StorefrontAssociationRefSchema } from './resources/storefront-association.ts';
 
 export {
+  EffectivePeriodSchema,
   EligibleMarketTupleSchema,
+  InitialMarketLifecycleSchema,
   MarketChannelSchema,
   MarketResolutionOutcomeSchema,
   MarketStoredLocaleSchema,
@@ -27,6 +30,7 @@ export {
   StorefrontRefSchema,
 } from '@app/commerce-market-catalog-contracts/market-resolution';
 export type {
+  EffectivePeriod,
   EligibleMarketTuple,
   MarketResolutionOutcome,
 } from '@app/commerce-market-catalog-contracts/market-resolution';
@@ -38,20 +42,6 @@ const shortCode = Schema.String.check(
 );
 export const MarketLifecycleSchema = Schema.Literals(['ACTIVE', 'SUSPENDED', 'RETIRED']);
 export type MarketLifecycle = typeof MarketLifecycleSchema.Type;
-
-export const InitialMarketLifecycleSchema = Schema.Literals(['ACTIVE', 'SUSPENDED']);
-
-export const EffectivePeriodSchema = Schema.Struct({
-  endsAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-  startsAt: Schema.DateTimeUtcFromString,
-}).check(
-  Schema.makeFilter(({ endsAt, startsAt }) =>
-    endsAt === undefined || DateTime.toEpochMillis(endsAt) > DateTime.toEpochMillis(startsAt)
-      ? undefined
-      : { issue: 'endsAt must be later than startsAt', path: ['endsAt'] },
-  ),
-);
-export type EffectivePeriod = typeof EffectivePeriodSchema.Type;
 
 /** A COUNTRY is an ISO 3166-1 alpha-2 code; a REGION's countries are defined in `@app/commerce-storefront-api-contracts/jurisdiction-regions`. */
 export const JurisdictionRefSchema = Schema.Struct({

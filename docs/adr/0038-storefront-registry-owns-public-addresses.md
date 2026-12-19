@@ -6,7 +6,7 @@ status: accepted
 
 > [ADR-0041](0041-storefront-principle-of-one-endpoint.md) supersedes the caller-side discovery and address lookup sequence. OntOS composes each storefront operation internally.
 
-**Accepted 10 December 2026, amended 15 December 2026.** The Product Owner corrected the original
+**Accepted 10 December 2026, amended 15 and 19 December 2026.** The Product Owner corrected the original
 D25 decision in [#2244](https://github.com/TechsioCZ/ontos/issues/2244). This record describes the
 target architecture for [D25](https://github.com/TechsioCZ/ontos/issues/1562). Delivery and composed
 acceptance are tracked separately.
@@ -20,8 +20,10 @@ withdrawal, language changes and restarts. A move resolves historical aliases di
 canonical after checking disclosure.
 
 Each Storefront Application keeps its own deployment, identity, credentials, presentation and UX.
-Its stateless BFF uses the additive [D24 REST](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)
-contract to discover approved hosts and enabled languages, resolve requests and obtain links. It has
+Its stateless BFF uses the [D24 REST](0037-storefront-api-is-rest-defined-by-effect-httpapi.md)
+contract by business intent. In accordance with [ADR-0041](0041-storefront-principle-of-one-endpoint.md),
+OntOS composes approved host, language, route, link, scope and visibility internally within the
+requested business operation, not through BFF discovery, preflight or caller-side joins. The BFF has
 no address database, management CLI, recovery files or API for internal consumers.
 
 One default language may retain bare paths when another language is enabled. Other languages use
@@ -29,8 +31,37 @@ explicit segments. Each language has a preferred approved host. Disabled languag
 routes, redirects or alternates. A configured language alone establishes no translation. Host and
 language never choose a Market, seller or Price.
 
-- **Q4/B — exact scoped Content.** Support explicitly selected Tenant, Channel and Storefront Content, in the actual language and exact use. No automatic fallback across scopes, languages or revisions. D23 owns Content selection, publication, read admission, scoped inventory and change evidence; D24 binds the requested approved use to its Current authenticated application/Channel and delegates only authorized reads. The existing Tenant-only machine restriction (D23-G16) remains the as-built behavior until a narrowly reviewed D23/D24 owner amendment is delivered. Do not remove it for arbitrary machine callers or trust a client-supplied Storefront identity. Preserve existing explicit Tenant-use reads; introduce any new scope selection through a reviewed compatible/versioned public contract, never a silent meaning change to frozen v1. This approval does not expand public B2C reads to B2B browse or authorize customer/worker impersonation, wider relay or private owner access. D25 consumes the resulting contract and fails safely when required scoped Content is unavailable.
+- **Q4/B — exact scoped Content.** Support explicitly selected Tenant, Channel and Storefront Content in the actual language and exact use. Never fall back across scopes, languages or revisions. D23 owns Content selection, publication, read admission, scoped inventory and change evidence. D24 binds the requested use to the current authenticated application and Channel and delegates only authorized Reads. Only a trusted, owner-confirmed registration can identify the Storefront. A new registration of the same presentation key inherits no Storefront-specific Content selections.
+  - Preserve explicit Tenant-use reads. New scope selection requires a reviewed compatible or versioned public contract that preserves frozen v1 semantics. Other machine callers keep their restrictions. This decision grants no B2B browse, impersonation, wider relay or private owner access. D25 fails safely when required scoped Content is unavailable.
+  - As of 19 December 2026, #2230 and #2231 implement this narrow change, including the D24 `contentScope` selector (default Tenant). The registration UUID amendment still needs [Content and security owner review](../../app/docs/evidence/1562/2244-verification.md) before rollout. Deployed acceptance remains separate.
 - **Q5/A — exact navigation.** D25 supports exact Variant deep links within a Product detail while maintaining one Product canonical per application and actual language. An optional hint for a separately requested Product navigation is not an exact deep link. Add Package Option, Quantity or other offer-specific preselection only when actual owner contracts and application support prove its exact meaning. D26 must not construct slugs or preselection parameters; D27 may publish a concrete offer only if the resulting public landing page truthfully represents that exact offer and meets its recipient's requirements.
+
+### Public image audience (accepted 19 December 2026)
+
+Storefront Registry supplies the authoritative current registration identity of a Storefront Application
+in its Tenant for the application-specific choice in [ADR-0031](0031-core-media-launch-single-version-current.md#accepted-amendment-explicit-public-use-of-one-image).
+An authorized user may grant a Media Asset for all Storefront Applications of the Tenant or an exact
+registered application; the two audiences can coexist. This is Core Media's business grant, not a
+Registry address assignment or an authorization scope. Neither Registry, Content Publication, a host
+nor a language grants public use automatically. Core owns the public id, grant, revocation and byte
+delivery; Registry does not register or construct media URLs.
+
+D24 composes the Core public-use result only after the relevant Content and Assortment owners
+allow disclosure. It uses the trusted Tenant and current Storefront Application registration UUID,
+even for Tenant Content. A presentation key (`storefrontAppId`), caller input or another
+workload’s identity cannot supply that proof.
+
+For that verified application Core selects its current grant first and falls back only to a current
+Tenant-wide grant. If D24 cannot establish the application identity, it must withhold the image.
+Omitting the ID to query Tenant-wide grants would bypass that check. A new registration cannot
+inherit an earlier registration's specific grant by reusing its presentation key.
+
+D25 consumes the verified result in the existing business response and
+renders the available image or its safe alternative. Browser loading of bytes via the single
+anonymous Core route is not an additional business discovery request. D27 uses its own scoped
+owner results and identity; no D27 dependency or secondary public CMS endpoint is added to D25.
+This requirement preserves the authorization decision in [ADR-0030](0030-granular-authorization.md)
+and Q4/B above. It is not proof of completed Storefront integration (#2293).
 
 ## Consequences
 

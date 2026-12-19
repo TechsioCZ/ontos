@@ -202,10 +202,13 @@ const decided = (exit: Exit.Exit<ReleasedSearchUnitGates, AccessDecisionUnavaila
   Exit.isSuccess(exit)
     ? { governed: visible(exit.value.governed), otherReads: exit.value.otherReads }
     : {
-        refused: Option.match(Cause.findErrorOption(exit.cause), {
-          onNone: () => 'defect',
-          onSome: (error) => (error.unknownFieldMapping === true ? 'unknown-field-mapping' : 'unavailable'),
-        }),
+        refused: exit.cause.pipe(
+          Cause.findErrorOption,
+          Option.match({
+            onNone: () => 'defect',
+            onSome: (error) => (error.unknownFieldMapping === true ? 'unknown-field-mapping' : 'unavailable'),
+          }),
+        ),
       };
 
 /** What the two per-unit reads give one unit: `otherReadGates` is never read after `governed` refuses. */

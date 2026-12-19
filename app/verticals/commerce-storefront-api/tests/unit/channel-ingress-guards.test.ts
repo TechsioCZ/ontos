@@ -51,8 +51,13 @@ const maximumOwnerCalls = (routeKey: string): number => {
   if (routeKey === 'contents.read') {
     return pageOwners.length;
   }
+  // A priced or stocked listing also asks Customer Context and Pricing or Availability.
   if (routeKey === 'search.list') {
-    return 6;
+    return 7;
+  }
+  // A stocked Full Search also asks Customer Context and Availability.
+  if (routeKey === 'search.full') {
+    return 5;
   }
   // The routes about an exact purchase also ask for its purchasing context, availability or price.
   if (['products.availability', 'retail-product-price.read'].includes(routeKey)) {
@@ -152,10 +157,10 @@ describe('Commerce Storefront route table', () => {
         expect(yield* rejectsLimits({ ...limits, 'search.list': search })).toBe(maxOwnerAttempts < 3);
         expect(Exit.isFailure(yield* Effect.exit(decodeRouteLimit('search.list')(search)))).toBe(maxOwnerAttempts < 3);
       }
-      // Full Search and suggestions are deployed with their declared Registry, proof and Search attempts: a Guest-only
-      // budget would refuse every business buyer.
+      // Full Search and suggestions may be deployed with Registry, proof and Search attempts: a Guest-only budget would
+      // refuse every business buyer. A stocked Full Search needs 5 and refuses below it when asked.
       for (const routeKey of ['search.full', 'search.suggestions'] as const) {
-        expect(channelRouteOwnerAttempts(routeKey)).toBe(3);
+        expect(channelRouteOwnerAttempts(routeKey)).toBe(routeKey === 'search.full' ? 5 : 3);
         for (const maxOwnerAttempts of [3, 2]) {
           const search = { ...limits[routeKey], maxOwnerAttempts };
           expect(yield* rejectsLimits({ ...limits, [routeKey]: search })).toBe(maxOwnerAttempts < 3);

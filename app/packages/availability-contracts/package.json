@@ -9,7 +9,9 @@
     "./current-availability": "./src/apis/current-availability.ts",
     "./current-availability/client": "./src/api/current-availability-client.ts",
     "./publication-availability": "./src/apis/publication-availability.ts",
-    "./publication-availability/client": "./src/api/publication-availability-client.ts"
+    "./publication-availability/client": "./src/api/publication-availability-client.ts",
+    "./current-availability-set": "./src/apis/current-availability-set.ts",
+    "./current-availability-set/client": "./src/api/current-availability-set-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -30,7 +32,8 @@
     "appId": "availability",
     "moduleApis": [
       "current-availability",
-      "publication-availability"
+      "publication-availability",
+      "current-availability-set"
     ],
     "moduleId": "commerce.availability",
     "packageName": "@app/availability"

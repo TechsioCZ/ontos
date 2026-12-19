@@ -411,6 +411,16 @@ it('carries the amount ceiling, the target set and both as cell caveats', () => 
   expect(plain?.caveat).toBeUndefined();
 });
 
+it('plans an explicit target cell of a tenant-context role with its target set caveat', () => {
+  const targetCell = scopeUnit({
+    roleRevisions: [
+      revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'run', selector: targetsSelector(['invoice-1']) })] }),
+    ],
+    scope: { id: SCOPE, scope: { _tag: 'TenantContext', tenantId: TENANT } },
+  }).relationships.find((relationship) => relationship.relation === 'binding');
+  expect(targetCell?.caveat).toEqual({ context: { resource_keys: ['invoice-1'] }, name: 'target_set' });
+});
+
 it('maps an explicit target cell onto the all slot, never a new slot', () => {
   expect(capabilitySlot(cell({ capabilityKey: CAP_PAY, mode: 'run', selector: targetsSelector(['a']) }))).toBe('all');
   expect(capabilitySlot(cell({ capabilityKey: CAP_PAY, mode: 'propose', selector: { _tag: 'assigned' } }))).toBe(

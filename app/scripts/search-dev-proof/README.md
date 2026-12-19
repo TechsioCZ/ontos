@@ -121,8 +121,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      link, which is opened anonymously (no token, redirects reported, never followed). The page must head with the
      hit's name and offer the Product's own Variant, with none marked current; an exact-Variant link must open with
      that Variant current. A missing link, an unavailable route or a storefront that does not answer is BLOCKED.
-     The exact-Variant hits of the Variant GTIN are followed too. Category and article links are BLOCKED here: this
-     run makes no such hit (`followLink` takes them).
+     The exact-Variant hits of the Variant GTIN are followed too. Step 10 follows Category and article links on the
+     suggestion groups' run Categories and Content.
 
    These suites read with the same release-pinned bearer as the other storefront reads; without one they are BLOCKED.
 
@@ -177,7 +177,7 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    HTTP 200 listing proves membership.
    - **Disclosure** (`assortment-disclosure.mts`, #1693): the run word first lists and counts all three. An Assortment
      `DENY` rule then hides Product 3: the run word, the `parent` filter and Full Search must list, total and count only
-     Products 1 and 2. The company (B2B) side is BLOCKED: the proof has no signed-in company representative.
+     Products 1 and 2. The business buyers in step 9 prove the company (B2B) side.
    - **Paging** (`paging.mts`, #1685, #1629): one page short of both visible Products on Full Search and the listing.
      The two routes must agree on the explicit total and ordered hits (one disagreement is asked again once), the second
      page must complete the set with the same total, sort and facets, a Full Search cursor on the listing must answer
@@ -230,7 +230,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
     `min(limit, 3)` Full Search hits, the run's own, each once with its name, never more from room another group left
     unused (a limit of 3 or more shows no cut and is BLOCKED). With `--wide-query`, the Product suggestions for that word
     must be exactly the Product limit, each Product once, in its Full Search order; without it, or with too few
-    Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
+    Products, that check is BLOCKED. The proof opens every Category and article hit from Full Search for the
+    run word as in step 5. A kind that Full Search does not return is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
     retires the Categories (each a `cleanup` check), and the word must then suggest and find in Full Search none of
     them, with no hidden value or internal metadata in those answers.
 
@@ -258,8 +259,8 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
     printed, only how many lines and which forms and routes. A sink PASSes only when its read covers the questions:
     back past the first one (fewer lines than the limit, or an older line) and forward past the last one (a line logged
     after it, or 30 s of delivery time since its answer, re-reading every 5 s). A read cut too short, an unreadable sink
-    or no answered sentinel is BLOCKED. The application ships no telemetry exporter or APM, so these Zerops logs are
-    DEV's sinks. The check creates nothing.
+    or no answered sentinel is BLOCKED. The Shell super-app also exports OTLP logs and VictoriaMetrics metrics to
+    `MODERN_TELEMETRY_*` endpoints or container loopback. No operator read covers these exports. See the sentinel sweep. The check creates nothing.
 
 13. **Settings checks** (`settings-proof.mts`), after the log check and before the synonym lifecycle, as demo-owner
     on the storefront of the lifecycle (7). Each change reads its own baseline exactly like the lifecycle
@@ -326,3 +327,15 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
 Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted. The
 exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run; the suggestion-group
 Categories and pages are retired and withdrawn again, and the text Products retired, not deleted.
+
+## Sentinel sweep (H6, after a deploy)
+
+```sh
+mise exec -- node ./scripts/search-dev-proof/sentinel-sweep.mts --zcli <wrapper> --project <DEV project id> --app-service <id> --storefront-service <id> --db-service <id> --out /tmp/sentinel-sweep.json
+```
+
+The sweep asks staff full search and suggestions and the Guest listing, full search and suggestions a random sentinel.
+It reads the newest 1,000 lines per DEV app, storefront and db18 log sink and prints counts only, never log lines.
+It distinguishes covered, empty and unreadable sinks. An empty read of a sink is reported BLOCKED, not PASS.
+Shell OTLP and VictoriaMetrics exports and `core.data_access_events`
+are not covered; APM, external providers and answer caches are absent.

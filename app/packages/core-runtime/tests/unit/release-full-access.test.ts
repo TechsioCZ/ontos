@@ -4,7 +4,7 @@ import { expect, it } from 'effect-rstest';
 import { catalogReleaseDigest, catalogReleaseId } from '../../src/access/catalog/release.ts';
 import { AccessReleasePublicationStore } from '../../src/access/changes/persistence/publication-store.ts';
 import { publishAccessCatalogRelease } from '../../src/access/changes/release-publication.ts';
-import { planReleaseRoles } from '../../src/access/changes/release-roles.ts';
+import { followedFullAccessCells, planReleaseRoles, releaseFollowOf } from '../../src/access/changes/release-roles.ts';
 import { FULL_ACCESS_ROLE_TEMPLATE_KEY, compileFullAccessRole } from '../../src/access/bootstrap/full-access-role.ts';
 import type { AccessChangesStoreService, RecordRoleRevisionInput } from '../../src/access/changes/persistence/store.ts';
 import { AccessChangesStore } from '../../src/access/changes/persistence/store.ts';
@@ -49,6 +49,7 @@ import {
   tenantIntent,
 } from './access-compiler-fixtures.ts';
 import {
+  changeItem,
   decodeWith,
   entry,
   fixedId,
@@ -302,6 +303,64 @@ it('extends the same release after another module install without reusing the fi
   expect(plan().follows.at(0)?.edit.targetRevisionId).toBe(second?.targetRevisionId);
   expect(second?.addedCells.map(({ capabilityKey }) => capabilityKey)).toEqual([NOT_INSTALLED_KEY]);
   expect(second?.removedCells).toEqual([]);
+});
+
+it('follows the template of installed modules only', () => {
+  const keys = Result.getOrThrow(followedFullAccessCells(newest, intent)).map(({ capabilityKey }) => capabilityKey);
+  expect(keys).toContain(NEW_KEY);
+  expect(keys).toContain(OLD_KEY);
+  expect(keys).not.toContain(NOT_INSTALLED_KEY);
+});
+
+it('names unchanged Full access pending for a new capability until the release step followed it, and never a module the Tenant lacks', () => {
+  const added = changeItem({ capabilityKey: NEW_KEY });
+  const cells = Result.getOrThrow(followedFullAccessCells(newest, intent));
+  expect(releaseFollowOf(added, cells, [fullAccess, changedByPerson, manual])).toEqual({
+    automaticPendingRoleIds: [fullAccess.role.id],
+    automaticRoleIds: [],
+  });
+  const edit = Result.getOrThrow(planReleaseRoles(newest, [fullAccess], intent)).follows[0]?.edit;
+  if (edit === undefined) {
+    throw new Error('expected the release to follow Full access');
+  }
+  const followed = { ...fullAccess, revision: { ...fullAccess.revision, cells: edit.cells } };
+  expect(releaseFollowOf(added, cells, [followed, changedByPerson, manual])).toEqual({
+    automaticPendingRoleIds: [],
+    automaticRoleIds: [fullAccess.role.id],
+  });
+  expect(releaseFollowOf(changeItem({ capabilityKey: NOT_INSTALLED_KEY }), cells, [followed])).toEqual({
+    automaticPendingRoleIds: [],
+    automaticRoleIds: [],
+  });
+});
+
+it('claims a changed declaration only once the role holds its new modes, and never claims a removal', () => {
+  const widened = release(
+    [entry({ key: OLD_KEY, modes: ['run', 'propose'], moduleKey: installed, risk: 'sensitive' })],
+    3,
+  );
+  const changed = changeItem({ capabilityKey: OLD_KEY, kind: 'declaration_changed' });
+  const cells = Result.getOrThrow(followedFullAccessCells(widened, intent));
+  expect(releaseFollowOf(changed, cells, [fullAccess])).toEqual({
+    automaticPendingRoleIds: [fullAccess.role.id],
+    automaticRoleIds: [],
+  });
+  const edit = Result.getOrThrow(planReleaseRoles(widened, [fullAccess], intent)).follows[0]?.edit;
+  if (edit === undefined) {
+    throw new Error('expected the release to follow Full access');
+  }
+  const followed = { ...fullAccess, revision: { ...fullAccess.revision, cells: edit.cells } };
+  expect(releaseFollowOf(changed, cells, [followed])).toEqual({
+    automaticPendingRoleIds: [],
+    automaticRoleIds: [fullAccess.role.id],
+  });
+  expect(
+    releaseFollowOf(
+      changeItem({ capabilityKey: OLD_KEY, kind: 'removed', suggestedRoleIds: [fullAccess.role.id] }),
+      Result.getOrThrow(followedFullAccessCells(newest, intent)),
+      [fullAccess],
+    ),
+  ).toEqual({ automaticPendingRoleIds: [], automaticRoleIds: [] });
 });
 
 it.effect('refuses a stale publication before writing a role or reconciling', () =>

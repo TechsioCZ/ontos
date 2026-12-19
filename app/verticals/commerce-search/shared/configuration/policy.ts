@@ -327,9 +327,14 @@ export type SearchOptionsPatch = typeof SearchOptionsPatchSchema.Type;
 export const LanguageSearchOptionsPatchSchema = Schema.Struct(languagePatchFields);
 
 /** The configuration being edited, independent of any locale layer. */
+export const TenantConfigurationTargetSchema = Schema.Struct({ kind: Schema.Literal(TENANT) });
+export const StorefrontConfigurationTargetSchema = Schema.Struct({
+  kind: Schema.Literal(STOREFRONT),
+  storefrontAppId: StorefrontApplicationIdSchema,
+});
 export const ConfigurationTargetSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal(TENANT) }),
-  Schema.Struct({ kind: Schema.Literal(STOREFRONT), storefrontAppId: StorefrontApplicationIdSchema }),
+  TenantConfigurationTargetSchema,
+  StorefrontConfigurationTargetSchema,
 ]);
 export type ConfigurationTarget = typeof ConfigurationTargetSchema.Type;
 

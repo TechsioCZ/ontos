@@ -8,7 +8,7 @@ import { searchConsumerCredentialLayer } from './search-consumer-credential.ts';
 const CREDENTIALS_VARIABLE = 'ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS';
 const SHELL_GATEWAY_VARIABLE = 'ONTOS_SHELL_GATEWAY_BASE_URL';
 
-const CredentialDocumentSchema = Schema.fromJsonString(Schema.Array(Schema.Json));
+const CredentialDocumentSchema = Schema.Json.pipe(Schema.Array, Schema.fromJsonString);
 const CredentialEntrySchema = Schema.Struct({
   apiKey: Schema.RedactedFromValue(Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed())),
   principalId: PrincipalIdSchema,
@@ -46,7 +46,7 @@ const usableEntries = (document: string): readonly ConsumerEntry[] => {
 
 // a value that cannot be read is treated as absent; the configuration failure is not kept, it can repeat the value
 const configuredEntries: Effect.Effect<readonly ConsumerEntry[]> = Config.Redacted(CREDENTIALS_VARIABLE).pipe(
-  Effect.map((document) => usableEntries(Redacted.value(document))),
+  Effect.map((document) => document.pipe(Redacted.value, usableEntries)),
   Effect.catchTag('ConfigError', () => Effect.succeed([])),
 );
 

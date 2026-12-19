@@ -1,5 +1,4 @@
-import { PUBLIC_CATEGORY_SEARCH_LIMIT } from '@app/catalog-selection-contracts/public-category-search-routine';
-import { PUBLISHED_CONTENT_SEARCH_LIMIT } from '@app/content-contracts/published-content-search-routine';
+import { CORE_SEARCH_MAX_GROUP_PAGE_SIZE } from '@app/core-runtime/search/structured/contracts';
 import { Effect, Match, Schema } from 'effect';
 
 import type { CapabilityRequirement } from '../../capabilities/validation.ts';
@@ -250,8 +249,8 @@ const UnsupportedSortProblemSchema = Schema.Struct({
 });
 export type UnsupportedSortProblem = typeof UnsupportedSortProblemSchema.Type;
 
-/** Texts no group owner matches: Catalog's public Category search reads the label, Content's page search the title. */
-const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION', 'CONTENT_TEXT']);
+/** Texts no group owner matches: Catalog's public Category search reads the label, not the description. */
+const unsupportedFields = Schema.Literals(['CATEGORY_DESCRIPTION']);
 const UnsupportedFieldProblemSchema = Schema.Struct({
   code: Schema.Literal('UNSUPPORTED_FIELD'),
   path: Schema.Tuple([Schema.Literal(FIELDS), unsupportedFields, Schema.Literal(ENABLED)]),
@@ -259,12 +258,12 @@ const UnsupportedFieldProblemSchema = Schema.Struct({
 export type UnsupportedFieldProblem = typeof UnsupportedFieldProblemSchema.Type;
 
 /**
- * The most suggestions one group answers: the Product page bound of the Product query and the read limit of the
- * Category and Content owners. Their sum is the supported total; 24/24/24 is the verified maximum combination.
+ * The most suggestions one group answers: the Product page bound of the Product query and the most hits one Core group
+ * page returns. Their sum is the supported total; 24/24/24 is the verified maximum combination.
  */
 export const SUGGESTION_LIMIT_MAXIMA = {
-  [CATEGORIES]: PUBLIC_CATEGORY_SEARCH_LIMIT,
-  [CONTENT]: PUBLISHED_CONTENT_SEARCH_LIMIT,
+  [CATEGORIES]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
+  [CONTENT]: CORE_SEARCH_MAX_GROUP_PAGE_SIZE,
   products: 24,
 } as const;
 const suggestionGroups = Schema.Literals([CATEGORIES, CONTENT, 'products']);
@@ -274,8 +273,11 @@ const UnsupportedLimitProblemSchema = Schema.Struct({
 });
 export type UnsupportedLimitProblem = typeof UnsupportedLimitProblemSchema.Type;
 
-/** A Category or Content group in use whose owner has no enabled field to match: it could only ever answer empty. */
-const groupTitles = { [CATEGORIES]: 'CATEGORY_TITLE', [CONTENT]: 'CONTENT_TITLE' } as const;
+/** A Category or Content group in use whose owner has no enabled field it matches: it could only ever answer empty. */
+const groupFields = {
+  [CATEGORIES]: ['CATEGORY_TITLE'],
+  [CONTENT]: ['CONTENT_TITLE', 'CONTENT_TEXT'],
+} as const;
 
 /** Whether a storefront answers an owner group at all: in Full Search, or in suggestions with a positive limit. */
 export const discoveryGroupActive = (options: SearchOptions, group: typeof CATEGORIES | typeof CONTENT): boolean =>
@@ -361,7 +363,9 @@ const collectRequirements = ({ options, scope }: EffectivePolicy) => {
       group === CATEGORIES
         ? ([CATEGORIES_GROUP, categoryPublic] as const)
         : ([CONTENT_GROUP, contentPublication] as const);
-    const matchable = options.fields.some(({ enabled, key }) => enabled && key.kind === groupTitles[group]);
+    const matchable = options.fields.some(
+      ({ enabled, key }) => enabled && groupFields[group].some((field) => field === key.kind),
+    );
     if (discoveryGroupActive(options, group)) {
       activeGroups.push(searchGroup);
     }

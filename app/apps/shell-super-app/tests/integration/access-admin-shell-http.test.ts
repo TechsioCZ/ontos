@@ -673,7 +673,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
                 yield* hidden;
               }),
             ),
-          { bootstrapCatalog: beforePartyTitle },
+          { bootstrapCatalog: beforePartyTitle, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -782,7 +782,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
                 yield* hidden;
               }),
             ),
-          { bootstrapCatalog: beforePartyTitle },
+          { bootstrapCatalog: beforePartyTitle, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -980,7 +980,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
                 expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('ALLOWED');
               }),
             ),
-          { bootstrapCatalog: olderBuild },
+          { bootstrapCatalog: olderBuild, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );
@@ -1026,7 +1026,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 se
                 expect(yield* mayRead(accessCase, RESERVATION_READ, 'member')).toBe('DENIED');
               }),
             ),
-          { bootstrapCatalog: olderBuild },
+          { bootstrapCatalog: olderBuild, changedFullAccess: true },
         ),
       { timeout: 150_000 },
     );

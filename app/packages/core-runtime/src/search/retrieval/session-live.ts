@@ -194,7 +194,7 @@ export const RetrievalSessionLive = Layer.effect(
       ) {
         yield* ensureOpen;
         const value = yield* Effect.acquireUseRelease(
-          Effect.forkIn(Effect.interruptible(effect), lifetime),
+          effect.pipe(Effect.interruptible, Effect.forkIn(lifetime)),
           Fiber.join,
           Fiber.interrupt,
         );

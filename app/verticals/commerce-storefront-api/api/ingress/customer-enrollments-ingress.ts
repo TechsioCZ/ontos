@@ -108,11 +108,11 @@ const startEnrollment = Effect.fn('CustomerEnrollmentsIngress.start')(function* 
     payload.journey === 'EXISTING_ACCOUNT'
       ? {
           payload: { email: payload.email, journey: 'EXISTING_ACCOUNT' as const, sellingLegalEntityId },
-          portalSession: yield* Effect.fromOption(
-            Option.flatMap(Option.fromNullishOr(request.headers['ontos-customer-session']), (presented) =>
-              portalCredential(Redacted.make(presented)),
-            ),
-          ).pipe(Effect.catchTag('NoSuchElementError', () => channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' }))),
+          portalSession: yield* Option.fromNullishOr(request.headers['ontos-customer-session']).pipe(
+            Option.flatMap((presented) => portalCredential(Redacted.make(presented))),
+            Effect.fromOption,
+            Effect.catchTag('NoSuchElementError', () => channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' })),
+          ),
         }
       : {
           payload: {

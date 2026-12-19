@@ -20,13 +20,15 @@ import type { OperationalScope } from '../../../packages/core-runtime/src/operat
 import { attestOutboxWorkerHandlerContext } from '../../../packages/core-runtime/src/outbox/definition.ts';
 import { LexicalScopeSchema } from '../../../packages/core-runtime/src/search/lexical/contracts.ts';
 import type { LexicalRequestInput } from '../../../packages/core-runtime/src/search/lexical/contracts.ts';
-import { CS_LEXICON_DATA_V1 } from '../../../packages/core-runtime/src/search/lexical/morphology/cs-data-v1.ts';
 import {
   CS_MORPHOLOGY_ANALYZER_ID,
   CS_MORPHOLOGY_ANALYZER_VERSION,
   CS_MORPHOLOGY_DICTIONARY_ID,
 } from '../../../packages/core-runtime/src/search/lexical/morphology/cs-lexicon.ts';
-import { CzechMorphologyDictionaryLive } from '../../../packages/core-runtime/src/search/lexical/morphology/live.ts';
+import {
+  CS_LEXICON_DATA_VERSIONS,
+  CzechMorphologyDictionaryLive,
+} from '../../../packages/core-runtime/src/search/lexical/morphology/live.ts';
 import { CoreSearchProjectionStore } from '../../../packages/core-runtime/src/search/projection-store.ts';
 import type { CoreSearchProjectionRegistration } from '../../../packages/core-runtime/src/search/projection.ts';
 import {
@@ -105,11 +107,13 @@ const GENERATIONS = [
   { generationKey: '30000000-0000-4000-8000-000000000001', label: 'first build', rebuildVersion: '1' },
   { generationKey: '30000000-0000-4000-8000-000000000002', label: 'replace rebuild', rebuildVersion: '2' },
 ] as const;
+const [oldestCsLexicon, ...newerCsLexicons] = CS_LEXICON_DATA_VERSIONS;
+const currentCsLexicon = newerCsLexicons.at(-1) ?? oldestCsLexicon;
 const morphologyIdentity = {
   analyzerId: CS_MORPHOLOGY_ANALYZER_ID,
   analyzerVersion: CS_MORPHOLOGY_ANALYZER_VERSION,
   dictionaryId: CS_MORPHOLOGY_DICTIONARY_ID,
-  dictionaryVersion: CS_LEXICON_DATA_V1.dataVersion,
+  dictionaryVersion: currentCsLexicon.dataVersion,
 };
 
 /** The registration, unit, scopes and request builders of the benchmark tenant; the same in both phases. */

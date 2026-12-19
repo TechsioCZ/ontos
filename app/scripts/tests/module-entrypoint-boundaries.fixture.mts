@@ -1832,6 +1832,7 @@ export const makeActualPrivacyClientFixture = Effect.fn(function* actualPrivacyC
     PARTY_VERTICAL_PATH,
     PARTY_CONTRACTS_PACKAGE_PATH,
     PARTY_CURRENTNESS_CONTRACTS_PACKAGE_PATH,
+    PRIVACY_CONTRACTS_PACKAGE_PATH,
   ]);
   yield* writeLinkedCoreSdk(root, workspace);
   return root;

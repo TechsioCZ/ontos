@@ -21,7 +21,52 @@ const row = Schema.Struct({
   slice: Schema.NonEmptyString,
 });
 const decode = Schema.decodeUnknownOption(Schema.Tuple([row, row]), { onExcessProperty: 'error' });
-const failure = () => new Error('Discovery did not prove unchanged unverified second-tenant recovery');
+const failure = (detail?: string) => {
+  const message = 'Discovery did not prove unchanged unverified second-tenant recovery';
+  return new Error(detail === undefined ? message : `${message}: ${detail}`);
+};
+const encodeJson = Schema.encodeResult(Schema.fromJsonString(Schema.Json));
+type Row = typeof row.Type;
+type Rows = readonly [Row, Row];
+const record = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)));
+const array = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Json)));
+
+export const describeDiscoveryUnverifiedDrift = (before: Rows, after: Rows): string => {
+  const parts: string[] = [];
+  for (const i of [0, 1] as const) {
+    for (const key of ['runner', 'slice', 'history', 'attempts'] as const) {
+      const left = before[i][key];
+      const right = after[i][key];
+      if (left === right) {
+        continue;
+      }
+      let part = `${before[i].language}.${key}`;
+      if (key === 'runner' || key === 'slice') {
+        const a = record(left);
+        const b = record(right);
+        if (Option.isSome(a) && Option.isSome(b)) {
+          const keys = new Set([...Object.keys(a.value), ...Object.keys(b.value)]);
+          const changed = [...keys]
+            .filter((name) => {
+              const x = a.value[name];
+              const y = b.value[name];
+              return x === undefined || y === undefined || !isDeepStrictEqual(encodeJson(x), encodeJson(y));
+            })
+            .toSorted();
+          part += `(${changed.join(',')})`;
+        }
+      } else {
+        const a = array(left);
+        const b = array(right);
+        if (Option.isSome(a) && Option.isSome(b)) {
+          part += `(${a.value.length}→${b.value.length})`;
+        }
+      }
+      parts.push(part);
+    }
+  }
+  return parts.join('; ');
+};
 
 // The runner starts at zero. Acknowledgement removes pending requests but retains the fence receipt.
 // Compare the entire ordered history, including attempts on older wakes that can acquire the seller lease.
@@ -65,7 +110,7 @@ export const discoveryUnverifiedStatement = ({ admin, requestId, second }: Input
 
 const snapshot = (input: Input) =>
   discoveryUnverifiedStatement(input).pipe(
-    Effect.mapError(failure),
+    Effect.mapError(() => failure()),
     Effect.flatMap((rows) => {
       const result = decode(rows);
       if (Option.isNone(result)) {
@@ -85,7 +130,11 @@ export const startDiscoveryUnverified = (input: Input): Effect.Effect<Effect.Eff
   snapshot(input).pipe(
     Effect.map((before) =>
       snapshot(input).pipe(
-        Effect.flatMap((after) => (isDeepStrictEqual(before, after) ? Effect.void : Effect.fail(failure()))),
+        Effect.flatMap((after) =>
+          isDeepStrictEqual(before, after)
+            ? Effect.void
+            : Effect.fail(failure(describeDiscoveryUnverifiedDrift(before, after))),
+        ),
       ),
     ),
   );

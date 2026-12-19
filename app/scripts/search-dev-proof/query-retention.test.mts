@@ -4,7 +4,7 @@ import { Duration, Effect, Fiber, FileSystem, Option } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { ZCLI_LOG_LIMIT, loadLogTarget, zcliLogArguments } from './dev-logs.mts';
+import { ZCLI_LOG_LIMIT, argumentLogTarget, loadLogTarget, zcliLogArguments } from './dev-logs.mts';
 import type { Exchange } from './http.mts';
 import {
   LOG_SETTLE,
@@ -92,6 +92,14 @@ it('blocks a read cut at its limit that starts after the first sentinel, and an 
   expect(judge(lines([at(-10_000, 'old'), ...busy.slice(1)], 3))).toMatchObject({ verdict: 'PASS' });
   expect(judge(lines(safeLines), start + 2000, false)).toMatchObject({
     expected: 'a sentinel question Search answered with HTTP 200',
+    final: true,
+    verdict: 'BLOCKED',
+  });
+});
+
+it('blocks an empty sink even a minute after Search answered', () => {
+  expect(judge({ _tag: 'LogLines', limit: 1000, lines: [] }, window.lastAnsweredAt + 60_000, true)).toMatchObject({
+    fields: { lines: 0 },
     final: true,
     verdict: 'BLOCKED',
   });
@@ -207,9 +215,10 @@ it.effect('blocks the log check without a reader or any route to ask', () =>
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+const demoProjectId = 'stable-project';
 const devConfig = (projectId: string) =>
   JSON.stringify({
-    demoProjectId: 'stable-project',
+    demoProjectId,
     origins: { shell: 'https://shell.invalid/', storefront: 'https://storefront.invalid/' },
     projectId,
     schemaVersion: 1,
@@ -218,6 +227,25 @@ const devConfig = (projectId: string) =>
   });
 const files = (text: string) =>
   FileSystem.layerNoop({ exists: () => Effect.succeed(true), readFileString: () => Effect.succeed(text) });
+
+it.effect('names the DEV log target from arguments and refuses STABLE or a blank id', () =>
+  Effect.sync(() => {
+    const input = {
+      demoProjectId,
+      projectId: 'dev',
+      services: { app: 'a', db18: 'd', storefront: 's' },
+    };
+    const target = argumentLogTarget(input);
+    expect(Option.isSome(target)).toBe(true);
+    if (Option.isSome(target)) {
+      expect(zcliLogArguments(target.value, { messageType: 'APPLICATION', service: 'app' })).toEqual(
+        expect.arrayContaining(['--project-id', 'dev', '--service-id', 'a']),
+      );
+    }
+    expect(Option.isNone(argumentLogTarget({ ...input, projectId: input.demoProjectId }))).toBe(true);
+    expect(Option.isNone(argumentLogTarget({ ...input, services: { ...input.services, storefront: '' } }))).toBe(true);
+  }),
+);
 
 it.effect('reads the DEV project and services for zcli and refuses STABLE', () =>
   Effect.gen(function* target() {

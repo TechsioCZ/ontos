@@ -109,6 +109,7 @@ import type { OperationalScope } from '../../src/operations/context.ts';
 import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
 import { newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
+import { followReleaseFullAccess } from '../../src/install/release-full-access.ts';
 import { reconcileStageContextBootstraps } from '../../src/install/stage-context-bootstrap.ts';
 import type { StageTenantBootstrap } from '../../src/install/stage-context-bootstrap.ts';
 import { createTemplateDatabase, replacedDatabase } from '../support/access-scenarios/database.ts';
@@ -125,9 +126,10 @@ import { PRE_FIELDS_DECLARATIONS, PRE_FIELDS_RELEASE } from '../fixtures/pre-fie
  * real SpiceDB, first with the catalog of the release before Core Media and then with the catalog that carries it, and
  * states exactly what the second run does and does not give a tenant that already holds a published release.
  *
- * The same installation then proves the way forward (#1553, #1777): a promotion publishes a later release,
- * each tenant is offered its own changes in Novinky, and only a person's adoption grants anything, with the
- * role edits and revocations people made in between left standing.
+ * The same installation then proves the way forward (#1553, #1777, #2249): a promotion publishes a later release,
+ * each tenant is offered its own changes in Novinky, and only the release step (for a Full access role nobody
+ * changed) or a person's adoption (for every other role) grants anything, with the role edits and revocations
+ * people made in between left standing.
  */
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
@@ -284,6 +286,8 @@ type StageServices =
   | AccessPeopleStore
   | AccessProjectionWriter
   | AccessReleasePublicationStore
+  | CoreDatabase
+  | DatabaseIdentityEnrollmentContext
   | TenantIntentLoader;
 
 interface Stage {
@@ -574,67 +578,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
             // But the bootstrap never rewrites a published release (it is global and pinned by every role revision):
             // the Core Media capabilities are not in it, so even the full-access owner holds none of them. They reach
-            // an existing environment only through a later release and its adoption (Novinky), never from this re-run.
+            // an existing environment only through a later release (its release step for an unchanged Full access role,
+            // an adoption in Novinky for any other role), never from this re-run.
             for (const input of decisionInputs) {
               const decision = yield* stage.decide({ ...input, principalId: owner, tenantId });
               expect(decision.outcome).toBe('DENIED');
               expect(decision.reasons.map(({ code }) => code)).toContain('deny.insufficient_grant');
             }
-          }),
-        ),
-    );
-    suite.effect(
-      'a later release offers that tenant the Core Media capabilities in Novinky, and only adopting them grants them (#1553)',
-      () =>
-        withStage((stage) =>
-          Effect.gen(function* existingTenantAdopts() {
-            const { tenantId } = stage;
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                modules,
-              )
-              .pipe(failClosed);
-            // The deployed build now declares Core Media and derives its installation row.
-            yield* stage
-              .reconcile(
-                { attachedLogins: [], retiredPrincipals: [], retiredTenants: [], tenants: [tenantBootstrap(tenantId)] },
-                releaseWithMedia,
-              )
-              .pipe(failClosed);
-
-            // The promotion step publishes the successor release and records the tenant's pending items.
-            const published = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
-            expect(published.outcome).toBe('published');
-            expect(published.recordedItems).toBe(decisionInputs.length + 2);
-            for (const input of decisionInputs) {
-              // Publication grants nothing.
-              expect((yield* stage.decide({ ...input, principalId: owner, tenantId })).outcome).toBe('DENIED');
-            }
-            const again = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
-            expect([again.outcome, again.recordedItems]).toEqual(['unchanged', 0]);
-
-            const scope = yield* scopeFor(tenantId, owner);
-            const commands = yield* stage.run(AccessChangesCommands);
-            const view = yield* commands.read(scope);
-            expect(view.items.map(({ kind, status }) => `${kind} ${status}`)).toEqual(
-              view.items.map(() => 'new pending'),
-            );
-            const itemIds = view.items.map(({ id }) => id);
-            const preview = yield* commands.preview(scope, { itemIds, mode: 'adopt' });
-            yield* commands.adopt(scope, {
-              catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
-              idempotencyKey: 'core-media-batch',
-              itemIds,
-              previewToken: preview.token,
-            });
-
-            for (const input of decisionInputs) {
-              expect((yield* stage.decide({ ...input, principalId: owner, tenantId })).outcome).toBe('ALLOWED');
-            }
-            // A person without a role still holds nothing.
-            const denied = yield* stage.decide({ carrier: uploadCarrier, principalId: unassigned, tenantId });
-            expect(denied.outcome).toBe('DENIED');
           }),
         ),
     );
@@ -1421,11 +1371,117 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
   );
 
   suite.effect(
+    'offers existing tenants the Core Media capabilities of a later release: the release step gives them to unchanged Full access, and a role a person changed gets them only by adopting (#1553, #2249)',
+    () =>
+      withStage((stage) =>
+        Effect.gen(function* existingTenantsFollowOrAdopt() {
+          // Two tenants that existed before Core Media; the deployed build then declares it and derives its rows.
+          const following = yield* bootstrapTenant(stage, modules, { offset: 0, tenantId: stage.tenantId });
+          const changed = yield* bootstrapTenant(stage, modules, { offset: 100 });
+          yield* bootstrapTenant(stage, releaseWithMedia, { offset: 0, tenantId: following.tenantId });
+          yield* bootstrapTenant(stage, releaseWithMedia, { offset: 100, tenantId: changed.tenantId });
+          // A person changes the second tenant's "Plný přístup": it still holds every capability of its release, but
+          // it is an ordinary Role now, which only an Adoption gives anything new (ADR-0030, #2249).
+          yield* editRole(stage, changed, (cell) => cell.capabilityKey === ACTION && cell.mode === 'propose');
+          const changedRoleId = (yield* fullAccessRole(stage, changed)).role.id;
+          const outcomes = Effect.fnUntraced(function* mediaOutcomes(tenant: Tenant, principalId: string) {
+            const results = [];
+            for (const input of decisionInputs) {
+              const { outcome } = yield* stage.decide({ ...input, principalId, tenantId: tenant.tenantId });
+              results.push(outcome);
+            }
+            return results;
+          });
+          const denied = decisionInputs.map(() => 'DENIED');
+          const allowed = decisionInputs.map(() => 'ALLOWED');
+
+          // The promotion step publishes the successor release and records each tenant's pending items.
+          const published = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
+          expect(published.outcome).toBe('published');
+          expect(published.recordedItems).toBe(2 * (decisionInputs.length + 2));
+          // Publication grants nothing.
+          expect(yield* outcomes(following, following.owner)).toEqual(denied);
+          expect(yield* outcomes(changed, changed.owner)).toEqual(denied);
+          const again = yield* stage.run(publishAccessCatalogRelease({ modules: releaseWithMedia }));
+          expect([again.outcome, again.recordedItems]).toEqual(['unchanged', 0]);
+          const offered = yield* viewOf(stage, following);
+          expect(offered.items.map(({ kind, status }) => `${kind} ${status}`)).toEqual(
+            offered.items.map(() => 'new pending'),
+          );
+          // Novinky never offers the unchanged Full access role for Adoption: the release step follows it.
+          expect(offered.items.map(({ suggestedRoleIds }) => suggestedRoleIds)).toEqual(offered.items.map(() => []));
+          const fullId = (yield* fullAccessRole(stage, following)).role.id;
+          // Before the release step: nothing claimed as applied, every reached item pending for Full access, no batch.
+          expect(offered.items.flatMap(({ automaticRoleIds }) => automaticRoleIds)).toEqual([]);
+          const reached = offered.items.filter(({ automaticPendingRoleIds }) =>
+            automaticPendingRoleIds.includes(fullId),
+          );
+          expect(reached.length).toBeGreaterThan(0);
+          expect(offered.items.map(({ batchEligible }) => batchEligible)).toEqual(offered.items.map(() => false));
+
+          // The release step follows the unchanged role, and only it, with no Adoption.
+          const { report } = yield* stage.run(
+            followReleaseFullAccess(Option.getOrThrow(Option.fromUndefinedOr(published.catalogSnapshotId)), [
+              following.tenantId,
+              changed.tenantId,
+            ]),
+          );
+          expect(report).toEqual([
+            { followed: 1, retired: 0, tenantId: following.tenantId },
+            { followed: 0, retired: 0, tenantId: changed.tenantId },
+          ]);
+          expect(yield* outcomes(following, following.owner)).toEqual(allowed);
+          const followed = yield* viewOf(stage, following);
+          expect(followed.items.flatMap(({ automaticPendingRoleIds }) => automaticPendingRoleIds)).toEqual([]);
+          expect(
+            followed.items.filter(({ automaticRoleIds }) => automaticRoleIds.includes(fullId)).map(({ id }) => id),
+          ).toEqual(reached.map(({ id }) => id));
+          expect(followed.decisions).toEqual([]);
+          expect(followed.items.map(({ status }) => status)).toEqual(followed.items.map(() => 'pending'));
+          expect(yield* outcomes(changed, changed.owner)).toEqual(denied);
+
+          // The changed role is offered every item and gets the capabilities only by adopting them.
+          const view = yield* viewOf(stage, changed);
+          expect(
+            view.items.flatMap(({ automaticPendingRoleIds, automaticRoleIds }) => [
+              ...automaticPendingRoleIds,
+              ...automaticRoleIds,
+            ]),
+          ).toEqual([]);
+          expect(view.items.map(({ kind, status }) => `${kind} ${status}`)).toEqual(
+            view.items.map(() => 'new pending'),
+          );
+          expect(view.items.map(({ suggestedRoleIds }) => suggestedRoleIds)).toEqual(
+            view.items.map(() => [changedRoleId]),
+          );
+          const commands = yield* commandsOf(stage);
+          const itemIds = view.items.map(({ id }) => id);
+          const preview = yield* commands.preview(changed.scope, { itemIds, mode: 'adopt' });
+          yield* commands.adopt(changed.scope, {
+            catalogSnapshotId: view.release?.catalogSnapshotId ?? '',
+            idempotencyKey: 'core-media-batch',
+            itemIds,
+            previewToken: preview.token,
+          });
+          expect(yield* outcomes(changed, changed.owner)).toEqual(allowed);
+
+          // A person without a role still holds nothing, in either tenant.
+          expect(yield* outcomes(following, unassigned)).toEqual(denied);
+          expect(yield* outcomes(changed, uid(104))).toEqual(denied);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+
+  suite.effect(
     'keeps every decision and Role pin when a later release reaches a Tenant with Roles on different releases',
     () =>
       withStage((stage) =>
         Effect.gen(function* differentPins() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const notePin = declared('party.registry.note.pin');
           const second = composition([shellRead, partyRead, partyChange, tagChange, noteAdd, partyExport, notePin]);
           yield* publish(stage, second);
@@ -1527,6 +1583,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* rollbackAfterRevocation() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const second = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
           yield* publish(stage, second);
           yield* adopt(stage, tenant, itemOf(yield* viewOf(stage, tenant), NOTE_ADD, 'new'), 'adopt-note');
@@ -1723,6 +1782,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* retiredAndNarrowed() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           // The next build retires the read, drops a mode of one action and adds another.
           const nextBuild = composition([shellRead, partyChange, declared(TAG_CHANGE), noteAdd]);
           expect((yield* publish(stage, nextBuild)).outcome).toBe('published');
@@ -2183,6 +2245,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* adoptedMeaning() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const expanded = declared(TAG_CHANGE, { meaningVersion: 'edit-price', modes: ['run', 'propose'] });
           const decide = stage
             .decide({
@@ -2197,7 +2262,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
             'published',
           );
           expect(yield* decide).toBe('DENIED');
-          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           expect(yield* decide).toBe('DENIED');
           expect(yield* gateOutcome(stage, tenant, PARTY_READ)).toBe('ALLOWED');
           const item = itemOf(yield* viewOf(stage, tenant), TAG_CHANGE, 'declaration_changed');
@@ -2836,6 +2900,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* narrowedChoice() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const tenantId = TenantIdSchema.make(tenant.tenantId);
           const scopeId = yield* tenantScopeIdOf(stage.admin, tenantId);
           const store = yield* storeOf(stage);
@@ -2923,6 +2990,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withFaultyStage((stage, proxy) =>
         Effect.gen(function* storeOutage() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           const nextBuild = composition([shellRead, partyRead, partyChange, tagChange, noteAdd]);
           const store = yield* storeOf(stage);
 
@@ -3013,6 +3083,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withStage((stage) =>
         Effect.gen(function* projectionOutage() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
           const view = yield* viewOf(stage, tenant);
           const item = itemOf(view, NOTE_ADD, 'new');
@@ -3052,6 +3125,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
       withFaultyStage((stage, proxy) =>
         Effect.gen(function* lostReply() {
           const tenant = yield* bootstrapTenant(stage, FIRST_BUILD, { offset: 0, tenantId: stage.tenantId });
+          // ADR-0030 (accepted 19 December 2026, #2249): the unchanged Full access role follows releases and is never
+          // adopted into; a person's change makes it an ordinary Role that adopts.
+          yield* editRole(stage, tenant, (cell) => cell.capabilityKey === PARTY_CHANGE && cell.mode === 'propose');
           yield* publish(stage, composition([shellRead, partyRead, partyChange, tagChange, noteAdd]));
           const view = yield* viewOf(stage, tenant);
           const item = itemOf(view, NOTE_ADD, 'new');

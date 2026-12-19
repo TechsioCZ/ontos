@@ -14,6 +14,7 @@ import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
+import { observeMarketCatalogMarketSuspendedWorker } from '../../../verticals/commerce-search/src/workers/observe-market-catalog-market-suspended.worker.ts';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
@@ -72,6 +73,7 @@ import {
   runDiscoveryProductsOnly,
   verifyDiscoveryPolicyIsolation,
 } from './commerce-search-discovery-groups.mts';
+import { observeDiscoveryGroupLexical } from './commerce-search-discovery-group-lexical.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
@@ -118,6 +120,8 @@ import { runDiscoveryMerchandising } from './commerce-search-discovery-merchandi
 import { startDiscoveryUnverified } from './commerce-search-discovery-unverified.mts';
 import { startDiscoveryUnaffected, observeDiscoveryRecovered } from './commerce-search-discovery-unaffected.mts';
 import {
+  discoveryContentUnitsCurrent,
+  runDiscoveryCycleUntil,
   runDiscoveryNoticeCycle,
   runDiscoveryRunnerCycle,
   runDiscoveryUnservedCycle,
@@ -172,7 +176,7 @@ const discoveryPreviewKeys = Effect.acquireRelease(
 );
 
 export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* startHost(
-  options: { readonly companies?: boolean } = {},
+  options: { readonly companies?: boolean; readonly links?: boolean } = {},
 ) {
   const hostOwners: readonly Owner[] = options.companies === true ? [...owners, parties] : owners;
   // Native children inherit the parent environment, including workers and unrelated owners.
@@ -187,6 +191,7 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
     snapshot,
     new URL(ownerBaseUrl(customerContext)).origin,
     options.companies === true ? [parties] : [],
+    { links: options.links === true },
   );
   const storefront = localStorefrontValues([]);
   const contextSettings = yield* Schema.decodeUnknownEffect(
@@ -223,13 +228,17 @@ export const startDiscoveryHost = Effect.fn('Discovery.startHost')(function* sta
             ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: ownerBaseUrl(customerContext),
           }
         : configured;
+    const ownerEnvironment: Record<string, string> =
+      owner === search
+        ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
+        : environment;
+    if (owner === search && authority.searchAddressReader !== undefined) {
+      ownerEnvironment['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'] = JSON.stringify([authority.searchAddressReader]);
+    }
     const { diagnostic, transcript } = yield* startProductOwner({
       artifacts: yield* buildProductOwner(contract),
       contract,
-      environment:
-        owner === search
-          ? { ...environment, COMMERCE_SEARCH_PREVIEW_KEYS: Redacted.value(yield* discoveryPreviewKeys) }
-          : environment,
+      environment: ownerEnvironment,
       // An owner's module key reaches it only on its private handover channel, never through the environment.
       moduleKey: key,
       port,
@@ -480,12 +489,21 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     },
     secondPage,
     // Suspend through the owner only after the last Guest read, then fence B without retiring its slices.
+    // Search observes the suspension as B's own notice: B is quiescent only after that notice is consumed and B's runner turned after it.
     interrupt: Effect.gen(function* interrupt() {
       yield* host.grantRecoveryAccess;
       yield* suspendMarket;
       const target = { ...slice, languageTag };
       const request = yield* requestSlice(host, 'RECOVER', target);
-      yield* runDiscoveryUnservedCycle({ ...host.worker, ...request, ...target, admin, legalEntityId, tenantId });
+      yield* runDiscoveryUnservedCycle({
+        ...host.worker,
+        ...request,
+        ...target,
+        admin,
+        awaitedNoticeWorkerKey: observeMarketCatalogMarketSuspendedWorker.descriptor.workerKey,
+        legalEntityId,
+        tenantId,
+      });
       return request.requestId;
     }),
     signOperator: signBuyer(search, true),
@@ -789,8 +807,12 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     transcript: host.edgeTranscript.pipe(Effect.map((text) => text.slice(offset))),
     verifyNoHistory,
   });
+  // The runner's promotion already pointed this slice at the serving Category and Content units of the shipped
+  // defaults (promote_lane waits for them), so groups are asked before activation; no pointers answers SEARCH_UNAVAILABLE (#1639 #1769).
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
+  yield* Effect.logInfo('D26 scenario H3-LEXICAL: Category and Content typo');
+  yield* observeDiscoveryGroupLexical({ bearer: client.bearer, d24BaseUrl: groups.d24BaseUrl });
   const staffRefusalProof = yield* runDiscoveryStaffRefusal({
     ...client,
     catalog,
@@ -828,6 +850,23 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     groupsProof,
     projectionRevision,
     publication: yield* startDiscoveryPublication(access),
+    settle: Effect.gen(function* settleContent() {
+      const basis = yield* discoveryCatalogBasis(tenantId, yield* observeCatalog(host), languageTag);
+      const settledLane = yield* runDiscoveryCycleUntil(
+        {
+          ...host.worker,
+          ...slice,
+          admin,
+          expectedCatalogBasis: basis,
+          legalEntityId,
+          requestId: rebuild.requestId,
+          tenantId,
+        },
+        discoveryContentUnitsCurrent({ admin, legalEntityId, tenantId }),
+        'the Content group units covering the latest Content change',
+      );
+      return settledLane.projectionRevision;
+    }),
   });
   const gtinProof = yield* runDiscoveryPackage(gtin);
   const questionInput = {

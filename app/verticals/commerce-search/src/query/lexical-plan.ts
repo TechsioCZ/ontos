@@ -15,7 +15,7 @@ import {
 } from '@app/core-runtime/search/structured/typo';
 import { Effect, Result, Schema } from 'effect';
 
-import type { DataCapabilityState } from '../capabilities/registry.ts';
+import type { DataCapabilityState } from '../../shared/configuration/capabilities.ts';
 import type { LexiconRule } from '../configuration/lexicon/rules.ts';
 import type { EffectivePolicy } from '../configuration/policy/effective.ts';
 import { QUERY_PARSE_OPTIONS, QueryInvalid } from './request.ts';

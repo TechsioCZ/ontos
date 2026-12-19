@@ -27,6 +27,9 @@ export const D24_OPERATIONS = [
   'products.list',
   'products.price',
   'retail-product-price.read',
+  'search.full',
+  'search.list',
+  'search.suggestions',
 ] as const;
 export type D24Operation = (typeof D24_OPERATIONS)[number];
 

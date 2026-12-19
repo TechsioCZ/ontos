@@ -48,7 +48,7 @@ export const preparedApprovalVerifier = Effect.fn('PreparedOrderApprovalBindingR
  * Customer Context admits at most 30 seconds; Order still checks every earlier proof expiry under lock. */
 export const preparedApprovalWindow = Effect.fnUntraced(function* preparedApprovalWindow(expiresAt: DateTime.Utc) {
   const observedAt = yield* DateTime.now;
-  const validUntil = DateTime.min(DateTime.add(observedAt, { seconds: 30 }), expiresAt);
+  const validUntil = observedAt.pipe(DateTime.add({ seconds: 30 }), DateTime.min(expiresAt));
   if (!DateTime.isGreaterThan(validUntil, observedAt)) {
     return yield* new ReadPolicyDenied({
       code: 'read_policy_denied',

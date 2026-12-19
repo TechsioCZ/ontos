@@ -105,6 +105,17 @@
       {
         "env": null,
         "files": [
+          "apps/storefront-reference/src/search/**"
+        ],
+        "globals": null,
+        "plugins": null,
+        "rules": {
+          "effect-native/no-hand-rolled-form-state": "allow"
+        }
+      },
+      {
+        "env": null,
+        "files": [
           "**/*.{test,spec,cy}.{js,mjs,cjs,jsx,vue,ts,mts,cts,tsx}"
         ],
         "globals": null,

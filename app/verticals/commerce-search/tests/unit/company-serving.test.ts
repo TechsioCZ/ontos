@@ -76,6 +76,13 @@ import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runProductListing } from '../../src/query/listing.ts';
 import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
+import {
+  categoryIndexHit,
+  contentIndexHit,
+  groupPointersOf,
+  ownerGroupChecks,
+  withGroupPages,
+} from '../support/group-page-fakes.ts';
 import type { DiscoveryLaneKey } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { CompanyAdmission } from '../../src/services/company-admission.ts';
@@ -311,11 +318,14 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOn
         if (lane === undefined) {
           throw new Error('Expected a lane of this test');
         }
-        return lane.memory.structuredStore;
+        return withGroupPages(lane.memory.structuredStore, (group) =>
+          group === 'CATEGORIES' ? [categoryIndexHit(publicCategoryHit)] : [contentIndexHit(publicContentHit)],
+        );
       }),
   });
   return {
     pinOf: (laneId: string) => laneOf(laneId).generation,
+    profile,
     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
     projectionStore,
     stores,
@@ -482,7 +492,7 @@ const fixture = Effect.fnUntraced(function* fixture({
 }: { readonly aPrivate?: boolean; readonly guestOnly?: boolean } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate, guestOnly);
+  const { pinOf, profile, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate, guestOnly);
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
   const entryOf = (audience: Audience, movedSeal: boolean, configurationGeneration: number) => {
@@ -514,7 +524,13 @@ const fixture = Effect.fnUntraced(function* fixture({
       validFrom,
       validUntil,
     };
-    return Option.some({ configurationGeneration, lane, marketId, sliceState: 'ACTIVE' });
+    return Option.some({
+      configurationGeneration,
+      groupUnits: groupPointersOf(profile),
+      lane,
+      marketId,
+      sliceState: 'ACTIVE',
+    });
   };
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
@@ -617,12 +633,14 @@ const fixture = Effect.fnUntraced(function* fixture({
             return key.counterpartyId === companyB && !bWithoutIndex ? entryOf('B', false, generation) : Option.none();
           }),
       },
-      groups: {
-        categories: () => Effect.succeed([publicCategoryHit]),
-        content: () => Effect.succeed([publicContentHit]),
-      },
+      groupHits: ownerGroupChecks(
+        {
+          categories: () => [publicCategoryHit],
+          content: () => [publicContentHit],
+        },
+        groupPointersOf(profile),
+      ),
       storefrontFence: {
-        catalogStamp: () => Effect.succeed(Option.some('categories-1')),
         // Only the storefront fast path reads the owner generations; without them it takes the full path.
         generations: () =>
           Effect.sync(() => {
@@ -1186,7 +1204,7 @@ it.effect('verifies suggestions without a Product group against the company seal
     expect(suggested).toMatchObject({ state: 'suggestions' });
     expect(productIds(suggested)).toEqual([]);
     expect(current.verified).toEqual([
-      { counterpartyId: companyA, digest: audiences.A.digest, productCount: 0, proof: proofs.A },
+      { counterpartyId: companyA, digest: audiences.A.digest, productCount: 1, proof: proofs.A },
     ]);
     for (const seal of ['STALE', 'UNVERIFIABLE'] as const) {
       const refused = yield* Effect.flip(

@@ -30,9 +30,8 @@ import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { TransactionCapability } from '@app/core-runtime/sdk';
 import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
 import {
-  CS_LEXICON_DATA_VERSIONS,
   CzechMorphologyDictionaryLive,
-  loadCsMorphologyLexicons,
+  loadShippedCsMorphologyLexicons,
 } from '@app/core-runtime/search/lexical/morphology/live';
 import {
   coreSearchStableDigest,
@@ -84,6 +83,7 @@ import { runFullSearch } from '../../src/query/full-search.ts';
 import {
   DiscoveryGenerationRegistrationsLive,
   DiscoveryGenerationStoreLive,
+  DiscoveryReadStores,
   DiscoveryReadStoresLive,
 } from '../../src/query/lane-store.ts';
 import { runProductListing } from '../../src/query/listing.ts';
@@ -91,8 +91,10 @@ import type { GroupResponse } from '../../src/query/listing.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
+import { withGroupPages } from '../support/group-page-fakes.ts';
 
 const encodeGroupProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
+const emptyCoreGroupPages = () => [];
 const marketId = 'online';
 const runnerId = 'recovery-runner';
 const leaseDurationMs = 600_000;
@@ -200,6 +202,18 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     options,
   });
   const profileFingerprint = coreSearchStructuredProfileFingerprint(profile);
+  // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+  const groupOwnerInstalled = { adapterRevision: 'v1', kind: 'installed' } as const;
+  const groupUnits = yield* groupUnitsOfOptions({
+    analyzer,
+    installed: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': groupOwnerInstalled,
+      'content.publication': groupOwnerInstalled,
+    },
+    options,
+    scope: { languageTag, storefrontAppId },
+  });
   const lexicalScope = yield* discoveryLexicalScope({ language: languageTag, storefrontAppId, tenantId });
   const facetDictionaryBinding = facetMappingBinding(yield* facetOptionsOf(options));
   const coreDatabase = () =>
@@ -407,7 +421,7 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
           attributeRoleBindings: {},
           expectedConfigurationGeneration: configurationGeneration,
           expectedProfileFingerprint: profileFingerprint,
-          groupUnits: [],
+          groupUnits,
           laneId,
         }),
       ),
@@ -424,18 +438,6 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     yield* admin`insert into commerce_search.slice_lanes
       (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
-    // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
-    const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
-    const groupUnits = yield* groupUnitsOfOptions({
-      analyzer,
-      installed: {
-        ...commerceSearchCapabilityStates,
-        'catalog.category-public': installed,
-        'content.publication': installed,
-      },
-      options,
-      scope: { languageTag, storefrontAppId },
-    });
     yield* Effect.forEach(
       groupUnits,
       (unit) => admin`insert into commerce_search.discovery_group_units
@@ -688,11 +690,26 @@ const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(
     services: () => ({}),
   });
   const context = { call: ownerCalls.call, scope, transaction };
+  /*
+   * The Core group page is served empty, exactly as the old empty owner fakes did: the slice pointers and the keyed
+   * owner check statement (`catalog.public_category_hits`, `content.published_page_hits` and the unit rows) still run
+   * in PostgreSQL, and Core's own tests prove group page reads.
+   */
+  const queryStores = Layer.effect(
+    DiscoveryReadStores,
+    Effect.gen(function* queryStores() {
+      const live = yield* DiscoveryReadStores;
+      return DiscoveryReadStores.of({
+        forLane: (structured) =>
+          live.forLane(structured, []).pipe(Effect.map((store) => withGroupPages(store, emptyCoreGroupPages))),
+      });
+    }),
+  ).pipe(Layer.provide(DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive))));
   /** The host's storefront read services; no fast-path memo, so each read takes the full release check. */
   const queryLayer = Layer.mergeAll(
     CommerceSearchCapabilitiesLive,
     EffectiveConfigurationCacheLive,
-    DiscoveryReadStoresLive.pipe(Layer.provide(CzechMorphologyDictionaryLive)),
+    queryStores,
     DiscoveryGenerationStoreLive.pipe(Layer.provide(DiscoveryGenerationRegistrationsLive)),
   ).pipe(Layer.provide(Layer.succeed(CoreDatabase, readerDb)));
   const queryServices = yield* Layer.build(queryLayer);
@@ -729,9 +746,6 @@ const storefrontRecoveryFixtureFor = (facts: StorefrontRecoveryFacts) =>
 
 const storefrontRecoveryFixture = storefrontRecoveryFixtureFor({ analyzer: { kind: 'none' }, languageTag: 'en' });
 
-/** Category and Content are owner reads outside these proofs: both answer an empty group. */
-const emptyOptionalGroups = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
-
 /** Every Product resource ID an answer exposes anywhere: hits, suggestions, facets and counts. */
 const exposedIds = (
   answer: GroupResponse | Effect.Success<ReturnType<typeof runProductListing>>,
@@ -754,11 +768,11 @@ const reads = (fixture: Fixture) => {
       );
     },
     search: (query: string) =>
-      runFullSearch({ languageTag, query }, storefrontFullSearchQueryOptions, context, emptyOptionalGroups).pipe(
+      runFullSearch({ languageTag, query }, storefrontFullSearchQueryOptions, context).pipe(
         Effect.provide(queryServices),
       ),
     suggest: (query: string) =>
-      runSuggestions({ languageTag, query }, storefrontSuggestionsQueryOptions, context, emptyOptionalGroups).pipe(
+      runSuggestions({ languageTag, query }, storefrontSuggestionsQueryOptions, context).pipe(
         Effect.provide(queryServices),
       ),
   };
@@ -774,7 +788,7 @@ const foundProductIds =
 const isUnavailable = Schema.is(QueryUnavailable);
 
 const csMorphologyIdentity = Effect.gen(function* loadCsMorphologyIdentity() {
-  const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+  const lexicons = yield* loadShippedCsMorphologyLexicons;
   if (lexicons.current.kind !== 'loaded') {
     return yield* Effect.die(new Error('The Czech morphology lexicon did not load'));
   }

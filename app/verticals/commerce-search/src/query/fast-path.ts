@@ -29,7 +29,7 @@ import type {
 } from './release.ts';
 import { decideLivePage } from './live-decision.ts';
 import { timeGuestPhase } from './guest-timing.ts';
-import { catalogSourceStamp, decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
+import { decodeServingEntry, laneAtRevisions, queryUnavailable } from './slice-directory.ts';
 import type { DiscoveryLaneKey, OwnerGenerations, StorefrontFenceObservation } from './slice-directory.ts';
 
 /*
@@ -386,7 +386,7 @@ const admissionOf = Effect.fnUntraced(function* admissionOf(
   }
   const renewing = !DateTime.isLessThan(
     now,
-    DateTime.subtract(DateTime.add(cached.value.at, ADMISSION_REUSE), ADMISSION_RENEW_AHEAD),
+    cached.value.at.pipe(DateTime.add(ADMISSION_REUSE), DateTime.subtract(ADMISSION_RENEW_AHEAD)),
   );
   if (!renewing) {
     return cached;
@@ -427,8 +427,13 @@ const laneOf = Effect.fnUntraced(function* laneOf(
   admitted: GuestStorefrontDiscoveryContext,
   now: DateTime.Utc,
 ) {
-  const kept = Effect.map(Ref.get(slot.memos), ({ lanes }) =>
-    Option.filter(Option.fromNullishOr(lanes.get(slot.key)), (memo) => laneLive(memo, now) && agrees(admitted, memo)),
+  const kept = slot.memos.pipe(
+    Ref.get,
+    Effect.map(({ lanes }) =>
+      Option.fromNullishOr(lanes.get(slot.key)).pipe(
+        Option.filter((memo) => laneLive(memo, now) && agrees(admitted, memo)),
+      ),
+    ),
   );
   const cached = yield* kept;
   if (Option.isSome(cached)) {
@@ -540,10 +545,10 @@ const makeHandle = ({
       if (Result.isFailure(served)) {
         return false;
       }
-      const fresh = yield* Effect.exit(Effect.provideContext(recheck(served.success), environment));
+      const fresh = yield* recheck(served.success).pipe(Effect.provideContext(environment), Effect.exit);
       return Exit.isSuccess(fresh) && sameIdentity(evidence.identity, fresh.value);
     });
-    // Read groups only after the final fence. A title withdrawn while the Product page awaits
+    // Check the group hits only after the final fence. A hit withdrawn while the Product page awaits
     // a live Assortment decision must not be served from an earlier, request-local result.
     const observed = yield* Effect.exit(
       context.transaction(
@@ -565,17 +570,6 @@ const makeHandle = ({
               return null;
             }
             yield* groupReads.read(services);
-            // READ COMMITTED: the Category statement can see a withdrawal the Product fence missed.
-            if (groupReads.checkCategories && services.groups !== undefined && services.storefrontFence !== undefined) {
-              const before = catalogSourceStamp(fence.catalog);
-              const after = yield* services.storefrontFence.catalogStamp();
-              if (Option.isNone(before) || Option.isNone(after)) {
-                return yield* new TransactionAborted({ reason: 'owner_unavailable' });
-              }
-              if (before.value !== after.value) {
-                return null;
-              }
-            }
           }
           return fence;
         }),

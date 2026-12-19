@@ -1,6 +1,6 @@
 import { Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { HttpClient } from 'effect/http';
+import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { ownerRefused } from '../search-local/outcomes.mts';
@@ -31,7 +31,9 @@ import type { AutocompleteSettings, SuggestionGroup, SuggestionGroupsOwner } fro
 const token = 'zkabcdefghij';
 const word = groupsWord(token);
 const wideQuery = 'hrnek';
-const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
+const CATEGORY_LINK_STEP = 'full search Category link opens that exact Category';
+const ARTICLE_LINK_STEP = 'full search article link opens that exact article';
+const pageLink = (id: string) => ({ state: 'available', url: `https://shop.example.invalid/${id}` });
 const link = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' } as const;
 let ids = 0;
 const nextId = () => {
@@ -158,11 +160,11 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
         ([, { disclosed, name, retired }]) =>
           disclosed && (options.keepRetiredHits === true || !retired) && name.includes(query),
       )
-      .map(([categoryId, { name }]) => ({ categoryId, link, name }));
+      .map(([categoryId, { name }]) => ({ categoryId, link: pageLink(categoryId), name }));
   const publicContent = (query: string) =>
     [...pages.entries()].flatMap(([contentId, { name, published, useKey }]) =>
       (options.keepRetiredHits === true || (published && useKey !== undefined)) && name.includes(query)
-        ? [{ contentId, language: 'cs', link, name, useKey: useKey ?? 'retired' }]
+        ? [{ contentId, language: 'cs', link: pageLink(contentId), name, useKey: useKey ?? 'retired' }]
         : [],
     );
   const retiredName = () =>
@@ -213,7 +215,18 @@ const scriptedStorefront = (options: StorefrontOptions = {}) => {
         state: 'suggestions',
       });
     });
-  return { calls, categories, owner, pages, read };
+  const http = HttpClient.make((request, address) => {
+    const item = [...publicCategories(''), ...publicContent('')].find((row) => row.link.url === address.href);
+    return item === undefined
+      ? Effect.die(`Unexpected request to ${request.url}`)
+      : Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(`<main><h1>${item.name}</h1></main>`, { headers: { 'content-type': 'text/html' } }),
+          ),
+        );
+  });
+  return { calls, categories, http, owner, pages, read };
 };
 
 const prove = (options: StorefrontOptions = {}, wide: Option.Option<string> = Option.none()) =>
@@ -225,7 +238,7 @@ const prove = (options: StorefrontOptions = {}, wide: Option.Option<string> = Op
       timeout: Duration.seconds(2),
       token,
       wideQuery: wide,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(Effect.provideService(HttpClient.HttpClient, storefront.http), Effect.provide(SecureRandom.layerWebCrypto));
     const checks = yield* (yield* ProofRecorder).checks;
     const verdict = (step: string) => checks.find((proof) => proof.step === step)?.verdict;
     return { ...storefront, checks, verdict };
@@ -248,6 +261,12 @@ it.live('proves the default 5/2/2 groups on three seeded Categories and pages, t
       [NO_PRODUCT_STEP, 'PASS'],
       [CATEGORY_STEP, 'PASS'],
       [CONTENT_STEP, 'PASS'],
+      [CATEGORY_LINK_STEP, 'PASS'],
+      [CATEGORY_LINK_STEP, 'PASS'],
+      [CATEGORY_LINK_STEP, 'PASS'],
+      [ARTICLE_LINK_STEP, 'PASS'],
+      [ARTICLE_LINK_STEP, 'PASS'],
+      [ARTICLE_LINK_STEP, 'PASS'],
       [PRODUCT_CAP_STEP, 'BLOCKED'],
     ]);
     expect(result.checks.filter(({ phase }) => phase === 'cleanup').every(({ verdict }) => verdict === 'PASS')).toBe(

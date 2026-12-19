@@ -11,7 +11,7 @@ import {
   NO_ACTIVE_SLICE,
 } from '../../../shared/configuration/validation-codes.ts';
 import { capabilitiesRevisionOf } from '../../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import { validateCapabilityRequirements } from '../../capabilities/validation.ts';
 import { groupUnitsOfOptions } from '../../projection/groups/units.ts';
 import type { DesiredGroupUnit } from '../../projection/groups/units.ts';

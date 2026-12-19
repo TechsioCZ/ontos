@@ -105,11 +105,14 @@ export const CONNECTION = agentConnectionId(60);
 export const SNAPSHOT = catalogSnapshotId(70);
 export const MODULE = moduleKey('party.registry');
 export const OTHER_MODULE = moduleKey('commerce.catalog');
+export const SEARCH_MODULE = moduleKey('commerce.search');
 export const PREFIX_MODULE = moduleKey('party');
 export const CAP_PAY = capabilityKey('party.registry.party.pay');
 export const CAP_NOTE = capabilityKey('party.registry.party.add-note');
 export const CAP_MARGINS = capabilityKey('party.registry.party.read-margins');
 export const CAP_OTHER_MODULE = capabilityKey('commerce.catalog.product.publish');
+export const CAP_SEARCH_STOREFRONT_DRAFT = capabilityKey('test.search.storefront-draft.save');
+export const CAP_SEARCH_TENANT_DRAFT = capabilityKey('test.search.tenant-draft.save');
 
 export const human = (principal: PrincipalId): Holder => ({ _tag: 'Principal', principalId: principal });
 export const agentHolder = (agent: AgentId): Holder => ({ _tag: 'Agent', agentId: agent });
@@ -237,6 +240,9 @@ export const catalogEntries = (): readonly CatalogSnapshotEntry[] => [
   partyEntry(CAP_NOTE),
   partyEntry(CAP_MARGINS, 'sensitive'),
   { ...partyEntry(CAP_OTHER_MODULE), moduleKey: OTHER_MODULE },
+  // The two key halves of the search draft save: the record-scoped Storefront half and the scope-wide Tenant half.
+  { ...partyEntry(CAP_SEARCH_STOREFRONT_DRAFT), moduleKey: SEARCH_MODULE, selectors: ['all'] },
+  { ...partyEntry(CAP_SEARCH_TENANT_DRAFT), moduleKey: SEARCH_MODULE, selectors: [] },
 ];
 
 export const tenantIntent = (overrides: Partial<TenantProjectionIntent> = {}): TenantProjectionIntent => ({

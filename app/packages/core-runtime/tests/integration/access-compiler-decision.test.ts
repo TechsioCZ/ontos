@@ -1,6 +1,6 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
-import { DateTime, Effect, Option, Result } from 'effect';
+import { DateTime, Effect, Option, Ref, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type {
@@ -35,7 +35,7 @@ import {
 } from '../../src/access/compiler/spice-db-compiler.ts';
 import type { AccessScopeId, LegalEntityId } from '../../src/access/ids.ts';
 import { GrantIncarnationIdSchema, RecordKeySchema } from '../../src/access/ids.ts';
-import type { Assignment, Cell, Holder, RoleRevision } from '../../src/access/model.ts';
+import type { AccessScope, Assignment, Cell, Holder, RoleRevision } from '../../src/access/model.ts';
 import { loadSpiceDbConfig } from '../../src/permissions/config.ts';
 import { openSpiceDbGrpcRpc, newSpiceDbGrpcClient } from '../../src/permissions/spicedb-grpc-rpc.ts';
 import { ONTOS_SPICEDB_SCHEMA } from '../../src/permissions/schema.ts';
@@ -48,9 +48,12 @@ import {
   CAP_MARGINS,
   CAP_NOTE,
   CAP_PAY,
+  CAP_SEARCH_STOREFRONT_DRAFT,
+  CAP_SEARCH_TENANT_DRAFT,
   CONNECTION,
   MODULE,
   OTHER_MODULE,
+  SEARCH_MODULE,
   UNTIL,
   accessScopeId,
   agentHolder,
@@ -108,6 +111,8 @@ const RECORDS = { mine: 'record-mine', other: 'record-other', unowned: 'record-u
 const TEAM_ID: AccessTeamId = AccessTeamIdSchema.make('00000000-0000-4000-9000-000000000110');
 const TEAM_OBJECT = '00000000-0000-4000-9000-000000000110';
 const RECORD_MODULE = MODULE;
+/** The Tenant context a tenant-context role is assigned in. */
+const TENANT_CONTEXT: AccessScope = { _tag: 'TenantContext', tenantId: TENANT };
 
 const later = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00:00:00Z'));
 const now = DateTime.toDateUtc(DateTime.makeUnsafe('2026-11-03T12:00:00Z'));
@@ -120,6 +125,10 @@ const recordTarget = (key: string): AccessRecordTarget => ({
   recordKey: RecordKeySchema.make(key),
 });
 const recordObject = (key: string): string => recordObjectId(TENANT, SCOPE, RECORD_MODULE, key);
+const storefrontTarget = (key: string): AccessRecordTarget => ({
+  moduleKey: SEARCH_MODULE,
+  recordKey: RecordKeySchema.make(key),
+});
 
 const policy = (overrides: Partial<DecisionCapabilityPolicy> = {}): DecisionCapabilityPolicy => ({
   capabilityKey: CAP_PAY,
@@ -242,11 +251,17 @@ const authorityCellsOf = (scope: ScopeProjectionIntent): readonly AuthorityCell[
 
 const sameHolder = (left: Holder, right: Holder): boolean => holderIdOf(left) === holderIdOf(right);
 
-const authorityPortOf = (params: {
+type AuthorityScopeChoice = { readonly entity: LegalEntityId } | { readonly scope: AccessScope };
+
+type AuthorityPortParams = {
   readonly cells: readonly AuthorityCell[];
-  readonly entity: LegalEntityId;
   readonly scopeId: AccessScopeId;
-}): DecisionAuthorityPort => {
+} & AuthorityScopeChoice;
+
+const authorityScopeOf = (choice: AuthorityScopeChoice): AccessScope =>
+  'scope' in choice ? choice.scope : { _tag: 'LegalEntity', legalEntityId: choice.entity, tenantId: TENANT };
+
+const authorityPortOf = (params: AuthorityPortParams): DecisionAuthorityPort => {
   const readCells = (query: AuthorityCellQuery) =>
     Effect.succeed(
       params.cells.filter(
@@ -259,7 +274,7 @@ const authorityPortOf = (params: {
   return {
     readCells,
     readCellsMany: (queries) => Effect.forEach(queries, readCells, { concurrency: 1 }),
-    readCompanyOwnership: (query) => Effect.succeed(query.legalEntityId === params.entity),
+    readCompanyOwnership: (query) => Effect.succeed('entity' in params && query.legalEntityId === params.entity),
     readConnection: () => Effect.succeed(Option.some(connection())),
     readScope: () =>
       Effect.succeed(
@@ -269,7 +284,7 @@ const authorityPortOf = (params: {
             deadlines: [{ source: 'membership' as const, until: later }],
             holder,
           })),
-          scope: { _tag: 'LegalEntity' as const, legalEntityId: params.entity, tenantId: TENANT },
+          scope: authorityScopeOf(params),
           scopeId: params.scopeId,
           tenantId: TENANT,
         }),
@@ -407,12 +422,10 @@ interface CompileReport {
 
 interface SuiteContext {
   /** The same cells read for another scope, to prove the graph does not answer for them. */
-  readonly authorityFor: (params: {
-    readonly cells: readonly AuthorityCell[];
-    readonly entity: LegalEntityId;
-    readonly scopeId: AccessScopeId;
-  }) => DecisionAuthorityPort;
+  readonly authorityFor: (params: AuthorityPortParams) => DecisionAuthorityPort;
   readonly check: DecisionCheckPort;
+  /** How many times the decision check port asked SpiceDB in this suite. */
+  readonly checkCalls: Ref.Ref<number>;
   readonly compile: (intent: AccessProjectionIntent) => Effect.Effect<CompileReport, readonly AccessProjectionError[]>;
   readonly decide: (actor: ActorContextInput, request: AccessDecisionRequest) => Effect.Effect<AccessDecision>;
   readonly graphCheck: (
@@ -509,7 +522,12 @@ const withSuite = <Value, Failure>(program: (context: SuiteContext) => Effect.Ef
       ),
     );
 
-    const check = makeSpiceDbDecisionCheckPort(rpc);
+    const engineCheck = makeSpiceDbDecisionCheckPort(rpc);
+    const checkCalls = yield* Ref.make(0);
+    const check: DecisionCheckPort = {
+      checkBulk: (items, atLeastAsFresh) =>
+        Ref.update(checkCalls, (count) => count + 1).pipe(Effect.andThen(engineCheck.checkBulk(items, atLeastAsFresh))),
+    };
     const authority = authorityPortOf({ cells: authorityCellsOf(baseScope), entity: ENTITY, scopeId: SCOPE });
     const decide = (actor: ActorContextInput, request: AccessDecisionRequest) =>
       decideAccess(authority, check, { actor, now, request });
@@ -541,7 +559,7 @@ const withSuite = <Value, Failure>(program: (context: SuiteContext) => Effect.Ef
           Effect.map((response) => response.permissionship),
           Effect.orDie,
         );
-    return yield* program({ authorityFor: authorityPortOf, check, compile, decide, graphCheck });
+    return yield* program({ authorityFor: authorityPortOf, check, checkCalls, compile, decide, graphCheck });
   }).pipe(Effect.scoped);
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('access compiler and decision engine together', (suite) => {
@@ -608,6 +626,87 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('access compiler and
         ).toBe('DENIED');
       }),
     ),
+  );
+
+  suite.effect(
+    'a tenant-context role with Storefront targets allows only that Storefront and refuses a foreign and a missing one alike (#1771)',
+    () =>
+      withSuite(({ authorityFor, check, checkCalls, compile }) =>
+        Effect.gen(function* tenantContextStorefrontTargets() {
+          const tenantScope = scopeWithCells({
+            assignments: [assignmentOf()],
+            connections: [],
+            delegations: [],
+            installations: [installation(SEARCH_MODULE)],
+            roleRevisions: [
+              roleRevision({
+                cells: [
+                  cell({
+                    capabilityKey: CAP_SEARCH_STOREFRONT_DRAFT,
+                    mode: 'run',
+                    selector: targetsSelector(['shop-a']),
+                  }),
+                ],
+              }),
+            ],
+            scope: { id: SCOPE, scope: TENANT_CONTEXT },
+          });
+          const report = yield* compile(intentOf(tenantScope));
+          expect(report.verified).toBe(true);
+
+          const authority = authorityFor({
+            cells: authorityCellsOf(tenantScope),
+            scope: TENANT_CONTEXT,
+            scopeId: SCOPE,
+          });
+          const tenantActor: ActorContextInput = {
+            actor: { _tag: 'Principal', principalId: ALICE },
+            tenantId: TENANT,
+          };
+          const decideInTenant = (request: AccessDecisionRequest) =>
+            decideAccess(authority, check, { actor: tenantActor, now, request });
+          const savePolicy = policy({ capabilityKey: CAP_SEARCH_STOREFRONT_DRAFT, selectors: ['all'] });
+
+          const named = yield* decideInTenant({
+            capability: savePolicy,
+            mode: 'run',
+            target: storefrontTarget('shop-a'),
+          });
+          expect(named.outcome).toBe('ALLOWED');
+
+          // A foreign Storefront and one that does not exist at all are refused alike: the role's target
+          // set never reaches either, and the engine does not ask the graph to tell them apart.
+          const foreignBefore = yield* Ref.get(checkCalls);
+          const foreign = yield* decideInTenant({
+            capability: savePolicy,
+            mode: 'run',
+            target: storefrontTarget('shop-b'),
+          });
+          const foreignCalls = (yield* Ref.get(checkCalls)) - foreignBefore;
+          const missingBefore = yield* Ref.get(checkCalls);
+          const missing = yield* decideInTenant({
+            capability: savePolicy,
+            mode: 'run',
+            target: storefrontTarget('shop-missing'),
+          });
+          const missingCalls = (yield* Ref.get(checkCalls)) - missingBefore;
+
+          expect(foreign.outcome).toBe('DENIED');
+          expect(missing.outcome).toBe('DENIED');
+          expect({ outcome: missing.outcome, reasons: missing.reasons }).toEqual({
+            outcome: foreign.outcome,
+            reasons: foreign.reasons,
+          });
+          expect(missingCalls).toBe(foreignCalls);
+
+          // The scope-wide Tenant capability is not something this role holds, in this or any other form.
+          const scopeWide = yield* decideInTenant({
+            capability: policy({ capabilityKey: CAP_SEARCH_TENANT_DRAFT, selectors: [] }),
+            mode: 'run',
+          });
+          expect(scopeWide.outcome).toBe('DENIED');
+        }),
+      ),
   );
 
   suite.effect('applies the amount ceiling and keeps a narrowed ceiling after the role edit', () =>

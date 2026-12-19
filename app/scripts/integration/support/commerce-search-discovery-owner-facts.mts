@@ -55,10 +55,14 @@ import {
   ActivateStorefrontSearchConfigurationActionConflictProblemSchema,
 } from '../../../verticals/commerce-search/shared/apis/activate-storefront-search-configuration-action.ts';
 import { ActivateTenantSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/activate-tenant-search-configuration-action.ts';
-import { SaveSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-configuration-draft-action.ts';
-import { SaveSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-merchandising-draft-action.ts';
-import { SaveSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-search-lexicon-draft-action.ts';
-import { ValidateSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-search-configuration-action.ts';
+import { SaveStorefrontSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-configuration-draft-action.ts';
+import { SaveTenantSearchConfigurationDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-configuration-draft-action.ts';
+import { SaveStorefrontSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-merchandising-draft-action.ts';
+import { SaveTenantSearchMerchandisingDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-merchandising-draft-action.ts';
+import { SaveStorefrontSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-storefront-search-lexicon-draft-action.ts';
+import { SaveTenantSearchLexiconDraftActionApi } from '../../../verticals/commerce-search/shared/apis/save-tenant-search-lexicon-draft-action.ts';
+import { ValidateStorefrontSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-storefront-search-configuration-action.ts';
+import { ValidateTenantSearchConfigurationActionApi } from '../../../verticals/commerce-search/shared/apis/validate-tenant-search-configuration-action.ts';
 import { ChangeSelectionActionApi } from '../../../verticals/content/shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../../verticals/content/shared/apis/create-content-action.ts';
 import { CreateVariantActionApi } from '../../../verticals/content/shared/apis/create-variant-action.ts';
@@ -126,9 +130,12 @@ const actionApis = {
   'replace-applicability-binding': actionContract(ReplaceApplicabilityBindingActionApi),
   'request-search-projection-work': actionContract(RequestSearchProjectionWorkActionApi),
   'save-revision': actionContract(SaveRevisionActionApi),
-  'save-search-configuration-draft': actionContract(SaveSearchConfigurationDraftActionApi),
-  'save-search-lexicon-draft': actionContract(SaveSearchLexiconDraftActionApi),
-  'save-search-merchandising-draft': actionContract(SaveSearchMerchandisingDraftActionApi),
+  'save-storefront-search-configuration-draft': actionContract(SaveStorefrontSearchConfigurationDraftActionApi),
+  'save-storefront-search-lexicon-draft': actionContract(SaveStorefrontSearchLexiconDraftActionApi),
+  'save-storefront-search-merchandising-draft': actionContract(SaveStorefrontSearchMerchandisingDraftActionApi),
+  'save-tenant-search-configuration-draft': actionContract(SaveTenantSearchConfigurationDraftActionApi),
+  'save-tenant-search-lexicon-draft': actionContract(SaveTenantSearchLexiconDraftActionApi),
+  'save-tenant-search-merchandising-draft': actionContract(SaveTenantSearchMerchandisingDraftActionApi),
   'set-product-attribute-values': actionContract(SetProductAttributeValuesActionApi),
   'set-product-localized-facts': actionContract(SetProductLocalizedFactsActionApi),
   'set-product-type': actionContract(SetProductTypeActionApi),
@@ -136,7 +143,8 @@ const actionApis = {
   'set-variant-attribute-override': actionContract(SetVariantAttributeOverrideActionApi),
   'suspend-market': actionContract(SuspendMarketActionApi),
   'update-product': actionContract(UpdateProductActionApi),
-  'validate-search-configuration': actionContract(ValidateSearchConfigurationActionApi),
+  'validate-storefront-search-configuration': actionContract(ValidateStorefrontSearchConfigurationActionApi),
+  'validate-tenant-search-configuration': actionContract(ValidateTenantSearchConfigurationActionApi),
   'withdraw-publication': actionContract(WithdrawPublicationActionApi),
 };
 const problemFields = Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.String) });

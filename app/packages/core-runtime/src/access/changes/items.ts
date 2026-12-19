@@ -88,10 +88,13 @@ const holdsAny = (cells: readonly Cell[], keys: ReadonlySet<CapabilityKey>): boo
 /**
  * Suggested roles are derived, never granted: a continuity change suggests every holder of its
  * predecessor, and a new capability suggests the roles that already follow its editor row and the roles
- * that still hold the whole catalog, which take each later permission with one decision (ADR-0030). A
- * role named for "Full access" but narrowed, or created empty, holds no such claim. A
- * `risk_changed` successor of a rename names no lineage of its own, so its predecessor keys are
- * read from the entry: the roles that hold the old key are exactly the ones the change reaches.
+ * that still hold the whole catalog. The unchanged Full access role is stored like any holder,
+ * so a person who changes it before the release step follows it keeps every offer it held; reading and deciding
+ * leave it out while it still follows releases (`withoutFollowers` in commands.ts; ADR-0030, accepted amendment
+ * of 19 December 2026, #2249). A role named for "Full access" but changed by a person, or created empty,
+ * is an ordinary role. A `risk_changed` successor of a rename
+ * names no lineage of its own, so its predecessor keys are read from the entry: the roles that hold the
+ * old key are exactly the ones the change reaches.
  */
 export const suggestRoleIds = (
   draft: CatalogChangeDraft,

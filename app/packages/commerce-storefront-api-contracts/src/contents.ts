@@ -41,7 +41,7 @@ const PUBLISHED_CONTENT_SET = 'commerce.content.api.published-content-set';
 const CONTENT_CHANGES = 'commerce.content.api.content-changes';
 
 const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
-const marketId = Schema.optionalKey(Schema.toEncoded(selector.pipe(Schema.brand('MarketId'))));
+const marketId = selector.pipe(Schema.brand('MarketId'), Schema.toEncoded, Schema.optionalKey);
 const contentId = Schema.toEncoded(selector.pipe(Schema.brand('ContentId')));
 const productId = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
 const variantId = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));

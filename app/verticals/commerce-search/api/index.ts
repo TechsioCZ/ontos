@@ -74,9 +74,12 @@ import { activateStorefrontSearchConfigurationActionApiLive } from './activate-s
 import { activateTenantSearchConfigurationActionApiLive } from './activate-tenant-search-configuration-action-server.ts';
 import { guestPreviewReadApiLive } from './guest-preview-read-server.ts';
 import { requestSearchProjectionWorkActionApiLive } from './request-search-projection-work-action-server.ts';
-import { saveSearchConfigurationDraftActionApiLive } from './save-search-configuration-draft-action-server.ts';
-import { saveSearchLexiconDraftActionApiLive } from './save-search-lexicon-draft-action-server.ts';
-import { saveSearchMerchandisingDraftActionApiLive } from './save-search-merchandising-draft-action-server.ts';
+import { saveStorefrontSearchConfigurationDraftActionApiLive } from './save-storefront-search-configuration-draft-action-server.ts';
+import { saveTenantSearchConfigurationDraftActionApiLive } from './save-tenant-search-configuration-draft-action-server.ts';
+import { saveStorefrontSearchLexiconDraftActionApiLive } from './save-storefront-search-lexicon-draft-action-server.ts';
+import { saveTenantSearchLexiconDraftActionApiLive } from './save-tenant-search-lexicon-draft-action-server.ts';
+import { saveStorefrontSearchMerchandisingDraftActionApiLive } from './save-storefront-search-merchandising-draft-action-server.ts';
+import { saveTenantSearchMerchandisingDraftActionApiLive } from './save-tenant-search-merchandising-draft-action-server.ts';
 import { searchConfigurationActivationStatusReadApiLive } from './search-configuration-activation-status-read-server.ts';
 import { searchConfigurationCapabilitiesReadApiLive } from './search-configuration-capabilities-read-server.ts';
 import { searchConfigurationCurrentReadApiLive } from './search-configuration-current-read-server.ts';
@@ -87,7 +90,8 @@ import { staffPreviewAuthorizeReadApiLive } from './staff-preview-authorize-read
 import { storefrontProductSearchReadApiLive } from './storefront-product-search-read-server.ts';
 import { storefrontSearchReadApiLive } from './storefront-search-read-server.ts';
 import { storefrontSearchSuggestionsReadApiLive } from './storefront-search-suggestions-read-server.ts';
-import { validateSearchConfigurationActionApiLive } from './validate-search-configuration-action-server.ts';
+import { validateStorefrontSearchConfigurationActionApiLive } from './validate-storefront-search-configuration-action-server.ts';
+import { validateTenantSearchConfigurationActionApiLive } from './validate-tenant-search-configuration-action-server.ts';
 // </generated-governed-http-handler-imports>
 import { storefrontAddressConsumer } from '../src/integrations/storefront-addresses/consumer-configuration.ts';
 import { StorefrontLinkLookupDiagnosticLive } from '../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
@@ -281,9 +285,12 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     activateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     guestPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     requestSearchProjectionWorkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    saveSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchConfigurationDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchLexiconDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveStorefrontSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    saveTenantSearchMerchandisingDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     searchConfigurationActivationStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCapabilitiesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     searchConfigurationCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -294,7 +301,8 @@ export const makeCommerceSearchApiRuntime = (...args: CommerceSearchApiRuntimeAr
     storefrontProductSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontSearchSuggestionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
-    validateSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateStorefrontSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    validateTenantSearchConfigurationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(
     Layer.provide(governedReadApiHandlersLive),

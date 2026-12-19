@@ -3,10 +3,10 @@ import type { Duration } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import type { HttpClient } from 'effect/http';
 
-import { SaveSearchLexiconDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
+import { SaveStorefrontSearchLexiconDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-lexicon-draft.ts';
 import type { ConfigurationView } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
 import { SearchOptionsSchema } from '../../verticals/commerce-search/shared/configuration/policy.ts';
-import { executeSaveSearchLexiconDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
+import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
 import type { HarnessStepError } from '../search-local/outcomes.mts';
 import { governedAction } from '../search-local/owner-call.mts';
 import type { StaffSession } from '../search-local/session.mts';
@@ -41,7 +41,7 @@ type ActiveView = Extract<ConfigurationView, { readonly activationId: string }>;
 type Revision = Effect.Success<ReturnType<ConfigurationOwner['revision']>> extends Option.Option<infer R> ? R : never;
 type SaveResult = Effect.Success<ReturnType<ConfigurationOwner['save']>>;
 
-export type SaveLexiconCandidate = typeof SaveSearchLexiconDraftPayloadSchema.Encoded;
+export type SaveLexiconCandidate = typeof SaveStorefrontSearchLexiconDraftPayloadSchema.Encoded;
 
 /** The Commerce Search owner as the Lexicon lifecycle uses it: the configuration reads and Actions, and the Lexicon save. */
 export interface LexiconOwner extends Pick<ConfigurationOwner, 'activate' | 'current' | 'revision' | 'validate'> {
@@ -476,10 +476,10 @@ export const liveLexiconOwner = (session: StaffSession, runId: string, storefron
       governedAction({
         audience: 'commerce-search',
         candidate,
-        execute: executeSaveSearchLexiconDraftWithAuthorization,
+        execute: executeSaveStorefrontSearchLexiconDraftWithAuthorization,
         idempotencyKey: idempotencyKey({ runId }, `configuration ${step}`),
         phase: 'storefront',
-        schema: SaveSearchLexiconDraftPayloadSchema,
+        schema: SaveStorefrontSearchLexiconDraftPayloadSchema,
         session,
         step,
       }),

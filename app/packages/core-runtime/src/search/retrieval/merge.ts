@@ -200,9 +200,9 @@ const indexCurrentReads = (
   for (const read of authority.reads) {
     if (read.ref.tenantId === request.tenantId && groups.has(read.group) && read.evidenceGrants.length > 0) {
       const key = coherentReadKey(read);
-      const previous = Option.getOrUndefined(HashMap.get(reads, key));
+      const previous = reads.pipe(HashMap.get(key), Option.getOrUndefined);
       const resultKey = resultIdentityKey(read);
-      const previousRevision = Option.getOrUndefined(HashMap.get(revisions, resultKey));
+      const previousRevision = revisions.pipe(HashMap.get(resultKey), Option.getOrUndefined);
       if (
         (previous !== undefined && !sameRead(previous, read)) ||
         (previousRevision !== undefined && previousRevision !== read.revision)
@@ -230,7 +230,7 @@ const coherentMatches = (
   const paths = new Set(data.request.paths);
   for (const candidate of data.batches.flatMap((batch) => batch.candidates)) {
     const key = coherentReadKey(candidate);
-    const read = Option.getOrUndefined(HashMap.get(reads, key));
+    const read = reads.pipe(HashMap.get(key), Option.getOrUndefined);
     if (
       candidate.ref.tenantId === data.request.tenantId &&
       candidate.coherentSubject.tenantId === data.request.tenantId &&
@@ -238,7 +238,7 @@ const coherentMatches = (
       read !== undefined
     ) {
       const evidence = safeEvidence(candidate, read, data.request, paths);
-      const previous = Option.getOrUndefined(HashMap.get(matches, key));
+      const previous = matches.pipe(HashMap.get(key), Option.getOrUndefined);
       matches = HashMap.set(matches, key, {
         candidate,
         evidence: uniqueEvidence([...(previous?.evidence ?? []), ...evidence]),
@@ -266,7 +266,7 @@ const resultPaths = (matches: readonly CoherentMatch[], request: RetrievalReques
         satisfiedPredicates: request.hardPredicates,
       };
       const key = resultIdentityKey(candidate);
-      const previous = Option.getOrUndefined(HashMap.get(results, key));
+      const previous = results.pipe(HashMap.get(key), Option.getOrUndefined);
       results = HashMap.set(results, key, { candidate, paths: [...(previous?.paths ?? []), path] });
     }
   }
@@ -382,8 +382,14 @@ const rerankGroup = (
     (left, right) =>
       Number(protectedExact(right)) - Number(protectedExact(left)) ||
       ordinaryTier(left, priority) - ordinaryTier(right, priority) ||
-      Option.getOrElse(HashMap.get(positions, retrievalIdentityKey(left.ref)), () => 0) -
-        Option.getOrElse(HashMap.get(positions, retrievalIdentityKey(right.ref)), () => 0) ||
+      positions.pipe(
+        HashMap.get(retrievalIdentityKey(left.ref)),
+        Option.getOrElse(() => 0),
+      ) -
+        positions.pipe(
+          HashMap.get(retrievalIdentityKey(right.ref)),
+          Option.getOrElse(() => 0),
+        ) ||
       compareRef(left.ref, right.ref),
   );
   return Result.succeed({ group: group.group, hits, ranking: 'reranked' });
