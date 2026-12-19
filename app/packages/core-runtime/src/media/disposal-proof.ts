@@ -10,6 +10,8 @@ import { MediaStorageKeySchema } from './storage-key.ts';
 const MediaDisposalFindingSchema = Schema.Struct({
   status: MediaDisposalStatusSchema,
   storageKey: MediaStorageKeySchema,
+  /** Set when nothing was sent to the store at all: the content is held by a provider the host does not compose. */
+  storeNotReached: Schema.optionalKey(Schema.Literal(true)),
 }).pipe(Schema.brand('MediaDisposalFinding'));
 export type MediaDisposalFinding = typeof MediaDisposalFindingSchema.Type;
 export const isMediaDisposalFinding = Schema.is(MediaDisposalFindingSchema);
