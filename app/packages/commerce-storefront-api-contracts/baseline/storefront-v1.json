@@ -9443,8 +9443,10 @@
         "200.checkout.shippingMethods[].id": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -10186,8 +10188,10 @@
         "200.orders[].shipping.method": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -12498,8 +12502,10 @@
         "200.checkout.shippingMethods[].id": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -13241,8 +13247,10 @@
         "200.orders[].shipping.method": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": true,
@@ -15379,8 +15387,10 @@
         "body.command.shippingMethod": {
           "enum": [
             "CESKA_POSTA",
+            "DPD",
             "OSOBNI_ODBER",
             "PPL",
+            "TOPTRANS",
             "ZASILKOVNA"
           ],
           "required": false,

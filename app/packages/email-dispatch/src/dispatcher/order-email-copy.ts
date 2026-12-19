@@ -78,8 +78,10 @@ const cs: OrderEmailCopy = {
   shipping: 'Doprava',
   shippingMethods: {
     CESKA_POSTA: 'Česká pošta – doručení na adresu',
+    DPD: 'DPD – doručení na adresu',
     OSOBNI_ODBER: 'Osobní odběr',
     PPL: 'PPL – doručení na adresu',
+    TOPTRANS: 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)',
     ZASILKOVNA: 'Zásilkovna – výdejní místo',
   },
   shop: (brand) => `Obchod ${brand}`,
@@ -136,8 +138,10 @@ const sk: OrderEmailCopy = {
   shipping: 'Doprava',
   shippingMethods: {
     CESKA_POSTA: 'Česká pošta – doručenie na adresu',
+    DPD: 'DPD – doručenie na adresu',
     OSOBNI_ODBER: 'Osobný odber',
     PPL: 'PPL – doručenie na adresu',
+    TOPTRANS: 'Toptrans – doručenie na adresu (paletová a nadrozmerná zásielka)',
     ZASILKOVNA: 'Zásielkovňa – výdajné miesto',
   },
   shop: (brand) => `Obchod ${brand}`,
@@ -196,8 +200,10 @@ const en: OrderEmailCopy = {
   shipping: 'Shipping',
   shippingMethods: {
     CESKA_POSTA: 'Czech Post – delivery to address',
+    DPD: 'DPD – delivery to address',
     OSOBNI_ODBER: 'Personal pickup',
     PPL: 'PPL – delivery to address',
+    TOPTRANS: 'Toptrans – delivery to address (pallet and oversized freight)',
     ZASILKOVNA: 'Packeta – pickup point',
   },
   shop: (brand) => `${brand} shop`,

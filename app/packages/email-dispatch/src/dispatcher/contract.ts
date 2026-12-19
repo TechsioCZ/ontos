@@ -161,7 +161,14 @@ export const OBCHODNI_FIRMA_LEGAL_ENTITY_ID = '71000000-0000-4000-8000-000000000
 export const EmailMarketIdSchema = Schema.String.pipe(Schema.brand('EmailMarketId'));
 
 /** The shipping method codes of a storefront order (merchandise `ShippingMethodSchema`). */
-export const AkrosOrderShippingMethodSchema = Schema.Literals(['ZASILKOVNA', 'PPL', 'CESKA_POSTA', 'OSOBNI_ODBER']);
+export const AkrosOrderShippingMethodSchema = Schema.Literals([
+  'ZASILKOVNA',
+  'PPL',
+  'DPD',
+  'TOPTRANS',
+  'CESKA_POSTA',
+  'OSOBNI_ODBER',
+]);
 export type AkrosOrderShippingMethod = typeof AkrosOrderShippingMethodSchema.Type;
 
 /** The payment method codes of a storefront order (merchandise `StorefrontPaymentMethodSchema`). */

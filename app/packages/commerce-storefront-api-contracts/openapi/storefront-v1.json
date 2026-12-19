@@ -28157,6 +28157,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -28808,6 +28810,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -31796,6 +31800,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -32447,6 +32453,8 @@
                                 "enum": [
                                   "ZASILKOVNA",
                                   "PPL",
+                                  "DPD",
+                                  "TOPTRANS",
                                   "CESKA_POSTA",
                                   "OSOBNI_ODBER"
                                 ]
@@ -35582,6 +35590,8 @@
                             "enum": [
                               "ZASILKOVNA",
                               "PPL",
+                              "DPD",
+                              "TOPTRANS",
                               "CESKA_POSTA",
                               "OSOBNI_ODBER"
                             ]

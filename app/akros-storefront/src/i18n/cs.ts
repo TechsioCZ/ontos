@@ -685,8 +685,10 @@ export const cs = {
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručení na adresu",
+        DPD: "DPD – doručení na adresu",
         OSOBNI_ODBER: "Osobní odběr",
         PPL: "PPL – doručení na adresu",
+        TOPTRANS: "Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)",
         ZASILKOVNA: "Zásilkovna – výdejní místo",
       },
     },

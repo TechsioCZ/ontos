@@ -686,8 +686,10 @@ export const sk: Dictionary = {
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručenie na adresu",
+        DPD: "DPD – doručenie na adresu",
         OSOBNI_ODBER: "Osobný odber",
         PPL: "PPL – doručenie na adresu",
+        TOPTRANS: "Toptrans – doručenie na adresu (paletová a nadrozmerná zásielka)",
         ZASILKOVNA: "Zásielkovňa – výdajné miesto",
       },
     },

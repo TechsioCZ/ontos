@@ -629,14 +629,27 @@ export const OrderLineSchema = Schema.Struct({
 });
 export type OrderLine = typeof OrderLineSchema.Type;
 
-export const ShippingMethodSchema = Schema.Literals(['ZASILKOVNA', 'PPL', 'CESKA_POSTA', 'OSOBNI_ODBER']);
+export const ShippingMethodSchema = Schema.Literals([
+  'ZASILKOVNA',
+  'PPL',
+  'DPD',
+  'TOPTRANS',
+  'CESKA_POSTA',
+  'OSOBNI_ODBER',
+]);
 export type ShippingMethod = typeof ShippingMethodSchema.Type;
 
-/** Owner shipping tariffs, gross (VAT at the standard rate included). Carrier booking is not implemented. */
+/**
+ * Owner shipping tariffs, gross (VAT at the standard rate included). OntOS books no carrier: the order carries the
+ * method code and its Czech name to the ERP, which orders the pickup. DPD and Toptrans (pallet and bulky freight) are
+ * flat demo tariffs until the shop owner's price list replaces them.
+ */
 export const shippingMethods = {
   CESKA_POSTA: { grossPriceMinor: 11_900, label: 'Česká pošta – doručení na adresu' },
+  DPD: { grossPriceMinor: 13_900, label: 'DPD – doručení na adresu' },
   OSOBNI_ODBER: { grossPriceMinor: 0, label: 'Osobní odběr' },
   PPL: { grossPriceMinor: 12_900, label: 'PPL – doručení na adresu' },
+  TOPTRANS: { grossPriceMinor: 59_000, label: 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)' },
   ZASILKOVNA: { grossPriceMinor: 7900, label: 'Zásilkovna – výdejní místo' },
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 

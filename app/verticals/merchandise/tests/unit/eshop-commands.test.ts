@@ -1504,6 +1504,30 @@ it.effect('cash on delivery is labelled as dobírka, never as cash at a store', 
   }),
 );
 
+it.effect('DPD and Toptrans orders keep the carrier code, its Czech name and its price for the ERP', () =>
+  Effect.gen(function* carrierSnapshots() {
+    const state = yield* seeded;
+    const expected = [
+      ['DPD', 'DPD – doručení na adresu', 13_900],
+      ['TOPTRANS', 'Toptrans – doručení na adresu (paletová a nadrozměrná zásilka)', 59_000],
+    ] as const;
+    for (const [method, label, priceMinor] of expected) {
+      const placed = yield* apply(
+        state,
+        guestOrder({ clientRequestId: `carrier-${method}-0001`, shippingMethod: method }),
+        `carrier-${method}`,
+      );
+      expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+      expect(EffectArray.getUnsafe(placed.state.orders, 0).shipping).toEqual({
+        label,
+        method,
+        priceMinor,
+        vatRate: 21,
+      });
+    }
+  }),
+);
+
 const ERP_DOCUMENT = { id: '2A00000101', number: 'OPP-47/2025' } as const;
 const erpReadAt = DateTime.makeUnsafe('2026-10-19T11:00:00Z');
 const erpLaterReadAt = DateTime.makeUnsafe('2026-10-19T12:00:00Z');

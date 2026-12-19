@@ -3207,7 +3207,7 @@ const checkoutPaymentMethods = (demoCardGateway: boolean) =>
 /** Checkout shipping methods, priced in the catalog market's currency when the read names a market. */
 const checkoutShippingMethods = (pricing: Option.Option<StoredMarket>) =>
   // No pickup-point registry exists. Do not offer a pickup method without real locations.
-  (['PPL', 'CESKA_POSTA'] as const).map((id) => ({
+  (['PPL', 'DPD', 'TOPTRANS'] as const).map((id) => ({
     id,
     priceMinor: Option.match(pricing, {
       onNone: () => shippingMethods[id].grossPriceMinor,
