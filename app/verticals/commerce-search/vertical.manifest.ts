@@ -20,7 +20,8 @@ import {
   requestSearchProjectionWorkAction,
   requestSearchProjectionWorkActionKey,
 } from './src/actions/request-search-projection-work.action.ts';
-import { saveSearchConfigurationDraftAction } from './src/actions/save-search-configuration-draft.action.ts';
+import { saveStorefrontSearchConfigurationDraftAction } from './src/actions/save-storefront-search-configuration-draft.action.ts';
+import { saveTenantSearchConfigurationDraftAction } from './src/actions/save-tenant-search-configuration-draft.action.ts';
 import { saveSearchLexiconDraftAction } from './src/actions/save-search-lexicon-draft.action.ts';
 import { saveSearchMerchandisingDraftAction } from './src/actions/save-search-merchandising-draft.action.ts';
 import { GuestPreviewApi } from './shared/apis/guest-preview.ts';
@@ -98,7 +99,8 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       activateStorefrontSearchConfigurationAction,
       activateTenantSearchConfigurationAction,
       requestSearchProjectionWorkAction,
-      saveSearchConfigurationDraftAction,
+      saveStorefrontSearchConfigurationDraftAction,
+      saveTenantSearchConfigurationDraftAction,
       saveSearchLexiconDraftAction,
       saveSearchMerchandisingDraftAction,
       validateSearchConfigurationAction,
@@ -129,9 +131,10 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'activate-storefront-search-configuration': OntosMcpHidden,
         'activate-tenant-search-configuration': OntosMcpHidden,
         'request-search-projection-work': OntosMcpHidden,
-        'save-search-configuration-draft': OntosMcpHidden,
         'save-search-lexicon-draft': OntosMcpHidden,
         'save-search-merchandising-draft': OntosMcpHidden,
+        'save-storefront-search-configuration-draft': OntosMcpHidden,
+        'save-tenant-search-configuration-draft': OntosMcpHidden,
         'validate-search-configuration': OntosMcpHidden,
       },
       approvals: false,

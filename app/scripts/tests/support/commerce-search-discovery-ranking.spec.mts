@@ -84,7 +84,7 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
     };
     return [
       {
-        action: 'save-search-configuration-draft',
+        action: 'save-storefront-search-configuration-draft',
         body: { expectedDraftVersion: 5 + index, options: [{ ...target, options }], target },
         reply: { draftVersion: 6 + index, revisionId },
       },

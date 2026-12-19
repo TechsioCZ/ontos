@@ -22,7 +22,8 @@ import { MerchandisingRulesSchema } from '../../../verticals/commerce-search/sha
 import { SearchOptionsPatchSchema } from '../../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeActivateTenantSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-tenant-search-configuration-action-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
+import { executeSaveTenantSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-tenant-search-configuration-draft-action-client.ts';
 import { executeSaveSearchMerchandisingDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-merchandising-draft-action-client.ts';
 import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
@@ -265,24 +266,39 @@ export const activateDiscoveryOptions = Effect.fn('Discovery.activateOptions')(f
   target: Target,
   patch: typeof SearchOptionsPatchSchema.Encoded,
 ) {
-  const action = 'save-search-configuration-draft';
   const decoded = yield* decodeTarget(target);
+  const action =
+    decoded.kind === 'TENANT' ? 'save-tenant-search-configuration-draft' : 'save-storefront-search-configuration-draft';
   const counters = yield* readCounters(input);
   const layer = yield* Schema.decodeUnknownEffect(SearchOptionsPatchSchema)(patch).pipe(
     Effect.mapError(() => new Error('Discovery governance: invalid options')),
   );
-  const saved = yield* runDiscoveryOwnerAction(
-    action,
-    SaveSearchConfigurationDraftResultSchema,
-    executeSaveSearchConfigurationDraftWithAuthorization(
-      {
-        expectedDraftVersion: counters.expectedDraftVersion,
-        options: [{ ...decoded, options: layer }],
-        target: decoded,
-      },
-      ...(yield* credentialsFor(input)(action)),
-    ),
-  );
+  const saved =
+    decoded.kind === 'TENANT'
+      ? yield* runDiscoveryOwnerAction(
+          action,
+          SaveSearchConfigurationDraftResultSchema,
+          executeSaveTenantSearchConfigurationDraftWithAuthorization(
+            {
+              expectedDraftVersion: counters.expectedDraftVersion,
+              options: [{ kind: 'TENANT', options: layer }],
+              target: decoded,
+            },
+            ...(yield* credentialsFor(input)(action)),
+          ),
+        )
+      : yield* runDiscoveryOwnerAction(
+          action,
+          SaveSearchConfigurationDraftResultSchema,
+          executeSaveStorefrontSearchConfigurationDraftWithAuthorization(
+            {
+              expectedDraftVersion: counters.expectedDraftVersion,
+              options: [{ kind: 'STOREFRONT', options: layer, storefrontAppId: decoded.storefrontAppId }],
+              target: decoded,
+            },
+            ...(yield* credentialsFor(input)(action)),
+          ),
+        );
   if (saved.draftVersion !== counters.expectedDraftVersion + 1) {
     return yield* unexpected(action);
   }

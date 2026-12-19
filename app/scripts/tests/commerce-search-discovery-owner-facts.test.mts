@@ -121,7 +121,8 @@ describe('Discovery fixture governed Action receipts', () => {
         ['publish-revision', 'PublishRevisionActionConflictProblem'],
         ['save-revision', 'SaveRevisionActionConflictProblem'],
         ['activate-storefront-search-configuration', 'ActivateStorefrontSearchConfigurationActionConflictProblem'],
-        ['save-search-configuration-draft', 'SaveSearchConfigurationDraftActionConflictProblem'],
+        ['save-storefront-search-configuration-draft', 'SaveStorefrontSearchConfigurationDraftActionConflictProblem'],
+        ['save-tenant-search-configuration-draft', 'SaveTenantSearchConfigurationDraftActionConflictProblem'],
         ['save-search-lexicon-draft', 'SaveSearchLexiconDraftActionConflictProblem'],
         ['validate-search-configuration', 'ValidateSearchConfigurationActionConflictProblem'],
       ] as const) {

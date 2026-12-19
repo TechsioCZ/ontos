@@ -23,7 +23,7 @@ const {
 } = groupFixture;
 const secondBearer = Redacted.make('offline-second-bearer');
 const actions = [
-  'save-search-configuration-draft',
+  'save-storefront-search-configuration-draft',
   'validate-search-configuration',
   'activate-storefront-search-configuration',
 ];

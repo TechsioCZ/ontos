@@ -4,7 +4,7 @@ import type { HttpClient } from 'effect/http';
 
 import { StorefrontSearchResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
-import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { StaffPreviewAuthorizeRequestSchema } from '../../verticals/commerce-search/shared/apis/staff-preview-authorize.ts';
 import type {
@@ -20,7 +20,7 @@ import {
 } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import type { SearchOptionsPatch } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
 import { executeSearchConfigurationCurrentWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-current-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
 import { executeStaffPreviewAuthorizeWithAuthorization } from '../../verticals/commerce-search/src/api/staff-preview-authorize-client.ts';
@@ -83,7 +83,7 @@ type OwnerCall<A> = Effect.Effect<A, HarnessStepError, HttpClient.HttpClient | S
 
 export type ActivateCandidate = typeof ActivateStorefrontSearchConfigurationPayloadSchema.Encoded;
 export type PreviewCandidate = typeof StaffPreviewAuthorizeRequestSchema.Encoded;
-export type SaveCandidate = typeof SaveSearchConfigurationDraftPayloadSchema.Encoded;
+export type SaveCandidate = typeof SaveStorefrontSearchConfigurationDraftPayloadSchema.Encoded;
 export type ValidateCandidate = typeof ValidateSearchConfigurationPayloadSchema.Encoded;
 
 /** The Commerce Search owner as the lifecycle uses it: its reads and governed Actions for one storefront. */
@@ -634,8 +634,8 @@ export const liveConfigurationOwner = (
       governedAction({
         ...action(step),
         candidate,
-        execute: executeSaveSearchConfigurationDraftWithAuthorization,
-        schema: SaveSearchConfigurationDraftPayloadSchema,
+        execute: executeSaveStorefrontSearchConfigurationDraftWithAuthorization,
+        schema: SaveStorefrontSearchConfigurationDraftPayloadSchema,
       }),
     validate: (candidate, step) =>
       governedAction({

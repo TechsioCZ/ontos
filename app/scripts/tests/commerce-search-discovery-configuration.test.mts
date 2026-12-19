@@ -33,7 +33,7 @@ import {
 } from './support/commerce-search-discovery-configuration.spec.mts';
 
 const draftActions = [
-  'save-search-configuration-draft',
+  'save-storefront-search-configuration-draft',
   'validate-search-configuration',
   'activate-storefront-search-configuration',
 ];
@@ -144,7 +144,7 @@ describe('Products-only discovery configuration', () => {
       expect(discoveryConfigurationRevision({ ...proof }, groupsProof, compositionRevision)).toBeNull();
       expect(calls.slice(6).map(({ url }) => url)).toStrictEqual(
         [
-          'save-search-configuration-draft',
+          'save-storefront-search-configuration-draft',
           'save-search-lexicon-draft',
           'validate-search-configuration',
           'activate-storefront-search-configuration',
@@ -320,7 +320,7 @@ describe('Private discovery policy refusal', () => {
         { at: 11, patch: { problems: ['CATALOG_USE_NOT_GRANTED', 'NO_ACTIVE_SLICE'] } },
         { at: 11, patch: { warnings: ['unexpected'] } },
         { at: 12, patch: { code: 'action_request_hash_conflict' } },
-        { at: 12, patch: { _tag: 'SaveSearchConfigurationDraftActionConflictProblem' } },
+        { at: 12, patch: { _tag: 'SaveStorefrontSearchConfigurationDraftActionConflictProblem' } },
         { at: 12, patch: { excess: true } },
         { at: 12, patch: {}, status: 422 },
         { at: 12, patch: { activationId: randomUUID(), generation: 4, revisionId: privateRevisionId }, status: 200 },

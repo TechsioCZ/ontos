@@ -15,7 +15,7 @@ import { SaveSearchLexiconDraftResultSchema } from '../../../verticals/commerce-
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/configuration/lexicon.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
 import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { isDiscoveryPreviewProof, runDiscoveryPreview } from './commerce-search-discovery-preview.mts';
@@ -237,11 +237,11 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
     relevanceOrder: 6,
     titleOrder: 5,
   }[draft.policy];
-  const save = 'save-search-configuration-draft';
+  const save = 'save-storefront-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
     SaveSearchConfigurationDraftResultSchema,
-    executeSaveSearchConfigurationDraftWithAuthorization(
+    executeSaveStorefrontSearchConfigurationDraftWithAuthorization(
       {
         expectedDraftVersion,
         options: [

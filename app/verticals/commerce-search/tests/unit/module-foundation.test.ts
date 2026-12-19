@@ -135,7 +135,8 @@ import { commerceSearchManifest } from '../../vertical.manifest.ts';
 import { commerceSearchRegistration } from '../../vertical.registration.ts';
 
 const draftRisks = new Map([
-  ['commerce.search.save-search-configuration-draft', 'routine'],
+  ['commerce.search.save-storefront-search-configuration-draft', 'routine'],
+  ['commerce.search.save-tenant-search-configuration-draft', 'routine'],
   ['commerce.search.save-search-lexicon-draft', 'sensitive'],
   ['commerce.search.save-search-merchandising-draft', 'sensitive'],
 ]);
@@ -143,7 +144,8 @@ const actionKeys = [
   'commerce.search.activate-storefront-search-configuration',
   'commerce.search.activate-tenant-search-configuration',
   'commerce.search.request-search-projection-work',
-  'commerce.search.save-search-configuration-draft',
+  'commerce.search.save-storefront-search-configuration-draft',
+  'commerce.search.save-tenant-search-configuration-draft',
   'commerce.search.save-search-lexicon-draft',
   'commerce.search.save-search-merchandising-draft',
   'commerce.search.validate-search-configuration',
@@ -273,7 +275,8 @@ describe('native Commerce Search consumer module', () => {
       'activateTenantSearchConfigurationAction',
       'guestPreview',
       'requestSearchProjectionWorkAction',
-      'saveSearchConfigurationDraftAction',
+      'saveStorefrontSearchConfigurationDraftAction',
+      'saveTenantSearchConfigurationDraftAction',
       'saveSearchLexiconDraftAction',
       'saveSearchMerchandisingDraftAction',
       'searchConfigurationActivationStatus',

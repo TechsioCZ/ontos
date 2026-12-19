@@ -24,10 +24,15 @@ export const CommerceSearchInfrastructureClientLive = Layer.effect(
 
 // <generated-action-http-client-exports>
 export {
-  executeSaveSearchConfigurationDraft,
-  executeSaveSearchConfigurationDraftWithAuthorization,
-} from '../src/api/save-search-configuration-draft-action-client.ts';
-export type { SaveSearchConfigurationDraftActionClientOptions } from '../src/api/save-search-configuration-draft-action-client.ts';
+  executeSaveStorefrontSearchConfigurationDraft,
+  executeSaveStorefrontSearchConfigurationDraftWithAuthorization,
+} from '../src/api/save-storefront-search-configuration-draft-action-client.ts';
+export type { SaveStorefrontSearchConfigurationDraftActionClientOptions } from '../src/api/save-storefront-search-configuration-draft-action-client.ts';
+export {
+  executeSaveTenantSearchConfigurationDraft,
+  executeSaveTenantSearchConfigurationDraftWithAuthorization,
+} from '../src/api/save-tenant-search-configuration-draft-action-client.ts';
+export type { SaveTenantSearchConfigurationDraftActionClientOptions } from '../src/api/save-tenant-search-configuration-draft-action-client.ts';
 export {
   executeSaveSearchLexiconDraft,
   executeSaveSearchLexiconDraftWithAuthorization,

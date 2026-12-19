@@ -23,12 +23,12 @@ import { AssociateStorefrontPayloadSchema } from '../../verticals/commerce-marke
 import { executeAssociateStorefrontWithAuthorization } from '../../verticals/commerce-market-catalog/src/api/associate-storefront-action-client.ts';
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkPayloadSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
-import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
 import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
 import { executeRequestSearchProjectionWorkWithAuthorization } from '../../verticals/commerce-search/src/api/request-search-projection-work-action-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
 import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
 import { RegisterStorefrontApplicationPayloadSchema } from '../../verticals/storefront-registry/shared/actions/register-storefront-application.ts';
 import { RegisterStorefrontClientBindingPayloadSchema } from '../../verticals/storefront-registry/shared/actions/storefront-client-binding.ts';
@@ -528,10 +528,10 @@ const configureStorefrontSearch = (input: StorefrontSetupInput, storefrontAppId:
         ],
         target,
       },
-      execute: executeSaveSearchConfigurationDraftWithAuthorization,
+      execute: executeSaveStorefrontSearchConfigurationDraftWithAuthorization,
       idempotencyKey: idempotencyKey(input, `${CONFIGURATION_STEP} draft`),
       phase: PHASE,
-      schema: SaveSearchConfigurationDraftPayloadSchema,
+      schema: SaveStorefrontSearchConfigurationDraftPayloadSchema,
       session: input.session,
       step: `${CONFIGURATION_STEP} draft`,
     });

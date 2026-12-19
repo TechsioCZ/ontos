@@ -10,9 +10,13 @@ import { ActivateTenantSearchConfigurationPayloadSchema } from '../../shared/act
 import type { ActivateTenantSearchConfigurationPayload } from '../../shared/actions/activate-tenant-search-configuration.ts';
 import {
   CONFIGURATION_ACTION_PARSE_OPTIONS,
-  SaveSearchConfigurationDraftPayloadSchema,
+  SaveStorefrontSearchConfigurationDraftPayloadSchema,
+  SaveTenantSearchConfigurationDraftPayloadSchema,
 } from '../../shared/actions/save-search-configuration-draft.ts';
-import type { SaveSearchConfigurationDraftPayload } from '../../shared/actions/save-search-configuration-draft.ts';
+import type {
+  SaveStorefrontSearchConfigurationDraftPayload,
+  SaveTenantSearchConfigurationDraftPayload,
+} from '../../shared/actions/save-search-configuration-draft.ts';
 import { SaveSearchLexiconDraftPayloadSchema } from '../../shared/actions/save-search-lexicon-draft.ts';
 import type { SaveSearchLexiconDraftPayload } from '../../shared/actions/save-search-lexicon-draft.ts';
 import { SaveSearchMerchandisingDraftPayloadSchema } from '../../shared/actions/save-search-merchandising-draft.ts';
@@ -88,7 +92,8 @@ const privateActionDependencies = (
 };
 
 const strict = CONFIGURATION_ACTION_PARSE_OPTIONS;
-const saveOptions = Schema.decodeUnknownResult(SaveSearchConfigurationDraftPayloadSchema, strict);
+const saveTenantOptions = Schema.decodeUnknownResult(SaveTenantSearchConfigurationDraftPayloadSchema, strict);
+const saveStorefrontOptions = Schema.decodeUnknownResult(SaveStorefrontSearchConfigurationDraftPayloadSchema, strict);
 const saveLexicon = Schema.decodeUnknownResult(SaveSearchLexiconDraftPayloadSchema, strict);
 const saveMerchandising = Schema.decodeUnknownResult(SaveSearchMerchandisingDraftPayloadSchema, strict);
 const validate = Schema.decodeUnknownResult(ValidateSearchConfigurationPayloadSchema, strict);
@@ -172,24 +177,28 @@ describe('configuration action contracts', () => {
         typeof ActivateStorefrontSearchConfigurationPayloadSchema.Type
       >,
       Equal<ActivateTenantSearchConfigurationPayload, typeof ActivateTenantSearchConfigurationPayloadSchema.Type>,
-      Equal<SaveSearchConfigurationDraftPayload, typeof SaveSearchConfigurationDraftPayloadSchema.Type>,
+      Equal<SaveTenantSearchConfigurationDraftPayload, typeof SaveTenantSearchConfigurationDraftPayloadSchema.Type>,
+      Equal<
+        SaveStorefrontSearchConfigurationDraftPayload,
+        typeof SaveStorefrontSearchConfigurationDraftPayloadSchema.Type
+      >,
       Equal<SaveSearchLexiconDraftPayload, typeof SaveSearchLexiconDraftPayloadSchema.Type>,
       Equal<SaveSearchMerchandisingDraftPayload, typeof SaveSearchMerchandisingDraftPayloadSchema.Type>,
       Equal<ValidateSearchConfigurationPayload, typeof ValidateSearchConfigurationPayloadSchema.Type>,
-    ] = [true, true, true, true, true, true];
+    ] = [true, true, true, true, true, true, true];
     expect(matching.every(Boolean)).toBe(true);
   });
 
-  it('accepts only Tenant or a named Storefront as a configuration target', () => {
+  it('accepts only the matching Tenant or named Storefront target on each save draft', () => {
     const draft = { expectedDraftVersion: 0, options: [{ kind: 'TENANT', options: {} }] };
-    expect(Result.isSuccess(saveOptions({ ...draft, target: tenant }))).toBe(true);
-    expect(Result.isFailure(saveOptions({ ...draft, target: storefront }))).toBe(true);
+    expect(Result.isSuccess(saveTenantOptions({ ...draft, target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveTenantOptions({ ...draft, target: storefront }))).toBe(true);
     expect(
-      Result.isFailure(saveOptions({ ...draft, options: [...draft.options, ...draft.options], target: tenant })),
+      Result.isFailure(saveTenantOptions({ ...draft, options: [...draft.options, ...draft.options], target: tenant })),
     ).toBe(true);
     expect(
       Result.isFailure(
-        saveOptions({
+        saveTenantOptions({
           ...draft,
           options: [{ ...storefront, options: {} }],
           target: { ...storefront, storefrontAppId: 'web-en' },
@@ -198,20 +207,34 @@ describe('configuration action contracts', () => {
     ).toBe(true);
     expect(
       Result.isSuccess(
-        saveOptions({
+        saveStorefrontOptions({
           ...draft,
           options: [{ ...storefront, options: {} }],
           target: storefront,
         }),
       ),
     ).toBe(true);
-    expect(Result.isFailure(saveOptions({ ...draft, target: { kind: 'STOREFRONT' } }))).toBe(true);
-    expect(Result.isFailure(saveOptions({ ...draft, target: { ...tenant, storefrontAppId: 'web-cz' } }))).toBe(true);
-    expect(Result.isFailure(saveOptions({ ...draft, target: { kind: 'LEGAL_ENTITY' } }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontOptions({ ...draft, target: tenant }))).toBe(true);
+    expect(
+      Result.isFailure(
+        saveStorefrontOptions({
+          ...draft,
+          options: [{ ...storefront, options: {} }],
+          target: { ...storefront, storefrontAppId: 'web-en' },
+        }),
+      ),
+    ).toBe(true);
+    expect(Result.isFailure(saveStorefrontOptions({ ...draft, target: { kind: 'STOREFRONT' } }))).toBe(true);
+    expect(Result.isFailure(saveTenantOptions({ ...draft, target: { ...tenant, storefrontAppId: 'web-cz' } }))).toBe(
+      true,
+    );
+    expect(Result.isFailure(saveTenantOptions({ ...draft, target: { kind: 'LEGAL_ENTITY' } }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontOptions({ ...draft, target: { kind: 'LEGAL_ENTITY' } }))).toBe(true);
   });
 
   it('requires optimistic concurrency counters on every write', () => {
-    expect(Result.isFailure(saveOptions({ options: [], target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveTenantOptions({ options: [], target: tenant }))).toBe(true);
+    expect(Result.isFailure(saveStorefrontOptions({ options: [], target: storefront }))).toBe(true);
     expect(Result.isFailure(saveLexicon({ changes: [], target: tenant }))).toBe(true);
     expect(Result.isFailure(saveMerchandising({ rules: [], target: tenant }))).toBe(true);
     expect(Result.isFailure(validate({ revisionId, target: tenant }))).toBe(true);
