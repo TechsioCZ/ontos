@@ -27,13 +27,25 @@ test('an unknown customer is refused at sign-in', async ({ shop, me }) => {
   expect(refused.body.outcome, 'no session for an unknown customer').not.toBe('SESSION_CREATED');
 });
 
-test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop }) => {
+test('a verified customer signs in, and the cart is kept across reloads and pages', async ({ shop, browser }) => {
   const signedIn = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
   expect({ status: signedIn.status, outcome: signedIn.body.outcome }, 'sign-in of a verified customer').toEqual({
     status: 200,
     outcome: 'SESSION_CREATED',
   });
   await shop.waitForSignInDone();
+
+  // Creating a session does not prove that Commerce can admit this customer on the next request.
+  const account = await browser.evaluate(async () => {
+    const response = await fetch('/api/ontos/account', { cache: 'no-store' });
+    const body = response.ok ? await response.json() : null;
+    return { status: response.status, state: body?.state, hasAccount: Boolean(body?.account?.id) };
+  });
+  expect(account, 'the verified customer can read the account after sign-in').toEqual({
+    status: 200,
+    state: 'authenticated',
+    hasAccount: true,
+  });
 
   await shop.openProduct(CATALOG.product.slug);
   const variant = await shop.readVariant(CATALOG.product.variantCode);
