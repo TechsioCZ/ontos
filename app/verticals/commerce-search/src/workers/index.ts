@@ -23,6 +23,7 @@ import { observeCatalogSetCompositionRevisedWorker } from './observe-catalog-set
 import { observeCatalogVariantAxesChangedWorker } from './observe-catalog-variant-axes-changed.worker.ts';
 import { observeContentPublicationChangedWorker } from './observe-content-publication-changed.worker.ts';
 import { observeContentSelectionChangedWorker } from './observe-content-selection-changed.worker.ts';
+import { observeCustomerContextB2bDiscoveryEnrolmentChangedWorker } from './observe-customer-context-b2b-discovery-enrolment-changed.worker.ts';
 import { observeCustomerContextMarketBootstrapPolicyChangedWorker } from './observe-customer-context-market-bootstrap-policy-changed.worker.ts';
 import { observeMarketCatalogMarketActivatedWorker } from './observe-market-catalog-market-activated.worker.ts';
 import { observeMarketCatalogMarketCreatedWorker } from './observe-market-catalog-market-created.worker.ts';
@@ -60,6 +61,7 @@ export const outboxWorkers = Object.freeze([
   observeCatalogVariantAxesChangedWorker,
   observeContentPublicationChangedWorker,
   observeContentSelectionChangedWorker,
+  observeCustomerContextB2bDiscoveryEnrolmentChangedWorker,
   observeCustomerContextMarketBootstrapPolicyChangedWorker,
   observeMarketCatalogMarketActivatedWorker,
   observeMarketCatalogMarketCreatedWorker,

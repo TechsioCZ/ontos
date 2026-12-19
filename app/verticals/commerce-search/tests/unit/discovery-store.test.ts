@@ -1,3 +1,5 @@
+import { outboxTopic as enrolmentTopic } from '@app/commerce-customer-context-contracts/outbox/commerce-customer-context-b2b-discovery-enrolment-changed';
+import { observeCustomerContextB2bDiscoveryEnrolmentChangedWorker } from '../../src/workers/observe-customer-context-b2b-discovery-enrolment-changed.worker.ts';
 import { observeStorefrontRegistryStorefrontApplicationChangedWorker } from '../../src/workers/observe-storefront-registry-storefront-application-changed.worker.ts';
 import { outboxTopic as applicationChangedTopic } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
 import { observeMarketCatalogStorefrontAssociatedWorker } from '../../src/workers/observe-market-catalog-storefront-associated.worker.ts';
@@ -611,6 +613,27 @@ const sellerWake = {
   workerKey: 'commerce.search.run-search-projection-work',
 };
 
+it.effect('a company enrolment notice wakes the runner of every verified seller whose runner it latched', () =>
+  Effect.gen(function* enrolmentWakesTheRunner() {
+    const worker = observeCustomerContextB2bDiscoveryEnrolmentChangedWorker;
+    expect(outboxWorkers).toContain(worker);
+    const { descriptor } = worker;
+    expect([descriptor.producerModuleKey, descriptor.topic, descriptor.legalEntityScope]).toEqual([
+      'commerce.customer-context',
+      enrolmentTopic,
+      'required',
+    ]);
+    const delivered = yield* deliverNotice(worker, tenantId);
+    expect(delivered.noted).toEqual([
+      `${tenantId}:${seller}:${runRoutines.noteRunnerWake.routineKey}`,
+      `${tenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`,
+    ]);
+    expect(delivered.advanced).toEqual([sellerWake]);
+    const other = yield* deliverNotice(worker, otherTenantId);
+    expect(other.noted).toEqual([`${otherTenantId}:${idleSeller}:${runRoutines.noteRunnerWake.routineKey}`]);
+  }),
+);
+
 it.effect('a Catalog Product rename notice wakes the runner of every verified seller whose runner it latched', () =>
   Effect.gen(function* renameWakesTheRunner() {
     const { descriptor } = observeCatalogProductDescriptionChangedWorker;
@@ -753,6 +776,7 @@ it('registers Catalog description, lifecycle and Category, Assortment policy and
       'commerce.catalog.product-lifecycle-changed.v1',
       'commerce.catalog.product-category-changed.v1',
       'commerce.assortment.binding-replaced.v1',
+      'commerce.customer-context.b2b-discovery-enrolment.changed',
       'commerce.customer-context.market-bootstrap-policy.changed',
     ]),
   );
