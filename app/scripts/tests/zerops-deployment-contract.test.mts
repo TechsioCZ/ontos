@@ -303,3 +303,17 @@ it.effect('the app serves the storefront token endpoint and every declared Store
     }
   }),
 );
+
+// Zerops does not resolve a runtime variable that references itself: `KEY: ${KEY}` reaches the process as the
+// literal text `${KEY}` and hides the service variable of the same name (it took the AKROS storefront down in
+// release G). A service variable is already in the runtime environment; the file must not redeclare it.
+it('declares no runtime variable that references its own name', () => {
+  const selfReferences = readZeropsDeploymentYaml()
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => {
+      const separator = line.indexOf(':');
+      return separator > 0 && line.slice(separator + 1).includes(`\${${line.slice(0, separator)}}`);
+    });
+  expect(selfReferences).toEqual([]);
+});

@@ -70,11 +70,6 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
-        # Comgate card gateway of this storefront; all three come from the storefront's service variables (never this
-        # file). Without them the online card method is not offered. AKROS_COMGATE_TEST is true|false.
-        AKROS_COMGATE_MERCHANT: ${AKROS_COMGATE_MERCHANT}
-        AKROS_COMGATE_SECRET: ${AKROS_COMGATE_SECRET}
-        AKROS_COMGATE_TEST: ${AKROS_COMGATE_TEST}
         NEXT_TELEMETRY_DISABLED: '1'
         NODE_ENV: production
         ONTOS_SHELL_URL: http://app:3000
