@@ -34,7 +34,7 @@ type Measurement = Extract<DiscoveryFacetValue, { readonly kind: 'measurement' }
 type ExactUnit = Pick<Measurement, 'dimension' | 'revision' | 'unitRef'>;
 type AttributeDefinitionRef = Extract<DiscoveryFacetKey, { readonly definitionRef: unknown }>['definitionRef'];
 interface LaneFacet {
-  /** Units a range may be asked in because Catalog converted listed values into them; never counted. */
+  /** Units a range may be asked in because Catalog converted listed values into them; the stored-Unit range count lifts a range asked in an equivalent Unit. */
   readonly equivalentUnits: Map<string, ExactUnit>;
   readonly key: DiscoveryFacetKey;
   /** Per measured value, every Unit it is indexed in: its own and Catalog's exact equivalents. */
@@ -259,6 +259,16 @@ const filtersOf = Effect.fnUntraced(function* filtersOf(
       return yield* invalidCoreQuery();
     }
     filters.push({ key, kind: 'terms', values });
+  }
+  const rangedDefinitions = new Set<string>();
+  for (const selection of attributes) {
+    if (selection.range === undefined) {
+      continue;
+    }
+    if (rangedDefinitions.has(selection.definitionRef.resourceId)) {
+      return yield* invalidCoreQuery();
+    }
+    rangedDefinitions.add(selection.definitionRef.resourceId);
   }
   const selected = yield* Effect.forEach(attributes, (selection) => attributeFilter(selection, facets, policy), {
     concurrency: 1,

@@ -1992,19 +1992,11 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       // The converted Unit adds no bucket and no second range: each length is listed once, in its own Unit.
       expect(JSON.stringify(groups)).not.toContain(millimetreUnit.resourceId);
-      const key = { definitionRef: lengthAxis, kind: 'attribute' };
-      expect(lengthGroups).toEqual([
-        {
-          key,
-          kind: 'values',
-          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
-        },
-        { key, kind: 'range', max: '20', min: '20', unitRef: lengthUnit },
-      ]);
       const inCentimetres = yield* pipeline.provide(
         runStorefrontProductSearch(
           {
             ...tableQuery,
+            facets: 'include',
             filters: {
               attributes: [{ definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } }],
             },
@@ -2013,6 +2005,48 @@ describe('storefront reads on the discovery pipeline', () => {
         ),
       );
       expect(inCentimetres.result).toMatchObject({ products: { total: { value: 1 } } });
+      const centimetreGroups =
+        inCentimetres.result.state === 'results' && inCentimetres.result.facets?.state === 'ready'
+          ? inCentimetres.result.facets.groups
+          : [];
+      const lengthKey = { definitionRef: lengthAxis, kind: 'attribute' };
+      // The stored-Unit range count lifts the range asked in the equivalent Unit: both answers match.
+      expect(lengthGroups).toEqual([
+        {
+          key: lengthKey,
+          kind: 'values',
+          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
+        },
+        { key: lengthKey, kind: 'range', max: '30', min: '10', unitRef: lengthUnit },
+      ]);
+      expect(lengthGroups).toEqual(
+        centimetreGroups.filter(
+          ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === lengthAxis.resourceId,
+        ),
+      );
+    }),
+  );
+
+  it.effect('refuses two range selections for one definition as an invalid request', () =>
+    Effect.gen(function* duplicateRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'all' });
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
     }),
   );
 
