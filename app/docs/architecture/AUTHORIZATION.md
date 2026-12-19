@@ -62,7 +62,7 @@ A protected entrypoint without a carrier is a definition-time error (`missingAcc
 
 ### Explicit record targets (O7, amended 19 December 2026)
 
-By owner decision (Petr, 19 December 2026), a tenant-context role may hold explicit record targets for records the Tenant owns, such as one Storefront, so search settings can be granted for one shop alone. A tenant-context role is assigned only in the Tenant context, so its targets are decided only there and never reach a company. Still refused: targets on a capability that declares no `all` record selector, an `all` cell and a `targets` cell for the same capability and mode (O51(3)), and targets that name a company's records, which belong to company roles.
+By owner decision (Petr, 19 December 2026), a tenant-context role may hold explicit record targets for records the Tenant owns, such as one Storefront, so search settings can be granted for one shop alone. A tenant-context role is assigned only in the Tenant context, so its targets are decided only there and never reach a company. Still refused: targets on a capability that declares no `all` record selector, and an `all` and a `targets` cell for one capability and mode (O51(3)). A company's records stay out of reach without a refusal: a tenant-context assignment is decided only in the Tenant context, and a company decision reads only that company's own scope.
 
 ## The declaration
 
