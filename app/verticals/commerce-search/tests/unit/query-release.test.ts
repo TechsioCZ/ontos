@@ -218,9 +218,9 @@ describe('discovery release', () => {
         requirements,
       }),
     ).toBeUndefined();
-    // Nine Guest, per storefront read the signed-in admission, the Retail disclosure and the company coverage, and the
-    // listing's Retail pricing.
-    expect(new Set(operations.map(({ key }) => key)).size).toBe(19);
+    // Nine Guest, per storefront read the signed-in admission, the Retail disclosure and the company coverage, the
+    // listing's Retail pricing, and the listing and Full Search stock roster.
+    expect(new Set(operations.map(({ key }) => key)).size).toBe(21);
     for (const consumerEntrypointKey of entrypoints) {
       const declared = discoveryQueryCalls(consumerEntrypointKey);
       expect(
@@ -274,6 +274,15 @@ describe('discovery release', () => {
           ? [
               [
                 'catalogPricing',
+                'commerce.catalog.api.catalog-retail-search-pricing',
+                [{ kind: 'person', legalEntityScope: 'subject' }],
+              ],
+            ]
+          : []),
+        ...(consumerEntrypointKey === entrypoints[0] || consumerEntrypointKey === entrypoints[1]
+          ? [
+              [
+                'stockRoster',
                 'commerce.catalog.api.catalog-retail-search-pricing',
                 [{ kind: 'person', legalEntityScope: 'subject' }],
               ],

@@ -28,6 +28,7 @@ import type { CompanyAdmission } from '../services/company-admission.ts';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { admitStorefrontRetail, withRetailPricing } from '../services/retail-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
+import { catalogStockRoster } from '../services/stock-roster.ts';
 
 import { withGuestTiming } from '../query/guest-timing.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
@@ -60,6 +61,10 @@ const storefrontProductSearchCalls = {
     signedInStorefrontDiscoveryContextOperation,
     'commerce.search.api.storefront-product-search.requirement.signed-in-discovery-context',
   ),
+  stockRoster: declaredCall(
+    catalogRetailSearchPricingOperation,
+    'commerce.search.api.storefront-product-search.requirement.catalog-stock-roster',
+  ),
 };
 
 const storefrontProductSearchEntrypoint = defineTenantModuleEntrypoint({
@@ -87,7 +92,10 @@ const listingOf = (
   admitted?: Pick<RetailAdmission['context'], 'languageTag' | 'marketId'>,
 ) => {
   const listing = admitted === undefined ? intent : { ...intent, languageTag: admitted.languageTag };
-  const options = storefrontListingQueryOptions(listing);
+  const options = {
+    ...storefrontListingQueryOptions(listing),
+    stockRoster: catalogStockRoster((request) => served.call('stockRoster', request)),
+  };
   return withRelayedStorefrontLinks(
     served,
     listing.languageTag,

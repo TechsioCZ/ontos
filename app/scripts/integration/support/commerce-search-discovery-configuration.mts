@@ -15,9 +15,9 @@ import { SaveSearchLexiconDraftResultSchema } from '../../../verticals/commerce-
 import { ValidateSearchConfigurationResultSchema } from '../../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import { LexiconChangesSchema } from '../../../verticals/commerce-search/shared/configuration/lexicon.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
-import { executeSaveSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-search-lexicon-draft-action-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchLexiconDraftWithAuthorization } from '../../../verticals/commerce-search/src/api/save-storefront-search-lexicon-draft-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
 import { isDiscoveryPreviewProof, runDiscoveryPreview } from './commerce-search-discovery-preview.mts';
 import type { DiscoveryPreviewAccess, DiscoveryPreviewProof } from './commerce-search-discovery-preview.mts';
 import type { DiscoveryGroupsProof } from './commerce-search-discovery-groups.mts';
@@ -139,7 +139,7 @@ const discoveryLexiconRules = [
     },
   },
 ] as const;
-const validate = 'validate-search-configuration';
+const validate = 'validate-storefront-search-configuration';
 // The one explicit PRODUCT_LEVEL row: the alternative price/availability policy validates and serves too.
 const productsOnly = {
   autocompleteLimits: { categories: 0, content: 0, products: 1 },
@@ -237,11 +237,11 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
     relevanceOrder: 6,
     titleOrder: 5,
   }[draft.policy];
-  const save = 'save-search-configuration-draft';
+  const save = 'save-storefront-search-configuration-draft';
   const saved = yield* runDiscoveryOwnerAction(
     save,
     SaveSearchConfigurationDraftResultSchema,
-    executeSaveSearchConfigurationDraftWithAuthorization(
+    executeSaveStorefrontSearchConfigurationDraftWithAuthorization(
       {
         expectedDraftVersion,
         options: [
@@ -277,12 +277,12 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   }
   let { revisionId } = saved;
   if (draft.policy === 'productsOnly') {
-    const lexicon = 'save-search-lexicon-draft';
+    const lexicon = 'save-storefront-search-lexicon-draft';
     const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(discoveryLexiconRules);
     const edited = yield* runDiscoveryOwnerAction(
       lexicon,
       SaveSearchLexiconDraftResultSchema,
-      executeSaveSearchLexiconDraftWithAuthorization(
+      executeSaveStorefrontSearchLexiconDraftWithAuthorization(
         { changes, expectedDraftVersion: saved.draftVersion, target },
         ...(yield* credentials(lexicon)),
       ),
@@ -300,7 +300,7 @@ const prepareDraft = Effect.fnUntraced(function* prepareDraft(
   const validation = yield* runDiscoveryOwnerAction(
     validate,
     ValidateSearchConfigurationResultSchema,
-    executeValidateSearchConfigurationWithAuthorization(
+    executeValidateStorefrontSearchConfigurationWithAuthorization(
       { expectedGeneration: generation, revisionId, target },
       ...(yield* credentials(validate)),
     ),
@@ -614,12 +614,12 @@ export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(f
   const storefrontAppId = yield* Schema.decodeUnknownEffect(StorefrontApplicationIdSchema)(input.storefrontAppId);
   const target = { kind: 'STOREFRONT', storefrontAppId } as const;
   const credentials = ownerCredentials(input);
-  const lexicon = 'save-search-lexicon-draft';
+  const lexicon = 'save-storefront-search-lexicon-draft';
   const changes = yield* Schema.decodeUnknownEffect(LexiconChangesSchema)(raw);
   const edited = yield* runDiscoveryOwnerAction(
     lexicon,
     SaveSearchLexiconDraftResultSchema,
-    executeSaveSearchLexiconDraftWithAuthorization(
+    executeSaveStorefrontSearchLexiconDraftWithAuthorization(
       { changes, expectedDraftVersion, target },
       ...(yield* credentials(lexicon)),
     ),
@@ -631,7 +631,7 @@ export const activateDiscoveryLexicon = Effect.fn('Discovery.activateLexicon')(f
   const validation = yield* runDiscoveryOwnerAction(
     validate,
     ValidateSearchConfigurationResultSchema,
-    executeValidateSearchConfigurationWithAuthorization(
+    executeValidateStorefrontSearchConfigurationWithAuthorization(
       { expectedGeneration: generation, revisionId, target },
       ...(yield* credentials(validate)),
     ),

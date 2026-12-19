@@ -1,5 +1,5 @@
 import type { ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Array as Arr, DateTime, Effect, Option, Order, Schema } from 'effect';
@@ -37,8 +37,9 @@ import {
 } from '../../../shared/configuration/policy.ts';
 import type { OptionsSection, SearchSort } from '../../../shared/configuration/policy.ts';
 import { StorefrontSortKeySchema } from '@app/commerce-search-contracts/domain/storefront-search';
-import { CommerceSearchCapabilities, commerceSearchCapabilityKeys } from '../../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
+import { commerceSearchCapabilityKeys } from '../../../shared/configuration/capabilities.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import {
   configurationActivations,
   configurationHeads,
@@ -62,6 +63,8 @@ import { ConfigurationPersistenceUnavailable } from './errors.ts';
 import { ConfigurationJsonSchema, fingerprintConfigurationSection } from './fingerprint.ts';
 import { assessActivationReadiness, configurationStorageCodecs } from './operations.ts';
 import type { ConfigurationCommandContext } from './operations.ts';
+import { configurationTargetVisible, storefrontRowAccess } from '../storefront-access.ts';
+import type { StorefrontRowAccess } from '../storefront-access.ts';
 
 const ACTIVATION = 'ACTIVATION';
 const VALIDATION = 'VALIDATION';
@@ -223,9 +226,26 @@ interface HistoryValidationRow {
   readonly warnings: unknown;
 }
 
+/**
+ * The SQL filter admitting only rows whose stored target is a Storefront of the access's list; a row
+ * with any other target or a Storefront outside the list is indistinguishable from a missing row.
+ */
+const visibleTarget = (target: SQL, rows: StorefrontRowAccess): SQL | undefined => {
+  if (rows.kind === 'EVERY_ROW') {
+    return undefined;
+  }
+  const ids = rows.storefrontAppIds;
+  if (ids.length === 0) {
+    return sql`false`;
+  }
+  const rowStorefrontAppId = sql`${target} ->> 'storefrontAppId'`;
+  return sql`(${target} ->> 'kind') = 'STOREFRONT' and ${inArray(rowStorefrontAppId, ids)}`;
+};
+
 const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(function* readHistory(
   transaction: ScopedTransactionExecutor,
   request: ConfigurationRevisionsRequest,
+  access: StorefrontRowAccess,
 ) {
   const { cursor, limit } = yield* admit(RevisionsRequestSchema, request, 'History page limit must be 1 to 100');
   const position = cursor === undefined ? undefined : yield* decodeCursor(cursor);
@@ -251,6 +271,7 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
     .where(
       and(
         eq(configurationActivations.tenantId, tenantId),
+        visibleTarget(sql`${configurationActivations.target}`, access),
         afterCursor(position, ACTIVATION, configurationActivations.recordedAt, configurationActivations.activationId),
       ),
     )
@@ -276,6 +297,7 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
     .where(
       and(
         eq(configurationValidations.tenantId, tenantId),
+        visibleTarget(sql`${configurationValidations.basis} -> 'target'`, access),
         afterCursor(position, VALIDATION, configurationValidations.recordedAt, configurationValidations.validationId),
       ),
     )
@@ -300,6 +322,7 @@ const readHistory = Effect.fn('CommerceSearch.readConfigurationRevisions')(funct
     .where(
       and(
         eq(configurationRevisions.tenantId, tenantId),
+        visibleTarget(sql`${configurationRevisions.editedTarget}`, access),
         afterCursor(position, REVISION, configurationRevisions.recordedAt, configurationRevisions.revisionId),
       ),
     )
@@ -564,14 +587,20 @@ const readCapabilities = Effect.fn('CommerceSearch.readCapabilitiesView')(functi
 });
 
 const decodeStatus = Schema.decodeUnknownEffect(ActivationStatusSchema, strict);
+const targetVisibleTo = (target: typeof Schema.Unknown.Type, rows: StorefrontRowAccess): boolean => {
+  const decoded = Schema.decodeUnknownOption(ConfigurationTargetSchema, strict)(target);
+  return Option.exists(decoded, (value) => configurationTargetVisible(value, rows));
+};
 
 /**
  * The outcome of one action invocation from its immutable rows only: an activation, else a validation,
- * else a draft revision; no row means the invocation never committed and a retry is safe.
+ * else a draft revision; no row means the invocation never committed and a retry is safe. A row
+ * whose target is outside the read's rows answers exactly as a missing row does.
  */
 const readStatus = Effect.fn('CommerceSearch.readActivationStatus')(function* readStatus(
   transaction: ScopedTransactionExecutor,
   request: ActivationStatusRequest,
+  rows: StorefrontRowAccess,
 ) {
   const { actionInvocationId } = yield* admit(ActivationStatusRequestSchema, request, 'Invalid action invocation id');
   const { tenantId } = transaction.scope;
@@ -633,6 +662,10 @@ const readStatus = Effect.fn('CommerceSearch.readActivationStatus')(function* re
   const decode = (status: typeof Schema.Unknown.Type) => decodeStatus(status).pipe(Effect.mapError(unavailable));
   if (cut === undefined) {
     return yield* unavailable('Missing activation status cut');
+  }
+  const answer = cut.activation ?? cut.validation ?? cut.revision;
+  if (answer === null || !targetVisibleTo(answer.target, rows)) {
+    return yield* decode({ state: 'UNKNOWN' });
   }
   if (cut.activation !== null) {
     return yield* decode(
@@ -750,8 +783,14 @@ export interface ConfigurationReads {
 }
 
 /** Only capability readiness combines tenant policy with seller-scoped evidence. */
-export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (transaction, scope) =>
+export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (
+  transaction,
+  scope,
+  _compositionRevision,
+  listAccess,
+) =>
   Effect.sync(() => {
+    const rows = storefrontRowAccess(listAccess);
     const repository = makeConfigurationRepository(transaction, {
       codecs: configurationStorageCodecs,
       principalId: scope.principalId,
@@ -767,9 +806,9 @@ export const makeConfigurationReads: ReadServiceFactory<ConfigurationReads> = (t
         ? read
         : Effect.fail(unavailable('Configuration reads run in a Tenant-wide transaction'));
     return {
-      readActivationStatus: (request) => tenantWide(readStatus(transaction, request)),
+      readActivationStatus: (request) => tenantWide(readStatus(transaction, request, rows)),
       readCapabilitiesView: (request) => readCapabilities(transaction, records, request),
-      readConfigurationRevisions: (request) => tenantWide(readHistory(transaction, request)),
+      readConfigurationRevisions: (request) => tenantWide(readHistory(transaction, request, rows)),
       readConfigurationView: (request) => tenantWide(readView(transaction, records, request)),
       readRevisionReadiness: (request) => tenantWide(readReadiness(context, request)),
     };

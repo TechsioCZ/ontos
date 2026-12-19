@@ -1056,6 +1056,42 @@
       "descriptors": [
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.availability.current-availability-set.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "availability",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.availability.api.current-availability-set",
+            "moduleKey": "commerce.availability",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.availability.current-availability.read",
             "kind": "read",
             "modes": [
@@ -17700,7 +17736,9 @@
               "level": "basic"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17726,7 +17764,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17778,7 +17818,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17789,34 +17831,6 @@
             "entrypointKey": "commerce.search.api.search-configuration-current",
             "moduleKey": "commerce.search",
             "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-configuration-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-configuration-draft",
-              "level": "extended"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-configuration-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
             "scope": "tenant"
           }
         },
@@ -17859,7 +17873,9 @@
               "level": "basic"
             },
             "risk": "routine",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -17870,90 +17886,6 @@
             "entrypointKey": "commerce.search.api.search-configuration-revisions",
             "moduleKey": "commerce.search",
             "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-configuration.validate",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-configuration",
-              "level": "manage"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.validate-search-configuration",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-lexicon-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-lexicon-draft",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-lexicon-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.search.search-merchandising-draft.save",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "search-merchandising-draft",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.search.save-search-merchandising-draft",
-            "moduleKey": "commerce.search",
-            "role": "action",
             "scope": "tenant"
           }
         },
@@ -18020,6 +17952,40 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-configuration-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration-draft",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-configuration-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.search.storefront-search-configuration.activate",
             "kind": "action",
             "modes": [
@@ -18032,7 +17998,9 @@
               "level": "manage"
             },
             "risk": "sensitive",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {
@@ -18041,6 +18009,108 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.activate-storefront-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-configuration.validate",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration.validate"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration",
+              "level": "manage"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.validate-storefront-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-lexicon-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-lexicon-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-lexicon-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.storefront-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-storefront-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"
@@ -18118,6 +18188,38 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-configuration-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration-draft",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-configuration-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.search.tenant-search-configuration.activate",
             "kind": "action",
             "modes": [
@@ -18139,6 +18241,102 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.search.activate-tenant-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-configuration.validate",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-configuration.validate"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-configuration",
+              "level": "manage"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.validate-tenant-search-configuration",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-lexicon-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-lexicon-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-lexicon-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-lexicon-draft",
+            "moduleKey": "commerce.search",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.search.tenant-search-merchandising-draft.save",
+            "kind": "action",
+            "lineage": {
+              "splitFrom": "commerce.search.search-merchandising-draft.save"
+            },
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "search-merchandising-draft",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.search.save-tenant-search-merchandising-draft",
             "moduleKey": "commerce.search",
             "role": "action",
             "scope": "tenant"

@@ -499,6 +499,7 @@ describe('storefront read calls', () => {
           'disclosure',
           'guest',
           'signedIn',
+          'stockRoster',
         ],
         'commerce.search.api.storefront-search': [
           'companyCoverage',
@@ -507,6 +508,7 @@ describe('storefront read calls', () => {
           'disclosure',
           'guest',
           'signedIn',
+          'stockRoster',
         ],
         'commerce.search.api.storefront-search-suggestions': [
           'companyCoverage',

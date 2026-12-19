@@ -1,16 +1,25 @@
 import { Schema } from 'effect';
 
-import { ConfigurationTargetSchema } from '../configuration/policy.ts';
+import { StorefrontConfigurationTargetSchema, TenantConfigurationTargetSchema } from '../configuration/policy.ts';
 import { ValidationProblemCodeSchema, ValidationWarningCodeSchema } from '../configuration/validation-codes.ts';
 import { ConfigurationCounterSchema, ConfigurationRecordIdSchema } from './save-search-configuration-draft.ts';
 
-export const ValidateSearchConfigurationPayloadSchema = Schema.Struct({
+export const ValidateTenantSearchConfigurationPayloadSchema = Schema.Struct({
   expectedGeneration: ConfigurationCounterSchema,
   revisionId: ConfigurationRecordIdSchema,
-  target: ConfigurationTargetSchema,
+  target: TenantConfigurationTargetSchema,
 });
 
-export type ValidateSearchConfigurationPayload = typeof ValidateSearchConfigurationPayloadSchema.Type;
+export type ValidateTenantSearchConfigurationPayload = typeof ValidateTenantSearchConfigurationPayloadSchema.Type;
+
+export const ValidateStorefrontSearchConfigurationPayloadSchema = Schema.Struct({
+  expectedGeneration: ConfigurationCounterSchema,
+  revisionId: ConfigurationRecordIdSchema,
+  target: StorefrontConfigurationTargetSchema,
+});
+
+export type ValidateStorefrontSearchConfigurationPayload =
+  typeof ValidateStorefrontSearchConfigurationPayloadSchema.Type;
 
 const warnings = Schema.Array(ValidationWarningCodeSchema);
 

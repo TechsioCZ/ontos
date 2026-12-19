@@ -48,7 +48,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { commerceSearchCapabilitiesLayer, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import {
   CommerceSearchCategoryHitSchema,
   CommerceSearchContentHitSchema,
@@ -102,6 +102,7 @@ import { decodeListing } from '../../src/query/request.ts';
 import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outcome.ts';
 import type { SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
+import type { CatalogStockRosterRead } from '../../src/services/stock-roster.ts';
 import { detectCodes } from '../../src/query/codes.ts';
 import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -1676,6 +1677,34 @@ describe('commerce discovery groups', () => {
         groups: [{ group: 'PRODUCTS', hits }],
         state: 'suggestions',
       });
+    }),
+  );
+
+  it.effect('answers the stock roster of a Full Search page and a Guest listing', () =>
+    Effect.gen(function* checkStockRoster() {
+      const { context, listingOptions, options, provide } = yield* fixture({
+        patch: { ...disabledOptions, variantPolicy: 'BROAD_PRODUCT' },
+        withVariants: true,
+      });
+      const asked: unknown[][] = [];
+      const stockRoster: CatalogStockRosterRead = (productRefs) =>
+        Effect.sync(() => {
+          asked.push([...productRefs]);
+          return { kind: 'named', products: productRefs.map((productRef) => ({ productRef, selections: [] })) };
+        });
+      const request = { languageTag, query: 'RED-01', stock: 'current' as const };
+      const expected = { products: [{ productRef: catalogRef('product', '4'), variants: [] }], state: 'named' };
+      const page = yield* provide(runProductListing(request, { ...listingOptions, stockRoster }, context));
+      expect(page.state === 'results' && page.products.stock).toEqual(expected);
+      const full = yield* provide(runFullSearch(request, { ...options, stockRoster }, context));
+      expect(full.state === 'results' && 'categories' in full && full.products.stock).toEqual(expected);
+      expect(asked).toEqual([[catalogRef('product', '4')], [catalogRef('product', '4')]]);
+      const plain = { languageTag, query: 'RED-01' };
+      const plainPage = yield* provide(runProductListing(plain, { ...listingOptions, stockRoster }, context));
+      expect(plainPage).not.toHaveProperty('products.stock');
+      const plainFull = yield* provide(runFullSearch(plain, { ...options, stockRoster }, context));
+      expect(plainFull).not.toHaveProperty('products.stock');
+      expect(asked).toHaveLength(2);
     }),
   );
 

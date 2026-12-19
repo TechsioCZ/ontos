@@ -7,6 +7,8 @@ import {
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { CoreSearchStructuredProfileSchema } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { ListAccessConditionSchema } from '@app/core-runtime/access/decision/list-access';
+import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
@@ -27,6 +29,8 @@ import type {
   WithCurrentAssessment,
 } from '../../src/configuration/persistence/configuration-persistence.ts';
 import { StaleDraft, StaleGeneration, StaleValidation } from '../../src/configuration/lifecycle/errors.ts';
+import { makeConfigurationReads } from '../../src/configuration/lifecycle/reads.ts';
+import type { ConfigurationReads } from '../../src/configuration/lifecycle/reads.ts';
 import type { SliceMetricLayout } from '../../src/configuration/lifecycle/lane-routines.ts';
 import {
   pointConfigurationGroupUnits,
@@ -1184,6 +1188,104 @@ it.live('re-resolves RESET after a concurrent draft save and historical validati
     expect(
       yield* admin`select revision_id from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
     ).toEqual([]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
+it.live('returns configuration history and activation status only for the granted Storefronts', () =>
+  Effect.gen(function* scopedHistory() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const db = yield* databaseFor(client);
+    const tenantId = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const everyRow: ListAccessPredicate = { groups: [] };
+    const grantedShopA: ListAccessPredicate = {
+      groups: [
+        {
+          clauses: [
+            {
+              conditions: [
+                Schema.decodeUnknownSync(ListAccessConditionSchema)({
+                  _tag: 'RecordKeyIn',
+                  recordKeys: ['shop-a'],
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const tenantTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({ kind: 'TENANT' });
+    const shopATarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+      kind: 'STOREFRONT',
+      storefrontAppId: 'shop-a',
+    });
+    const shopBTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+      kind: 'STOREFRONT',
+      storefrontAppId: 'shop-b',
+    });
+    const tenantWide = tenantWideSession(db, client, scope);
+    const save = (target: typeof tenantTarget, expectedDraftVersion: number) => {
+      const invocation = crypto.randomUUID();
+      return tenantWide((executor) =>
+        makeConfigurationCommands(executor, scope, crypto.randomUUID()).pipe(
+          Effect.flatMap((commands) =>
+            commands.saveSectionDraft({
+              actionInvocationId: invocation,
+              edit: { options: [], section: 'OPTIONS' },
+              expectedDraftVersion,
+              target,
+            }),
+          ),
+          Effect.map(({ revisionId }) => ({ invocation, revisionId, target })),
+        ),
+      );
+    };
+    const targets = [tenantTarget, shopATarget, shopBTarget];
+    const saved = yield* Effect.forEach(targets, (target, index) => save(target, index), { concurrency: 1 });
+    const [tenantSaved, shopASaved, shopBSaved] = saved;
+    assert.isDefined(tenantSaved);
+    assert.isDefined(shopASaved);
+    assert.isDefined(shopBSaved);
+    const configure = <A, E>(
+      listAccess: ListAccessPredicate,
+      use: (reads: ConfigurationReads) => Effect.Effect<A, E>,
+    ) =>
+      tenantWide((executor) =>
+        makeConfigurationReads(executor, scope, undefined, listAccess).pipe(Effect.flatMap(use)),
+      );
+    const historyWith = (listAccess: ListAccessPredicate) =>
+      configure(listAccess, (reads) => reads.readConfigurationRevisions({ limit: 10 }));
+    const shopAItems = yield* historyWith(grantedShopA);
+    expect(shopAItems.items).toHaveLength(1);
+    expect(shopAItems.items[0]).toMatchObject({
+      kind: 'REVISION',
+      revision: { editedTarget: shopATarget, revisionId: shopASaved.revisionId },
+    });
+    const allItems = yield* historyWith(everyRow);
+    expect(allItems.items).toHaveLength(3);
+    expect(
+      allItems.items
+        .map((item) => (item.kind === 'REVISION' ? [item.revision.revisionId, item.revision.editedTarget] : undefined))
+        .filter((entry) => entry !== undefined),
+    ).toEqual(
+      expect.arrayContaining([
+        [shopBSaved.revisionId, shopBTarget],
+        [shopASaved.revisionId, shopATarget],
+        [tenantSaved.revisionId, tenantTarget],
+      ]),
+    );
+    const statusOf = (listAccess: ListAccessPredicate, actionInvocationId: string) =>
+      configure(listAccess, (reads) => reads.readActivationStatus({ actionInvocationId }));
+    const foreignStatus = yield* statusOf(grantedShopA, shopBSaved.invocation);
+    expect(foreignStatus).toEqual({ state: 'UNKNOWN' });
+    expect(foreignStatus).toEqual(yield* statusOf(grantedShopA, crypto.randomUUID()));
+    expect(yield* statusOf(grantedShopA, shopASaved.invocation)).toEqual({
+      state: 'ACCEPTED',
+      target: shopATarget,
+    });
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 

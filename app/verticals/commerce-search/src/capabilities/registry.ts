@@ -6,10 +6,16 @@ import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-custo
 import { publishedContentSearchRoutine } from '@app/content-contracts/published-content-search-routine';
 import {
   CS_LEXICON_DATA_VERSIONS,
-  shippedCsMorphologyIdentity,
+  loadShippedCsMorphologyLexicons,
 } from '@app/core-runtime/search/lexical/morphology/live';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 
+import { commerceSearchCapabilityKeys } from '../../shared/configuration/capabilities.ts';
+import type {
+  CapabilityState,
+  CommerceSearchCapabilityStates,
+  DataCapabilityState,
+} from '../../shared/configuration/capabilities.ts';
 import { SearchLanguageTagSchema } from '../../shared/configuration/policy.ts';
 import type { ConfigurationScopeFacts } from '../configuration/lifecycle/operations.ts';
 import type { LexiconBoundsSchema } from '../configuration/lexicon/validate.ts';
@@ -24,79 +30,8 @@ type LocalScopeFacts = Omit<ConfigurationScopeFacts, 'sliceLayout'>;
 type CatalogEvidence = NonNullable<LocalScopeFacts['catalog']>;
 type CatalogAttestation = ScopeIdentity & { readonly catalog: CatalogEvidence };
 
-export const commerceSearchCapabilityKeys = [
-  'catalog.search-source',
-  'catalog.category-public',
-  'content.publication',
-  'pricing.listing-price',
-  'availability.listing-availability',
-  'customer.retail-discovery',
-  'customer.b2b-discovery',
-  'semantic.text-embedding',
-  'semantic.rerank',
-  'visual.image-embedding',
-  'morphology.cs',
-  'preview.guest-test-scope',
-  'cursor.keyring',
-  'representation.text',
-] as const;
-
-export const CapabilityKeySchema = Schema.Literals(commerceSearchCapabilityKeys);
-export type CapabilityKey = typeof CapabilityKeySchema.Type;
-
-/**
- * Data shipped with an adapter (for example the Czech inflection lexicon), in the vocabulary of the
- * data itself. `seed` is the reviewed fixture lexicon; acceptance rows that need full coverage are
- * not PASS on it.
- */
-export const CapabilityDataSchema = Schema.Struct({
-  coverage: Schema.Literals(['seed', 'full']),
-  version: Schema.NonEmptyString,
-});
-
 const installedKind = 'installed';
 const notInstalledKind = 'not_installed';
-
-const NotInstalledSchema = Schema.Struct({ kind: Schema.Literal(notInstalledKind) });
-
-export const CapabilityStateSchema = Schema.Union([
-  Schema.Struct({
-    adapterRevision: Schema.NonEmptyString,
-    data: Schema.optionalKey(CapabilityDataSchema),
-    kind: Schema.Literal(installedKind),
-  }),
-  NotInstalledSchema,
-]);
-export type CapabilityState = typeof CapabilityStateSchema.Type;
-
-/** A capability that is its data: installed only together with the data version and coverage. */
-export const DataCapabilityStateSchema = Schema.Union([
-  Schema.Struct({
-    adapterRevision: Schema.NonEmptyString,
-    data: CapabilityDataSchema,
-    kind: Schema.Literal(installedKind),
-  }),
-  NotInstalledSchema,
-]);
-export type DataCapabilityState = typeof DataCapabilityStateSchema.Type;
-
-export const CommerceSearchCapabilityStatesSchema = Schema.Struct({
-  'availability.listing-availability': CapabilityStateSchema,
-  'catalog.category-public': CapabilityStateSchema,
-  'catalog.search-source': CapabilityStateSchema,
-  'content.publication': CapabilityStateSchema,
-  'cursor.keyring': CapabilityStateSchema,
-  'customer.b2b-discovery': CapabilityStateSchema,
-  'customer.retail-discovery': CapabilityStateSchema,
-  'morphology.cs': DataCapabilityStateSchema,
-  'preview.guest-test-scope': CapabilityStateSchema,
-  'pricing.listing-price': CapabilityStateSchema,
-  'representation.text': CapabilityStateSchema,
-  'semantic.rerank': CapabilityStateSchema,
-  'semantic.text-embedding': CapabilityStateSchema,
-  'visual.image-embedding': CapabilityStateSchema,
-}) satisfies Schema.Codec<Record<CapabilityKey, CapabilityState>>;
-export type CommerceSearchCapabilityStates = typeof CommerceSearchCapabilityStatesSchema.Type;
 
 const notInstalled = { kind: notInstalledKind } as const;
 
@@ -253,36 +188,44 @@ export const commerceSearchCapabilitiesLayer = (
   states: CommerceSearchCapabilityStates,
   attestations: readonly CatalogAttestation[] = [],
   sourceAttestation?: CatalogEvidence,
-): Layer.Layer<CommerceSearchCapabilities> => {
-  const morphology = states['morphology.cs'];
-  const identity = morphology.kind === installedKind ? shippedCsMorphologyIdentity(morphology.data.version) : undefined;
-  return Layer.succeed(CommerceSearchCapabilities, {
-    lexiconBounds: { maxAlternatives: 8, maxDirections: 512, maxPhraseTokens: 8, maxRules: 128 },
-    read: Effect.succeed(states),
-    revision: capabilitiesRevisionOf(states),
-    scopeEvidence: ({ languageTag, storefrontAppId, tenantId }) => {
-      const [language] = languageTag.split('-');
-      if (!describeLanguageTag(languageTag) || (language !== 'cs' && language !== 'en')) {
-        return Option.none();
-      }
-      const evidence = attestations.find(
-        (entry) =>
-          entry.tenantId === tenantId && entry.storefrontAppId === storefrontAppId && entry.languageTag === languageTag,
-      );
-      const morphologyIdentity = language === 'cs' ? identity : undefined;
-      const facts: LocalScopeFacts =
-        morphologyIdentity === undefined
-          ? { analyzer: { id: 'core.fold-only', version: 'v1' }, profileAnalyzer: { kind: 'none' } }
-          : {
-              analyzer: { id: 'core.cs-conservative', version: morphologyIdentity.analyzerVersion },
-              morphologyIdentity,
-              profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
-            };
-      const catalog = evidence?.catalog ?? sourceAttestation;
-      return Option.some(catalog === undefined ? facts : { ...facts, catalog });
-    },
-  } satisfies CommerceSearchCapabilitiesService);
-};
+): Layer.Layer<CommerceSearchCapabilities> =>
+  Layer.effect(
+    CommerceSearchCapabilities,
+    Effect.gen(function* buildCommerceSearchCapabilities() {
+      const morphology = states['morphology.cs'];
+      const lexicons = yield* loadShippedCsMorphologyLexicons;
+      const identity =
+        morphology.kind === installedKind ? lexicons.lexiconOf(morphology.data.version)?.identity : undefined;
+      return {
+        lexiconBounds: { maxAlternatives: 8, maxDirections: 512, maxPhraseTokens: 8, maxRules: 128 },
+        read: Effect.succeed(states),
+        revision: capabilitiesRevisionOf(states),
+        scopeEvidence: ({ languageTag, storefrontAppId, tenantId }) => {
+          const [language] = languageTag.split('-');
+          if (!describeLanguageTag(languageTag) || (language !== 'cs' && language !== 'en')) {
+            return Option.none();
+          }
+          const evidence = attestations.find(
+            (entry) =>
+              entry.tenantId === tenantId &&
+              entry.storefrontAppId === storefrontAppId &&
+              entry.languageTag === languageTag,
+          );
+          const morphologyIdentity = language === 'cs' ? identity : undefined;
+          const facts: LocalScopeFacts =
+            morphologyIdentity === undefined
+              ? { analyzer: { id: 'core.fold-only', version: 'v1' }, profileAnalyzer: { kind: 'none' } }
+              : {
+                  analyzer: { id: 'core.cs-conservative', version: morphologyIdentity.analyzerVersion },
+                  morphologyIdentity,
+                  profileAnalyzer: { identity: morphologyIdentity, kind: 'morphology' },
+                };
+          const catalog = evidence?.catalog ?? sourceAttestation;
+          return Option.some(catalog === undefined ? facts : { ...facts, catalog });
+        },
+      } satisfies CommerceSearchCapabilitiesService;
+    }),
+  );
 
 export const withGuestPreview = Effect.gen(function* previewRegistry() {
   const service = yield* CommerceSearchCapabilities;

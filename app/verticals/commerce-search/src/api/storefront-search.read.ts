@@ -3,6 +3,7 @@ import { decideGuestDiscoveryNowOperation } from '@app/assortment-contracts/deci
 import { discoveryDisclosureOperation } from '@app/assortment-contracts/discovery-disclosure';
 import { verifyCounterpartyDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
+import { catalogRetailSearchPricingOperation } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { guestStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
@@ -28,6 +29,7 @@ import type { CompanyAdmission } from '../services/company-admission.ts';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { admitStorefrontRetail } from '../services/retail-admission.ts';
 import type { RetailAdmission } from '../services/retail-admission.ts';
+import { catalogStockRoster } from '../services/stock-roster.ts';
 
 import { withGuestTiming } from '../query/guest-timing.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../query/storefront-links.ts';
@@ -58,6 +60,10 @@ const storefrontSearchCalls = {
   signedIn: declaredCall(
     signedInStorefrontDiscoveryContextOperation,
     'commerce.search.api.storefront-search.requirement.signed-in-discovery-context',
+  ),
+  stockRoster: declaredCall(
+    catalogRetailSearchPricingOperation,
+    'commerce.search.api.storefront-search.requirement.catalog-stock-roster',
   ),
 };
 
@@ -96,7 +102,11 @@ export const runStorefrontSearch = Effect.fn('CommerceSearch.storefrontSearch')(
     )((linked) =>
       runFullSearch(
         { ...intent, languageTag },
-        { ...storefrontFullSearchQueryOptions, ...admittedMarket(served) },
+        {
+          ...storefrontFullSearchQueryOptions,
+          ...admittedMarket(served),
+          stockRoster: catalogStockRoster((request) => served.call('stockRoster', request)),
+        },
         linked,
         storefrontGroupReaders(linked),
       ),

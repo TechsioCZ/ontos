@@ -98,7 +98,7 @@ it('maps every Commerce Search fact to one owner without a second canonical writ
     expect(ownerPartsOf(owner).length).toBeGreaterThan(0);
   }
   const twoOwnerFacts = facts.filter(([, owner]) => ownerPartsOf(owner ?? '').length > 1).map(([fact]) => fact);
-  expect(twoOwnerFacts).toEqual(['Price', 'Lexicon and morphology']);
+  expect(twoOwnerFacts).toEqual(['Price', 'Availability', 'Lexicon and morphology']);
   const commerceOwnedFacts = facts
     .filter(([, owner]) => (owner ?? '').includes('Commerce Search'))
     .map(([fact]) => fact);

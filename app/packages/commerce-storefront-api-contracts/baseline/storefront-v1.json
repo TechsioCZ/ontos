@@ -9000,6 +9000,28 @@
           "required": false,
           "type": "string"
         },
+        "body.filters": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.stock": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "body.filters.stock.inStock": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "body.filters.stock.minimum": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.limit": {
           "enum": [],
           "required": false,
@@ -9026,6 +9048,16 @@
           "type": "string"
         },
         "body.retail.retailProfileId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "body.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.stock.marketId": {
           "enum": [],
           "required": true,
           "type": "string"
@@ -9365,6 +9397,59 @@
           "required": false,
           "type": "string"
         },
+        "200.products.items[].stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].stock.state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.products.items[].stock.variants[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].stock.variants[].available": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.products.items[].stock.variants[].available.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants[].available.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants[].state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.products.items[].stock.variants[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.products.nextCursor": {
           "enum": [],
           "required": false,
@@ -9381,6 +9466,18 @@
             "results"
           ],
           "required": true,
+          "type": "string"
+        },
+        "200.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.stock.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
           "type": "string"
         }
       }
@@ -9543,6 +9640,23 @@
           "required": false,
           "type": "|string"
         },
+        "body.filters.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.filters.stock.inStock": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "body.filters.stock.minimum": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.limit": {
           "enum": [],
           "required": false,
@@ -9591,6 +9705,16 @@
           "required": false,
           "type": "string"
         },
+        "body.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "body.stock.marketId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
@@ -9636,6 +9760,11 @@
           "required": false,
           "type": "object"
         },
+        "200.facets.items[].count": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.facets.items[].currencyCode": {
           "enum": [],
           "required": false,
@@ -9656,13 +9785,15 @@
             "attribute",
             "brand",
             "category",
-            "price"
+            "price",
+            "stock"
           ],
           "required": false,
           "type": "string"
         },
         "200.facets.items[].kind": {
           "enum": [
+            "in_stock",
             "range",
             "values"
           ],
@@ -10018,6 +10149,59 @@
           "required": false,
           "type": "string"
         },
+        "200.items[].stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].stock.state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.items[].stock.variants[]": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].stock.variants[].available": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.items[].stock.variants[].available.amount": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants[].available.unitId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants[].state": {
+          "enum": [
+            "IN_STOCK",
+            "OUT_OF_STOCK",
+            "UNKNOWN"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "200.items[].stock.variants[].variantId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.nextCursor": {
           "enum": [],
           "required": false,
@@ -10052,6 +10236,18 @@
             "results"
           ],
           "required": true,
+          "type": "string"
+        },
+        "200.stock": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.stock.state": {
+          "enum": [
+            "unavailable"
+          ],
+          "required": false,
           "type": "string"
         },
         "200.total": {

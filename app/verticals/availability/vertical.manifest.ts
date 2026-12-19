@@ -4,9 +4,11 @@
 import { defineOntosModuleManifest, ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { CurrentAvailabilityApi } from '@app/availability-contracts/current-availability';
+import { CurrentAvailabilitySetApi } from '@app/availability-contracts/current-availability-set';
 import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
 import { PublicationAvailabilityApi } from '@app/availability-contracts/publication-availability';
 import { publicationAvailabilityRead } from './src/api/publication-availability.read.ts';
+import { currentAvailabilitySetRead } from './src/api/current-availability-set.read.ts';
 // </generated-module-manifest-imports>
 import { availabilityRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import { availabilityMcpContribution } from './shared/mcp/contribution.ts';
@@ -50,6 +52,12 @@ const currentRead: AvailabilityRead = {
   condition: 'commerce.availability.condition.current-availability-decision',
   entrypointKey: currentAvailabilityRead.descriptor.entrypoint.entrypointKey,
   name: 'current-availability',
+  relaysBuilder: false,
+};
+const setRead: AvailabilityRead = {
+  condition: 'commerce.availability.condition.current-availability-set-decision',
+  entrypointKey: currentAvailabilitySetRead.descriptor.entrypoint.entrypointKey,
+  name: 'current-availability-set',
   relaysBuilder: false,
 };
 const publicationRead: AvailabilityRead = {
@@ -99,31 +107,34 @@ const publicOfferRequirements = (read: AvailabilityRead) => [
 ];
 
 /** Catalog states what exactly is selected before Inventory is read; its facts are Tenant-wide. */
-const selectionMeaningRequirement = requirement(
-  currentRead,
-  'selection-stock-meaning',
-  { api: 'selection-stock-meaning', moduleId: 'commerce.catalog' },
-  'tenant',
-  'commerce.catalog.selection-stock-meaning.read',
-);
+const selectionMeaningRequirement = (read: AvailabilityRead) =>
+  requirement(
+    read,
+    'selection-stock-meaning',
+    { api: 'selection-stock-meaning', moduleId: 'commerce.catalog' },
+    'tenant',
+    'commerce.catalog.selection-stock-meaning.read',
+  );
 
 /** Assortment decides, under the same company, whether the exact Selection may be purchased at all. */
-const assortmentPurchaseRequirement = requirement(
-  currentRead,
-  'assortment-purchase',
-  { api: 'storefront-purchase-eligibility', moduleId: 'commerce.assortment' },
-  'subject',
-  'commerce.assortment.storefront-purchase-eligibility.read',
-);
+const assortmentPurchaseRequirement = (read: AvailabilityRead) =>
+  requirement(
+    read,
+    'assortment-purchase',
+    { api: 'storefront-purchase-eligibility', moduleId: 'commerce.assortment' },
+    'subject',
+    'commerce.assortment.storefront-purchase-eligibility.read',
+  );
 
 /** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
-const purchasingContextRequirement = requirement(
-  currentRead,
-  'purchasing-context',
-  { api: 'purchasing-context-resolution', moduleId: 'commerce.customer-context' },
-  'subject',
-  'commerce.customer-context.purchasing-context-resolution.read',
-);
+const purchasingContextRequirement = (read: AvailabilityRead) =>
+  requirement(
+    read,
+    'purchasing-context',
+    { api: 'purchasing-context-resolution', moduleId: 'commerce.customer-context' },
+    'subject',
+    'commerce.customer-context.purchasing-context-resolution.read',
+  );
 
 /** Assortment's rules name the Registry's identity of the Storefront a purchasing context carries. */
 const storefrontApplicationRequirement = requirement(
@@ -175,6 +186,7 @@ export const availabilityManifest = defineOntosModuleManifest({
     api: {
       // <generated-module-manifest-apis>
       'current-availability': CurrentAvailabilityApi,
+      'current-availability-set': CurrentAvailabilitySetApi,
       'publication-availability': PublicationAvailabilityApi,
       // </generated-module-manifest-apis>
     },
@@ -194,6 +206,11 @@ export const availabilityManifest = defineOntosModuleManifest({
         apiKey: 'current-availability',
         operationKey: 'currentAvailability.execute',
         registration: currentAvailabilityRead,
+      },
+      {
+        apiKey: 'current-availability-set',
+        operationKey: 'currentAvailabilitySet.execute',
+        registration: currentAvailabilitySetRead,
       },
       {
         apiKey: 'publication-availability',
@@ -248,9 +265,9 @@ export const availabilityManifest = defineOntosModuleManifest({
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
-      assortmentPurchaseRequirement,
-      purchasingContextRequirement,
-      selectionMeaningRequirement,
+      assortmentPurchaseRequirement(currentRead),
+      purchasingContextRequirement(currentRead),
+      selectionMeaningRequirement(currentRead),
       storefrontApplicationRequirement,
       ...publicOfferRequirements(currentRead),
       ...inventoryRequirements(currentRead),
@@ -258,6 +275,11 @@ export const availabilityManifest = defineOntosModuleManifest({
       publicationStorefrontApplicationRequirement,
       ...publicOfferRequirements(publicationRead),
       ...inventoryRequirements(publicationRead),
+      // the stock set read answers the listed page's Selections from Catalog and Inventory only
+      assortmentPurchaseRequirement(setRead),
+      purchasingContextRequirement(setRead),
+      selectionMeaningRequirement(setRead),
+      ...inventoryRequirements(setRead),
     ],
     schemaVersion: '1',
   },

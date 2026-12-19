@@ -10,6 +10,7 @@ import {
   ActivateStorefrontSearchConfigurationResultSchema,
 } from '../../shared/actions/activate-storefront-search-configuration.ts';
 import type { ActivateStorefrontSearchConfigurationPayload } from '../../shared/actions/activate-storefront-search-configuration.ts';
+import { storefrontAccessTarget } from '../configuration/storefront-access.ts';
 import {
   ConfigurationPersistenceUnavailable,
   InvalidConfigurationWrite,
@@ -45,12 +46,13 @@ export const activateStorefrontSearchConfigurationAction = defineAction(
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'search-configuration', level: 'manage' },
       risk: 'sensitive',
-      selectors: [],
+      selectors: ['all'],
     },
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.search.activate-storefront-search-configuration.access.v1',
     },
+    accessTarget: (payload) => storefrontAccessTarget(payload.storefrontAppId),
     actionKey: 'commerce.search.activate-storefront-search-configuration',
     auditProfile: 'standard',
     domainErrorSchema: Schema.Union([

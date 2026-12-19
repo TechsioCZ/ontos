@@ -20,7 +20,7 @@ import { coreSearchStableJson } from '@app/core-runtime/search/structured/contra
 import { Effect, Schema } from 'effect';
 
 import { DiscoveryCatalogProductRefSchema } from '@app/commerce-search-contracts/domain/target-hint';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import type { EffectivePolicy } from '../../configuration/policy/effective.ts';
 import { QUERY_PARSE_OPTIONS } from '../request.ts';
 import { discoveryRefKey, structuredCodeTarget, structuredMatchEvidence } from './evidence.ts';

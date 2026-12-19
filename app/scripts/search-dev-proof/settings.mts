@@ -4,7 +4,7 @@ import type { HttpClient } from 'effect/http';
 
 import { StorefrontProductSearchResponseSchema } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
 import type { StorefrontProductSearchResults } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
-import { SaveSearchMerchandisingDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-merchandising-draft.ts';
+import { SaveStorefrontSearchMerchandisingDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-merchandising-draft.ts';
 import { SearchConfigurationCapabilitiesRequestSchema } from '../../verticals/commerce-search/shared/apis/search-configuration-capabilities.ts';
 import type {
   CapabilitiesView,
@@ -13,7 +13,7 @@ import type {
 } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
 import { SearchOptionsSchema } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import type { SearchOptionsPatch } from '../../verticals/commerce-search/shared/configuration/policy.ts';
-import { executeSaveSearchMerchandisingDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-merchandising-draft-action-client.ts';
+import { executeSaveStorefrontSearchMerchandisingDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-merchandising-draft-action-client.ts';
 import { executeSearchConfigurationCapabilitiesWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-capabilities-client.ts';
 import { describeFailure, ownerRefused } from '../search-local/outcomes.mts';
 import type { HarnessPhase, HarnessStepError } from '../search-local/outcomes.mts';
@@ -53,7 +53,7 @@ export type ActiveView = Extract<ConfigurationView, { readonly activationId: str
 /** What an owner call may need from the run: HTTP and fresh correlation ids. */
 type OwnerCall<A> = Effect.Effect<A, HarnessStepError, HttpClient.HttpClient | SecureRandom.SecureRandom>;
 type Saved = Effect.Success<ReturnType<ConfigurationOwner['save']>>;
-export type MerchandisingCandidate = typeof SaveSearchMerchandisingDraftPayloadSchema.Encoded;
+export type MerchandisingCandidate = typeof SaveStorefrontSearchMerchandisingDraftPayloadSchema.Encoded;
 
 /** What the capabilities read answers that the checks use: what is installed, and usable now, for which scope. */
 export type CapabilitiesFound = Pick<CapabilitiesView, 'installed' | 'scope' | 'usableNow'>;
@@ -417,10 +417,10 @@ export const liveSettingsOwner = (session: StaffSession, runId: string, client: 
       governedAction({
         audience: AUDIENCE,
         candidate,
-        execute: executeSaveSearchMerchandisingDraftWithAuthorization,
+        execute: executeSaveStorefrontSearchMerchandisingDraftWithAuthorization,
         idempotencyKey: idempotencyKey({ runId }, `configuration ${step}`),
         phase: OWNER_PHASE,
-        schema: SaveSearchMerchandisingDraftPayloadSchema,
+        schema: SaveStorefrontSearchMerchandisingDraftPayloadSchema,
         session,
         step,
       }),

@@ -100,6 +100,9 @@ describe('the route table the edge reads from the definition', () => {
       'commerce.search.api.storefront-product-search',
     ];
     expect(listingCalls.filter((call) => pricedListingRepeats.includes(call))).toStrictEqual(pricedListingRepeats);
+    // Only a stocked listing asks Availability; a priced listing never does, so it is not part of the priced budget.
+    const stockOnly = 'commerce.availability.api.current-availability-set';
+    expect(listingCalls).toContain(stockOnly);
     const budgeted = new Map<string, number>([
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 11],
@@ -110,7 +113,7 @@ describe('the route table the edge reads from the definition', () => {
       ['me.read', 2],
       ['products.detail', 12],
       ['products.list', 2 + PRODUCT_SCAN_PAGE_BUDGET * 12],
-      ['search.list', listingCalls.length + pricedListingRepeats.length],
+      ['search.list', listingCalls.filter((call) => call !== stockOnly).length + pricedListingRepeats.length],
     ]);
     for (const routeKey of channelRouteKeys) {
       expect(channelRouteOwnerAttempts(routeKey), routeKey).toBe(

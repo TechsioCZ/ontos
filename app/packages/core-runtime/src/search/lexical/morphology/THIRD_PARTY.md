@@ -3,12 +3,25 @@
 ## What is included
 
 `cs-data-v2.ts` ships Czech word forms derived from Majka "Czech Limited" 2.0 and Czech Wiktionary
-under CC BY-SA 4.0: 52,645 lexemes, data version `2026-12-19.f862df65`, coverage `full`, a
-6,481,779-byte module. `cs-data-v1.ts` (the seed) stays loadable as the superseded version and
-reports coverage `seed`; its text is described below.
+under CC BY-SA 4.0: 52,645 lexemes and 519,313 forms, data version `2026-12-19.f862df65`, coverage
+`full`. `CS_LEXICON_PACK_V2` holds the `CsLexiconData` JSON text compressed with raw deflate at
+level 9 and base64-encoded (`deflate-raw-base64`), with the CC BY-SA 4.0 notice in `notice`.
+`cs-data-v2-part-1.ts` (500,326 bytes) and `cs-data-v2-part-2.ts` (490,954 bytes) each hold at
+most 500,000 base64 characters. The pack comes with the
+generated `cs-data-v2-meta.ts`, which records the data version, coverage, format version, content
+SHA-256 and the lexeme and form counts. `cs-data-v1.ts` (the seed) stays loadable as the superseded
+version and reports coverage `seed`; its text is described below.
 
 The offline converter `scripts/convert-cs-lexicon-sources.mts` and `scripts/build-cs-morphology.mts`
-built `cs-data-v2.ts` from the real sources on 2026-12-19.
+built the V2 modules from the real sources on 2026-12-19.
+
+The federation remote runs from fetched bytes and cannot read adjacent files. `live.ts` bundles
+TypeScript modules because Lean Core follows only JavaScript and TypeScript imports: a JSON import
+prevented it from proving which files run only on Node. Core must also load on workerd and browsers.
+Asynchronous unpacking runs once per process using `Base64` from `effect/encoding`,
+`DecompressionStream('deflate-raw')` and `TextDecoder`, without Node built-ins. Raw deflate avoids
+platform-specific gzip headers on macOS and Linux. Invalid data leaves Czech morphology unavailable
+and scope evidence fold-only.
 
 The files in `tests/fixtures/cs-lexicon/` (`wiktionary.xml`, `source.tsv`, `supplement.tsv`) and
 `MAJKA_FIXTURE_ENTRIES` in `tests/support/cs-lexicon-fixture.ts` are hand-written test data
@@ -68,7 +81,7 @@ Required attribution texts:
 - Czech Wiktionary contributors (https://cs.wiktionary.org), dump cswiktionary-20261201, CC BY-SA 4.0.
 
 The derived data file is CC BY-SA 4.0 and share-alike applies to that file. The notice is written
-into the data module header by `build-cs-morphology.mts --notice <file>`.
+into the data file's `notice` field by `build-cs-morphology.mts --notice <file>`.
 
 Conversion rules:
 
@@ -81,8 +94,9 @@ Conversion rules:
 - seed lemma and part-of-speech pairs are dropped from both sources;
 - Wiktionary contributes only Substantivum (cs) and Adjektivum (cs) tables in the čeština section,
   and only for lemmas Majka lacks;
-- no d2/d3 adjective degree or verb reduction was needed: the module stayed at 6,481,779 bytes,
-  under the 20 MB threshold.
+- no d2/d3 adjective degree or verb reduction was needed: the data first shipped on 2026-12-19 as
+  a 6,481,779-byte module, then as a 753,359-byte Brotli JSON file and finally as raw-deflate
+  TypeScript pack modules that same day. The data version stayed the same.
 
 The real conversion read 3,164,174 Majka entries against the page's 3,393,080
 wordform+lemma+tag triplets (6.7% fewer). They differ because compounds identical to the
@@ -133,9 +147,10 @@ was decided this way on 2026-12-19 by the orchestrator, for the owner.
 
 ## How data is produced
 
-`scripts/build-cs-morphology.mts` converts tab-separated text into a data module. It downloads
-nothing. Input: one lexeme per line: lemma, part of speech (`adjective`, `noun`, `verb`), forms
-separated by spaces or commas, and optionally a fourth column with the negated forms.
+`scripts/build-cs-morphology.mts` converts tab-separated text into a data module or, with
+`--packed`, into a pack module, payload parts and metadata. It downloads nothing. Input:
+one lexeme per line: lemma, part of speech (`adjective`, `noun`, `verb`), forms separated by spaces
+or commas, and optionally a fourth column with the negated forms.
 
 Regenerate the seed module:
 
@@ -148,9 +163,12 @@ Build a larger lexicon from a caller-supplied, signed-off source:
 
 ```
 node scripts/build-cs-morphology.mts --source <lexicon.tsv> --source-date <YYYY-MM-DD> \
-  --coverage full --out src/search/lexical/morphology/cs-data-v<slot>.ts --slot <slot> \
+  --coverage full --packed --out src/search/lexical/morphology/cs-data-v<slot>.ts --slot <slot> \
   [--supplement <supplement.tsv>] [--without-seed] [--notice <file>]
 ```
+
+`--packed --out <file>.ts` writes `<file>.ts`, `<file>-part-<n>.ts` and `<file>-meta.ts` and
+removes stale parts. Without `--packed`, `--out <file>.ts` writes a data module such as `cs-data-v1.ts`.
 
 `--coverage full` is refused unless `--source` names a lexicon that contributes lexemes of its own:
 the seed, alone or with a supplement, is always coverage `seed`. A defect in a row is reported with
@@ -160,13 +178,13 @@ The seed rows are included by default. A lemma and part of speech pair repeated 
 source, or supplement is rejected with the later row’s file and line. Remove the overlapping row
 from the reviewed TSV, or merge the seed vocabulary into the reviewed source and use
 `--without-seed`. The script
-writes unformatted TypeScript; run the repository formatter on the output. A unit test checks that
-`cs-data-v1.ts` is exactly what the script makes from the seed text.
+writes TypeScript formatting the repository formatter accepts; run the formatter on the output. A
+unit test checks that `cs-data-v1.ts` is exactly what the script makes from the seed text.
 
-The data module holds the lookup as it is served: the lexeme identities, the folded forms sorted
-and front-coded, and the lexeme ids of each form. Nothing is folded, parsed or sorted at start.
-The current version is read when the service starts; a superseded version is read only when a
-profile with its identity is first resolved.
+The data holds the lookup as it is served: the lexeme identities, the folded forms sorted and
+front-coded, and the lexeme ids of each form. Nothing is folded, parsed or sorted at start. The
+current version is unpacked and validated when the process starts; a superseded version is read
+only when a profile with its identity is first resolved.
 
 The conversion fails, and writes nothing, when the sources hold no lexeme, when more than 32
 lexemes share one folded form, or when a lexeme identity is longer than 300 characters. The loader
@@ -189,17 +207,17 @@ written. A lexicon is never cut down to fit.
 | Lexemes per form  | 32               | `homonym-limit`    |
 | Lexeme identity   | 300 characters   | `lexeme-id`        |
 
-Memory of one loaded data version is its module text plus the decoded lookup. The lookup is four
-typed arrays and nothing per form: two bytes per code unit of the folded forms, eight bytes per
-form and four bytes per form-lexeme pair. Its size is measured on those arrays and reported as
+Memory of one loaded data version is the module or data text plus the decoded lookup. The lookup is
+four typed arrays and nothing per form: two bytes per code unit of the folded forms, eight bytes
+per form and four bytes per form-lexeme pair. Its size is measured on those arrays and reported as
 `coverage.indexBytes`; the seed takes 1,956 bytes. A process holds the current version and every
 superseded version that an active generation still resolves. Data that breaks a limit loads as
-unavailable with reason `cs-lexicon-<code>`, never as matching without morphology. The
-full-coverage `cs-data-v2.ts` module text is 6,481,779 bytes.
+unavailable with reason `cs-lexicon-<code>`, never as matching without morphology. The full-coverage
+V2 pack, payload parts and metadata total 993,509 bytes.
 
 ## Importing the real sources
 
-The steps below were run on 2026-12-19 and produced `cs-data-v2.ts`.
+The steps below produced the V2 pack, payload parts and metadata on 2026-12-19.
 
 1. Download the sources and convert them. Run from app/packages/core-runtime. The `sed` output
    must name `by-sa/4.0` and link `majka-com.w-lt` in the Czech Limited section; both `shasum`
@@ -217,23 +235,24 @@ shasum -a 256 "$D/wikimedia-legal.html"
 curl -fL --proto '=https' -o "$D/cswiktionary-20261201-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/20261201/cswiktionary-20261201-pages-articles.xml.bz2
 bunzip2 -k "$D"/*.bz2
 node --max-old-space-size=4096 scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-20261201-pages-articles.xml" --downloaded 2026-12-19 --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
-node --max-old-space-size=4096 scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date 2026-12-19 --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
+node --max-old-space-size=4096 scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date 2026-12-19 --coverage full --slot 2 --notice "$D/notice.txt" --packed --out src/search/lexical/morphology/cs-data-v2.ts
 ```
 
-2. Format the output.
-3. Import the new module in `live.ts` and append it to `CS_LEXICON_DATA_VERSIONS`.
+2. Check the generated modules; the builder already formats them.
+3. Import the pack module in `live.ts`, add it to `shippedPacks` and register its metadata in
+   `CS_LEXICON_DATA_VERSIONS`.
 
 The new data version changes the analyzer identity, so every Czech scope gets a new structured
 profile fingerprint and its active generation is rebuilt, while the previous version keeps
-serving the generation in service. Remove the previous module once no active generation uses it.
-The unit tests also run this path with a generated synthetic lexicon of more than 5,000 folded
+serving the generation in service. Remove the previous data file once no active generation uses
+it. The unit tests also run this path with a generated synthetic lexicon of more than 5,000 folded
 forms.
 
 ## Data version
 
 The data version is `<source date>.<first 8 hex digits of the SHA-256 of the coverage, lexeme
 identities, forms and postings>`. It is part of the analyzer identity and of the structured
-profile fingerprint, so new data needs a new generation, and a module edited by hand (including
-its coverage label) does not load. A new data version is added as a new module next to the
-previous one and appended to `CS_LEXICON_DATA_VERSIONS` in `live.ts`; the previous version stays
-loadable until no active generation uses it.
+profile fingerprint, so new data needs a new generation, and a data file edited by hand (including
+its coverage label) does not load. A new version is added as a new data file and meta module next
+to the previous one, registered in `CS_LEXICON_DATA_VERSIONS` and the shipped readers in
+`live.ts`; the previous version stays loadable until no active generation uses it.

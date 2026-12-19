@@ -16,7 +16,7 @@ import {
   ValidationWarningCodeSchema,
 } from '../../../shared/configuration/validation-codes.ts';
 import { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../../shared/configuration/capabilities.ts';
 import type { LexiconBoundsSchema } from '../lexicon/validate.ts';
 import { makeConfigurationRepository } from '../persistence/configuration-persistence.ts';
 import type { RecordValidationInput } from '../persistence/configuration-persistence.ts';

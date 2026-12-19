@@ -33180,6 +33180,82 @@
                                 },
                                 "maxItems": 30,
                                 "description": "Only on a signed-in `retail.pricing: \"one_unit\"` answer whose prices were released: the customer's own price of each relevant Variant and package of the Product, or of an `exactTarget` that choice alone. The same prices order it and match it against a price range. `[]`: this customer has no price for any of them, because Pricing proved there is none, or Catalog hands over none of them to price. Never zero, and no availability."
+                              },
+                              "stock": {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "enum": [
+                                      "IN_STOCK",
+                                      "OUT_OF_STOCK",
+                                      "UNKNOWN"
+                                    ]
+                                  },
+                                  "variants": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "available": {
+                                          "type": "object",
+                                          "properties": {
+                                            "amount": {
+                                              "type": "string",
+                                              "maxLength": 128,
+                                              "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                                            },
+                                            "unitId": {
+                                              "type": "string",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                              "format": "uuid",
+                                              "allOf": [
+                                                {
+                                                  "pattern": "^[^A-Z]*$"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "amount",
+                                            "unitId"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "state": {
+                                          "type": "string",
+                                          "enum": [
+                                            "IN_STOCK",
+                                            "OUT_OF_STOCK",
+                                            "UNKNOWN"
+                                          ]
+                                        },
+                                        "variantId": {
+                                          "type": "string",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                          "format": "uuid",
+                                          "allOf": [
+                                            {
+                                              "pattern": "^[^A-Z]*$"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "state",
+                                        "variantId"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "maxItems": 30
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "variants"
+                                ],
+                                "additionalProperties": false,
+                                "description": "The informational stock of a Product now, never a reservation or purchase promise. `state` is IN_STOCK when a Variant is, OUT_OF_STOCK when all are, otherwise UNKNOWN. Each Variant states its stock and, only when proven, its amount in its own Unit, never summed across Variants."
                               }
                             },
                             "required": [
@@ -33568,6 +33644,44 @@
                                       {
                                         "type": "object",
                                         "properties": {
+                                          "count": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "key": {
+                                            "type": "object",
+                                            "properties": {
+                                              "kind": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "stock"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "kind"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "kind": {
+                                            "type": "string",
+                                            "enum": [
+                                              "in_stock"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "count",
+                                          "key",
+                                          "kind"
+                                        ],
+                                        "additionalProperties": false,
+                                        "description": "The number of Products of a complete answer that are IN_STOCK, never beside a stock filter (which answers facets `unavailable`)."
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
                                           "currencyCode": {
                                             "type": "string",
                                             "pattern": "^[A-Z]{3}$"
@@ -33689,6 +33803,22 @@
                           "enum": [
                             "results"
                           ]
+                        },
+                        "stock": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Present only when stock was asked but Availability could not answer now: no item states stock, and a missing stock is unknown, never zero."
                         }
                       },
                       "required": [
@@ -33865,7 +33995,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: \"unavailable\" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: \"price\" }, kind: \"range\" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `b2b` never combines with `retail`.",
+        "description": "A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: \"one_unit\"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: \"unavailable\" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: \"price\" }, kind: \"range\" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `b2b` never combines with `retail`. B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `retail.pricing` or `b2b`. Under a stock filter facets are unavailable; otherwise a complete answer that asked facets adds one in_stock count.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -34143,6 +34273,24 @@
                           }
                         ],
                         "description": "Signed-in B2C listings with `retail.pricing: \"one_unit\"` only. Matches a Product whose lowest one-unit pre-tax price among the `prices` it shows (those of its relevant Variants and packages; of an exact choice, that choice alone) lies within the bounds, both inclusive. A Product that shows no price (`prices: []`) never matches."
+                      },
+                      "stock": {
+                        "type": "object",
+                        "properties": {
+                          "inStock": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "minimum": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "Requires `stock` and applies only over a complete answer of at most `limit` Products; a larger answer is REQUEST_TOO_LARGE. `inStock` keeps Products in stock. `minimum` keeps Products with an IN_STOCK Variant whose amount, in that Variant's Unit, is at least `minimum`. UNKNOWN never matches."
                       }
                     },
                     "additionalProperties": false
@@ -34204,6 +34352,22 @@
                       "PRICE_ASC",
                       "PRICE_DESC"
                     ]
+                  },
+                  "stock": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "B2C only, never with `retail.pricing` or `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market."
                   }
                 },
                 "required": [
@@ -34260,6 +34424,7 @@
           "INTERNAL_ERROR",
           "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
           "PROFILE_ACCESS_DENIED",
           "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
@@ -34280,9 +34445,10 @@
           "commerce.search.api.storefront-product-search",
           "commerce.customer-context.api.storefront-purchasing-context",
           "commerce.customer-context.api.customer-purchasing-context",
-          "commerce.pricing.api.current-pricing-alternatives"
+          "commerce.pricing.api.current-pricing-alternatives",
+          "commerce.availability.api.current-availability-set"
         ],
-        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
+        "x-ontos-permission": "Registry and Search admit the commerce.storefront-client workload. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront. With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload."
       }
     },
     "/storefront/v1/searches": {
@@ -34866,6 +35032,82 @@
                                       }
                                     ],
                                     "description": "Required choice within this Product. Resolve this exact Variant and, when specified, its selectable package or report failure. Not an optional hint, URL or purchase grant."
+                                  },
+                                  "stock": {
+                                    "type": "object",
+                                    "properties": {
+                                      "state": {
+                                        "type": "string",
+                                        "enum": [
+                                          "IN_STOCK",
+                                          "OUT_OF_STOCK",
+                                          "UNKNOWN"
+                                        ]
+                                      },
+                                      "variants": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "available": {
+                                              "type": "object",
+                                              "properties": {
+                                                "amount": {
+                                                  "type": "string",
+                                                  "maxLength": 128,
+                                                  "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                                                },
+                                                "unitId": {
+                                                  "type": "string",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                                  "format": "uuid",
+                                                  "allOf": [
+                                                    {
+                                                      "pattern": "^[^A-Z]*$"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "amount",
+                                                "unitId"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "state": {
+                                              "type": "string",
+                                              "enum": [
+                                                "IN_STOCK",
+                                                "OUT_OF_STOCK",
+                                                "UNKNOWN"
+                                              ]
+                                            },
+                                            "variantId": {
+                                              "type": "string",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                              "format": "uuid",
+                                              "allOf": [
+                                                {
+                                                  "pattern": "^[^A-Z]*$"
+                                                }
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "state",
+                                            "variantId"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "maxItems": 30
+                                      }
+                                    },
+                                    "required": [
+                                      "state",
+                                      "variants"
+                                    ],
+                                    "additionalProperties": false,
+                                    "description": "The informational stock of a Product now, never a reservation or purchase promise. `state` is IN_STOCK when a Variant is, OUT_OF_STOCK when all are, otherwise UNKNOWN. Each Variant states its stock and, only when proven, its amount in its own Unit, never summed across Variants."
                                   }
                                 },
                                 "required": [
@@ -34899,6 +35141,22 @@
                           "enum": [
                             "results"
                           ]
+                        },
+                        "stock": {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "unavailable"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Present only when stock was asked but Availability could not answer now: no item states stock, and a missing stock is unknown, never zero."
                         }
                       },
                       "required": [
@@ -35077,7 +35335,7 @@
             }
           }
         },
-        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones.",
+        "description": "A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. `cursor` and `limit` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its `disabled` state; `groupOrder` names the three groups in the configured order. On the B2C Channel, `retail` with Ontos-Customer-Session on every page selects a Retail profile of the signed-in customer: Customer Context proves the selection, Commerce Search answers only the Products Assortment discloses for that profile, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. `retail` never combines with `b2b`. On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered. Categories and Content stay the public ones. B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `retail.pricing` or `b2b`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -35115,6 +35373,33 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 1024
+                  },
+                  "filters": {
+                    "type": "object",
+                    "properties": {
+                      "stock": {
+                        "type": "object",
+                        "properties": {
+                          "inStock": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "minimum": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "pattern": "^(?:0|[1-9]\\d*)(?:\\.\\d*[1-9])?$"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "Requires `stock` and applies only over a complete answer of at most `limit` Products; a larger answer is REQUEST_TOO_LARGE. `inStock` keeps Products in stock. `minimum` keeps Products with an IN_STOCK Variant whose amount, in that Variant's Unit, is at least `minimum`. UNKNOWN never matches."
+                      }
+                    },
+                    "required": [
+                      "stock"
+                    ],
+                    "additionalProperties": false
                   },
                   "limit": {
                     "type": "integer",
@@ -35157,6 +35442,22 @@
                     ],
                     "additionalProperties": false,
                     "description": "Select signed-in B2C discovery for one Retail profile of the signed-in customer. Requires Ontos-Customer-Session on every request; refused on B2B. Omit for Guest discovery. Answers only what that profile may see, never prices."
+                  },
+                  "stock": {
+                    "type": "object",
+                    "properties": {
+                      "marketId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 300,
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$"
+                      }
+                    },
+                    "required": [
+                      "marketId"
+                    ],
+                    "additionalProperties": false,
+                    "description": "B2C only, never with `retail.pricing` or `b2b`: asks the informational stock of each listed Product's Variants now, read by Availability in this Market's display purchasing context. Reserves nothing. With `retail`, the same Market."
                   }
                 },
                 "required": [
@@ -35214,6 +35515,7 @@
           "INTERNAL_ERROR",
           "ORIGIN_NOT_ALLOWED",
           "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
           "PROFILE_ACCESS_DENIED",
           "PROFILE_RECONCILIATION_REQUIRED",
           "REQUEST_INVALID",
@@ -35227,13 +35529,15 @@
           "STOREFRONT_NOT_CURRENT",
           "STOREFRONT_NOT_PERMITTED"
         ],
-        "x-ontos-owner-attempt-budget": 3,
+        "x-ontos-owner-attempt-budget": 5,
         "x-ontos-owner-operations": [
           "commerce.storefront-registry.api.current-storefront-application",
           "commerce.customer-context.api.issue-storefront-discovery-proof",
-          "commerce.search.api.storefront-search"
+          "commerce.search.api.storefront-search",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "commerce.availability.api.current-availability-set"
         ],
-        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront."
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor. With retail, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and retail.profile.read on the selected profile. With b2b, Customer Context requires commerce.customer-context.issue-storefront-discovery-proof.read and an ACTIVE counterparty.profile.read grant of the selected company for this storefront. With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload."
       }
     },
     "/storefront/v1/search-suggestions": {

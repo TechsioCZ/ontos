@@ -69,8 +69,10 @@ const sharedStaffCapabilities = [
   'commerce.content.revision.save',
   'commerce.content.publication.publish',
   'commerce.content.selection.change',
-  'commerce.search.search-configuration-draft.save',
-  'commerce.search.search-configuration.validate',
+  'commerce.search.storefront-search-configuration-draft.save',
+  'commerce.search.tenant-search-configuration-draft.save',
+  'commerce.search.storefront-search-configuration.validate',
+  'commerce.search.tenant-search-configuration.validate',
   'commerce.search.storefront-search-configuration.activate',
   // Every seller models its own measured Variant Axis: Units, an attribute, a typed Product and its Variants.
   'commerce.catalog.configuration-unit.create',
@@ -84,8 +86,10 @@ const sharedStaffCapabilities = [
 ];
 const grantedCapabilityKeys = [
   ...sharedStaffCapabilities,
-  'commerce.search.search-lexicon-draft.save',
-  'commerce.search.search-merchandising-draft.save',
+  'commerce.search.storefront-search-lexicon-draft.save',
+  'commerce.search.tenant-search-lexicon-draft.save',
+  'commerce.search.storefront-search-merchandising-draft.save',
+  'commerce.search.tenant-search-merchandising-draft.save',
   'commerce.search.tenant-search-configuration.activate',
   'commerce.search.search-configuration-revisions.read',
   'commerce.search.search-configuration-current.read',

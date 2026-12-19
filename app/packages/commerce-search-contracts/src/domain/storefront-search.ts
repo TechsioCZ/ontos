@@ -1,4 +1,8 @@
+import { CATALOG_SEARCH_PRICING_TARGET_LIMIT } from '@app/catalog-selection-contracts/catalog-search-pricing';
+import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
+import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
+import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { GuestStorefrontDiscoveryContextRequestSchema } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';
 import { Schema } from 'effect';
 
@@ -115,6 +119,11 @@ export const storefrontSearchPageFields = {
   cursor: Schema.optionalKey(StorefrontSearchCursorSchema),
   languageTag: StorefrontSearchLanguageTagSchema,
   pageSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 24, minimum: 1 }))),
+  /**
+   * Search names each listed Product's Variants and their Units so that the storefront edge can ask Availability;
+   * Search reads and keeps no stock.
+   */
+  stock: Schema.optionalKey(Schema.Literal('current')),
 };
 
 /**
@@ -175,16 +184,83 @@ export const StorefrontSearchRestartSchema = Schema.Struct({ state: Schema.Liter
 /** Only an explicit effective Tenant or Storefront setting turns a group off; readiness never does. */
 export const StorefrontSearchDisabledSchema = Schema.Struct({ state: Schema.Literal(disabledState) });
 
+/**
+ * Catalog's catalog-retail-search-pricing roster for the listed Products: each Product's Variants and their Units,
+ * which the storefront edge hands to Availability. Control states state why there is no roster, never an empty one.
+ */
+export const StorefrontStockRosterSchema = Schema.Union([
+  Schema.Struct({
+    products: Schema.Array(
+      Schema.Struct({
+        productRef: ProductRefSchema,
+        variants: Schema.Array(Schema.Struct({ unitRef: ProductUnitRefSchema, variantRef: VariantRefSchema })),
+      }),
+    ).check(Schema.isMaxLength(24)),
+    state: Schema.Literal('named'),
+  }),
+  Schema.Struct({ state: Schema.Literal('too_many') }),
+  Schema.Struct({ state: Schema.Literal('unavailable') }),
+]);
+export type StorefrontStockRoster = typeof StorefrontStockRosterSchema.Type;
+
+type StockRosterHits = readonly {
+  readonly identity: {
+    readonly productRef: { readonly resourceId: string; readonly tenantId: string };
+  };
+}[];
+
+/**
+ * A named roster covers every hit, in hit order, with the Product's own Variants and Units; no Product repeats a
+ * Variant, and all of them fit one Availability set read. Other roster states carry no Product names to check.
+ */
+export const stockRosterMatchesHits = Schema.makeFilter(
+  ({ hits, stock }: { readonly hits: StockRosterHits; readonly stock?: StorefrontStockRoster | undefined }) => {
+    if (stock === undefined || stock.state !== 'named') {
+      return true;
+    }
+    const { products } = stock;
+    if (
+      products.length !== hits.length ||
+      !products.every(({ productRef }, index) => {
+        const hit = hits[index]?.identity.productRef;
+        return hit !== undefined && hit.tenantId === productRef.tenantId && hit.resourceId === productRef.resourceId;
+      })
+    ) {
+      return 'Expected one roster entry per hit, in hit order, naming the hit Product';
+    }
+    let variants = 0;
+    for (const { productRef, variants: productVariants } of products) {
+      const keys = new Set<string>();
+      for (const { unitRef, variantRef } of productVariants) {
+        if (variantRef.tenantId !== productRef.tenantId || unitRef.tenantId !== productRef.tenantId) {
+          return 'Every Variant and Unit of a roster Product must belong to the Tenant of that Product';
+        }
+        const key = `${variantRef.tenantId}:${variantRef.resourceId}`;
+        if (keys.has(key)) {
+          return 'A Product names each Variant at most once in its roster';
+        }
+        keys.add(key);
+      }
+      variants += productVariants.length;
+    }
+    return (
+      variants <= CATALOG_SEARCH_PRICING_TARGET_LIMIT ||
+      'A named stock roster holds at most one Availability set of Variants'
+    );
+  },
+);
+
 export const StorefrontSearchProductPageSchema = Schema.Struct({
   hits: DiscoveryProductHitsSchema,
   next: storefrontSearchPageFields.cursor,
+  stock: Schema.optionalKey(StorefrontStockRosterSchema),
   total: Schema.optionalKey(
     Schema.Struct({
       kind: Schema.Literal('exact'),
       value: Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 0 })),
     }),
   ),
-});
+}).check(stockRosterMatchesHits);
 
 const readyGroup = <Hits extends Schema.Top>(hits: Hits) => Schema.Struct({ hits, state: Schema.Literal(readyState) });
 export const StorefrontSearchCategoriesReadySchema = CommerceSearchCategoryHitSchema.pipe(Schema.Array, readyGroup);
@@ -204,7 +280,9 @@ export const StorefrontFullSearchResultsSchema = Schema.Struct({
   categories: Schema.Union([StorefrontSearchCategoriesReadySchema, StorefrontSearchDisabledSchema]),
   content: Schema.Union([StorefrontSearchContentReadySchema, StorefrontSearchDisabledSchema]),
   groupOrder: StorefrontSearchGroupOrderSchema,
-  products: Schema.Struct({ ...StorefrontSearchProductPageSchema.fields, state: Schema.Literal(readyState) }),
+  products: Schema.Struct({ ...StorefrontSearchProductPageSchema.fields, state: Schema.Literal(readyState) }).check(
+    stockRosterMatchesHits,
+  ),
   state: Schema.Literal('results'),
 });
 

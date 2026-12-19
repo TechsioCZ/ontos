@@ -6,6 +6,7 @@ import { availabilityManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { currentAvailabilityRead } from './src/api/current-availability.read.ts';
 import { publicationAvailabilityRead } from './src/api/publication-availability.read.ts';
+import { currentAvailabilitySetRead } from './src/api/current-availability-set.read.ts';
 // </generated-module-registration-imports>
 
 export const availabilityRegistration = defineVerticalRuntimeRegistration({
@@ -17,6 +18,7 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
     api: {
       // <generated-module-registration-apis>
       'current-availability': () => import('@app/availability-contracts/current-availability/client'),
+      'current-availability-set': () => import('@app/availability-contracts/current-availability-set/client'),
       'publication-availability': () => import('@app/availability-contracts/publication-availability/client'),
       // </generated-module-registration-apis>
     },
@@ -46,6 +48,7 @@ export const availabilityRegistration = defineVerticalRuntimeRegistration({
     // <generated-module-registration-reads>
     currentAvailabilityRead,
     publicationAvailabilityRead,
+    currentAvailabilitySetRead,
     // </generated-module-registration-reads>
   ],
 });

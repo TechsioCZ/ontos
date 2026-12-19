@@ -7,7 +7,7 @@ import type {
   CommerceSearchContentHit,
 } from '@app/commerce-search-contracts/domain/identity';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
-import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
+import type { CommerceSearchCapabilityStates } from '../../shared/configuration/capabilities.ts';
 import {
   copyConfiguration,
   readVerifiedDiscoveryPage,
@@ -20,7 +20,13 @@ import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
 import { noteGuestRefusal } from './guest-timing.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
-import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
+import {
+  assembleProducts,
+  ensureGroupRelease,
+  pageStockRoster,
+  productQueryInput,
+  publicProductPage,
+} from './listing.ts';
 import type {
   BindingError,
   GroupQueryContext,
@@ -219,6 +225,16 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         products: publicProductPage(result.page, hits),
       });
       yield* ensureGroupRelease(observation);
+      if (intent.stock === 'current' && response.state === 'results' && 'categories' in response) {
+        const stock = yield* pageStockRoster(
+          options.stockRoster,
+          binding.configuration.options,
+          observation.page.hits,
+          hits,
+          observation.identity.catalogBasis,
+        );
+        return { ...response, products: { ...response.products, stock } };
+      }
       return response;
     });
     if (context.retail !== undefined) {
