@@ -4,7 +4,8 @@ status: accepted
 
 # ADR-0042: Core Media executes content disposal and keeps a tombstone
 
-Accepted by the Product Owner for [#1558](https://github.com/TechsioCZ/ontos/issues/1558). It amends
+Approved by the person directing this delivery, 2026-12-18, for
+[#1558](https://github.com/TechsioCZ/ontos/issues/1558). It amends
 [ADR-0031](0031-core-media-launch-single-version-current.md) on deletion only: one Media Asset still
 has exactly one logical version, and there is still no version history.
 
