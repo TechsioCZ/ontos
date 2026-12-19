@@ -366,6 +366,22 @@ export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, 
     const token = await requestToken(origin, principalId, secret);
     step.token = token.status;
     if (token.status !== 200 || token.token === undefined) fail(`${clientName} client_credentials answered HTTP ${token.status}`);
+    if (b2b) {
+      // Inventory only: a human operator owns the proof key, relay bindings and sending policy.
+      const appEntries = await store.list(config.services.app);
+      const owners = single(appEntries, 'ONTOS_OWNER_SECRETS_JSON', 'app');
+      let settings;
+      try {
+        settings = owners === undefined ? {} : JSON.parse(owners.content)['commerce-customer-context'] ?? {};
+      } catch {
+        fail('Invalid Commerce owner configuration');
+      }
+      for (const name of ['COMMERCE_INVITATION_PROOF_SEAL_KEY', 'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
+        'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES', 'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES']) {
+        const value = settings[name] ?? single(appEntries, name, 'app')?.content;
+        log(`${storefront.service}: ${name} ${typeof value === 'string' && value.trim() ? 'present (not verified)' : 'absent'}`);
+      }
+    }
     const prove = b2b ? proveB2b : relayFrom;
     step.registeredOrigin = await prove(origin, token.token, storefront.origin);
     step.unregisteredOrigin = await prove(origin, token.token, UNREGISTERED_ORIGIN);
