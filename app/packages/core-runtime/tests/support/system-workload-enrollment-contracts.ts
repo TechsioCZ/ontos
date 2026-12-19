@@ -99,15 +99,13 @@ const contractOf = (input: {
   return { contract, expectedAppId: contract.deployment.appId };
 };
 
-const catalogOf = (published: {
-  readonly receiverCalls: readonly OntosRegisteredWorkloadCallInput[];
-  readonly workerCalls: readonly OntosRegisteredWorkloadCallInput[];
-}) =>
+/** The installed catalog: `enrollment.absent` is not part of it. */
+export const enrollmentCatalog = () =>
   buildInstalledModuleCatalog([
-    contractOf({ calls: published.workerCalls, moduleId: enrollmentWorkerModule, systemWorkloads: [enrollmentJob] }),
+    contractOf({ calls: workerCalls, moduleId: enrollmentWorkerModule, systemWorkloads: [enrollmentJob] }),
     contractOf({
       actions: [receivingAction(receiverModule, writeRecord, receiverWrite)],
-      calls: published.receiverCalls,
+      calls: receiverCalls,
       moduleId: receiverModule,
     }),
     contractOf({
@@ -123,16 +121,6 @@ const catalogOf = (published: {
       systemWorkloads: [enrollmentDormantJob],
     }),
   ]);
-
-/** The installed catalog: `enrollment.absent` is not part of it. */
-export const enrollmentCatalog = () => catalogOf({ receiverCalls, workerCalls });
-
-/** A later release of the same modules: the job no longer calls the dormant receiver, and the receiver reads nothing. */
-export const enrollmentReducedCatalog = () =>
-  catalogOf({
-    receiverCalls: receiverCalls.filter(({ workloadKey }) => workloadKey !== readerRead),
-    workerCalls: workerCalls.filter(({ workloadKey }) => workloadKey !== dormantWrite),
-  });
 
 /** The modules the Tenant of the tests has active at first: the dormant one is not. */
 export const enrollmentActiveModules = [readerModule, receiverModule, enrollmentWorkerModule] as const;
