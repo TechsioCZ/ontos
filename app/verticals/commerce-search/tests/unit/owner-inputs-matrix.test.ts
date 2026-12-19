@@ -8,7 +8,7 @@ const document = readFileSync(
   'utf-8',
 );
 
-const section = (heading: string) => {
+const documentSection = (heading: string) => {
   const start = document.indexOf(`\n## ${heading}\n`);
   expect(start).toBeGreaterThan(-1);
   const end = document.indexOf('\n## ', start + 1);
@@ -21,7 +21,7 @@ const cellsOf = (line: string) =>
     .slice(1, -1)
     .map((cell) => cell.trim());
 
-const table = (text: string, firstHeader: string) => {
+const documentTable = (text: string, firstHeader: string) => {
   const lines = text.split('\n');
   const start = lines.findIndex((line) => line.startsWith('|') && line.split('|')[1]?.trim() === firstHeader);
   expect(start).toBeGreaterThan(-1);
@@ -58,8 +58,8 @@ const requiredColumns = [
 
 describe('Commerce Search owner input matrix', () => {
   it('gives every approved type and supporting owner every required field', () => {
-    const matrix = section('Approved types and supporting owners');
-    const { header: typeHeader, rows: typeRows } = table(matrix, 'Type');
+    const ownerMatrix = documentSection('Approved types and supporting owners');
+    const { header: typeHeader, rows: typeRows } = documentTable(ownerMatrix, 'Type');
     expect(typeHeader).toEqual([
       'Type',
       'Read key',
@@ -80,7 +80,7 @@ describe('Commerce Search owner input matrix', () => {
       expect(cell(row, 'E2E test or absence'), `${cell(row, 'Type')} E2E test or absence`).toMatch(e2eOrAbsence);
     }
 
-    const { header: ownerHeader, rows: ownerRows } = table(matrix, 'Owner');
+    const { header: ownerHeader, rows: ownerRows } = documentTable(ownerMatrix, 'Owner');
     expect(ownerHeader).toEqual(['Owner', ...requiredColumns]);
     expect(ownerRows.map((row) => cell(row, 'Owner'))).toEqual(
       expect.arrayContaining([
@@ -107,8 +107,8 @@ describe('Commerce Search owner input matrix', () => {
   });
 
   it('hands every gap to its owner module and an existing tracking issue, without claiming no issue', () => {
-    const gaps = section('Gaps');
-    const { rows } = table(gaps, 'Gap');
+    const gaps = documentSection('Gaps');
+    const { rows } = documentTable(gaps, 'Gap');
     for (const row of rows) {
       const gap = cell(row, 'Gap');
       expect(gap, 'gap name').toBeTruthy();
@@ -120,4 +120,44 @@ describe('Commerce Search owner input matrix', () => {
       expect(handoff, `${gap} must not claim no issue`).not.toMatch(/\bno issue\b/iu);
     }
   });
+});
+
+const startHeading = '## Price and Availability matrix';
+const nextHeading = '## What a shopper may see of each Catalog field';
+const matrix = document.slice(document.indexOf(startHeading), document.indexOf(nextHeading));
+
+const dimensions = [
+  'Optional display',
+  'Price range',
+  'Price ASC / DESC',
+  'Filter',
+  'Exact selection, quantity, unit, currency, tax and customer basis',
+  'Unavailable',
+  'Missing',
+  'Indirect disclosure',
+] as const;
+
+const section = (heading: string) => {
+  const start = matrix.indexOf(heading);
+  expect(start, heading).toBeGreaterThanOrEqual(0);
+  const rest = matrix.slice(start + heading.length);
+  const next = rest.indexOf('\n### ');
+  return next === -1 ? rest : rest.slice(0, next);
+};
+
+it('separates Price and Availability across display, range, sort, filter, exact basis, unavailable, missing and indirect disclosure', () => {
+  expect(matrix).not.toBe('');
+  for (const heading of ['### Price', '### Availability'] as const) {
+    const table = section(heading);
+    const rows = table
+      .split('\n')
+      .filter((line) => line.startsWith('|'))
+      .map((line) => line.split('|')[1]?.trim());
+    for (const dimension of dimensions) {
+      expect(rows, `${heading}: ${dimension}`).toContain(dimension);
+    }
+  }
+  for (const issue of ['#895', '#1422', '#874'] as const) {
+    expect(matrix, issue).toContain(issue);
+  }
 });
