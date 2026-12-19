@@ -70,6 +70,7 @@ import {
   runDiscoveryProductsOnly,
   verifyDiscoveryPolicyIsolation,
 } from './commerce-search-discovery-groups.mts';
+import { observeDiscoveryGroupLexical } from './commerce-search-discovery-group-lexical.mts';
 import { discoveryEnglish, discoveryExpectedFacts } from './commerce-search-discovery-expected.mts';
 import { runDiscoveryDiagnostics } from './commerce-search-discovery-diagnostics.mts';
 import { runDiscoveryPackage, verifyDiscoveryCodeAttribution } from './commerce-search-discovery-code-evidence.mts';
@@ -780,8 +781,12 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
     transcript: host.edgeTranscript.pipe(Effect.map((text) => text.slice(offset))),
     verifyNoHistory,
   });
+  // The runner's promotion already pointed this slice at the serving Category and Content units of the shipped
+  // defaults (promote_lane waits for them), so groups are asked before activation; no pointers answers SEARCH_UNAVAILABLE (#1639 #1769).
   const groups = { ...client, ...categories, catalog, content, limitProductIds, projectionRevision };
   const groupsProof = yield* runDiscoveryGroups(groups);
+  yield* Effect.logInfo('D26 scenario H3-LEXICAL: Category and Content typo');
+  yield* observeDiscoveryGroupLexical({ bearer: client.bearer, d24BaseUrl: groups.d24BaseUrl });
   const staffRefusalProof = yield* runDiscoveryStaffRefusal({
     ...client,
     catalog,
