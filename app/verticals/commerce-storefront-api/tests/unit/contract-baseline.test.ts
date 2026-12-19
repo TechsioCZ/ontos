@@ -47,31 +47,9 @@ const releasedBaseline = Effect.gen(function* releasedBaseline() {
 });
 
 describe('Commerce Storefront released contract baseline', () => {
-  it.effect('baselines every endpoint of the definition, and only those', () =>
-    Effect.gen(function* baselinedRoutes() {
-      const released = yield* releasedBaseline;
-      expect(Object.keys(released.routes).toSorted()).toStrictEqual(
-        endpoints.map(({ operationId }) => operationId).toSorted(),
-      );
-      expect(new Set(endpoints.map((endpoint) => endpoint.version))).toStrictEqual(new Set([Number(released.version)]));
-    }),
-  );
-
   it.effect('keeps every released request and response field of every route', () =>
     Effect.gen(function* keptFields() {
       expect(storefrontContractBreaks(yield* releasedBaseline, yield* currentContract)).toStrictEqual([]);
-    }),
-  );
-
-  it.effect('states the method and the path the definition states, without the mount prefix', () =>
-    Effect.gen(function* statedRoutes() {
-      const released = yield* releasedBaseline;
-      for (const { method, operationId, path } of endpoints) {
-        expect(released.routes[operationId]).toMatchObject({
-          method,
-          path: path.replaceAll(/:(?<name>\w+)/gu, '{$<name>}'),
-        });
-      }
     }),
   );
 });

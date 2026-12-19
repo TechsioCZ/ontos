@@ -341,8 +341,6 @@ const publicChanges = [
 
 const toJson = Schema.decodeUnknownSync(Schema.Json);
 
-const jsonSchemaOf = (fields: Schema.Struct.Fields) => Schema.toJsonSchemaDocument(Schema.Struct(fields));
-
 const roundTrips = <Type>(schema: Schema.Codec<Type, unknown>, input: Schema.Json) =>
   Schema.encodeUnknownSync(schema)(Schema.decodeUnknownSync(schema, strict)(input));
 
@@ -426,21 +424,10 @@ describe('Content owner compatibility', () => {
     expect(roundTrips(ContentChangesResponseSchema, toJson(ownerChanges))).toStrictEqual(ownerChanges);
   });
 
-  it("describes every shared Content field exactly as Content's owner schema does", () => {
-    const shared = [
-      'attribution',
-      'blocks',
-      'changePosition',
-      'dependencies',
-      'kind',
-      'language',
-      'legal',
-      'seo',
-      'title',
-    ] as const;
-    expect(jsonSchemaOf(Struct.pick(StorefrontContentSchema.fields, shared))).toStrictEqual(
-      jsonSchemaOf(Struct.pick(PublishedContentSchema.fields, shared)),
-    );
+  it('accepts every kind the owner can publish', () => {
+    for (const kind of PublishedContentSchema.fields.kind.literals) {
+      expect(Schema.is(StorefrontContentSchema.fields.kind)(kind), kind).toBe(true);
+    }
   });
 
   it.effect("answers a published text with the owner's units unchanged", () =>

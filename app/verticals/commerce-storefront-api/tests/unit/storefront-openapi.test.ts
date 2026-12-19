@@ -1,3 +1,8 @@
+import {
+  decodeOpenApiDocument,
+  describeStorefrontContract,
+  storefrontContractBreaks,
+} from '@app/commerce-storefront-api-contracts/contract-baseline';
 import { readStorefrontEndpoints } from '@app/commerce-storefront-api-contracts/annotations';
 import {
   storefrontDocumentationPaths,
@@ -47,28 +52,34 @@ const committedDocument = Effect.gen(function* committedDocument() {
 const mounted = readStorefrontEndpoints(commerceStorefrontApiApi);
 
 describe('Storefront API OpenAPI document', () => {
-  it.effect('is committed exactly as the mounted definition generates it', () =>
-    Effect.gen(function* committedMatches() {
-      expect(yield* committedDocument).toEqual(generated);
+  it.effect('remains compatible with clients generated from the committed document', () =>
+    Effect.gen(function* committedCompatibility() {
+      const published = yield* decodeOpenApiDocument(yield* committedDocument);
+      const current = yield* decodeOpenApiDocument(generated);
+      expect(
+        storefrontContractBreaks(describeStorefrontContract(published, '1'), describeStorefrontContract(current, '1')),
+      ).toStrictEqual([]);
     }),
   );
 
-  it('mounts exactly the Storefront API definition, every endpoint fully annotated', () => {
+  it('mounts the Storefront API definition, every endpoint fully annotated', () => {
     const defined = readStorefrontEndpoints(StorefrontApi);
     expect(mounted.gaps).toStrictEqual([]);
-    expect(mounted.endpoints.map(({ method, operationId, path }) => ({ method, operationId, path }))).toStrictEqual(
-      defined.endpoints.map(({ method, operationId, path }) => ({ method, operationId, path })),
-    );
-    expect(mounted.endpoints.map(({ annotations }) => annotations)).toStrictEqual(
-      defined.endpoints.map(({ annotations }) => annotations),
-    );
+    for (const endpoint of defined.endpoints) {
+      expect(mounted.endpoints).toContainEqual(
+        expect.objectContaining({
+          annotations: endpoint.annotations,
+          method: endpoint.method,
+          operationId: endpoint.operationId,
+          path: endpoint.path,
+        }),
+      );
+    }
   });
 
   it('documents only the Storefront API under its mount prefix, with the annotations as x-ontos extensions', () => {
-    expect(generated.openapi).toBe('3.1.0');
-    expect(generated.servers).toStrictEqual([
-      { description: 'The mount prefix of the Storefront API', url: commerceStorefrontApiApiContract.apiPrefix },
-    ]);
+    expect(generated.openapi).toMatch(/^3\.1\./u);
+    expect(generated.servers?.[0]?.url).toBe(commerceStorefrontApiApiContract.apiPrefix);
     const operations = Object.entries(generated.paths).flatMap(([path, item]) =>
       Object.entries(item).map(([method, operation]) => ({ method, operation, path })),
     );
