@@ -25,6 +25,30 @@ const expectUnreadable = (read: CsLexiconRead, code: string): void => {
   expect(read).toMatchObject({ code, kind: 'invalid' });
 };
 
+it.effect('reads a pack as unreadable data on a host without DecompressionStream', () =>
+  Effect.gen(function* missingDecompressionStream() {
+    const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
+    const { metadata, pack } = packCsLexicon(CS_LEXICON_DATA_V1, coverage, NOTICE);
+    const result = yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const saved = globalThis.DecompressionStream;
+        Reflect.deleteProperty(globalThis, 'DecompressionStream');
+        return saved;
+      }),
+      () => unpackCsLexicon(pack, metadata),
+      (saved) =>
+        Effect.sync(() => {
+          Reflect.defineProperty(globalThis, 'DecompressionStream', {
+            configurable: true,
+            value: saved,
+            writable: true,
+          });
+        }),
+    );
+    expectUnreadable(result, 'data');
+  }),
+);
+
 it.effect('packs and unpacks the lexicon data with matching metadata and lookup', () =>
   Effect.gen(function* roundTripPack() {
     const { coverage } = yield* loadCsLexicon(CS_LEXICON_DATA_V1);
