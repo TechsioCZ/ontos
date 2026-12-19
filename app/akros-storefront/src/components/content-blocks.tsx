@@ -75,42 +75,62 @@ export const ArticleDate = ({ date }: { date: string | undefined }) => {
   );
 };
 
-const Table = ({ block }: { block: Extract<ArticleBlock, { type: "comparisonTable" }> }) => (
-  <div className="sf-article-table">
-    <table>
-      {block.caption && (
-        <caption>
-          <Spans owner="caption" spans={block.caption} />
-        </caption>
+const Table = ({ block }: { block: Extract<ArticleBlock, { type: "comparisonTable" }> }) => {
+  const labels = block.rows.some((row) => row.label !== undefined || row.unit !== undefined);
+  const headers = block.columns.some(
+    (column) => column.header !== undefined || column.unit !== undefined,
+  );
+  const richHeader = block.firstRowIsHeader ? block.rows[0] : undefined;
+  const renderRow = (row: (typeof block.rows)[number]) => (
+    <tr key={row.rowId}>
+      {labels && (
+        <th scope="row">
+          {row.label}
+          {row.unit !== undefined && ` (${row.unit})`}
+        </th>
       )}
-      <thead>
-        <tr>
-          <th scope="col">Parametr</th>
-          {block.columns.map((column) => (
-            <th key={column.key} scope="col">
-              {column.header}
-              {column.unit !== undefined && ` (${column.unit})`}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {block.rows.map((row) => (
-          <tr key={row.rowId}>
-            <th scope="row">
-              {row.label}
-              {row.unit !== undefined && ` (${row.unit})`}
-            </th>
-            {block.columns.map(({ key }) => {
-              const cell = Object.hasOwn(row.cells, key) ? row.cells[key] : undefined;
-              return <td key={key}>{cell && <Spans owner={key} spans={cell} />}</td>;
-            })}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-);
+      {block.columns.map(({ key }) => {
+        const cell = Object.hasOwn(row.cells, key) ? row.cells[key] : undefined;
+        const value = cell && <Spans owner={key} spans={cell} />;
+        return row === richHeader ? (
+          <th key={key} scope="col">
+            {value}
+          </th>
+        ) : (
+          <td key={key}>{value}</td>
+        );
+      })}
+    </tr>
+  );
+  return (
+    <div className="sf-article-table">
+      <table>
+        {block.caption && (
+          <caption>
+            <Spans owner="caption" spans={block.caption} />
+          </caption>
+        )}
+        {(headers || richHeader) && (
+          <thead>
+            {headers && (
+              <tr>
+                {labels && <th scope="col">Parametr</th>}
+                {block.columns.map((column) => (
+                  <th key={column.key} scope="col">
+                    {column.header}
+                    {column.unit !== undefined && ` (${column.unit})`}
+                  </th>
+                ))}
+              </tr>
+            )}
+            {richHeader && renderRow(richHeader)}
+          </thead>
+        )}
+        <tbody>{block.rows.slice(richHeader ? 1 : 0).map(renderRow)}</tbody>
+      </table>
+    </div>
+  );
+};
 
 const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResult" }> }) => (
   <aside className="sf-article-banner">

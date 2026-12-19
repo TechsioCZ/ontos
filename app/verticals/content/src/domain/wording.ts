@@ -51,9 +51,14 @@ const blockLinesRecording = (urls: Set<ExternalUrl>): ((block: PlacedBlock) => I
   const tableLines = function* tableLines({ caption, columns, rows }: Table) {
     yield optionalSpans(caption);
     for (const row of rows) {
-      yield withUnit(row.label, row.unit);
+      yield row.label === undefined ? row.unit : withUnit(row.label, row.unit);
       for (const column of columns) {
         const cell = row.cells[column.key];
+        if (column.header === undefined) {
+          yield column.unit;
+          yield optionalSpans(cell);
+          continue;
+        }
         const header = `${withUnit(column.header, column.unit)}:`;
         yield cell === undefined ? header : `${header} ${spansWording(cell)}`;
       }

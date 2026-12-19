@@ -1,5 +1,6 @@
 import { MediaDialog } from './media/media-dialog.tsx';
 import { placementNode } from './media/placement.ts';
+import { tableButtons } from './table/toolbar.tsx';
 import { FormInput } from '@app/admin-ui/form-controls';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
@@ -154,6 +155,7 @@ export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: 
               setMediaOpen(true);
               return true;
             })}
+          {!compact && tableButtons(editor, button)}
           {button('Odkaz', '↗ Odkaz', link, editor.isActive('link'), heading)}
           {button('Zpět', '↶', () => editor.chain().focus().undo().run(), false, !editor.can().undo())}
           {button('Znovu', '↷', () => editor.chain().focus().redo().run(), false, !editor.can().redo())}

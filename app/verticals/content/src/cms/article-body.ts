@@ -1,4 +1,5 @@
 import { placementNode } from './media/placement.ts';
+import { readTable, tableContent } from './table/mapping.ts';
 import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import { ContentLinkSchema } from '@app/content-contracts/document/inline';
 import { SecureRandom } from 'effect/crypto';
@@ -43,6 +44,7 @@ export const editorDocument = (blocks: readonly ContentBlock[]): JSONContent => 
           return Match.value(block).pipe(
             Match.discriminators('type')({
               bulletList: ({ items }) => ({ attrs, content: items.map(listItem), type: 'bulletList' }),
+              comparisonTable: (table) => ({ attrs, content: tableContent(table, inline), type: 'table' }),
               heading: ({ level, text }) => ({
                 attrs: { ...attrs, level },
                 content: [{ text, type: 'text' }],
@@ -112,6 +114,14 @@ export const contentBlocks = (doc: JSONContent): ContentBlock[] => {
     };
     if ((node.type === 'card' || node.type === 'mediaPlacement') && original !== null) {
       return [{ ...original, blockId }];
+    }
+    if (node.type === 'table') {
+      return [
+        {
+          ...base,
+          ...readTable(node, original, readInline, freshId),
+        },
+      ];
     }
     if (node.type === 'heading') {
       return [

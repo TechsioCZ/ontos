@@ -62,6 +62,7 @@
     "@tiptap/extension-italic": "catalog:",
     "@tiptap/extension-link": "catalog:",
     "@tiptap/extension-list": "catalog:",
+    "@tiptap/extension-table": "catalog:",
     "@tiptap/pm": "catalog:",
     "@tiptap/react": "catalog:",
     "@tiptap/starter-kit": "catalog:",

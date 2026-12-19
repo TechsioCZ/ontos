@@ -1,4 +1,5 @@
 import { mediaPlacement } from './media/media-node.tsx';
+import { tableExtensions } from './table/extensions.ts';
 import { Option, Record, Schema } from 'effect';
 import { Extension, Mark, Node } from '@tiptap/core';
 import { Bold } from '@tiptap/extension-bold';
@@ -18,7 +19,7 @@ const identity = Extension.create({
           blockId: { default: null, keepOnSplit: false, rendered: false },
           original: { default: null, keepOnSplit: false, rendered: false },
         },
-        types: ['paragraph', 'heading', 'bulletList', 'orderedList', 'card', 'mediaPlacement'],
+        types: ['paragraph', 'heading', 'bulletList', 'orderedList', 'card', 'mediaPlacement', 'table'],
       },
     ];
   },
@@ -52,7 +53,6 @@ const cardLabels: Readonly<Record<string, string>> = {
   banner: 'Banner',
   blockReference: 'Odkaz na blok',
   collectionItem: 'Položka kolekce',
-  comparisonTable: 'Srovnávací tabulka',
   marketing: 'Marketingový text',
   mediaPlacement: 'Média',
   questionAnswer: 'Otázka a odpověď',
@@ -150,6 +150,7 @@ export const articleExtensions = (compact: boolean) => [
     linkOnPaste: false,
     openOnClick: false,
   }),
+  ...(compact ? [] : tableExtensions),
   identity,
   boundary,
   card,
