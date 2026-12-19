@@ -20,7 +20,6 @@
   ],
   "include": [
     "src",
-    "src/search/lexical/morphology/*.json",
     "scripts",
     "tests",
     "drizzle.config.ts",
