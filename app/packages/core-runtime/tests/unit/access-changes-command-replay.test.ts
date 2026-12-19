@@ -790,16 +790,19 @@ it.effect('carries the parent grant of a Role that holds it now, and takes no st
 );
 
 /* The decision is recorded before reconciliation, so a refused projection is never "nothing was saved". */
-it.effect('reports a projection refused after the write as unavailable, so the request is resent', () =>
+it.effect('reports a projection refused after the write as saved-pending or conflict, so the request is resent', () =>
   Effect.gen(function* refusedProjection() {
     yield* TestClock.setTime(instant(6).getTime());
-    for (const code of ['access_projection_write_fence_refused', 'access_projection_write_plan_refused'] as const) {
+    for (const [code, expected] of [
+      ['access_projection_write_fence_refused', 'access_changes_command_saved_projection_pending'],
+      ['access_projection_write_plan_refused', 'access_changes_command_conflict'],
+    ] as const) {
       const { calls, commands, faults } = harness();
       const preview = yield* commands.preview(scope, { itemIds: [ITEM_ID], mode: 'adopt' });
       faults.code = code;
       faults.remaining = 1;
       const refused = yield* Effect.flip(commands.adopt(scope, adoptInput(preview.token)));
-      expect(refused.code).toBe('access_changes_command_unavailable');
+      expect(refused.code).toBe(expected);
       expect(calls).toContain('store:record');
       expect((yield* commands.adopt(scope, adoptInput(preview.token))).decisionIds).toHaveLength(1);
     }
@@ -938,7 +941,9 @@ it.effect('reconciles a previous release adoption after upgrade without writing 
     const { calls, commands, faults } = harness(previousAdoption());
     faults.remaining = 1;
     const request = adoptInput('a'.repeat(64));
-    expect((yield* Effect.flip(commands.adopt(scope, request))).code).toBe('access_changes_command_unavailable');
+    expect((yield* Effect.flip(commands.adopt(scope, request))).code).toBe(
+      'access_changes_command_saved_projection_pending',
+    );
     const recovered = yield* commands.adopt(scope, request);
     expect(recovered.decisionIds).toEqual([previousDecision('adopt', 'adopt-1').id]);
     expect(recovered.catalogSnapshotId).toBe(CATALOG);

@@ -1255,7 +1255,12 @@ const intentFailure = (failure: AccessIntentError) =>
  * of the same request finds the saved change and only runs its projection again.
  */
 const projectionFailure = (failure: { readonly code: string; readonly reason: string }) =>
-  accessChangesCommandError('access_changes_command_saved_projection_pending', `${failure.code}: ${failure.reason}`);
+  failure.code === 'access_projection_write_plan_refused'
+    ? accessChangesCommandError('access_changes_command_conflict', `${failure.code}: ${failure.reason}`)
+    : accessChangesCommandError(
+        'access_changes_command_saved_projection_pending',
+        `${failure.code}: ${failure.reason}`,
+      );
 
 const releaseMissing = () =>
   accessChangesCommandError(
