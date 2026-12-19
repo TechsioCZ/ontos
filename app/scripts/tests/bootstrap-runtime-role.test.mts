@@ -38,6 +38,7 @@ const ownerMigrations = [
   'promotion',
   'communications',
   'content',
+  'channel-publication',
 ];
 const generatedOwnerMigrations = [
   'property-portfolio',
