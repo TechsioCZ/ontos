@@ -57,13 +57,15 @@ const contentsRoute = (request: Request): Response | undefined => {
       (useKey === null || content.useKey === useKey),
   );
   if (path === "/contents") {
+    const start = Number(url.searchParams.get("cursor"));
+    const end = start + 10;
     return Response.json({
       changePosition: 42,
-      complete: true,
+      complete: end >= matching.length,
       entries: [
-        ...matching.map((content) =>
-          publishedEntry(content.useKey, content.language, content.contentId),
-        ),
+        ...matching
+          .slice(start, end)
+          .map((content) => publishedEntry(content.useKey, content.language, content.contentId)),
         { language: "cs", outcome: "NO_SELECTION", useKey: "blog-bez-vyberu" },
         {
           contentId: "88888888-8888-4888-8888-888888888888",
@@ -73,6 +75,7 @@ const contentsRoute = (request: Request): Response | undefined => {
           variantId: "99999999-9999-4999-8999-999999999999",
         },
       ],
+      nextCursor: end < matching.length ? String(end) : undefined,
     });
   }
   const [content] = matching;
@@ -162,7 +165,9 @@ const contentCalls = async () => {
 describe("blog articles from OntOS Content", () => {
   it("lists the articles published for this market's language and links each to its page", async () => {
     const BlogPage = runtime.listPage.default;
-    const { container, screen } = await runtime.renderPage(<BlogPage />);
+    const { container, screen } = await runtime.renderPage(
+      <BlogPage searchParams={Promise.resolve({})} />,
+    );
     const titles = screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent);
     expect(titles).toEqual([outdoor.title, torque.title]);
     expect(screen.getByText("Utahovací momenty pro závity M4 až M20.")).toBeTruthy();
@@ -179,10 +184,31 @@ describe("blog articles from OntOS Content", () => {
     ]);
   });
 
+  it.each([1, 2, 3])(
+    "shows page %i of 59 articles in discovery order, reading only visible bodies",
+    async (page) => {
+      const BlogPage = runtime.listPage.default;
+      published = Array.from({ length: 59 }, (_, index) =>
+        publishedArticle({ title: `Článek ${index}`, useKey: `blog-clanek-${index}` }),
+      );
+      const { container, screen } = await runtime.renderPage(
+        <BlogPage searchParams={Promise.resolve({ page: String(page) })} />,
+      );
+      const titles = screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+      expect(titles).toEqual(
+        published.slice((page - 1) * 24, page * 24).map((content) => content.title),
+      );
+      const adjacent = page === 3 ? 2 : page + 1;
+      expect(container.querySelector(`a[href="/cs/blog?page=${adjacent}"]`)).toBeTruthy();
+      const calls = await contentCalls();
+      expect(calls.filter((call) => call.startsWith("GET /contents/"))).toHaveLength(titles.length);
+    },
+  );
+
   it("says plainly that nothing is published yet", async () => {
     published = [aboutUs];
     const BlogPage = runtime.listPage.default;
-    const { screen } = await runtime.renderPage(<BlogPage />);
+    const { screen } = await runtime.renderPage(<BlogPage searchParams={Promise.resolve({})} />);
     expect(screen.getByText("Zatím zde nejsou žádné články.")).toBeTruthy();
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
   });
@@ -190,7 +216,9 @@ describe("blog articles from OntOS Content", () => {
   it("shows the standard outage message with a retry when Content cannot be read, never an empty blog", async () => {
     refusal = edgeProblem(503, "STOREFRONT_UNAVAILABLE");
     const BlogPage = runtime.listPage.default;
-    const { container, screen } = await runtime.renderPage(<BlogPage />);
+    const { container, screen } = await runtime.renderPage(
+      <BlogPage searchParams={Promise.resolve({})} />,
+    );
     expect(container.querySelector(".sf-blog-outage")).not.toBeNull();
     expect(screen.getByText("Katalog je dočasně nedostupný")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
@@ -368,7 +396,7 @@ it("renders governed images in the list, detail, social preview and body", async
   const Blog = runtime.listPage.default;
   const { default: Page, generateMetadata } = runtime.articlePage;
   const params = Promise.resolve({ slug: "venkovni-srouby" });
-  const list = await runtime.renderPage(<Blog />);
+  const list = await runtime.renderPage(<Blog searchParams={Promise.resolve({})} />);
   const detail = await runtime.renderPage(<Page params={params} />);
   expect(list.container.querySelector('.sf-blog-card img[alt="Kryt"]')?.getAttribute("src")).toBe(
     coverImage.path,

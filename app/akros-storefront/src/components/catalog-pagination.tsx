@@ -8,12 +8,14 @@ import { useDictionary } from "@/ontos/market-context";
 export const CatalogPagination = ({
   currentPage,
   itemCount,
+  label,
   pageSize,
   pathname,
   searchParams,
 }: {
   currentPage: number;
   itemCount: number;
+  label?: string;
   pageSize: number;
   pathname: string;
   searchParams?: Record<string, string>;
@@ -43,7 +45,7 @@ export const CatalogPagination = ({
         itemLabel: ({ page, totalPages: pages }) => cs.pagination.page(page, pages),
         nextTriggerLabel: cs.pagination.next,
         prevTriggerLabel: cs.pagination.previous,
-        rootLabel: cs.pagination.label,
+        rootLabel: label ?? cs.pagination.label,
       }}
     />
   );

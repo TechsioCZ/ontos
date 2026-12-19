@@ -20,9 +20,7 @@ import { OntosError, storefrontRead } from "./gateway";
  */
 export const ARTICLE_USE_PREFIX = "blog-";
 
-/** The most articles the list shows, and the most discovery pages it walks to find them. */
-export const ARTICLE_LIST_MAXIMUM = 24;
-const DISCOVERY_PAGE_BUDGET = 5;
+export const ARTICLE_PAGE_SIZE = 24;
 const DISCOVERY_PAGE_SIZE = 100;
 
 export type ArticleBlock = StorefrontContent["blocks"][number];
@@ -179,45 +177,38 @@ const isPublishedArticleUse = (
   entry.subject === undefined &&
   articleSlugOf(entry.useKey) !== undefined;
 
-/**
- * The published blog uses the discovery pages name, in their order, at most `ARTICLE_LIST_MAXIMUM`. Each page
- * continues the one before it, so the pages are read one after another within `DISCOVERY_PAGE_BUDGET`.
- */
+/** Numbered links need the full count of blog uses, not the count of all Content. Preserve cursor order. */
 const publishedArticleUses = async (
   filter: { readonly language?: string; readonly useKey?: string },
   options: OperationOptions,
-  cursor?: string,
-  pages = 1,
 ): Promise<readonly PublishedEntry[]> => {
-  const answer = answerOf(
-    decodePage(
-      await storefrontRead(
-        `/contents?${query({ ...filter, cursor, limit: String(DISCOVERY_PAGE_SIZE) })}`,
-        undefined,
-        options,
+  const uses: PublishedEntry[] = [];
+  const collect = async (cursor?: string): Promise<readonly PublishedEntry[]> => {
+    const answer = answerOf(
+      decodePage(
+        await storefrontRead(
+          `/contents?${query({ ...filter, cursor, limit: String(DISCOVERY_PAGE_SIZE) })}`,
+          undefined,
+          options,
+        ),
       ),
-    ),
-    "contents.list",
-  );
-  const found = answer.entries.filter(isPublishedArticleUse);
-  const next = answer.nextCursor;
-  if (
-    next === undefined ||
-    found.length >= ARTICLE_LIST_MAXIMUM ||
-    pages >= DISCOVERY_PAGE_BUDGET
-  ) {
-    return found.slice(0, ARTICLE_LIST_MAXIMUM);
-  }
-  const rest = await publishedArticleUses(filter, options, next, pages + 1);
-  return [...found, ...rest].slice(0, ARTICLE_LIST_MAXIMUM);
+      "contents.list",
+    );
+    uses.push(...answer.entries.filter(isPublishedArticleUse));
+    return answer.nextCursor === undefined ? uses : await collect(answer.nextCursor);
+  };
+  return await collect();
 };
 
-/** The articles published in `language`, each read at the Content its discovery entry names. */
+/** Read full article bodies only for the requested page. */
 export const listArticles = async (
   language: string,
+  requested: number,
   options: OperationOptions = {},
-): Promise<readonly ArticleCard[]> => {
-  const uses = await publishedArticleUses({ language }, options);
+) => {
+  const published = await publishedArticleUses({ language }, options);
+  const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
+  const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
   const articles = await Promise.all(
     uses.map(async (entry) => {
       const slug = articleSlugOf(entry.useKey);
@@ -226,7 +217,7 @@ export const listArticles = async (
         : await readArticle(slug, language, { ...options, contentId: entry.contentId });
     }),
   );
-  return articles
+  const cards: ArticleCard[] = articles
     .filter((article) => article !== undefined)
     .map(({ coverImage, perex, slug, title, updatedOn }) => ({
       ...(coverImage && { coverImage }),
@@ -235,6 +226,7 @@ export const listArticles = async (
       title,
       updatedOn,
     }));
+  return { cards, page, total: published.length };
 };
 
 /** The languages one article is published in, for its alternates. */
