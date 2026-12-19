@@ -116,7 +116,6 @@
     "./outbox/commerce-customer-context-approval-hierarchy-created-v1": "./shared/outbox/commerce-customer-context-approval-hierarchy-created-v1.ts",
     "./outbox/commerce-customer-context-approval-revalidated-v1": "./shared/outbox/commerce-customer-context-approval-revalidated-v1.ts",
     "./outbox/commerce-customer-context-approval-route-rerouted-v1": "./shared/outbox/commerce-customer-context-approval-route-rerouted-v1.ts",
-    "./outbox/commerce-customer-context-b2b-discovery-enrolment-changed": "./shared/outbox/commerce-customer-context-b2b-discovery-enrolment-changed.ts",
     "./outbox/commerce-customer-context-commerce-quantity-rule-assignment-changed": "./shared/outbox/commerce-customer-context-commerce-quantity-rule-assignment-changed.ts",
     "./outbox/commerce-customer-context-commerce-quantity-rule-changed": "./shared/outbox/commerce-customer-context-commerce-quantity-rule-changed.ts",
     "./outbox/commerce-customer-context-counterparty-access-administrator-bootstrapped-v1": "./shared/outbox/commerce-customer-context-counterparty-access-administrator-bootstrapped-v1.ts",

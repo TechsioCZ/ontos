@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
-    "./outbox/commerce-storefront-registry-storefront-application-changed-v1": "./shared/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts",
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/storefront-registry-client.ts",
     "./current-storefront-application/read": "./src/api/current-storefront-application.read.ts",

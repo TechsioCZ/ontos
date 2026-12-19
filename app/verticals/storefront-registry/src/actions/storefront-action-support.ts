@@ -1,5 +1,5 @@
-import { outboxTopic as applicationChangedTopic } from '../../shared/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts';
-import type { OutboxPayload as ApplicationChangedPayload } from '../../shared/outbox/commerce-storefront-registry-storefront-application-changed-v1.ts';
+import { outboxTopic as applicationChangedTopic } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
+import type { OutboxPayload as ApplicationChangedPayload } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
 import type { ActionHandlerContext, OutboxMessage, PersistenceFailure } from '@app/core-runtime';
 import {
   STOREFRONT_HOST_NORMALIZER_VERSION,
