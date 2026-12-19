@@ -6,6 +6,7 @@ import { LexicalAnalyzerUnavailable } from '../analyzer-unavailable.ts';
 import { MorphologyDictionary } from '../contracts.ts';
 import type { MorphologyDictionaryPort, MorphologyIdentity } from '../contracts.ts';
 import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
+import { CS_LEXICON_DATA_V2 } from './cs-data-v2.ts';
 import {
   CS_MORPHOLOGY_ANALYZER_ID,
   CS_MORPHOLOGY_ANALYZER_VERSION,
@@ -19,7 +20,10 @@ import type { CsLexicon, CsLexiconData } from './cs-lexicon.ts';
  * version stays here until no active generation was built with it, so a dictionary upgrade does
  * not close reads while the new generation rebuilds.
  */
-export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconData, ...CsLexiconData[]] = [CS_LEXICON_DATA_V1];
+export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconData, ...CsLexiconData[]] = [
+  CS_LEXICON_DATA_V1,
+  CS_LEXICON_DATA_V2,
+];
 
 type LoadedCsLexicon =
   | { readonly kind: 'loaded'; readonly lexicon: CsLexicon }
@@ -56,7 +60,6 @@ export interface CsMorphologyLexiconSet {
   readonly lexiconOf: (dataVersion: string) => CsLexicon | undefined;
 }
 
-/** The data versions of this build, shared by the dictionary port and the lexicon resolver. */
 /**
  * Reads only the current version. A superseded version is read when a profile with its identity
  * is first resolved, so a version nobody uses costs nothing.
@@ -102,9 +105,11 @@ export const resolveCsMorphologyLexicon = (
     : undefined;
 
 /** Both search paths share one loaded Czech lexicon set, built once by a single layer. */
-export const CzechMorphologyDictionaryLive: Layer.Layer<MorphologyDictionary | StructuredMorphologyLexicons> =
+export const czechMorphologyDictionaryLayer = (
+  versions: readonly [CsLexiconData, ...CsLexiconData[]],
+): Layer.Layer<MorphologyDictionary | StructuredMorphologyLexicons> =>
   Layer.effectContext(
-    loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS).pipe(
+    loadCsMorphologyLexicons(versions).pipe(
       Effect.map((set) =>
         Context.make(MorphologyDictionary, csMorphologyDictionary(set)).pipe(
           Context.add(StructuredMorphologyLexicons, {
@@ -114,3 +119,5 @@ export const CzechMorphologyDictionaryLive: Layer.Layer<MorphologyDictionary | S
       ),
     ),
   );
+
+export const CzechMorphologyDictionaryLive = czechMorphologyDictionaryLayer(CS_LEXICON_DATA_VERSIONS);

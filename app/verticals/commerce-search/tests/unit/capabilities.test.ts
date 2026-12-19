@@ -132,7 +132,7 @@ describe('capability registry', () => {
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 
-  it.effect('the live morphology.cs reports the data version and seed coverage of the shipped lexicon', () =>
+  it.effect('the live morphology.cs reports the data version and full coverage of the shipped lexicon', () =>
     Effect.gen(function* reportsMorphologyData() {
       const capabilities = yield* CommerceSearchCapabilities;
       const states = yield* capabilities.read;
@@ -140,11 +140,11 @@ describe('capability registry', () => {
       expect(shipped?.dataVersion).toMatch(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}$/u);
       expect(states['morphology.cs']).toEqual({
         adapterRevision: 'core.cs-inflection-lexicon.format-1',
-        data: { coverage: 'seed', version: shipped?.dataVersion },
+        data: { coverage: 'full', version: shipped?.dataVersion },
         kind: 'installed',
       });
       expect(validateCapabilityRequirements(states, [czechMorphology])).toEqual({ outcome: 'READY' });
-      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:seed`);
+      expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:full`);
     }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
   );
 

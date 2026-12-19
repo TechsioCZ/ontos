@@ -38,8 +38,7 @@ import {
 } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import type { CsLexiconData } from '../../src/search/lexical/morphology/cs-lexicon.ts';
 import {
-  CS_LEXICON_DATA_VERSIONS,
-  CzechMorphologyDictionaryLive,
+  czechMorphologyDictionaryLayer,
   csMorphologyDictionary,
   loadCsMorphologyLexicons,
   resolveCsMorphologyLexicon,
@@ -258,7 +257,7 @@ const growingForms = (count: number, first: number): Pick<CsLexiconData, 'forms'
   postings: Array.from({ length: count }, () => '0').join(' '),
 });
 
-it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
+it.layer(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]))('Czech morphology lexicon', (suite) => {
   suite.effect('reports the real analyzer identity, data version and seed coverage', () =>
     Effect.gen(function* reportIdentity() {
       const dictionary = yield* MorphologyDictionary;
@@ -664,7 +663,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
       expect(lexicons.resolve(identityOf({ ...seedIdentity, analyzerVersion: '2' }))).toBeUndefined();
 
       const { data, lexicon: next } = yield* homonymLexicon;
-      const set = yield* loadCsMorphologyLexicons([...CS_LEXICON_DATA_VERSIONS, data]);
+      const set = yield* loadCsMorphologyLexicons([CS_LEXICON_DATA_V1, data]);
       expect(csMorphologyDictionary(set).readiness).toEqual({ identity: next.identity, kind: 'ready' });
       // Only the current version is read up front; resolving it does not read the superseded one.
       expect(resolveCsMorphologyLexicon(set, next.identity)?.lookup('zenu')).toEqual([2, 6]);
@@ -673,7 +672,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
       expect(resolveCsMorphologyLexicon(set, identityOf(seedIdentity))?.lookup('zidlemi')).toEqual([8]);
       expect(set.initialized()).toEqual([data.dataVersion, SEED_VERSION]);
       // The other way round: serving the seed never reads a version that is not asked for.
-      const seedCurrent = yield* loadCsMorphologyLexicons([data, ...CS_LEXICON_DATA_VERSIONS]);
+      const seedCurrent = yield* loadCsMorphologyLexicons([data, CS_LEXICON_DATA_V1]);
       expect(resolveCsMorphologyLexicon(seedCurrent, identityOf(seedIdentity))?.lookup('stolu')).toEqual([6]);
       expect(seedCurrent.initialized()).toEqual([SEED_VERSION]);
     }),
@@ -747,7 +746,7 @@ it.layer(CzechMorphologyDictionaryLive)('Czech morphology lexicon', (suite) => {
 
       // Appended after the seed, it becomes the current version: a new profile fingerprint, so
       // active generations rebuild, while the seed stays resolvable for the generation in service.
-      const set = yield* loadCsMorphologyLexicons([...CS_LEXICON_DATA_VERSIONS, data]);
+      const set = yield* loadCsMorphologyLexicons([CS_LEXICON_DATA_V1, data]);
       const port = csMorphologyDictionary(set);
       expect(port.readiness).toEqual({ identity: lexicon.identity, kind: 'ready' });
       expect(
