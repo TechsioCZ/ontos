@@ -13412,9 +13412,6 @@
         ],
         "assetsBinding": "ASSETS",
         "routes": {
-          "ssr": "/en",
-          "mfManifest": "/mf-manifest.json",
-          "locale": "/locales/en/content.json",
           "apiReadiness": "/content-api/content/readiness"
         },
         "security": {

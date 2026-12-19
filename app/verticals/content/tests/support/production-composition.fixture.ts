@@ -59,11 +59,6 @@ const publishOnce = Effect.fnUntraced(function* publishOnce() {
   };
   const document = yield* Schema.encodeEffect(ContractDocumentSchema)(contract);
   const origin = `https://${contract.deployment.appId}.native-tests.example`;
-  const { components } = contract.manifest.publicSurface;
-  const [component] = components;
-  if (component === undefined) {
-    return yield* Effect.die('the Content deployment contract publishes no public component');
-  }
   const content = {
     allowedContributions: Object.values(contract.manifest.publicSurface.shellContributions).flatMap((items) =>
       items.map(({ contributionKey }) => contributionKey),
@@ -73,16 +68,7 @@ const publishOnce = Effect.fnUntraced(function* publishOnce() {
     contractDocument: document,
     dependencies: [],
     deployment: contract.deployment,
-    // Content ships the staff article editor as a browser remote, so the composition pins its exposed surface.
-    federation: {
-      execution: 'browser',
-      exposes: components.map(({ expose }) => expose),
-      manifest: {
-        sha256: digest(`${contract.deployment.buildMarker}-manifest`),
-        url: `${origin}/releases/${contract.deployment.buildMarker}/mf-manifest.json`,
-      },
-      remoteName: component.mfBoundaryId,
-    },
+    federation: { execution: 'server' },
     moduleId: contract.manifest.module.id,
     publicContract: { id: contract.manifest.module.id, sha256: digest(document), version: contract.schemaVersion },
     requiredCoreCapabilities: contract.manifest.requirements?.coreCapabilities ?? [],
