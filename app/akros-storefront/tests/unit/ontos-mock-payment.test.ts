@@ -122,6 +122,7 @@ describe("mock hosted payment", () => {
             _tag: "RecordStorefrontPayment",
             orderId: session.orderId,
             outcome: "PAID",
+            provider: "MOCK_HOSTED",
             providerRef: mockPaymentReference(token, "PAID").providerRef,
           },
           expectedRevision: 11,

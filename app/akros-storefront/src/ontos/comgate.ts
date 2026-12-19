@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { MarketCurrency } from "@app/merchandise-storefront-contracts/market-offers";
 import { Option, Schema } from "effect";
 import type { ComgateConfig } from "./config";
 
@@ -13,9 +14,23 @@ import type { ComgateConfig } from "./config";
 /** Comgate REST v2 origin. The tests point the client at a fake server through the `baseUrl` argument. */
 export const COMGATE_BASE_URL = "https://payments.comgate.cz";
 
-/** Comgate accepts CZK payments from 1 CZK to 1 000 000 CZK; amounts are integer haléře. */
-const COMGATE_MINIMUM_PRICE_MINOR = 100;
-const COMGATE_MAXIMUM_PRICE_MINOR = 100_000_000;
+/** The plain-text acknowledgement Comgate's push expects (HTTP 2xx is the success; this is its documented body). */
+export const COMGATE_NOTIFY_ACKNOWLEDGED = "code=0&message=OK";
+
+/** Official Comgate create limits per currency in minor units (https://apidoc.comgate.cz/en/api/rest/). */
+const COMGATE_PRICE_RANGES = {
+  CZK: { max: 100_000_000, min: 100 },
+  EUR: { max: 4_000_000, min: 10 },
+  PLN: { max: 17_000_000, min: 100 },
+} as const satisfies Readonly<
+  Record<MarketCurrency, { readonly max: number; readonly min: number }>
+>;
+/** Comgate asks for the country matching the currency (CZ+CZK, SK+EUR, PL+PLN). */
+const COMGATE_COUNTRY = {
+  CZK: "CZ",
+  EUR: "SK",
+  PLN: "PL",
+} as const satisfies Record<MarketCurrency, string>;
 /** Merchant label the payer sees on the Comgate page (1..16 characters). */
 const COMGATE_LABEL = "AKROS";
 const TRANS_ID = /^[A-Za-z0-9._~-]{1,64}$/u;
@@ -196,6 +211,7 @@ export const createComgatePayment = async (
   config: ComgateConfig,
   input: {
     readonly amountMinor: number;
+    readonly currency: MarketCurrency;
     readonly email: string;
     readonly fullName: string;
     readonly orderNumber: string;
@@ -203,15 +219,17 @@ export const createComgatePayment = async (
   },
   baseUrl: string = COMGATE_BASE_URL,
 ): Promise<ComgateCreateAnswer> => {
+  const range = COMGATE_PRICE_RANGES[input.currency];
   if (
     !Number.isInteger(input.amountMinor) ||
-    input.amountMinor < COMGATE_MINIMUM_PRICE_MINOR ||
-    input.amountMinor > COMGATE_MAXIMUM_PRICE_MINOR
+    input.amountMinor < range.min ||
+    input.amountMinor > range.max
   ) {
     return { _tag: "REFUSED", code: -1, message: "amount out of the Comgate range" };
   }
   const payload = {
-    curr: "CZK",
+    country: COMGATE_COUNTRY[input.currency],
+    curr: input.currency,
     email: input.email,
     fullName: input.fullName,
     label: COMGATE_LABEL,
@@ -286,7 +304,7 @@ export const readComgateStatus = async (
 };
 
 export interface ComgateExpectation {
-  readonly currency: "CZK";
+  readonly currency: MarketCurrency;
   readonly orderNumber: string;
   readonly totalMinor: number;
   readonly transId: string;

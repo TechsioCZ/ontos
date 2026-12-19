@@ -682,8 +682,9 @@ export const shippingMethods = {
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
 /**
- * Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. Cash on delivery is
- * collected by the carrier; cash at the store is paid at the e-shop's own store when the shopper picks the order up.
+ * Payment methods offered by the storefront. Online gateway is Comgate where the storefront has a merchant, or the
+ * hosted mock gateway in the demo. Cash on delivery is collected by the carrier; cash at the store is paid at the
+ * e-shop's own store when the shopper picks the order up.
  */
 export const StorefrontPaymentMethodSchema = Schema.Literals([
   'BANK_TRANSFER_ADVANCE',
@@ -696,7 +697,7 @@ export const storefrontPaymentMethods = {
   BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
   CASH_AT_STORE: { label: 'Platba v prodejně při převzetí', priceMinor: 0 },
   CASH_ON_DELIVERY: { label: 'Dobírka (platba při převzetí)', priceMinor: 0 },
-  ONLINE_GATEWAY: { label: 'Platba kartou (demo)', priceMinor: 0 },
+  ONLINE_GATEWAY: { label: 'Platba kartou', priceMinor: 0 },
 } satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
 
 /**
@@ -716,6 +717,10 @@ export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: 
   }
   return true;
 };
+
+/** The hosted gateway that owns an online payment attempt. `MOCK_HOSTED` is the demo simulation only. */
+export const StorefrontPaymentProviderSchema = Schema.Literals(['MOCK_HOSTED', 'COMGATE']);
+export type StorefrontPaymentProvider = typeof StorefrontPaymentProviderSchema.Type;
 
 export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);
 export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
@@ -743,7 +748,7 @@ export const OrderPaymentSchema = Schema.Struct({
   label: Schema.String,
   method: StorefrontPaymentMethodSchema,
   priceMinor: MinorAmountSchema,
-  provider: Schema.optionalKey(Schema.Literal('MOCK_HOSTED')),
+  provider: Schema.optionalKey(StorefrontPaymentProviderSchema),
   providerRef: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(160))),
   /** Absent only on orders recorded before payment outcomes existed; those orders are unpaid. */
   status: Schema.optionalKey(OrderPaymentStatusSchema),

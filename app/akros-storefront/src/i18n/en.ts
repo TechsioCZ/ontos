@@ -598,7 +598,8 @@ export const en: Dictionary = {
       paymentLoading: "Loading payment methods from OntOS…",
       paymentMethodLabel: "Payment method",
       /** Shown only while the card gateway is offered. */
-      cardNote: "Card payment opens a test payment gateway; do not enter any payment details here.",
+      cardNote:
+        "Card payment redirects you to the payment gateway; enter payment details only there.",
       paymentNote: "The chosen payment method is saved with the order.",
       paymentTitle: "Payment",
       priceNote: "Price according to the current OntOS price list",
@@ -688,7 +689,7 @@ export const en: Dictionary = {
         BANK_TRANSFER_ADVANCE: "Bank transfer",
         CASH_AT_STORE: "Cash at the store on pickup",
         CASH_ON_DELIVERY: "Cash on delivery (pay on receipt)",
-        ONLINE_GATEWAY: "Card payment (demo)",
+        ONLINE_GATEWAY: "Card payment",
       },
       shipping: {
         CESKA_POSTA: "Czech Post – delivery to address",
@@ -727,7 +728,7 @@ export const en: Dictionary = {
       payFailed: "The payment gateway could not be opened. Please try again.",
       paying: "Opening the payment gateway…",
       paymentDueText:
-        "The order is saved, but the card payment has not gone through yet. You can pay it again on the test payment gateway.",
+        "The order is saved, but the card payment has not gone through yet. You can pay it again.",
       paymentDueTitle: "The payment was not completed",
       saved: (orderNumber: string) => `Order no. ${orderNumber} has been saved to OntOS`,
       title: "Order confirmation",
@@ -751,7 +752,7 @@ export const en: Dictionary = {
       netPending: "Calculated by OntOS once the cart is verified",
       netPrice: "Price excl. VAT",
       /** Shown only for a card payment. */
-      cardNote: "Card payment redirects you to a test payment gateway.",
+      cardNote: "Card payment redirects you to the payment gateway.",
       ontosNote: "The order will be saved to OntOS.",
       opening: "The order is placed, opening the confirmation…",
       sending: "Sending to OntOS…",
@@ -1355,6 +1356,7 @@ export const en: Dictionary = {
       unavailable: "The password could not be changed. Please try again later.",
     },
     payment: {
+      failed: "The payment could not be created. Please try again.",
       invalid: "Invalid payment request.",
       notFound: "The order was not found.",
       notPayable: "This order can no longer be paid online: it is cancelled or not paid by card.",

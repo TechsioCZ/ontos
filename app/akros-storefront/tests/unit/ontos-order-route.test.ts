@@ -335,6 +335,7 @@ beforeEach(async () => {
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_APP_ID", "akros-storefront");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
 });
 afterEach(async () => {
   try {

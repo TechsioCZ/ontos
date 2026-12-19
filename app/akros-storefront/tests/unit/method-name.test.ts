@@ -36,8 +36,8 @@ describe("shipping and payment method names", () => {
     expect(
       methodName(names("en"), "payment", "CASH_ON_DELIVERY", "Dobírka (platba při převzetí)"),
     ).toBe("Cash on delivery (pay on receipt)");
-    expect(methodName(names("cs"), "payment", "ONLINE_GATEWAY", "Platba kartou (demo)")).toBe(
-      "Platba kartou (demo)",
+    expect(methodName(names("cs"), "payment", "ONLINE_GATEWAY", "Platba kartou")).toBe(
+      "Platba kartou",
     );
   });
 

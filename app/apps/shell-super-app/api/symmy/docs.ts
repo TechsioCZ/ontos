@@ -166,12 +166,14 @@ was placed. AKROS offers these carriers and payment methods at checkout (the own
 - \`CASH_ON_DELIVERY\`: cash on delivery (dobírka); the carrier collects the money when it delivers, so only with
   \`PPL\`, \`DPD\` or \`TOPTRANS\`, never with \`OSOBNI_ODBER\`.
 - \`CASH_AT_STORE\`: cash at the store ("hotově na prodejně"); only with \`OSOBNI_ODBER\`.
-- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where that is enabled); with
-  \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
+- \`ONLINE_GATEWAY\`: online card payment through Comgate (the demo hosted gateway where Comgate is not configured);
+  with \`PPL\`, \`DPD\` and \`OSOBNI_ODBER\`, never with \`TOPTRANS\`.
 
-Online gateway payments also carry \`provider: "MOCK_HOSTED"\`, \`providerRef\` and \`updatedAt\`.
-\`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment. Never book it as paid or
-settled in ABRA; map only its \`method\`. A shop without the demo card gateway does not offer \`ONLINE_GATEWAY\` at all.
+Online gateway payments also carry \`provider\` (\`COMGATE\` or \`MOCK_HOSTED\`), \`providerRef\` and \`updatedAt\`.
+\`COMGATE\` is the real card payment: only a verified Comgate notify marks it \`PAID\`, and its \`providerRef\` is the
+Comgate transaction id. \`MOCK_HOSTED\` is a demo simulation: its \`status\`, \`PAID\` included, is never a payment.
+Never book \`MOCK_HOSTED\` as paid or settled in ABRA; map only its \`method\`. A storefront without Comgate or the demo
+card gateway does not offer \`ONLINE_GATEWAY\` at all.
 Only a confirmed online payment becomes \`PAID\` by the shop. Older orders may omit the payment or its status; cash on
 delivery, cash at the store and bank transfer are recorded \`UNPAID\` at order placement and are never marked paid by
 the shop.
@@ -194,7 +196,7 @@ a display text frozen when the order was placed. AKROS fills in the ABRA ids:
 | \`BANK_TRANSFER_ADVANCE\` | yes (invoice paid to a bank account) | |
 | \`CASH_ON_DELIVERY\` | yes (dobírka) | |
 | \`CASH_AT_STORE\` | yes (cash at the store, pickup only) | |
-| \`ONLINE_GATEWAY\` | yes where the card gateway is offered (never with \`TOPTRANS\`) | |
+| \`ONLINE_GATEWAY\` | yes where Comgate or the demo card gateway is offered (never with \`TOPTRANS\`) | |
 \`customerId\` mirrors \`partyId\`; the shared \`storefront-guest\` value does not identify a customer.
 
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`

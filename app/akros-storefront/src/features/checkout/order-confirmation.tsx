@@ -10,10 +10,13 @@ import { OnlinePaymentDue } from "./online-payment";
 export const OrderConfirmation = ({
   cardGateway,
   order,
+  paymentGateway = "mock",
 }: {
-  /** The demo card gateway runs here (`ONTOS_DEMO_CARD_GATEWAY`); without it no card payment can be made. */
+  /** An online card gateway is offered here (Comgate or the demo gateway); without it no card payment can be made. */
   cardGateway: boolean;
   order: CustomerOrder;
+  /** Which online gateway the payment button opens. */
+  paymentGateway?: "comgate" | "mock";
 }) => {
   const copy = useDictionary().checkout.placed;
   const email = order.contact?.email;
@@ -23,7 +26,9 @@ export const OrderConfirmation = ({
         <h1 className="text-lg font-bold">{copy.saved(order.number)}</h1>
         <p className="mt-4">{copy.accountText}</p>
       </header>
-      {cardGateway && isOnlinePaymentDue(order) && <OnlinePaymentDue orderId={order.id} />}
+      {cardGateway && isOnlinePaymentDue(order) && (
+        <OnlinePaymentDue gateway={paymentGateway} orderId={order.id} />
+      )}
       {email !== undefined && email !== "" && (
         <OrderEmailStatus email={email} orderNumber={order.number} />
       )}

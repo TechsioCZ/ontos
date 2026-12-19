@@ -107,9 +107,18 @@ export interface CustomerOrder {
 
 /** What decides whether an order still has an online payment to make, and what its gateway session shows. */
 export interface OnlinePaymentOrder {
+  currency?: "CZK" | "EUR" | "PLN" | undefined;
   orderId: string;
   orderNumber: string;
-  payment?: { method: string; status?: string | undefined } | undefined;
+  payer?: { email: string; name: string } | undefined;
+  payment?:
+    | {
+        method: string;
+        provider?: string | undefined;
+        providerRef?: string | undefined;
+        status?: string | undefined;
+      }
+    | undefined;
   /** The order status; a placement answer carries none (a new order is never cancelled). */
   status?: string | undefined;
   totalMinor: number;

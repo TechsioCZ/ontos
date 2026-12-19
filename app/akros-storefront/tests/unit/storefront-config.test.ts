@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getConfig } from "@/ontos/config";
+import { getConfig, onlinePaymentGateway } from "@/ontos/config";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -63,5 +63,41 @@ describe("storefront identity configuration", () => {
   ])("fails loudly on an invalid %s", (name, value) => {
     vi.stubEnv(name, value);
     expect(() => getConfig()).toThrow(name);
+  });
+});
+
+describe("Comgate storefront configuration", () => {
+  it("offers card payment only with all three Comgate variables or the demo switch", () => {
+    vi.stubEnv("AKROS_COMGATE_MERCHANT", "");
+    vi.stubEnv("AKROS_COMGATE_SECRET", "");
+    vi.stubEnv("AKROS_COMGATE_TEST", "");
+    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "");
+    expect(getConfig().comgate).toBeUndefined();
+    expect(onlinePaymentGateway()).toBeNull();
+    vi.stubEnv("ONTOS_DEMO_CARD_GATEWAY", "true");
+    expect(onlinePaymentGateway()).toBe("mock");
+    vi.stubEnv("AKROS_COMGATE_MERCHANT", "123456");
+    vi.stubEnv("AKROS_COMGATE_SECRET", "shop-secret");
+    vi.stubEnv("AKROS_COMGATE_TEST", "true");
+    expect(getConfig().comgate).toEqual({ merchant: "123456", secret: "shop-secret", test: true });
+    expect(onlinePaymentGateway()).toBe("comgate");
+  });
+
+  it.each([
+    ["AKROS_COMGATE_MERCHANT", "123456"],
+    ["AKROS_COMGATE_SECRET", "shop-secret"],
+  ])("fails loudly on a half-set Comgate configuration (%s)", (name, value) => {
+    vi.stubEnv("AKROS_COMGATE_MERCHANT", "");
+    vi.stubEnv("AKROS_COMGATE_SECRET", "");
+    vi.stubEnv("AKROS_COMGATE_TEST", "true");
+    vi.stubEnv(name, value);
+    expect(() => getConfig()).toThrow("AKROS_COMGATE_MERCHANT, AKROS_COMGATE_SECRET");
+  });
+
+  it("requires AKROS_COMGATE_TEST to match true or false when Comgate is set", () => {
+    vi.stubEnv("AKROS_COMGATE_MERCHANT", "123456");
+    vi.stubEnv("AKROS_COMGATE_SECRET", "shop-secret");
+    vi.stubEnv("AKROS_COMGATE_TEST", "maybe");
+    expect(() => getConfig()).toThrow("AKROS_COMGATE_TEST");
   });
 });

@@ -65,6 +65,7 @@ export const POST = async (request: Request) => {
           _tag: "RecordStorefrontPayment" as const,
           orderId: session.orderId,
           outcome: outcome.value,
+          provider: "MOCK_HOSTED" as const,
           providerRef,
         },
         expectedRevision: revision,

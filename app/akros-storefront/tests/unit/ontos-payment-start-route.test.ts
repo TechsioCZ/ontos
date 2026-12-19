@@ -110,7 +110,8 @@ const OrderCommandSchema = Schema.Struct({
     Schema.Struct({
       _tag: Schema.Literal("RecordStorefrontPayment"),
       orderId: Schema.String,
-      outcome: Schema.Literals(["PAID", "FAILED", "CANCELLED"]),
+      outcome: Schema.Literals(["PAID", "FAILED", "CANCELLED", "PENDING"]),
+      provider: Schema.optionalKey(Schema.String),
       providerRef: Schema.String,
     }),
   ]),

@@ -1099,17 +1099,17 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
     expect(placed.storefrontOrder?.paymentStatus).toBe('PENDING');
     const order = EffectArray.getUnsafe(placed.state.orders, 0);
     expect(order.payment).toMatchObject({
-      label: 'Platba kartou (demo)',
+      label: 'Platba kartou',
       method: 'ONLINE_GATEWAY',
       priceMinor: 0,
-      provider: 'MOCK_HOSTED',
       status: 'PENDING',
     });
+    expect(order.payment).not.toHaveProperty('provider');
     expect(order.payment).not.toHaveProperty('providerRef');
     const providerRef = 'mock-00000000-0000-0000-0000-000000000001';
     const paid = yield* apply(
       placed.state,
-      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', provider: 'MOCK_HOSTED', providerRef },
       'payment-paid',
     );
     expect(paid.storefrontOrder).toMatchObject({
@@ -1128,13 +1128,13 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
     });
     const replay = yield* apply(
       paid.state,
-      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', provider: 'MOCK_HOSTED', providerRef },
       'payment-replay',
     );
     expect(replay.state).toBe(paid.state);
     const conflict = yield* apply(
       paid.state,
-      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'FAILED', providerRef },
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'FAILED', provider: 'MOCK_HOSTED', providerRef },
       'payment-conflict',
     ).pipe(Effect.flip);
     expect(isConflict(conflict)).toBe(true);
@@ -1145,6 +1145,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
         _tag: 'RecordStorefrontPayment',
         orderId: order.id,
         outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000009',
       },
       'payment-twice',
@@ -1157,6 +1158,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
         _tag: 'RecordStorefrontPayment',
         orderId: order.id,
         outcome: 'CANCELLED',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000002',
       },
       'payment-cancelled-attempt',
@@ -1168,6 +1170,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
         _tag: 'RecordStorefrontPayment',
         orderId: order.id,
         outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000003',
       },
       'payment-retry',
@@ -1189,6 +1192,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
         _tag: 'RecordStorefrontPayment',
         orderId: order.id,
         outcome: 'FAILED',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000004',
       },
       'payment-failed-attempt',
@@ -1199,6 +1203,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
         _tag: 'RecordStorefrontPayment',
         orderId: order.id,
         outcome: 'PAID',
+        provider: 'MOCK_HOSTED',
         providerRef: 'mock-00000000-0000-0000-0000-000000000005',
       },
       'payment-after-failure',
@@ -1212,7 +1217,7 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
     );
     const late = yield* apply(
       cancelled.state,
-      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', providerRef },
+      { _tag: 'RecordStorefrontPayment', orderId: order.id, outcome: 'PAID', provider: 'MOCK_HOSTED', providerRef },
       'payment-after-cancel',
     );
     expect(late.storefrontOrder).toMatchObject({
@@ -1237,11 +1242,97 @@ it.effect('online gateway orders start pending and record only confirmed mock pa
     expect(cashOrder.payment?.status).toBe('UNPAID');
     const refused = yield* apply(
       cash.state,
-      { _tag: 'RecordStorefrontPayment', orderId: cashOrder.id, outcome: 'PAID', providerRef },
+      { _tag: 'RecordStorefrontPayment', orderId: cashOrder.id, outcome: 'PAID', provider: 'MOCK_HOSTED', providerRef },
       'cash-refused',
     ).pipe(Effect.flip);
     expect(isConflict(refused)).toBe(true);
   }),
+);
+
+it.effect(
+  'a Comgate attempt records its transId as PENDING, replays PAID once and lets a cancelled attempt retry',
+  () =>
+    Effect.gen(function* comgatePayment() {
+      const state = yield* seeded;
+      const placed = yield* apply(
+        state,
+        guestOrder({ clientRequestId: 'comgate-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+        'comgate-order',
+      );
+      const order = EffectArray.getUnsafe(placed.state.orders, 0);
+      const pending = yield* apply(
+        placed.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PENDING',
+          provider: 'COMGATE',
+          providerRef: 'CG-1',
+        },
+        'comgate-pending',
+      );
+      expect(EffectArray.getUnsafe(pending.state.orders, 0).payment).toMatchObject({
+        provider: 'COMGATE',
+        providerRef: 'CG-1',
+        status: 'PENDING',
+      });
+      const paid = yield* apply(
+        pending.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PAID',
+          provider: 'COMGATE',
+          providerRef: 'CG-1',
+        },
+        'comgate-paid',
+      );
+      expect(paid.storefrontOrder).toMatchObject({
+        outcome: 'PAYMENT_RECORDED',
+        payment: { provider: 'COMGATE', providerRef: 'CG-1', status: 'PAID' },
+        paymentStatus: 'PAID',
+      });
+      const duplicate = yield* apply(
+        paid.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PAID',
+          provider: 'COMGATE',
+          providerRef: 'CG-1',
+        },
+        'comgate-duplicate',
+      );
+      expect(duplicate.state).toBe(paid.state);
+      // After cancellation a new Comgate attempt stores its new transId.
+      const cancelled = yield* apply(
+        pending.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'CANCELLED',
+          provider: 'COMGATE',
+          providerRef: 'CG-1',
+        },
+        'comgate-cancelled',
+      );
+      const retried = yield* apply(
+        cancelled.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PENDING',
+          provider: 'COMGATE',
+          providerRef: 'CG-2',
+        },
+        'comgate-retry-pending',
+      );
+      expect(EffectArray.getUnsafe(retried.state.orders, 0).payment).toMatchObject({
+        provider: 'COMGATE',
+        providerRef: 'CG-2',
+        status: 'PENDING',
+      });
+    }),
 );
 
 /** The issue codes of a storefront answer. */
@@ -1266,6 +1357,7 @@ it.effect('a card payment is opened again only for its own shopper until it is p
           _tag: 'RecordStorefrontPayment',
           orderId: order.id,
           outcome,
+          provider: 'MOCK_HOSTED',
           providerRef: `mock-00000000-0000-0000-0000-${ref}`,
         },
         id,
@@ -1321,13 +1413,13 @@ it.effect('a card payment is opened again only for its own shopper until it is p
       'ORDER_NOT_PAYABLE',
     ]);
 
-    // Where the demo gateway is switched off, no payment is opened.
-    const switchedOff = yield* applyWithoutGateway(
+    // Without the demo gateway the owner still opens the payment; the storefront decides whether it is offered.
+    const withoutDemo = yield* applyWithoutGateway(
       cancelled.state,
       { _tag: 'StartStorefrontPayment', clientRequestId, orderId: order.id },
       'start-off',
     );
-    expect(issueOf(switchedOff)).toEqual(['PAYMENT_UNAVAILABLE']);
+    expect(withoutDemo.storefrontOrder).toMatchObject({ outcome: 'PAYMENT_STARTED', paymentStatus: 'CANCELLED' });
   }),
 );
 
@@ -1455,41 +1547,49 @@ it.effect('local acceptance: every storefront payment choice persists its state,
   }),
 );
 
-it.effect('a deployment without the demo card gateway neither offers nor accepts a card payment', () =>
-  Effect.gen(function* gatewayOff() {
-    const state = yield* seeded;
-    const refused = yield* applyWithoutGateway(
-      state,
-      guestOrder({ clientRequestId: 'card-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
-      'card-off',
-    );
-    expect(refused.storefrontOrder).toMatchObject({ issues: [{ code: 'PAYMENT_UNAVAILABLE' }], outcome: 'REJECTED' });
-    expect(refused.state.orders).toHaveLength(0);
-    const transfer = yield* applyWithoutGateway(
-      state,
-      guestOrder({ clientRequestId: 'transfer-request-01', paymentMethod: 'BANK_TRANSFER_ADVANCE' }),
-      'transfer-on',
-    );
-    expect(transfer.storefrontOrder?.outcome).toBe('PLACED');
-    // A card order placed while the gateway was on is never paid by the mock once it is off.
-    const placed = yield* apply(
-      state,
-      guestOrder({ clientRequestId: 'card-request-0002', paymentMethod: 'ONLINE_GATEWAY' }),
-      'card-on',
-    );
-    const order = EffectArray.getUnsafe(placed.state.orders, 0);
-    const paid = yield* applyWithoutGateway(
-      placed.state,
-      {
-        _tag: 'RecordStorefrontPayment',
-        orderId: order.id,
-        outcome: 'PAID',
-        providerRef: 'mock-00000000-0000-0000-0000-000000000001',
-      },
-      'card-paid-off',
-    ).pipe(Effect.flip);
-    expect(isConflict(paid)).toBe(true);
-  }),
+it.effect(
+  'without the demo card gateway the owner accepts online orders but records no mock PAID and accepts Comgate PAID',
+  () =>
+    Effect.gen(function* gatewayOff() {
+      const state = yield* seeded;
+      const placed = yield* applyWithoutGateway(
+        state,
+        guestOrder({ clientRequestId: 'card-request-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+        'card-off',
+      );
+      expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+      const order = EffectArray.getUnsafe(placed.state.orders, 0);
+      // The demo gateway's PAID is refused while the deployment has not switched it on.
+      const mockPaid = yield* applyWithoutGateway(
+        placed.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PAID',
+          provider: 'MOCK_HOSTED',
+          providerRef: 'mock-00000000-0000-0000-0000-000000000001',
+        },
+        'card-paid-off',
+      ).pipe(Effect.flip);
+      expect(isConflict(mockPaid)).toBe(true);
+      // A Comgate PAID comes from the storefront's verified lookup and is recorded without the demo switch.
+      const comgatePaid = yield* applyWithoutGateway(
+        placed.state,
+        {
+          _tag: 'RecordStorefrontPayment',
+          orderId: order.id,
+          outcome: 'PAID',
+          provider: 'COMGATE',
+          providerRef: 'AB12-CD34-EF56',
+        },
+        'comgate-paid-off',
+      );
+      expect(comgatePaid.storefrontOrder).toMatchObject({
+        outcome: 'PAYMENT_RECORDED',
+        payment: { provider: 'COMGATE', providerRef: 'AB12-CD34-EF56', status: 'PAID' },
+        paymentStatus: 'PAID',
+      });
+    }),
 );
 
 it.effect('a guest e-mail is stored lower case however the shopper typed it', () =>
@@ -1921,17 +2021,27 @@ it.effect('an e-shop refuses a shipping or payment it does not offer', () =>
       'akros-dpd',
     );
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    // Without the demo card gateway (STABLE) a card payment is not offered at all.
-    const cardRefused = yield* applyWithoutGateway(
+    // Online card payment is accepted by the owner; the storefront's config decides whether it is offered.
+    const cardPlaced = yield* applyWithoutGateway(
       state,
-      guestOrder({ clientRequestId: 'no-gateway-0001', paymentMethod: 'ONLINE_GATEWAY' }),
-      'no-gateway',
+      guestOrder({ clientRequestId: 'card-offered-0001', paymentMethod: 'ONLINE_GATEWAY' }),
+      'card-offered',
     );
-    expect(cardRefused.storefrontOrder).toMatchObject({
-      issues: [{ code: 'PAYMENT_UNAVAILABLE' }],
+    expect(cardPlaced.storefrontOrder?.outcome).toBe('PLACED');
+    // Online card payment never pairs with Toptrans, even where the storefront offers it.
+    const cardToptrans = yield* applyAkros(
+      state,
+      guestOrder({
+        clientRequestId: 'card-toptrans-0001',
+        paymentMethod: 'ONLINE_GATEWAY',
+        shippingMethod: 'TOPTRANS',
+      }),
+      'card-toptrans',
+    );
+    expect(cardToptrans.storefrontOrder).toMatchObject({
+      issues: [{ code: 'PAYMENT_SHIPPING_MISMATCH' }],
       outcome: 'REJECTED',
     });
-    expect(cardRefused.state.orders).toHaveLength(0);
   }),
 );
 

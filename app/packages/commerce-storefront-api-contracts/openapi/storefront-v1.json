@@ -28786,7 +28786,8 @@
                               "provider": {
                                 "type": "string",
                                 "enum": [
-                                  "MOCK_HOSTED"
+                                  "MOCK_HOSTED",
+                                  "COMGATE"
                                 ]
                               },
                               "providerRef": {
@@ -29123,6 +29124,74 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "paymentOrder": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "currency": {
+                              "type": "string",
+                              "enum": [
+                                "CZK",
+                                "EUR",
+                                "PLN"
+                              ]
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "type": "string"
+                            },
+                            "payment": {
+                              "type": "object",
+                              "properties": {
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "MOCK_HOSTED",
+                                    "COMGATE"
+                                  ]
+                                },
+                                "providerRef": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "UNPAID",
+                                    "PENDING",
+                                    "PAID",
+                                    "FAILED",
+                                    "CANCELLED"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "totalMinor": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "currency",
+                            "id",
+                            "number",
+                            "payment",
+                            "totalMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "products": {
                       "type": "array",
@@ -31224,6 +31293,20 @@
                               "orderId"
                             ],
                             "additionalProperties": false
+                          },
+                          "storefrontPaymentOrder": {
+                            "type": "object",
+                            "properties": {
+                              "orderNumber": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 80
+                              }
+                            },
+                            "required": [
+                              "orderNumber"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -32876,7 +32959,8 @@
                               "provider": {
                                 "type": "string",
                                 "enum": [
-                                  "MOCK_HOSTED"
+                                  "MOCK_HOSTED",
+                                  "COMGATE"
                                 ]
                               },
                               "providerRef": {
@@ -33213,6 +33297,74 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "paymentOrder": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "currency": {
+                              "type": "string",
+                              "enum": [
+                                "CZK",
+                                "EUR",
+                                "PLN"
+                              ]
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "type": "string"
+                            },
+                            "payment": {
+                              "type": "object",
+                              "properties": {
+                                "provider": {
+                                  "type": "string",
+                                  "enum": [
+                                    "MOCK_HOSTED",
+                                    "COMGATE"
+                                  ]
+                                },
+                                "providerRef": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "UNPAID",
+                                    "PENDING",
+                                    "PAID",
+                                    "FAILED",
+                                    "CANCELLED"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "totalMinor": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "currency",
+                            "id",
+                            "number",
+                            "payment",
+                            "totalMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "products": {
                       "type": "array",
@@ -35533,6 +35685,26 @@
                         "ABANDONED"
                       ]
                     },
+                    "payer": {
+                      "type": "object",
+                      "properties": {
+                        "email": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 254
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "required": [
+                        "email",
+                        "name"
+                      ],
+                      "additionalProperties": false
+                    },
                     "payment": {
                       "type": "object",
                       "properties": {
@@ -35581,7 +35753,8 @@
                         "provider": {
                           "type": "string",
                           "enum": [
-                            "MOCK_HOSTED"
+                            "MOCK_HOSTED",
+                            "COMGATE"
                           ]
                         },
                         "providerRef": {
@@ -36174,18 +36347,27 @@
                             "enum": [
                               "PAID",
                               "FAILED",
-                              "CANCELLED"
+                              "CANCELLED",
+                              "PENDING"
+                            ]
+                          },
+                          "provider": {
+                            "type": "string",
+                            "enum": [
+                              "MOCK_HOSTED",
+                              "COMGATE"
                             ]
                           },
                           "providerRef": {
                             "type": "string",
-                            "pattern": "^mock-[a-f0-9-]{36}$"
+                            "pattern": "^(?:mock-[a-f0-9-]{36}|[A-Za-z0-9._~-]{1,64})$"
                           }
                         },
                         "required": [
                           "_tag",
                           "orderId",
                           "outcome",
+                          "provider",
                           "providerRef"
                         ],
                         "additionalProperties": false

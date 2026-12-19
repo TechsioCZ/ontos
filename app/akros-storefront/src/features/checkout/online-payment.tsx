@@ -30,10 +30,13 @@ const isMessage = Schema.is(Schema.Struct({ message: Schema.String }));
  */
 export const OnlinePaymentDue = ({
   clientRequestId,
+  gateway = "mock",
   orderId,
 }: {
   /** A guest's proof of the order; a signed-in customer is proven by the session. */
   clientRequestId?: string;
+  /** Which online gateway this storefront offers; defaults to the demo gateway for older callers. */
+  gateway?: "comgate" | "mock";
   orderId: string;
 }) => {
   const copy = useDictionary().checkout.placed;
@@ -43,14 +46,19 @@ export const OnlinePaymentDue = ({
     setOpening(true);
     setError("");
     try {
-      const response = await fetch("/api/ontos/payments/mock/start", {
-        body: JSON.stringify(
-          clientRequestId === undefined ? { orderId } : { clientRequestId, orderId },
-        ),
-        cache: "no-store",
-        headers: { "content-type": "application/json", ...marketRequestHeaders() },
-        method: "POST",
-      });
+      const response = await fetch(
+        gateway === "comgate"
+          ? "/api/ontos/payments/comgate/start"
+          : "/api/ontos/payments/mock/start",
+        {
+          body: JSON.stringify(
+            clientRequestId === undefined ? { orderId } : { clientRequestId, orderId },
+          ),
+          cache: "no-store",
+          headers: { "content-type": "application/json", ...marketRequestHeaders() },
+          method: "POST",
+        },
+      );
       if (response.ok) {
         const started: unknown = await response.json();
         if (isStarted(started)) {

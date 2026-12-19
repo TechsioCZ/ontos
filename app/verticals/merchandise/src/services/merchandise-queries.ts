@@ -13,6 +13,7 @@ import type {
   StorefrontCatalogQuery,
   StorefrontCatalogQuerySchema,
   StorefrontOrderStatus,
+  StorefrontPaymentOrder,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import {
   CATEGORY_RESULT_LIMIT,
@@ -32,7 +33,12 @@ import {
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { OrderStatus, ProductRecord, SearchMatch } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type {
+  OrderPayment,
+  OrderStatus,
+  ProductRecord,
+  SearchMatch,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   catalogHeads,
   categories,
@@ -1830,6 +1836,63 @@ export const storefrontOrderStatus = Effect.fn('MerchandiseQueries.storefrontOrd
       Effect.mapError(storedRowsFailure),
     );
     return storefrontStatusOf(order) satisfies StorefrontOrderStatus;
+  },
+);
+
+const storefrontPaymentOrderPayment = (payment: OrderPayment): StorefrontPaymentOrder['payment'] => {
+  const status = payment.status ?? 'UNPAID';
+  if (payment.provider !== undefined && payment.providerRef !== undefined) {
+    return { provider: payment.provider, providerRef: payment.providerRef, status };
+  }
+  if (payment.provider !== undefined) {
+    return { provider: payment.provider, status };
+  }
+  if (payment.providerRef !== undefined) {
+    return { providerRef: payment.providerRef, status };
+  }
+  return { status };
+};
+
+/**
+ * The payment attempt of one storefront order by its order number, for the verified gateway notify: null unless the
+ * order is a visible online-gateway storefront order. Carries only the amount, currency and provider reference; no
+ * contact, address or lines.
+ */
+export const storefrontPaymentOrder = Effect.fn('MerchandiseQueries.storefrontPaymentOrder')(
+  function* storefrontPaymentOrder(db: MerchandiseDb, scope: StoreScope, lookup: { readonly orderNumber: string }) {
+    const rows = yield* query(
+      db
+        .select({ document: orders.document })
+        .from(orders)
+        .where(
+          and(
+            whereScope(orders, scope),
+            eq(orders.number, lookup.orderNumber),
+            eq(orders.channel, 'STOREFRONT'),
+            eq(orders.removed, false),
+          ),
+        )
+        .limit(1),
+    );
+    const [row] = rows;
+    if (row === undefined) {
+      return null;
+    }
+    const order = yield* decodeOrderDocument(row.document).pipe(
+      Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)),
+      Effect.mapError(storedRowsFailure),
+    );
+    const paymentAttempt = order.payment;
+    if (paymentAttempt?.method !== 'ONLINE_GATEWAY') {
+      return null;
+    }
+    return {
+      currency: order.market?.currency ?? 'CZK',
+      id: order.id,
+      number: order.number,
+      payment: storefrontPaymentOrderPayment(paymentAttempt),
+      totalMinor: order.totalMinor,
+    } satisfies StorefrontPaymentOrder;
   },
 );
 

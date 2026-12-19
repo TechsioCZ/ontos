@@ -6,7 +6,7 @@
  */
 import { Schema, Struct } from 'effect';
 
-import { MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
+import { MarketCurrencySchema, MarketIdSchema, StorefrontMarketSchema } from './domain/market-offers.ts';
 import {
   CategoryNodeSchema,
   ClientRequestIdSchema,
@@ -25,6 +25,7 @@ import {
   ShippingMethodSchema,
   StorefrontAppIdSchema,
   StorefrontPaymentMethodSchema,
+  StorefrontPaymentProviderSchema,
   VariantIdReferenceSchema,
 } from './domain/merchandise-model.ts';
 
@@ -113,6 +114,26 @@ export const StorefrontOrderStatusLookupSchema = Schema.Struct({
   orderId: OrderIdSchema,
 });
 
+/** The payment lookup of one storefront order by its order number, for the verified gateway notify. */
+export const StorefrontPaymentOrderLookupSchema = Schema.Struct({
+  orderNumber: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+});
+export type StorefrontPaymentOrderLookup = typeof StorefrontPaymentOrderLookupSchema.Type;
+
+/** What a verified gateway notify needs of one order: its amount, currency and current payment attempt. */
+export const StorefrontPaymentOrderSchema = Schema.Struct({
+  currency: MarketCurrencySchema,
+  id: OrderIdReferenceSchema,
+  number: Schema.String,
+  payment: Schema.Struct({
+    provider: Schema.optionalKey(StorefrontPaymentProviderSchema),
+    providerRef: Schema.optionalKey(Schema.String),
+    status: OrderPaymentStatusSchema,
+  }),
+  totalMinor: MinorAmountSchema,
+});
+export type StorefrontPaymentOrder = typeof StorefrontPaymentOrderSchema.Type;
+
 /** A signed-in customer's own orders: the account the portal session admits, newest first, or one of them. */
 export const StorefrontCustomerOrdersLookupSchema = Schema.Struct({
   customerAccountId: CustomerAccountIdSchema,
@@ -136,6 +157,7 @@ const StorefrontCatalogViewSchema = Schema.Struct({
   storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
   storefrontCheckout: Schema.optionalKey(Schema.Literal(true)),
   storefrontOrderStatus: Schema.optionalKey(StorefrontOrderStatusLookupSchema),
+  storefrontPaymentOrder: Schema.optionalKey(StorefrontPaymentOrderLookupSchema),
 });
 
 /** The customer's own orders; the edge admits it only for the account the presented portal session proves. */
@@ -214,6 +236,7 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   orderStatus: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontOrderStatusSchema)),
   page: Schema.optionalKey(Schema.Int),
   pageSize: Schema.optionalKey(Schema.Int),
+  paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
   products: Schema.Array(ProductRecordSchema),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   storefrontOrigin: Schema.optionalKey(Schema.String),

@@ -55,6 +55,10 @@ import type {
   StorefrontIssueCode,
   StorefrontOrderResult,
 } from '@app/merchandise-storefront-contracts/storefront-order';
+import type {
+  StorefrontOrderStatus,
+  StorefrontPaymentOrder,
+} from '@app/merchandise-storefront-contracts/storefront-records';
 import { AKROS_STOREFRONT_ORIGIN, SHOP_STOREFRONT_ORIGIN, productHref } from '../../shared/storefront-urls.ts';
 import { productStorefrontOf } from './product-storefront.ts';
 import type {
@@ -151,6 +155,7 @@ import {
   staffProducts,
   storefrontOrderStatus,
   storefrontCustomerOrders,
+  storefrontPaymentOrder,
   storefrontProducts,
   storefrontVisibilityFacts,
 } from './merchandise-queries.ts';
@@ -3332,21 +3337,20 @@ const checkedStorefrontUnit = (
 };
 
 /**
- * The demo card gateway (a hosted mock whose click records PAID) is offered and accepted only where the deployment
- * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). Elsewhere no card payment exists at all.
+ * The demo card gateway (a hosted mock whose click records PAID) records a paid outcome only where the deployment
+ * switches it on with `ONTOS_DEMO_CARD_GATEWAY=true` (the DEV demo). The owning storefront decides whether online
+ * card payment is offered; Comgate outcomes are recorded from the storefront's verified lookup.
  */
 const demoCardGatewayEnabled = Config.String('ONTOS_DEMO_CARD_GATEWAY').pipe(
   Effect.orElseSucceed(() => ''),
   Effect.map((value) => value === 'true'),
 );
 
-const offeredPaymentMethods = (demoCardGateway: boolean) =>
-  demoCardGateway
-    ? (['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const)
-    : (['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const);
+/** Every payment method the storefront API can offer; the storefront's own config removes online card payment. */
+const offeredPaymentMethods = ['BANK_TRANSFER_ADVANCE', 'ONLINE_GATEWAY', 'CASH_ON_DELIVERY', 'CASH_AT_STORE'] as const;
 
-const checkoutPaymentMethods = (demoCardGateway: boolean, shippingOffer: readonly ShippingMethod[]) =>
-  offeredPaymentMethods(demoCardGateway).map((id) => ({
+const checkoutPaymentMethods = (shippingOffer: readonly ShippingMethod[]) =>
+  offeredPaymentMethods.map((id) => ({
     id,
     priceMinor: storefrontPaymentMethods[id].priceMinor,
     shippingMethodIds: shippingOffer.filter((shipping) => paymentFitsShipping(id, shipping)),
@@ -3514,14 +3518,14 @@ const paymentIssueOf = (
       };
 };
 
-/** An online payment is made at the hosted (demo) gateway from the start: staff see its provider while it is pending. */
+/** Online payment waits for its gateway attempt: the provider is named when the storefront opens one. */
 const storefrontPaymentOf = (method: CommandOf<'PlaceStorefrontOrder'>['paymentMethod']): OrderPayment | undefined => {
   if (method === undefined) {
     return undefined;
   }
   const { label, priceMinor } = storefrontPaymentMethods[method];
   return method === 'ONLINE_GATEWAY'
-    ? { label, method, priceMinor, provider: 'MOCK_HOSTED', status: 'PENDING' }
+    ? { label, method, priceMinor, status: 'PENDING' }
     : { label, method, priceMinor, status: 'UNPAID' };
 };
 
@@ -3539,6 +3543,27 @@ const orderNotPayableResult: StorefrontOrderResult = {
   outcome: 'REJECTED',
 };
 
+/** Why the owner refuses this gateway record for the order, or undefined when it may record it. */
+const storefrontPaymentConflict = (
+  payment: OrderPayment,
+  value: CommandOf<'RecordStorefrontPayment'>,
+  input: MerchandiseCommandInput,
+): string | undefined => {
+  if (
+    (value.provider === 'MOCK_HOSTED' && !/^mock-[a-f0-9-]{36}$/u.test(value.providerRef)) ||
+    (value.provider === 'COMGATE' && !/^[A-Za-z0-9._~-]{1,64}$/u.test(value.providerRef))
+  ) {
+    return 'Neplatný odkaz platební brány';
+  }
+  if (payment.provider !== undefined && payment.provider !== value.provider) {
+    return 'Platební brána objednávky nesouhlasí';
+  }
+  if (value.provider === 'MOCK_HOSTED' && value.outcome === 'PAID' && input.demoCardGateway !== true) {
+    return 'Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.';
+  }
+  return undefined;
+};
+
 const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')(function* recordPayment(
   state: MerchandiseState,
   value: CommandOf<'RecordStorefrontPayment'>,
@@ -3548,15 +3573,21 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   if (order === undefined) {
     return yield* notFound(ORDER_MISSING);
   }
-  if (order.channel !== 'STOREFRONT' || order.payment === undefined || order.payment.method !== 'ONLINE_GATEWAY') {
+  const paymentAttempt = order.payment;
+  if (order.channel !== 'STOREFRONT' || paymentAttempt === undefined || paymentAttempt.method !== 'ONLINE_GATEWAY') {
     return yield* conflict('Objednávka nemá online platbu');
   }
-  if (value.outcome === 'PAID' && input.demoCardGateway !== true) {
-    return yield* conflict('Platební brána je v tomto prostředí vypnutá; platbu kartou nelze přijmout.');
+  const refusal = storefrontPaymentConflict(paymentAttempt, value, input);
+  if (refusal !== undefined) {
+    return yield* conflict(refusal);
   }
-  const current = order.payment.status ?? 'UNPAID';
+  const current = paymentAttempt.status ?? 'UNPAID';
   // The same gateway outcome again is a replay; a new attempt after a cancelled or failed one is recorded as its own.
-  if (current === value.outcome && order.payment.providerRef === value.providerRef) {
+  if (
+    current === value.outcome &&
+    paymentAttempt.provider === value.provider &&
+    paymentAttempt.providerRef === value.providerRef
+  ) {
     return { entityIds: [yield* entityIdOf(order.id)], state };
   }
   if (current === 'PAID') {
@@ -3567,12 +3598,13 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
     return { entityIds: [], state, storefrontOrder: orderNotPayableResult };
   }
   const payment: OrderPayment = {
-    ...order.payment,
-    provider: 'MOCK_HOSTED',
+    ...paymentAttempt,
+    provider: value.provider,
     providerRef: value.providerRef,
     status: value.outcome,
     updatedAt: input.now,
   };
+  const samePendingAttempt = value.outcome === 'PENDING' && current === 'PENDING';
   const paymentHistory: OrderHistoryEntry = {
     after: paymentStatusLabel[value.outcome],
     at: input.now,
@@ -3581,7 +3613,7 @@ const recordStorefrontPayment = Effect.fn('Merchandise.recordStorefrontPayment')
   };
   const updated: StoredOrder = {
     ...order,
-    history: [...(order.history ?? []), paymentHistory],
+    history: samePendingAttempt ? (order.history ?? []) : [...(order.history ?? []), paymentHistory],
     payment,
     updatedAt: input.now,
   };
@@ -3839,10 +3871,9 @@ const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined)
 const checkedStorefrontPayment = (
   value: CommandOf<'PlaceStorefrontOrder'>,
   market: OrderMarket | undefined,
-  input: MerchandiseCommandInput,
   issues: StorefrontIssue[],
 ): OrderPayment | undefined => {
-  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods(input.demoCardGateway === true);
+  const offered: readonly StorefrontPaymentMethod[] = offeredPaymentMethods;
   if (value.paymentMethod !== undefined && !offered.includes(value.paymentMethod)) {
     issues.push({
       code: 'PAYMENT_UNAVAILABLE',
@@ -3918,7 +3949,6 @@ const startRefusal = (code: StorefrontIssueCode, message: string): StorefrontOrd
 const startStorefrontPayment = (
   state: MerchandiseState,
   value: CommandOf<'StartStorefrontPayment'>,
-  input: MerchandiseCommandInput,
 ): MerchandiseChange => {
   const order = state.orders.find((entry) => entry.id === value.orderId && entry.demoCleanup === undefined);
   const proven =
@@ -3943,10 +3973,15 @@ const startStorefrontPayment = (
   if (order.payment.status === 'PAID') {
     return refused('ORDER_ALREADY_PAID', 'Objednávka je už zaplacená.');
   }
-  if (input.demoCardGateway !== true) {
-    return refused('PAYMENT_UNAVAILABLE', 'Platební brána je v tomto prostředí vypnutá.');
-  }
-  return { entityIds: [], state, storefrontOrder: storefrontResultOf(order, 'PAYMENT_STARTED') };
+  const started = storefrontResultOf(order, 'PAYMENT_STARTED');
+  return {
+    entityIds: [],
+    state,
+    storefrontOrder:
+      order.contact === undefined
+        ? started
+        : { ...started, payer: { email: order.contact.email, name: order.contact.name } },
+  };
 };
 
 const abandonedSubmissionResult: StorefrontOrderResult = { issues: [], lines: [], outcome: 'ABANDONED' };
@@ -4065,7 +4100,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   );
   checkedStorefrontShippingOffer(value, input, issues);
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
-  const payment = checkedStorefrontPayment(value, market, input, issues);
+  const payment = checkedStorefrontPayment(value, market, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
@@ -4587,7 +4622,7 @@ const commandChange = (
     return abandonStorefrontSubmission(state, command);
   }
   if (Predicate.isTagged(command, 'StartStorefrontPayment')) {
-    return Effect.succeed(startStorefrontPayment(state, command, input));
+    return Effect.succeed(startStorefrontPayment(state, command));
   }
   if (Predicate.isTagged(command, 'RecordOrderErpImport')) {
     return recordOrderErpImport(state, command, input);
@@ -5045,11 +5080,28 @@ const recordCapabilities = (
   canResetDemo: !storefront && canWrite && grants.cleanup && legalEntityId === AKROS_LEGAL_ENTITY_ID,
 });
 
+/** Adds the optional order views of a storefront records read to its answer. */
+const withStorefrontOrderViews = (
+  response: RecordsResponse,
+  status: StorefrontOrderStatus | null | undefined,
+  paymentOrder: StorefrontPaymentOrder | null | undefined,
+): RecordsResponse => {
+  let next = response;
+  if (status !== undefined) {
+    next = { ...next, orderStatus: Option.fromNullishOr(status) };
+  }
+  if (paymentOrder !== undefined) {
+    next = { ...next, paymentOrder: Option.fromNullishOr(paymentOrder) };
+  }
+  return next;
+};
+
 const storefrontCatalogView = (request: RecordsRequest) =>
   request.view?.storefront === true &&
   (request.view.storefrontCatalog !== undefined ||
     request.view.storefrontOrderStatus !== undefined ||
     request.view.storefrontCustomerOrders !== undefined ||
+    request.view.storefrontPaymentOrder !== undefined ||
     request.view.storefrontCheckout === true);
 
 /**
@@ -5832,6 +5884,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         view.storefrontCustomerOrders === undefined
           ? undefined
           : yield* storefrontCustomerOrders(transaction, store, view.storefrontCustomerOrders);
+      const paymentOrder =
+        view.storefrontPaymentOrder === undefined
+          ? undefined
+          : yield* storefrontPaymentOrder(transaction, store, view.storefrontPaymentOrder);
       const pageProducts = page?.products ?? [];
       const storefrontResponse = {
         actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
@@ -5864,7 +5920,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
               checkout: {
                 carrierTrackingAvailable: false,
                 paymentAvailable: true,
-                paymentMethods: checkoutPaymentMethods(yield* demoCardGatewayEnabled, shippingOffer),
+                paymentMethods: checkoutPaymentMethods(shippingOffer),
                 shippingMethods: checkoutShippingMethods(market.scope.pricing, shippingOffer),
               },
             }
@@ -5872,8 +5928,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const withPage =
         page === undefined ? withCheckout : { ...withCheckout, ...storefrontPageFields(page, featuredIds) };
       const withCategories = tree === undefined ? withPage : { ...withPage, categories: [...tree] };
-      const response: RecordsResponse =
-        status === undefined ? withCategories : { ...withCategories, orderStatus: Option.fromNullishOr(status) };
+      const response = withStorefrontOrderViews(withCategories, status, paymentOrder);
       return { ...response, ...market.field };
     });
     const readOrderPage = Effect.fn('Merchandise.readOrderPage')(function* readOrderPage(

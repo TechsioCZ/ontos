@@ -597,7 +597,7 @@ export const sk: Dictionary = {
       paymentMethodLabel: "Spôsob platby",
       /** Shown only while the card gateway is offered. */
       cardNote:
-        "Pri platbe kartou sa otvorí testovacia platobná brána; platobné údaje tu nezadávate.",
+        "Pri platbe kartou budete presmerovaní do platobnej brány; platobné údaje zadávate len tam.",
       paymentNote: "Zvolený spôsob platby sa uloží k objednávke.",
       paymentTitle: "Platba",
       priceNote: "Cena podľa aktuálneho cenníka OntOS",
@@ -687,7 +687,7 @@ export const sk: Dictionary = {
         BANK_TRANSFER_ADVANCE: "Bankový prevod",
         CASH_AT_STORE: "Platba v predajni pri prevzatí",
         CASH_ON_DELIVERY: "Dobierka (platba pri prevzatí)",
-        ONLINE_GATEWAY: "Platba kartou (demo)",
+        ONLINE_GATEWAY: "Platba kartou",
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručenie na adresu",
@@ -727,7 +727,7 @@ export const sk: Dictionary = {
       payFailed: "Platobnú bránu sa nepodarilo otvoriť. Skúste to prosím znova.",
       paying: "Otváram platobnú bránu…",
       paymentDueText:
-        "Objednávka je uložená, ale platba kartou zatiaľ neprebehla. Zaplatiť ju môžete znova v testovacej platobnej bráne.",
+        "Objednávka je uložená, ale platba kartou zatiaľ neprebehla. Zaplatiť ju môžete znova.",
       paymentDueTitle: "Platba nebola dokončená",
       saved: (orderNumber: string) => `Objednávka č. ${orderNumber} bola uložená do OntOS`,
       title: "Potvrdenie objednávky",
@@ -751,7 +751,7 @@ export const sk: Dictionary = {
       netPending: "Vypočíta OntOS po overení košíka",
       netPrice: "Cena bez DPH",
       /** Shown only for a card payment. */
-      cardNote: "Pri platbe kartou budete presmerovaní do testovacej platobnej brány.",
+      cardNote: "Pri platbe kartou budete presmerovaní do platobnej brány.",
       ontosNote: "Objednávka bude uložená do OntOS.",
       opening: "Objednávka je prijatá, otváram potvrdenie…",
       sending: "Odosielam do OntOS…",
@@ -1347,6 +1347,7 @@ export const sk: Dictionary = {
       unavailable: "Heslo sa nepodarilo zmeniť. Skúste to prosím neskôr.",
     },
     payment: {
+      failed: "Platbu sa nepodarilo vytvoriť. Skúste to prosím znova.",
       invalid: "Neplatná požiadavka na platbu.",
       notFound: "Objednávka nebola nájdená.",
       notPayable:
