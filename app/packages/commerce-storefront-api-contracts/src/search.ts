@@ -5,6 +5,7 @@ import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import {
   anonymousSearchCodes,
+  CURRENT_AVAILABILITY_SET,
   CUSTOMER_CONTEXT,
   CUSTOMER_PURCHASING_CONTEXT,
   customerReadCodes,
@@ -750,6 +751,13 @@ const companyPermission =
 const companyPurpose =
   'On the B2B Channel, `b2b` with Ontos-Customer-Session on every page selects the one company the signed-in representative acts for: Customer Context proves the selection, Commerce Search answers only what that company may see, a refused or revoked selection answers PROFILE_ACCESS_DENIED and never falls back to Guest, and no prices are answered.';
 
+const stockPermission =
+  'With `stock`, Customer Context (storefront purchasing context) and Availability (commerce.availability.current-availability-set.read) admit the commerce.storefront-client workload.';
+/** What a B2C question that asks `stock` answers, on the listing and on Full Search alike. */
+const stockPurpose =
+  'B2C `stock: { marketId }` asks the stock of each listed Product now: a Product state and, per relevant Variant, its state and, only when proven, its amount in the own Unit of that Variant, never summed across Variants. Availability reads it once per page in the display purchasing context of the Market; it reserves and promises nothing. `filters.stock` (`inStock`, `minimum`) keeps only matching Products of a complete answer, and `total` counts them; an answer that does not fit one page, or a page that names more Variants than one Availability read holds (30), answers REQUEST_TOO_LARGE. When Availability cannot answer, the answer states `stock: { state: unavailable }` without item stock, or PRODUCT_DATA_UNAVAILABLE under a stock filter. UNKNOWN is never out of stock. Never with `retail.pricing` or `b2b`.';
+const listingStockPurpose = `${stockPurpose} Under a stock filter facets are unavailable; otherwise a complete answer that asked facets adds one in_stock count.`;
+
 /** The edge's own test drives each question through the boundary, with Storefront Registry and Search scripted. */
 const searchTests = [edgeTest('search-routes', 'RD-01')];
 
@@ -779,27 +787,28 @@ export const SearchChannelApi = HttpApi.make('SearchChannelApi').add(
       storefrontEndpoints(searchEndpoints, {
         full: publicRead({
           audience: everyAudience,
-          errorCodes: [...pagedSearchCodes, ...customerReadCodes],
-          ownerOperations: [discoveryProof, STOREFRONT_SEARCH],
-          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${retailPermission} ${companyPermission}`,
+          errorCodes: [...pagedSearchCodes, ...customerReadCodes, 'PRODUCT_DATA_UNAVAILABLE'],
+          ownerOperations: [discoveryProof, STOREFRONT_SEARCH, STOREFRONT_PURCHASING_CONTEXT, CURRENT_AVAILABILITY_SET],
+          permission: `${STOREFRONT_WORKLOAD_PERMISSION}. ${retailPermission} ${companyPermission} ${stockPermission}`,
           positive: searchTests,
-          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${retailPurpose} ${companyPurpose} Categories and Content stay the public ones.`,
+          purpose: `A question (ADR-0037, decision 8, proposed): Products, Categories and Content the anonymous visitor or the selected signed-in customer may see for one query, sent as the JSON body of a POST that answers 200 and creates nothing. \`cursor\` and \`limit\` page the Products; a cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED. A group the Tenant or storefront turned off answers its \`disabled\` state; \`groupOrder\` names the three groups in the configured order. ${retailPurpose} ${companyPurpose} Categories and Content stay the public ones. ${stockPurpose}`,
         }),
         list: publicRead({
           audience: everyAudience,
-          errorCodes: [...pagedSearchCodes, ...customerReadCodes],
+          errorCodes: [...pagedSearchCodes, ...customerReadCodes, 'PRODUCT_DATA_UNAVAILABLE'],
           ownerOperations: [
             discoveryProof,
             STOREFRONT_PRODUCT_SEARCH,
             STOREFRONT_PURCHASING_CONTEXT,
             CUSTOMER_PURCHASING_CONTEXT,
             PRICING_ALTERNATIVES,
+            CURRENT_AVAILABILITY_SET,
           ],
-          permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission}`,
+          permission: `Registry and Search admit the commerce.storefront-client workload. ${retailPermission} Pricing also requires commerce.customer-context.customer-purchasing-context.read and commerce.pricing.alternatives.read. ${companyPermission} ${stockPermission}`,
           positive: searchTests,
           purpose:
-            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. No stock filter and no purchase promises. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
-            `${companyPurpose} \`b2b\` never combines with \`retail\`.`,
+            'A question (ADR-0037, decision 8, proposed): the ranked, faceted public B2C Product listing for a query, filters or both, sent as the JSON body of a POST that answers 200 and creates nothing. Omit `retail` for Guest discovery. Supply `retail` and Ontos-Customer-Session on every page for signed-in discovery; a failed check never falls back to Guest. No private visibility. Only signed-in B2C `retail.pricing: "one_unit"` requests authorized pre-tax display prices for a complete page of 1–24 hits whose Variants and packages the customer may see number at most 30; no match answers empty results, and more matches, or more of those Variants and packages, than one priced page holds answers REQUEST_TOO_LARGE before any price is read (narrow the question; a retry cannot help). Each Product shows the prices of its relevant Variants and packages, and of an exact choice that choice alone; `prices: []` means this customer has no price for any of them (Pricing proved none, or Catalog hands over none of them to price), never zero. When Pricing alone refuses, fails or does not answer in time, the same verified Products are answered without `prices` and with `pricing: { state: "unavailable" }`, the same answer whatever the cause; a refused or failed customer, profile or discovery check, or a request Pricing rejects, is never degraded this way. `filters.price` and `sort: PRICE_ASC | PRICE_DESC` require that priced request and compare each Product by the lowest of exactly the prices it shows, across the complete answer; a Product that shows none never matches a price range and comes last in a price order, ties and those by Product id, so an answer where no Product shows a price is ordered by Product id and matches no range (empty results); a price range answers facets `unavailable`. With `facets: true` and no price range, where the storefront offers the Price facet, the counted facets add one `{ key: { kind: "price" }, kind: "range" }` group: the lowest and highest of those Product minima, over exactly the prices each item shows; a Product that shows none is left out. Without released prices (`pricing: unavailable`) a price order, a price range or the Price facet range answers CUSTOMER_DATA_UNAVAILABLE, never an unpriced order, range or bounds. A missing price is unknown, not zero. A cursor of a result that is no longer served answers SEARCH_RESTART_REQUIRED: start again from the first page. ' +
+            `${companyPurpose} \`b2b\` never combines with \`retail\`. ${listingStockPurpose}`,
         }),
         suggestions: publicRead({
           audience: everyAudience,

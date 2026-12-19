@@ -126,6 +126,7 @@ describe('Storefront Product listing selection', () => {
         'commerce.customer-context.api.storefront-purchasing-context',
         'commerce.customer-context.api.customer-purchasing-context',
         'commerce.pricing.api.current-pricing-alternatives',
+        'commerce.availability.api.current-availability-set',
       ],
     });
   });
@@ -372,6 +373,29 @@ describe('stock in Product search (#1687, #1767)', () => {
   const decodeResults = Schema.decodeUnknownOption(StorefrontProductSearchResultsSchema, strict);
   const decodeFullResults = Schema.decodeUnknownOption(StorefrontSearchResultsSchema, strict);
   const decodeFacet = Schema.decodeUnknownOption(StorefrontSearchFacetSchema, strict);
+
+  it('declares Customer Context and the Availability set read with their refusals on both stocked routes', () => {
+    const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
+    for (const name of ['full', 'list']) {
+      const annotations = endpoints.find((endpoint) => endpoint.name === name)?.annotations;
+      expect(annotations?.ownerOperations).toEqual(
+        expect.arrayContaining([
+          'commerce.customer-context.api.storefront-purchasing-context',
+          'commerce.availability.api.current-availability-set',
+        ]),
+      );
+      expect(annotations?.errorCodes).toEqual(
+        expect.arrayContaining([
+          'PRODUCT_DATA_UNAVAILABLE',
+          'REQUEST_TOO_LARGE',
+          'STOREFRONT_CONFIGURATION_UNAVAILABLE',
+        ]),
+      );
+    }
+    expect(endpoints.find((endpoint) => endpoint.name === 'suggestions')?.annotations.ownerOperations).not.toContain(
+      'commerce.availability.api.current-availability-set',
+    );
+  });
 
   it('asks a B2C listing or Full Search for stock in one Market, alone or in the selected Retail Market', () => {
     for (const body of [
