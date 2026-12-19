@@ -51,7 +51,7 @@ import {
   shellAuthenticationApiContract,
   TenantIdSchema,
 } from '../../apps/shell-super-app/shared/browser-api.ts';
-import { akrosSeoRole, articleEditorCapabilities } from './permissions.mts';
+import { akrosCompanyAccessActions, akrosSeoRole, articleEditorCapabilities } from './permissions.mts';
 import type { PeopleListResponseSchema } from '../../apps/shell-super-app/shared/people-api.ts';
 
 export const AKROS = {
@@ -383,7 +383,7 @@ interface AccountPlan {
  * What each reviewed AKROS role may consist of, as data: one list per role. The lists are today's staff screens of the
  * demo e-shop and its order desk, which live in the demo module `demo.merchandise` and the modules its screens read;
  * they are replaced when the order desk lives in a main module. Every key here exists in today's catalogue, and a cell
- * outside its role's list is refused. Whatever a list says, `cellUnsafe` still refuses administration, critical,
+ * outside its role's list is refused. Only the shop operator may hold the two reviewed critical B2B actions. We refuse other administrative or critical,
  * non-run, narrowed and limited cells, and the plan refuses ownership, administration and time-limited grants.
  */
 export const REVIEWED_ROLE_CONTENTS = {
@@ -411,8 +411,8 @@ export const REVIEWED_ROLE_CONTENTS = {
     ],
   },
   /**
-   * eshop@akros.demo: the operational capabilities of the modules the e-shop screens read, by module, never one that
-   * bootstraps, cleans up, seeds or administers. The administration-state read only answers which
+   * eshop@akros.demo: the operational capabilities of the modules the e-shop screens read, by module, including invitations and revocations but
+   * never bootstrap, direct access grants, cleanup or seeding. The administration-state read only answers which
    * controls are available; it does not grant any of the market mutations it describes.
    */
   eshop: {
@@ -470,8 +470,8 @@ const cellUnsafe = (target: TargetObservation, holder: Holder, cell: Cell) => {
   return (
     entry === undefined ||
     !entry.modes.includes(cell.mode) ||
-    entry.kind === 'admin' ||
-    entry.risk === 'critical' ||
+    ((entry.kind === 'admin' || entry.risk === 'critical') &&
+      !(holder === ESHOP && akrosCompanyAccessActions.some((key) => key === cell.capabilityKey))) ||
     cell.mode !== 'run' ||
     !selectsAll(cell) ||
     cell.amountCeiling !== undefined ||

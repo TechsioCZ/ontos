@@ -683,6 +683,12 @@ export const akrosSeoRole = {
   restrictedModules: ['commerce.content', 'commerce.catalog', 'core.shell'],
 } as const satisfies DemoRole;
 
+/** Only these critical administration actions belong to the AKROS shop operator, never bootstrap or direct grants. */
+export const akrosCompanyAccessActions = [
+  `${commerceModule}.counterparty-commerce-access.revoke`,
+  `${commerceModule}.counterparty-access-invitation.create`,
+] as const;
+
 /** E-shop company „Kavárna Doma s.r.o.“ (0023). */
 export const eshopDemoRoles = {
   akrosAdmin: {
@@ -692,8 +698,7 @@ export const eshopDemoRoles = {
         ...commerceEnrollmentOperatorActionKeys,
         `${commerceModule}.counterparty-purchasing-profile.create`,
         `${commerceModule}.counterparty-commerce-access.list`,
-        `${commerceModule}.counterparty-commerce-access.revoke`,
-        `${commerceModule}.counterparty-access-invitation.create`,
+        ...akrosCompanyAccessActions,
       ],
       [partyModule]: partyHumanWriterKeys,
       'privacy.core': ['privacy.core.processing-purpose.create', 'privacy.core.notice-version.create'],
