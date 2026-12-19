@@ -46,6 +46,7 @@ import {
 // <generated-governed-http-handler-imports>
 import { currentAvailabilityReadApiLive } from './current-availability-read-server.ts';
 import { publicationAvailabilityReadApiLive } from './publication-availability-read-server.ts';
+import { currentAvailabilitySetReadApiLive } from './current-availability-set-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -167,6 +168,7 @@ export const makeAvailabilityApiRuntime = (
     // <generated-governed-http-handler-layers>
     currentAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     publicationAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    currentAvailabilitySetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption)));
 
