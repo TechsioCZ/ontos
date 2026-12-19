@@ -71,9 +71,7 @@ describe("storefront brand resolution", () => {
   it("holds no AKROS text, link or asset in the ŠroubShop profile data", () => {
     vi.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const { pages, production, ...data } = getBrand();
-    const { about, ...pageData } = pages;
     expect(production).toBeNull();
-    expect(JSON.stringify({ data, pageData })).not.toMatch(/akros/iu);
-    expect(about).toBeTruthy();
+    expect(JSON.stringify({ data, pages })).not.toMatch(/akros/iu);
   });
 });

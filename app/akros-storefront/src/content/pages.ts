@@ -1,260 +1,40 @@
 // Editorial page copy per brand language (`cs`, `sk`, `en`). Functions take the brand name where the text names the shop.
 import type { PerLocale } from "@/brand/types";
 
-export interface TextPage {
-  lead: string;
-  sections: readonly { paragraphs: readonly string[]; title: string }[];
-  title: string;
-}
-
-/** Obchodní podmínky (terms) page. */
-export const termsPage: PerLocale<(name: string) => TextPage> = {
-  cs: (name) => ({
-    lead: `Zkrácené informace pro prezentační e-shop ${name}.`,
-    sections: [
-      {
-        paragraphs: [
-          "DEMO objednávka se uloží do odděleného prezentačního prostředí. Nevzniká platební závazek, nic neplatíte a zboží nebude odesláno ani doručeno. Ceny a dostupnost přebíráme z OntOS.",
-        ],
-        title: "Objednávka a cena",
-      },
-      {
-        paragraphs: [
-          `Kontaktní formulář předává podnět týmu ${name} jako úkol v OntOS. Podnět k reklamaci není automaticky veden jako reklamační případ. Úplná pravidla pro objednávky, odstoupení a reklamace musí před produkčním provozem dodat provozovatel.`,
-        ],
-        title: "Odstoupení a reklamace",
-      },
-    ],
-    title: "Obchodní podmínky",
-  }),
-  en: (name) => ({
-    lead: `Summary terms for the ${name} demo shop.`,
-    sections: [
-      {
-        paragraphs: [
-          "A DEMO order is saved in a separate demo environment. No payment obligation arises, you pay nothing, and no goods are shipped or delivered. Prices and availability come from OntOS.",
-        ],
-        title: "Order and price",
-      },
-      {
-        paragraphs: [
-          `The contact form passes your request to the ${name} team as a task in OntOS. A complaint request is not automatically registered as a formal complaint. The operator must supply the full rules for orders, withdrawal and complaints before the shop goes live.`,
-        ],
-        title: "Withdrawal and complaints",
-      },
-    ],
-    title: "Terms and conditions",
-  }),
-  sk: (name) => ({
-    lead: `Skrátené informácie pre ukážkový e-shop ${name}.`,
-    sections: [
-      {
-        paragraphs: [
-          "DEMO objednávka sa uloží do oddeleného ukážkového prostredia. Nevzniká platobný záväzok, nič neplatíte a tovar nebude odoslaný ani doručený. Ceny a dostupnosť preberáme z OntOS.",
-        ],
-        title: "Objednávka a cena",
-      },
-      {
-        paragraphs: [
-          `Kontaktný formulár odovzdáva podnet tímu ${name} ako úlohu v OntOS. Podnet na reklamáciu sa automaticky nevedie ako reklamačný prípad. Úplné pravidlá pre objednávky, odstúpenie od zmluvy a reklamácie musí pred produkčnou prevádzkou dodať prevádzkovateľ.`,
-        ],
-        title: "Odstúpenie a reklamácie",
-      },
-    ],
-    title: "Obchodné podmienky",
-  }),
-};
-
-/** Ochrana osobních údajů (GDPR) page. */
-export const privacyPage: PerLocale<(name: string) => TextPage> = {
-  cs: (name) => ({
-    lead: `Informace o zpracování údajů v prezentačním prostředí ${name}.`,
-    sections: [
-      {
-        paragraphs: [
-          `Kontaktní formulář odesílá jméno, e-mail a zprávu do OntOS, kde vzniká úkol pro tým ${name}. Podněty k reklamaci a dotazy na produkty zpracovává stejný tým. Oznámení o dotazu se zpracovává prostřednictvím e-mailové služby platformy. Košíky se ukládají v prohlížeči.`,
-        ],
-        title: "Jaká data zpracováváme",
-      },
-      {
-        paragraphs: [
-          "Odeslání dotazu není souhlas s marketingem a nepřihlašuje vás k newsletteru. Úplné právní informace včetně dob uchování a uplatnění práv musí dodat provozovatel před produkčním provozem. Do prezentačního prostředí nevkládejte citlivé údaje.",
-        ],
-        title: "Marketing a další informace",
-      },
-    ],
-    title: "Ochrana osobních údajů",
-  }),
-  en: (name) => ({
-    lead: `Information on how data is processed in the ${name} demo environment.`,
-    sections: [
-      {
-        paragraphs: [
-          `The contact form sends your name, e-mail and message to OntOS, where a task for the ${name} team is created. Complaint requests and product enquiries are handled by the same team. The notification about your enquiry is processed through the platform's e-mail service. Carts are stored in your browser.`,
-        ],
-        title: "What data we process",
-      },
-      {
-        paragraphs: [
-          "Sending an enquiry is not consent to marketing and does not subscribe you to our newsletter. The operator must provide the full legal information, including retention periods and how to exercise your rights, before the shop goes live. Do not enter sensitive data into this demo environment.",
-        ],
-        title: "Marketing and other information",
-      },
-    ],
-    title: "Privacy policy",
-  }),
-  sk: (name) => ({
-    lead: `Informácie o spracúvaní údajov v ukážkovom prostredí ${name}.`,
-    sections: [
-      {
-        paragraphs: [
-          `Kontaktný formulár odosiela meno, e-mail a správu do OntOS, kde vzniká úloha pre tím ${name}. Podnety na reklamáciu a otázky k produktom spracúva rovnaký tím. Oznámenie o otázke sa spracúva prostredníctvom e-mailovej služby platformy. Košíky sa ukladajú v prehliadači.`,
-        ],
-        title: "Aké údaje spracúvame",
-      },
-      {
-        paragraphs: [
-          "Odoslanie otázky nie je súhlasom s marketingom a neprihlasuje vás do newslettera. Úplné právne informácie vrátane dôb uchovávania a uplatnenia práv musí doplniť prevádzkovateľ pred produkčnou prevádzkou. Do ukážkového prostredia nevkladajte citlivé údaje.",
-        ],
-        title: "Marketing a ďalšie informácie",
-      },
-    ],
-    title: "Ochrana osobných údajov",
-  }),
-};
-
-/** Partnerský program page. */
-export const partnerPage: PerLocale<(name: string) => TextPage> = {
-  cs: (name) => ({
-    lead: "Výhody pro pravidelné odběratele a firemní zákazníky.",
-    sections: [
-      {
-        paragraphs: [
-          "Partnerský program v prototypu představuje budoucí přístup k individuálním cenám, historii objednávek a rychlejšímu nákupu.",
-        ],
-        title: "Individuální podmínky",
-      },
-      {
-        paragraphs: [
-          "Pro demonstraci použijte registrační formulář. Registrace se zpracuje pouze lokálně a nic neodesílá.",
-        ],
-        title: "Jak se zapojit",
-      },
-    ],
-    title: `Partnerský program ${name}`,
-  }),
-  en: (name) => ({
-    lead: "Benefits for regular and business customers.",
-    sections: [
-      {
-        paragraphs: [
-          "In this prototype, the partner programme previews future access to individual prices, order history and faster ordering.",
-        ],
-        title: "Individual terms",
-      },
-      {
-        paragraphs: [
-          "To try it, use the registration form. Registration is processed locally only and nothing is sent.",
-        ],
-        title: "How to join",
-      },
-    ],
-    title: `${name} partner programme`,
-  }),
-  sk: (name) => ({
-    lead: "Výhody pre pravidelných odberateľov a firemných zákazníkov.",
-    sections: [
-      {
-        paragraphs: [
-          "Partnerský program v prototype predstavuje budúci prístup k individuálnym cenám, histórii objednávok a rýchlejšiemu nákupu.",
-        ],
-        title: "Individuálne podmienky",
-      },
-      {
-        paragraphs: [
-          "Na ukážku použite registračný formulár. Registrácia sa spracuje iba lokálne a nič sa neodosiela.",
-        ],
-        title: "Ako sa zapojiť",
-      },
-    ],
-    title: `Partnerský program ${name}`,
-  }),
-};
-
-/** Reklamace (complaints) page: heading and intro, the form follows. */
-export const claimsCopy: PerLocale<{ intro: (name: string) => string; title: string }> = {
-  cs: {
-    intro: (name) =>
-      `Popište problém a uveďte číslo objednávky a kód produktu. Podnět uložíme jako úkol pro podporu ${name} v OntOS. Nejde o automatické založení reklamačního případu; další postup s vámi dohodne pracovník podpory.`,
-    title: "Reklamace",
-  },
-  en: {
-    intro: (name) =>
-      `Describe the problem and give your order number and product code. We save your request as a task for the ${name} support team in OntOS. This does not open a complaint case automatically; a support agent will agree the next steps with you.`,
-    title: "Complaints",
-  },
-  sk: {
-    intro: (name) =>
-      `Opíšte problém a uveďte číslo objednávky a kód produktu. Podnet uložíme ako úlohu pre podporu ${name} v OntOS. Nie je to automatické založenie reklamačného prípadu; ďalší postup s vami dohodne pracovník podpory.`,
-    title: "Reklamácie",
-  },
-};
-
 /** Doprava a platba (delivery and payment) page. */
 export const shippingCopy: PerLocale<{
   /** Shown only while the card gateway is offered. */
   cardText: string;
-  metadataTitle: string;
-  methodNote: string;
   methodsHeading: string;
   noMethods: string;
   noPayment: string;
   paymentHeading: string;
-  paymentText: string;
   /** Before the shipping names a payment goes with, when it does not go with every one. */
   paymentWith: string;
-  title: string;
 }> = {
   cs: {
     cardText: "Platba kartou probíhá v platební bráně; platební údaje zadáte až tam.",
-    metadataTitle: "Doprava a platba",
-    methodNote: "Aktuální ceník OntOS. Termín doručení ani rezervace dopravce nejsou dostupné.",
     methodsHeading: "Způsoby dopravy",
     noMethods: "Žádný způsob dopravy není dostupný.",
     noPayment: "Žádný způsob platby není dostupný.",
     paymentHeading: "Platba",
-    paymentText:
-      "Způsob platby vyberete v košíku. Bankovní převod, dobírka a platba v prodejně se evidují jako neuhrazené, dokud úhradu nepotvrdí náš účetní systém.",
     paymentWith: "Jen s dopravou:",
-    title: "Informace o dopravě a možnostech platby",
   },
   en: {
     cardText: "Card payment takes place in the payment gateway; enter payment details there.",
-    metadataTitle: "Delivery and payment",
-    methodNote:
-      "Current price list from OntOS. Delivery dates and carrier bookings are not available.",
     methodsHeading: "Delivery methods",
     noMethods: "No delivery method is available.",
     noPayment: "No payment method is available.",
     paymentHeading: "Payment",
-    paymentText:
-      "Choose the payment method in the checkout. Bank transfer, cash on delivery and cash at the store are recorded as unpaid until our accounting system confirms the payment.",
     paymentWith: "Only with:",
-    title: "Delivery and payment information",
   },
   sk: {
     cardText: "Platba kartou prebieha v platobnej bráne; platobné údaje zadáte až tam.",
-    metadataTitle: "Doprava a platba",
-    methodNote:
-      "Aktuálny cenník z OntOS. Termín doručenia ani rezervácia dopravcu nie sú dostupné.",
     methodsHeading: "Spôsoby dopravy",
     noMethods: "Žiadny spôsob dopravy nie je dostupný.",
     noPayment: "Žiadny spôsob platby nie je dostupný.",
     paymentHeading: "Platba",
-    paymentText:
-      "Spôsob platby vyberiete v košíku. Bankový prevod, dobierka a platba v predajni sa evidujú ako neuhradené, kým úhradu nepotvrdí náš účtovný systém.",
     paymentWith: "Len s dopravou:",
-    title: "Informácie o doprave a možnostiach platby",
   },
 };
 

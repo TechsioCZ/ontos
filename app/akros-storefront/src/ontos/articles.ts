@@ -49,19 +49,23 @@ export interface Article extends ArticleCard {
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
 /** The slug of a blog use (`blog-novinky-2026` → `novinky-2026`); none for any other use. */
-export const articleSlugOf = (useKey: string): string | undefined => {
-  if (!useKey.startsWith(ARTICLE_USE_PREFIX)) {
+const slugOf = (useKey: string, prefix: string): string | undefined => {
+  if (!useKey.startsWith(prefix)) {
     return undefined;
   }
-  const slug = useKey.slice(ARTICLE_USE_PREFIX.length);
+  const slug = useKey.slice(prefix.length);
   return SLUG.test(slug) ? slug : undefined;
 };
 
+const PAGE_PREFIX = "page-";
+export const pageSlugOf = (key: string) => slugOf(key, PAGE_PREFIX);
+export const articleSlugOf = (key: string) => slugOf(key, ARTICLE_USE_PREFIX);
+
 /** The use key of a requested slug; none for a slug no use can carry. */
-export const articleUseKey = (slug: string): string | undefined =>
-  SLUG.test(slug) && ARTICLE_USE_PREFIX.length + slug.length <= 120
-    ? `${ARTICLE_USE_PREFIX}${slug}`
-    : undefined;
+const keyFor = (slug: string, prefix: string): string | undefined =>
+  SLUG.test(slug) && prefix.length + slug.length <= 120 ? `${prefix}${slug}` : undefined;
+
+export const articleUseKey = (slug: string) => keyFor(slug, ARTICLE_USE_PREFIX);
 
 /** The Content language of this request: the market's own locale, never another language in its place. */
 export const articleLanguage = async (): Promise<string> => {
@@ -142,13 +146,11 @@ const query = (params: Readonly<Record<string, string | undefined>>) => {
 /** Content that is not there in this language, or is no longer published, is a missing page. */
 const MISSING = new Set(["CONTENT_LANGUAGE_MISSING", "CONTENT_NOT_FOUND"]);
 
-/** One article in `language`; none when it is not published there. Any other refusal is thrown. */
-export const readArticle = async (
-  slug: string,
+const readUse = async (
+  useKey: string | undefined,
   language: string,
-  options: OperationOptions & { readonly contentId?: string } = {},
-): Promise<Article | undefined> => {
-  const useKey = articleUseKey(slug);
+  options: OperationOptions & { readonly contentId?: string },
+): Promise<StorefrontContent | undefined> => {
   if (useKey === undefined) {
     return undefined;
   }
@@ -159,7 +161,12 @@ export const readArticle = async (
       undefined,
       operation,
     );
-    return articleOf(answerOf(decodeContent(raw), "contents.read"));
+    const content = answerOf(decodeContent(raw), "contents.read");
+    return content.useKey === useKey &&
+      content.language === language &&
+      content.subject === undefined
+      ? content
+      : undefined;
   } catch (error) {
     if (OntosError.is(error) && error.code !== undefined && MISSING.has(error.code)) {
       return undefined;
@@ -168,17 +175,42 @@ export const readArticle = async (
   }
 };
 
+export const readArticle = async (
+  slug: string,
+  language: string,
+  options: OperationOptions & { readonly contentId?: string } = {},
+) => {
+  const content = await readUse(articleUseKey(slug), language, options);
+  return content && articleOf(content);
+};
+
+export const readPage = async (
+  slug: string,
+  language: string,
+  options: OperationOptions & { readonly contentId?: string } = {},
+) => {
+  const content = await readUse(keyFor(slug, PAGE_PREFIX), language, options);
+  return content && ["PAGE", "LEGAL_PAGE", "SERVICE_PAGE"].includes(content.kind)
+    ? {
+        ...content,
+        seoDescription: seoText(content, "description"),
+        seoTitle: seoText(content, "title"),
+      }
+    : undefined;
+};
+
 type PublishedEntry = Extract<StorefrontContentPage["entries"][number], { outcome: "PUBLISHED" }>;
 
-const isPublishedArticleUse = (
-  entry: StorefrontContentPage["entries"][number],
-): entry is PublishedEntry =>
-  entry.outcome === "PUBLISHED" &&
-  entry.subject === undefined &&
-  articleSlugOf(entry.useKey) !== undefined;
+const isPublishedUse =
+  (prefix: string) =>
+  (entry: StorefrontContentPage["entries"][number]): entry is PublishedEntry =>
+    entry.outcome === "PUBLISHED" &&
+    entry.subject === undefined &&
+    slugOf(entry.useKey, prefix) !== undefined;
 
 /** Numbered links need the full count of blog uses, not the count of all Content. Preserve cursor order. */
-const publishedArticleUses = async (
+const publishedUses = async (
+  prefix: string,
   filter: { readonly language?: string; readonly useKey?: string },
   options: OperationOptions,
 ): Promise<readonly PublishedEntry[]> => {
@@ -194,7 +226,7 @@ const publishedArticleUses = async (
       ),
       "contents.list",
     );
-    uses.push(...answer.entries.filter(isPublishedArticleUse));
+    uses.push(...answer.entries.filter(isPublishedUse(prefix)));
     return answer.nextCursor === undefined ? uses : await collect(answer.nextCursor);
   };
   return await collect();
@@ -206,7 +238,7 @@ export const listArticles = async (
   requested: number,
   options: OperationOptions = {},
 ) => {
-  const published = await publishedArticleUses({ language }, options);
+  const published = await publishedUses(ARTICLE_USE_PREFIX, { language }, options);
   const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
   const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
   const articles = await Promise.all(
@@ -238,6 +270,20 @@ export const articleLanguages = async (
   if (useKey === undefined) {
     return [];
   }
-  const uses = await publishedArticleUses({ useKey }, options);
+  const uses = await publishedUses(ARTICLE_USE_PREFIX, { useKey }, options);
   return [...new Set(uses.map((entry) => entry.language))];
+};
+
+/** Discovery does not carry kind. Confirm each selection still names a page, not an unrelated use. */
+export const publishedPages = async (language: string) => {
+  const entries = await publishedUses(PAGE_PREFIX, { language }, {});
+  const pages = await Promise.all(
+    entries.map(async ({ contentId, useKey }) => {
+      const slug = pageSlugOf(useKey);
+      return slug !== undefined && (await readPage(slug, language, { contentId }))
+        ? { contentId, slug }
+        : undefined;
+    }),
+  );
+  return pages.filter((page) => page !== undefined);
 };

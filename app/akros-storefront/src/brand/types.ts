@@ -1,4 +1,3 @@
-import { isString } from "effect/Predicate";
 import type { ReactNode } from "react";
 
 /** Storefront brands one build can serve (`STOREFRONT_BRAND`). */
@@ -41,26 +40,6 @@ interface BrandCarouselSlide extends Omit<CarouselSlide, "alt"> {
   alt: PerLocale<string>;
 }
 
-export interface GalleryImage {
-  alt: string;
-  caption: string;
-  src: string;
-}
-
-/** Brand data (names, addresses) stays as written; demo disclaimers may be given per language. */
-export type BranchText = string | PerLocale<string>;
-
-interface Branch {
-  address: BranchText;
-  city: string;
-  details?: BranchText;
-  email?: string;
-  id: string;
-  mapSrc?: string;
-  phone?: string;
-  title: BranchText;
-}
-
 /** One storefront brand: everything the shop shows that is not OntOS data or generic shop copy. */
 export interface Brand {
   carousel: readonly BrandCarouselSlide[];
@@ -89,10 +68,6 @@ export interface Brand {
   /** Store name used in titles and running text (`AKROS`, `ŠroubShop`). */
   name: string;
   pages: {
-    /** `/o-nas` body (inside the content article). */
-    about: PerLocale<ReactNode>;
-    /** `/kontakty` locations. */
-    branches: readonly Branch[];
     /** `/novinky-a-akce` hero image. */
     newsHero: string;
   };
@@ -117,7 +92,3 @@ export interface ClientBrand {
     sidebarLabel: string;
   } | null;
 }
-
-/** The text of a branch field in `locale` (a plain string is brand data, the same in every language). */
-export const branchText = (value: BranchText, locale: BrandLocale): string =>
-  isString(value) ? value : value[locale];

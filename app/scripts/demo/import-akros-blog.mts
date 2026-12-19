@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 /** From app: node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
+ * For system pages add --pages and use akros-pages.json as posts.json. Save each URL as html/<slug>.html,
+ * then run with --download-covers before publishing.
  * Remove --dry-run to publish on DEV with ONTOS_STAFF_PASSWORD. Inventory is posts.json + html/<slug>.html.
  * Other environments must explicitly supply all three of origin, tenant and company.
  */
@@ -184,11 +186,11 @@ const PUBLISH_REVISION = actionRoute('publish-revision');
 const SAVE_REVISION = actionRoute('save-revision');
 
 /** Every Tenant-scope determination of one article's use, whatever it names; one per language at most. */
-const determinationsOf = (call: ContentCall, slug: string) =>
+const determinationsOf = (call: ContentCall, slug: string, pages: boolean) =>
   call(
     '/reads/content-selection-list',
     ContentSelectionListRequestSchema,
-    { subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug) },
+    { subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug, pages) },
     ContentSelectionListResponseSchema,
   ).pipe(Effect.map(({ selections }) => selections));
 
@@ -213,7 +215,7 @@ const existingArticles = (call: ContentCall) =>
         ContentManagementListResponseSchema,
       );
       for (const content of page.contents) {
-        if (content.kind === 'ARTICLE' && content.subject === undefined) {
+        if (content.subject === undefined) {
           byName.set(content.internalName, content.contentId);
         }
       }
@@ -236,11 +238,24 @@ const command = Command.make(
     email: Flag.String('email').pipe(Flag.withDefault('eshop@akros.demo')),
     inventory: Flag.String('inventory'),
     origin: Flag.String('origin').pipe(Flag.withDefault('https://ontos.web-revolution.cz')),
+    pages: Flag.Boolean('pages').pipe(Flag.withDefault(false)),
     tenant: Flag.String('tenant').pipe(Flag.withDefault('a9de836a-96c4-446b-9473-310186b906bb')),
   },
   (options) =>
     Effect.scoped(
       Effect.gen(function* run() {
+        const { pages } = options;
+        const kindOf = (slug: string) => {
+          if (!pages) {
+            return 'ARTICLE' as const;
+          }
+          if (['obchodni-podminky', 'formular-pro-odstoupeni', 'gdpr'].includes(slug)) {
+            return 'LEGAL_PAGE' as const;
+          }
+          return ['kontakty', 'doprava-a-platba', 'reklamace', 'moznosti-vyroby'].includes(slug)
+            ? ('SERVICE_PAGE' as const)
+            : ('PAGE' as const);
+        };
         const fs = yield* FileSystem.FileSystem;
         const entries = yield* Schema.decodeUnknownEffect(inventorySchema)(
           yield* fs.readFileString(`${options.inventory}/posts.json`),
@@ -260,7 +275,7 @@ const command = Command.make(
             resourceType: 'commerce.content.content',
             tenantId,
           } as const;
-          targets.set(slug, { contentRef, type: 'content', useKey: articleUseKey(slug) });
+          targets.set(slug, { contentRef, type: 'content', useKey: articleUseKey(slug, pages) });
           posts.push({ html, slug });
         }
         const placeholder = {
@@ -272,13 +287,19 @@ const command = Command.make(
 
         const covers: string[] = [];
         for (const post of posts) {
-          const { document, warnings } = yield* convertArticle(post.html, post.slug, targets, (url) => {
-            covers.push(url);
-            return placeholder;
-          });
+          const { document, warnings } = yield* convertArticle(
+            post.html,
+            post.slug,
+            targets,
+            (url) => {
+              covers.push(url);
+              return placeholder;
+            },
+            pages,
+          );
           if (options.dryRun) {
             yield* Console.log(
-              `${post.slug}: ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+              `${post.slug}: ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }
         }
@@ -313,10 +334,16 @@ const command = Command.make(
           const { slug } = post;
           const assets = new Map<string, typeof MediaAssetRefSchema.Type>();
           const urls = new Set<string>();
-          yield* convertArticle(post.html, slug, targets, (url) => {
-            urls.add(url);
-            return placeholder;
-          });
+          yield* convertArticle(
+            post.html,
+            slug,
+            targets,
+            (url) => {
+              urls.add(url);
+              return placeholder;
+            },
+            pages,
+          );
           for (const url of urls) {
             const { bytes, filename } = yield* readCover(options.inventory, url);
             const key = createHash('sha256')
@@ -348,8 +375,12 @@ const command = Command.make(
             yield* fs.rename(`${receipt}.part`, receipt);
             assets.set(url, mediaAssetRef);
           }
-          return yield* convertArticle(post.html, slug, targets, (url) =>
-            Option.getOrThrow(Option.fromNullishOr(assets.get(url))),
+          return yield* convertArticle(
+            post.html,
+            slug,
+            targets,
+            (url) => Option.getOrThrow(Option.fromNullishOr(assets.get(url))),
+            pages,
           );
         });
         const byName = yield* existingArticles(call);
@@ -361,15 +392,15 @@ const command = Command.make(
         // Allocate identities first: even forward links and cycles must name real Content, never guessed ids.
         for (const post of posts) {
           const { slug } = post;
-          const internalName = `AKROS blog: ${slug}`;
-          const selection = (yield* determinationsOf(call, slug)).find((s) => s.language === 'cs');
+          const internalName = `AKROS ${pages ? 'page' : 'blog'}: ${slug}`;
+          const selection = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
           const found = Option.fromNullishOr(selection?.contentId ?? byName.get(internalName));
           const contentId = Option.isSome(found)
             ? found.value
             : (yield* call(
                 actionRoute('create-content'),
                 CreateContentPayloadSchema,
-                { internalName, kind: 'ARTICLE' },
+                { internalName, kind: kindOf(slug) },
                 CreateContentResultSchema,
               )).contentId;
           targets.set(slug, {
@@ -380,7 +411,7 @@ const command = Command.make(
               tenantId,
             },
             type: 'content',
-            useKey: articleUseKey(slug),
+            useKey: articleUseKey(slug, pages),
           });
           articles.push({ contentId, post, selection });
           yield* Console.log(`${slug}: ${contentId}`);
@@ -390,7 +421,7 @@ const command = Command.make(
           Effect.fn('AKROS.publish')(function* publish({ contentId, post, selection }: (typeof articles)[number]) {
             const { slug } = post;
             const detail = yield* detailOf(call, contentId);
-            if (detail.kind !== 'ARTICLE' || detail.subject !== undefined) {
+            if (detail.kind !== kindOf(slug) || detail.subject !== undefined) {
               return yield* fail(`${slug}: conflicting selection`);
             }
             const variant = detail.variants.find((v) => v.language === 'cs' && v.scope.kind === 'TENANT');
@@ -444,14 +475,14 @@ const command = Command.make(
                   expectedVersion: selection?.version ?? 0,
                   language: 'cs',
                   target: TENANT_SCOPE,
-                  use: { useKey: articleUseKey(slug) },
+                  use: { useKey: articleUseKey(slug, pages) },
                   variantId,
                 },
                 ChangeSelectionResultSchema,
               );
             }
             return yield* Console.log(
-              `${slug}: published ${document.blocks.length} blocks, 1 cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+              `${slug}: published ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }),
           { discard: true },

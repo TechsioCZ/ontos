@@ -34,16 +34,36 @@ const text = (n: Node): string => {
   return tag(n) === 'br' ? ' ' : children(n).map(text).join('');
 };
 const label = (n: Node) => clean(text(n)).trim();
-export const articleUseKey = (slug: string) => UseKeySchema.make(`blog-${slug}`);
+export const articleUseKey = (slug: string, pages = false) => UseKeySchema.make(`${pages ? 'page' : 'blog'}-${slug}`);
 export const convertArticle = Effect.fn('AKROS.convertArticle')(function* convert(
   html: string,
   slug: string,
   targets: ReadonlyMap<string, ContentLinkTarget>,
   assetFor: (url: string) => MediaAssetRef,
+  systemPage = false,
 ) {
+  const pages = systemPage === true;
   const page = parse(html);
   const [main] = find(page, 'main');
-  const article = main && find(main, 'article')[0];
+  const byClass = (node: Node, name: string): Node | undefined =>
+    attr(node, 'class') === name
+      ? node
+      : children(node)
+          .map((child) => byClass(child, name))
+          .find((child) => child !== undefined);
+  const pageBody = (root: Node) => {
+    if (slug === 'kontakty') {
+      return byClass(root, 'text row');
+    }
+    if (slug === 'reklamace') {
+      return find(root, 'p').find((node) => attr(node, 'class') === 'description');
+    }
+    if (slug === 'obchodni-podminky-rozcestnik') {
+      return byClass(root, 'listing-articles row');
+    }
+    return find(root, 'article')[0];
+  };
+  const article = main && (pages ? pageBody(main) : find(main, 'article')[0]);
   const heading = main && find(main, 'h1')[0];
   if (!article || !heading) {
     return yield* new DemoSeedError({ reason: `${slug}: missing main article or title` });
@@ -122,17 +142,23 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   };
   const blocks: ContentBlock[] = [];
   const add = (block: BeforeId<ContentBlock>) => blocks.push({ ...block, blockId: `b${blocks.length + 1}` });
-  const [hero] = find(article, 'img');
+  const hero = pages ? undefined : find(article, 'img')[0];
   const image = meta('og:image');
-  if (
-    !hero ||
-    image === undefined ||
-    !image.startsWith('https://www.akros.cz/data/text_page/1024_1024/') ||
-    image.includes('watermark')
-  ) {
+  const blogCover = () => {
+    if (
+      !hero ||
+      image === undefined ||
+      !image.startsWith('https://www.akros.cz/data/text_page/1024_1024/') ||
+      image.includes('watermark')
+    ) {
+      return Option.none();
+    }
+    return Option.some({ alt: (attr(hero, 'alt') ?? '') || label(heading), assetRef: assetFor(image) });
+  };
+  const coverImage = blogCover();
+  if (!pages && Option.isNone(coverImage)) {
     return yield* new DemoSeedError({ reason: `${slug}: missing non-watermarked cover` });
   }
-  const coverImage = { alt: (attr(hero, 'alt') ?? '') || label(heading), assetRef: assetFor(image) };
   const banners = new Set([
     'Akros-banner-blog-3mista.jpg',
     'FVE-_banner-horizontalni_blog-konstrukce-ceny.jpg',
@@ -201,6 +227,18 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
     }
     flush();
   };
+  const blockTags = new Set(['p', 'div', 'h2', 'h3', 'table', 'ul', 'ol', 'section', 'header', 'article']);
+  const skip = (name: string) =>
+    pages &&
+    (['iframe', 'form', 'button'].includes(name) || (slug === 'obchodni-podminky-rozcestnik' && name === 'section'));
+  const paragraph = (n: Node) =>
+    tag(n) === 'p' ||
+    (pages &&
+      ['div', 'td', 'a', 'span', 'strong'].includes(tag(n)) &&
+      label(n) !== '' &&
+      !children(n).some((child) => blockTags.has(tag(child))) &&
+      !find(n, 'img').length);
+  const dataTable = (n: Node) => tag(n) === 'table' && !(pages && (slug === 'kontakty' || find(n, 'img').length));
   const visit = (n: Node) => {
     const name = tag(n);
     if (name === 'h3' && find(n, 'img').some(isPortrait)) {
@@ -213,7 +251,10 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       }
       return;
     }
-    if (name === 'p') {
+    if (skip(name)) {
+      return;
+    }
+    if (paragraph(n)) {
       if (find(n, 'img').length) {
         splitParagraph(n, visit);
         return;
@@ -243,7 +284,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
             : { steps: items.map((s) => ({ spans: s })), type: 'procedure' },
         );
       }
-    } else if (name === 'table') {
+    } else if (dataTable(n)) {
       table(n);
     } else {
       if (name === 'img') {
@@ -262,8 +303,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   const [seoTitle] = find(page, 'title');
   const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema)({
     blocks,
-    coverImage,
-    ogImage: coverImage,
+    ...Record.getSomes({ coverImage, ogImage: coverImage }),
     title: label(heading),
     ...Record.getSomes({
       attribution: author ? Option.some({ author: bio[1], authorExperience: bio.slice(2).join(' ') }) : Option.none(),
@@ -272,7 +312,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       entries: [
         { field: 'title', text: seoTitle ? label(seoTitle) : label(heading) },
         ...(description !== undefined && description !== '' ? [{ field: 'description', text: description }] : []),
-        ...(summary ? [{ field: 'summary', text: summary }] : []),
+        ...(!pages && summary ? [{ field: 'summary', text: summary }] : []),
       ],
     },
   }).pipe(Effect.mapError((e) => new DemoSeedError({ reason: `${slug}: ${e.message}` })));

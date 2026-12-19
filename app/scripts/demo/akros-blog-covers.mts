@@ -1,3 +1,4 @@
+import { detectImageMimeType } from '../../packages/core-runtime/src/media/media-image-contract.ts';
 import { createHash } from 'node:crypto';
 import { Console, Effect, FileSystem } from 'effect';
 import { HttpClient } from 'effect/http';
@@ -8,15 +9,14 @@ const coverPath = (inventory: string, url: string) =>
 export const readCover = Effect.fn('AKROS.readCover')(function* readCover(inventory: string, url: string) {
   const fs = yield* FileSystem.FileSystem;
   const bytes = yield* fs.readFile(coverPath(inventory, url));
-  const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
-  const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-  if (!png && !jpeg) {
-    return yield* new DemoSeedError({ reason: `${url}: expected a PNG or JPEG cover` });
+  const mimeType = detectImageMimeType(bytes);
+  if (!mimeType) {
+    return yield* new DemoSeedError({ reason: `${url}: unsupported image` });
   }
   return {
     bytes,
     filename: decodeURIComponent(new URL(url).pathname.split('/').at(-1) ?? ''),
-    mimeType: png ? 'image/png' : 'image/jpeg',
+    mimeType,
   };
 });
 
