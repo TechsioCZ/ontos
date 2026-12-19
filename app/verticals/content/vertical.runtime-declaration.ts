@@ -31,7 +31,9 @@ import { ContentSelectionListApi } from '@app/content-contracts/content-selectio
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { ArticleImageApi } from '@app/content-contracts/article-image';
 import { PublishedContentApi } from '@app/content-contracts/published-content';
+import { articleImageRead } from './src/api/article-image.read.ts';
 import { publishedContentRead } from './src/api/published-content.read.ts';
 import { PublishedContentSetApi } from '@app/content-contracts/published-content-set';
 import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
@@ -97,6 +99,7 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     ],
     api: {
       // <generated-module-manifest-apis>
+      'article-image': ArticleImageApi,
       'content-changes': ContentChangesApi,
       'content-external-domains': ContentExternalDomainsApi,
       'content-history': ContentHistoryApi,
@@ -149,6 +152,7 @@ export const contentRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         operationKey: 'publishedContentSet.execute',
         registration: publishedContentSetRead,
       },
+      { apiKey: 'article-image', operationKey: 'articleImage.execute', registration: articleImageRead },
       { apiKey: 'published-content', operationKey: 'publishedContent.execute', registration: publishedContentRead },
       { apiKey: 'published-wording', operationKey: 'publishedWording.execute', registration: publishedWordingRead },
       // </generated-module-manifest-operation-contracts>
@@ -322,6 +326,7 @@ export const contentRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     contentMediaCurrentRead,
     contentRevisionPreviewRead,
     contentSelectionListRead,
+    articleImageRead,
     publishedContentRead,
     publishedContentSetRead,
     publishedWordingRead,

@@ -40,7 +40,7 @@ const keysOfForm = (form: string) => routeKeys.filter((routeKey) => channelRoute
 describe('the route table the edge reads from the definition', () => {
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(72);
+    expect(endpoints).toHaveLength(73);
     expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -55,6 +55,7 @@ describe('the route table the edge reads from the definition', () => {
   it('handles a guest read as a public read, a customer read as a read and every other method as a change', () => {
     // A question (ADR-0037, decision 8, proposed) is a guest read sent as POST; the table marks it, and only it.
     expect(keysOfForm('publicRead')).toStrictEqual([
+      'contents.article-image',
       'contents.changes',
       'contents.list',
       'contents.product-read',
@@ -105,6 +106,7 @@ describe('the route table the edge reads from the definition', () => {
 
   it('keeps the owner attempt budgets it states: one per owner call, except the routes that ask an owner again', () => {
     const budgeted = new Map<string, number>([
+      ['contents.article-image', 3 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.changes', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.list', 2 + CONTENT_VISIBILITY_BATCH_BUDGET],
       ['contents.product-read', 4 + CONTENT_VISIBILITY_BATCH_BUDGET],

@@ -187,6 +187,7 @@ const mapDomainProblem = (error: DomainError): SaveRevisionActionProblem =>
       ContentReferenceRejected: (failure) => mapDomainIdentity(contentReferenceRejectedProblemByCode[failure.code]),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),
       ForeignTenantReference: () => saveRevisionActionProblem.ineligible('foreign_tenant_reference'),
+      ImageRejected: saveRevisionActionProblem.invalid,
       StaleRevision: () => saveRevisionActionProblem.conflict('stale_revision'),
     }),
     Match.exhaustive,

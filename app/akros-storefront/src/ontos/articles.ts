@@ -29,6 +29,7 @@ export type ArticleBlock = StorefrontContent["blocks"][number];
 
 /** One article as the list shows it. */
 export interface ArticleCard {
+  readonly coverImage?: StorefrontContent["coverImage"];
   readonly perex: string | undefined;
   readonly slug: string;
   readonly title: string;
@@ -40,6 +41,7 @@ export interface Article extends ArticleCard {
   readonly blocks: readonly ArticleBlock[];
   readonly language: string;
   readonly lead: ArticleSpans | undefined;
+  readonly ogImage?: StorefrontContent["ogImage"];
   readonly seoDescription: string | undefined;
   readonly seoTitle: string | undefined;
   readonly shareDescription: string | undefined;
@@ -113,6 +115,8 @@ export const articleOf = (content: StorefrontContent): Article | undefined => {
   const [first] = content.blocks;
   const lead = summary === undefined && first?.type === "paragraph" ? first.spans : undefined;
   return {
+    ...(content.coverImage && { coverImage: content.coverImage }),
+    ...(content.ogImage && { ogImage: content.ogImage }),
     blocks: lead === undefined ? content.blocks : content.blocks.slice(1),
     language: content.language,
     lead: summary === undefined ? lead : [{ text: summary, type: "text" }],
@@ -224,7 +228,13 @@ export const listArticles = async (
   );
   return articles
     .filter((article) => article !== undefined)
-    .map(({ perex, slug, title, updatedOn }) => ({ perex, slug, title, updatedOn }));
+    .map(({ coverImage, perex, slug, title, updatedOn }) => ({
+      ...(coverImage && { coverImage }),
+      perex,
+      slug,
+      title,
+      updatedOn,
+    }));
 };
 
 /** The languages one article is published in, for its alternates. */

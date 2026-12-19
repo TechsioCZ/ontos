@@ -6,6 +6,7 @@ import type {
   StorefrontContentChangesQuery,
   StorefrontContentListQuery,
   StorefrontContentReadQuery,
+  ArticleImageQuery,
 } from '@app/commerce-storefront-api-contracts/contents';
 import type {
   StorefrontContentChange,
@@ -14,6 +15,7 @@ import type {
   StorefrontContentPage,
   StorefrontContent,
 } from '@app/commerce-storefront-api-contracts/product-content';
+import { executeArticleImageWithAuthorization } from '@app/content-contracts/article-image/client';
 import { ContentChangesRequestSchema } from '@app/content-contracts/content-changes';
 import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
@@ -383,8 +385,37 @@ export const answerChanges = Effect.fn('ContentsIngress.changes')(function* chan
   } satisfies StorefrontContentChangesPage;
 });
 
+// Recheck the actual storefront projection: an image in a withheld product unit is not public.
+const answerArticleImage = Effect.fn('ContentsIngress.articleImage')(function* image(
+  { query }: { query: ArticleImageQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const { assetId, language, rendition, revisionId, useKey, variantId } = query;
+  const article = yield* readText(channel, { language }, { useKey });
+  const path = `/obrazky/clanky/${useKey}/${language}/${variantId}/${revisionId}/${assetId}/full`;
+  const visible =
+    article.coverImage?.path === path ||
+    article.ogImage?.path === path ||
+    article.blocks.some((block) => block.type === 'mediaPlacement' && block.image?.path === path);
+  if (article.kind !== 'ARTICLE' || article.variantId !== variantId || article.revisionId !== revisionId || !visible) {
+    return yield* channel.refuse(contentOutcomeRefusals.NOT_FOUND);
+  }
+  const [credential, options] = ownerCall(yield* contentCredential(channel));
+  return yield* callStorefrontOwner(
+    channel,
+    executeArticleImageWithAuthorization(
+      { assetId, rendition, revisionId, useKey, variantId },
+      credential,
+      channel.correlationId,
+      options,
+    ),
+    mapContentReadFailure('published'),
+  );
+});
+
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
+    .handle('article-image', publicRead({ channels: ['B2C'], routeKey: 'contents.article-image' }, answerArticleImage))
     .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, answerRead))
     .handle('product-read', publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, answerProductRead))
     .handle('variant-read', publicRead({ channels: ['B2C'], routeKey: 'contents.variant-read' }, answerVariantRead))

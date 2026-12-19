@@ -42,6 +42,7 @@ describe('Content, invitation and payment term preference routes', () => {
         )
         .map(({ annotations, method, path }) => `${method} ${path} ${annotations.audience.actors.join(',')}`),
     ).toStrictEqual([
+      'GET /storefront/v1/article-image guest',
       'GET /storefront/v1/content-changes guest',
       'GET /storefront/v1/contents guest',
       'GET /storefront/v1/products/:productId/contents/:useKey guest',

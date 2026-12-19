@@ -109,6 +109,17 @@ export const staffOperations = (
       expectedVersion: 99,
       host: 'matrix.example',
     }),
+    {
+      ...query('commerce.content.article-image.read', 'article-image', {
+        assetId: contentId,
+        rendition: 'full',
+        revisionId,
+        useKey: 'about-us',
+        variantId,
+      }),
+      admitted: 404,
+      machine: true,
+    },
     query('commerce.content.content.list', 'content-management-list', {}),
     query('commerce.content.content.read', 'content-management-detail', { contentId }),
     query('commerce.content.revision.preview', 'content-revision-preview', { contentId, revisionId, variantId }),

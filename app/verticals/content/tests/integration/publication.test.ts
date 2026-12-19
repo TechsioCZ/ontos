@@ -1,3 +1,5 @@
+import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts';
+import { savedRevision, contentModel, draftPayload } from '../support/model.fixture.ts';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -8,7 +10,6 @@ import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { ContentRecordNotFound, ContentUnavailable, NotPublished, StaleVersion } from '../../shared/content-errors.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
 import type { DraftTarget } from '../support/model.fixture.ts';
-import { contentModel, draftPayload } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, principalId } from '../support/persistence.fixture.ts';
 import { BINDING_TOPIC, PUBLICATION_TOPIC, publicationReads } from '../support/publication.fixture.ts';
 
@@ -20,7 +21,7 @@ const newModel = Effect.fnUntraced(function* newModel() {
 
 type PublicationModel = Effect.Success<ReturnType<typeof newModel>>;
 
-type Document = typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document;
+type Document = typeof SaveRevisionPayloadSchema.Encoded.document;
 
 const words = (text: string) => ({ text, type: 'text' as const });
 
@@ -48,7 +49,7 @@ const boundDocument = (tenantId: string, productId: string, wording = 'Vázaný 
 });
 
 const saveDocument = (model: PublicationModel, variant: DraftTarget, document: Document, head?: string) =>
-  model.actions.run(saveRevisionAction, draftPayload(variant, document, head));
+  model.actions.run(saveRevisionAction, draftPayload(variant, document, head)).pipe(Effect.map(savedRevision));
 
 /** A stored revision written around the Action, for states no Action produces. */
 const insertRevision = (model: PublicationModel, variantId: string, formatVersion: number) =>

@@ -1,3 +1,5 @@
+import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts';
+import { savedRevision, draftPayload } from '../support/model.fixture.ts';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import type { ContentKind } from '@app/content-contracts/content';
@@ -20,7 +22,6 @@ import { createContentAction } from '../../src/actions/create-content.action.ts'
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
-import { draftPayload } from '../support/model.fixture.ts';
 import type { DraftTarget } from '../support/model.fixture.ts';
 import {
   authoringServicesIn,
@@ -30,7 +31,7 @@ import {
   principalId,
 } from '../support/persistence.fixture.ts';
 
-type Document = typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document;
+type Document = typeof SaveRevisionPayloadSchema.Encoded.document;
 type Block = Document['blocks'][number];
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -65,7 +66,9 @@ const setup = Effect.fn('RevisionSaveTest.setup')(function* revisionSetup() {
     return { contentId, variantId };
   });
   const save = (target: DraftTarget, document: Document, expectedHeadRevisionId?: string, idempotencyKey?: string) =>
-    actions.run(saveRevisionAction, draftPayload(target, document, expectedHeadRevisionId), idempotencyKey);
+    actions
+      .run(saveRevisionAction, draftPayload(target, document, expectedHeadRevisionId), idempotencyKey)
+      .pipe(Effect.map(savedRevision));
   const revisionsOf = (variantId: string) =>
     database.inTenant(tenantId, (transaction) =>
       transaction
@@ -159,10 +162,12 @@ describe('save revision on native PostgreSQL', () => {
       const { actions, feed, revisionsOf, save, tenantId, variantOf, variantRow } = yield* setup();
       const target = yield* variantOf();
       const original = structured(tenantId, yield* nextId);
-      const first = yield* actions.run(saveRevisionAction, {
-        ...draftPayload(target, original),
-        editorialNote: 'zkontrolovat s právníkem',
-      });
+      const first = yield* actions
+        .run(saveRevisionAction, {
+          ...draftPayload(target, original),
+          editorialNote: 'zkontrolovat s právníkem',
+        })
+        .pipe(Effect.map(savedRevision));
       expect(first).toEqual({ ...target, revisionId: first.revisionId, sequence: 1 });
       const second = yield* save(target, documentOf('Montáž 2', paragraph('intro', 'Nový text')), first.revisionId);
       expect(second.sequence).toBe(2);

@@ -5,6 +5,7 @@ import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtim
 import { Effect, Redacted, Schema } from 'effect';
 import { SaveRevisionActionApi, SaveRevisionPayloadSchema } from '../../shared/apis/save-revision-action.ts';
 import type { SaveRevisionPayload } from '../../shared/actions/save-revision.ts';
+import type { UploadArticleImagePayloadSchema } from '../../shared/action-contracts.ts';
 import { operationGateway } from './action-gateway.ts';
 
 const traceIdOption = 'traceId' as const;
@@ -65,5 +66,19 @@ export const executeSaveRevision = (
         baseUrl: apiBaseUrl,
         compositionRevision,
       }),
+    options.gateway,
+  );
+
+export const executeUploadArticleImage = (
+  payload: typeof UploadArticleImagePayloadSchema.Type,
+  ...[requestCorrelation, options]: OperationInvocation
+) =>
+  operationGateway.invoke(
+    (credential, { apiBaseUrl, compositionRevision }) =>
+      makeClient({
+        credential: Redacted.make(credential),
+        options: { ...options, baseUrl: apiBaseUrl, compositionRevision },
+        requestCorrelation,
+      }).pipe(Effect.flatMap((client) => client.saveRevisionAction.uploadArticleImage({ payload }))),
     options.gateway,
   );

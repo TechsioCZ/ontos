@@ -22,6 +22,8 @@ export interface MediaLinkTarget {
   readonly moduleKey: string;
   readonly resourceId: string;
   readonly resourceType: string;
+  /** A tenant-only owner must explicitly opt in. Its assets never match a company-scoped read. */
+  readonly tenantOnly?: true;
 }
 
 type MediaTransaction = Pick<ScopedTransactionExecutor, 'insert' | 'scope' | 'select' | 'update'>;
@@ -170,8 +172,8 @@ export const storeLinkedMediaImage = Effect.fn('CoreMedia.storeLinkedMediaImage'
   },
 ) {
   const { legalEntityId, tenantId } = transaction.scope;
-  if (legalEntityId === undefined) {
-    return yield* rejected('media_content_invalid', 'Media requires a selected company');
+  if ((legalEntityId === undefined) !== (input.target.tenantOnly === true)) {
+    return yield* rejected('media_content_invalid', 'The owner and media scopes differ');
   }
   const full = yield* validateRendition('full', input.upload.full, MEDIA_IMAGE_LIMITS.fullMaxBytes);
   const renditions: ValidatedRendition[] = [full];
@@ -195,7 +197,7 @@ export const storeLinkedMediaImage = Effect.fn('CoreMedia.storeLinkedMediaImage'
         displayFilename: displayFilenameOf(input.upload.filename),
         ingestedByPrincipalId: input.principalId,
         ingestionSource: input.ingestionSource,
-        legalEntityId,
+        legalEntityId: legalEntityId ?? null,
         mediaAssetId: input.mediaAssetId,
         mimeType: full.mimeType,
         originalFilename: input.upload.filename,
@@ -226,7 +228,7 @@ export const storeLinkedMediaImage = Effect.fn('CoreMedia.storeLinkedMediaImage'
           .pipe(Effect.mapError(unavailable)),
       { concurrency: 1, discard: true },
     );
-  } else if (existing[0]?.legalEntityId !== legalEntityId) {
+  } else if (existing[0]?.legalEntityId !== (legalEntityId ?? null)) {
     return yield* rejected('media_content_invalid', 'The media asset belongs to another company');
   }
   const linked = yield* transaction
@@ -311,7 +313,7 @@ export const relinkMediaToResource = Effect.fn('CoreMedia.relinkMediaToResource'
 /** Renditions of a ready asset of the company that is actively linked to the target: delivery never goes by id alone. */
 const linkedRenditionWhere = (
   transaction: MediaTransaction,
-  legalEntityId: string,
+  legalEntityId: string | undefined,
   input: { readonly mediaAssetId: string; readonly target: MediaLinkTarget },
   renditions: readonly MediaRendition[],
 ) =>
@@ -319,10 +321,45 @@ const linkedRenditionWhere = (
     eq(mediaAssetRenditions.tenantId, transaction.scope.tenantId),
     eq(mediaAssetRenditions.mediaAssetId, input.mediaAssetId),
     inArray(mediaAssetRenditions.rendition, [...renditions]),
-    eq(mediaAssets.legalEntityId, legalEntityId),
+    legalEntityId === undefined ? isNull(mediaAssets.legalEntityId) : eq(mediaAssets.legalEntityId, legalEntityId),
     eq(mediaAssets.processingStatus, 'ready'),
     sql`exists (select 1 from ${mediaLinks} where ${activeLinkWhere(transaction, input.target, [input.mediaAssetId])})`,
   );
+
+/** Only full dimensions, never the bytes, for a page of active links in the owner's exact scope. */
+export const linkedImageDimensions = Effect.fn('CoreMedia.linkedImageDimensions')(function* dimensions(
+  transaction: MediaTransaction,
+  target: MediaLinkTarget,
+  ids: readonly string[],
+) {
+  const { legalEntityId } = transaction.scope;
+  if (ids.length === 0 || (legalEntityId === undefined) !== (target.tenantOnly === true)) {
+    return [];
+  }
+  return yield* transaction
+    .select({ height: mediaAssetRenditions.height, id: mediaAssets.mediaAssetId, width: mediaAssetRenditions.width })
+    .from(mediaLinks)
+    .innerJoin(
+      mediaAssets,
+      and(eq(mediaAssets.tenantId, mediaLinks.tenantId), eq(mediaAssets.mediaAssetId, mediaLinks.mediaAssetId)),
+    )
+    .innerJoin(
+      mediaAssetRenditions,
+      and(
+        eq(mediaAssetRenditions.tenantId, mediaAssets.tenantId),
+        eq(mediaAssetRenditions.mediaAssetId, mediaAssets.mediaAssetId),
+      ),
+    )
+    .where(
+      and(
+        activeLinkWhere(transaction, target, ids),
+        eq(mediaAssetRenditions.rendition, 'full'),
+        eq(mediaAssets.processingStatus, 'ready'),
+        legalEntityId === undefined ? isNull(mediaAssets.legalEntityId) : eq(mediaAssets.legalEntityId, legalEntityId),
+      ),
+    )
+    .pipe(Effect.mapError(unavailable));
+});
 
 /**
  * The stored rendition of one asset that is actively linked to the target in the transaction's company. A missing
@@ -334,7 +371,7 @@ export const readLinkedMediaRendition = Effect.fn('CoreMedia.readLinkedMediaRend
   input: { readonly mediaAssetId: string; readonly rendition: MediaRendition; readonly target: MediaLinkTarget },
 ) {
   const { legalEntityId } = transaction.scope;
-  if (legalEntityId === undefined) {
+  if ((legalEntityId === undefined) !== (input.target.tenantOnly === true)) {
     return Option.none<MediaRenditionContent>();
   }
   const rows = yield* transaction

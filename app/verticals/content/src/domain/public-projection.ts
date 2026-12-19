@@ -20,6 +20,7 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Match, Option, Record } from 'effect';
 import { Hex } from 'effect/encoding';
 
+import { articleAssets } from './article-images.ts';
 import { referencedBlockVariantIds } from './wording.ts';
 
 type Block = ContentDocument['blocks'][number];
@@ -334,13 +335,10 @@ export const publishedDependencies = (
   documents: readonly ContentDocument[],
 ): PublishedDependencies => {
   const all = [page, ...documents];
-  const blocks = all.flatMap(({ blocks: stored }) => stored);
+
   const { contentLinks, hosts } = referencedTargets(all);
   return {
-    assetRefs: uniqueBy(
-      blocks.flatMap((block) => (block.type === 'mediaPlacement' ? [block.assetRef] : [])),
-      ({ resourceId }) => resourceId,
-    ),
+    assetRefs: uniqueBy(all.flatMap(articleAssets), ({ resourceId }) => resourceId),
     blockVariantIds: referencedBlockVariantIds(page),
     hostKeys: hosts.map(hostKeyOf),
     // A link names a use without a subject, so its determination has the empty subject key.

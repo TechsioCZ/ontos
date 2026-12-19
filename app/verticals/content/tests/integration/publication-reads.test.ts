@@ -1,3 +1,4 @@
+import { savedRevision, contentModel, draftPayload } from '../support/model.fixture.ts';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
 import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
@@ -9,7 +10,6 @@ import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload } from '../support/model.fixture.ts';
 import type { DraftTarget } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, principalId } from '../support/persistence.fixture.ts';
 import { publicationReads } from '../support/publication.fixture.ts';
@@ -44,10 +44,12 @@ const history = (model: PublicationModel, contentId: string, page?: { afterPosit
   model.actions.read(contentHistoryRead, { ...page, contentId });
 
 const saveWithNote = (model: PublicationModel, variant: DraftTarget, title: string, note: string, head: string) =>
-  model.actions.run(saveRevisionAction, {
-    ...draftPayload(variant, { blocks: [], title }, head),
-    editorialNote: note,
-  });
+  model.actions
+    .run(saveRevisionAction, {
+      ...draftPayload(variant, { blocks: [], title }, head),
+      editorialNote: note,
+    })
+    .pipe(Effect.map(savedRevision));
 
 describe('exact revision preview on native PostgreSQL', () => {
   it.live('shows exactly the named revision as a preview, with its note, state and the revision list', () =>

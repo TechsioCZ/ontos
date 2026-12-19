@@ -2,6 +2,11 @@
 import { PublicationStateSchema } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { SubjectKey } from '@app/content-contracts/subject';
+import { linkedImageDimensions, readLinkedMediaRendition } from '@app/core-runtime';
+import { isArticlePreview } from '@app/content-contracts/article-image';
+import type { ArticleImageRequest } from '@app/content-contracts/article-image';
+import { articleImageTarget, articleAssets } from '../domain/article-images.ts';
+import { storedDocument } from '../domain/stored-document.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { and, asc, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm';
@@ -192,6 +197,59 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
 
   return {
     ...placedBlockReads(transaction, tenantId),
+    articleDimensions: (variantId: string, ids: readonly string[]) =>
+      linkedImageDimensions(transaction, articleImageTarget(variantId), ids).pipe(
+        Effect.mapError(contentPersistenceUnavailable),
+      ),
+    articleImage: Effect.fn('PublishedContent.articleImage')(function* articleImage(input: ArticleImageRequest) {
+      const { assetId, rendition, variantId } = input;
+      if (!isArticlePreview(input)) {
+        const [row] = yield* transaction
+          .select({ document: contentRevisions.document, formatVersion: contentRevisions.documentFormatVersion })
+          .from(useSelections)
+          .innerJoin(contentVariants, determinedVariant)
+          .innerJoin(
+            contents,
+            and(eq(contents.tenantId, contentVariants.tenantId), eq(contents.id, contentVariants.contentId)),
+          )
+          .innerJoin(
+            contentRevisions,
+            and(
+              eq(contentRevisions.tenantId, contentVariants.tenantId),
+              eq(contentRevisions.variantId, contentVariants.id),
+              eq(contentRevisions.id, contentVariants.publishedRevisionId),
+            ),
+          )
+          .where(
+            and(
+              ofTarget({ kind: 'TENANT' }),
+              eq(useSelections.choice, 'VARIANT'),
+              eq(useSelections.useKey, input.useKey),
+              eq(useSelections.subjectKey, ''),
+              eq(contents.kind, 'ARTICLE'),
+              eq(contentVariants.scopeKind, 'TENANT'),
+              eq(contentVariants.id, variantId),
+              eq(contentVariants.publicationState, 'PUBLISHED'),
+              eq(contentRevisions.id, input.revisionId),
+            ),
+          )
+          .limit(1)
+          .pipe(withContentPersistenceFailure);
+        if (
+          row === undefined ||
+          !Option.exists(storedDocument(row.formatVersion, row.document), (doc) =>
+            articleAssets(doc).some((ref) => ref.tenantId === tenantId && ref.resourceId === assetId),
+          )
+        ) {
+          return Option.none();
+        }
+      }
+      return yield* readLinkedMediaRendition(transaction, {
+        mediaAssetId: assetId,
+        rendition,
+        target: articleImageTarget(variantId),
+      }).pipe(Effect.mapError(contentPersistenceUnavailable));
+    }),
     /** The allowed hosts among those named. */
     allowedHosts: Effect.fn('PublishedContent.allowedHosts')(function* allowedHosts(hosts: readonly string[]) {
       const rows = yield* transaction

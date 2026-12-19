@@ -1,5 +1,83 @@
 {
   "routes": {
+    "contents.article-image": {
+      "method": "GET",
+      "path": "/storefront/v1/article-image",
+      "request": {
+        "header.ontos-channel": {
+          "enum": [
+            "B2B",
+            "B2C"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "header.traceparent": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "header.x-correlation-id": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "query.assetId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.language": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.rendition": {
+          "enum": [
+            "full",
+            "thumbnail"
+          ],
+          "required": true,
+          "type": "string"
+        },
+        "query.revisionId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.useKey": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "query.variantId": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        }
+      },
+      "response": {
+        "200": {
+          "enum": [],
+          "required": true,
+          "type": "object"
+        },
+        "200.contentBase64": {
+          "enum": [],
+          "required": true,
+          "type": "string"
+        },
+        "200.mimeType": {
+          "enum": [
+            "image/jpeg",
+            "image/png",
+            "image/webp"
+          ],
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
     "contents.changes": {
       "method": "GET",
       "path": "/storefront/v1/content-changes",
@@ -11269,6 +11347,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].sourcePriceTiers": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceProductId": {
           "enum": [],
           "required": false,
@@ -12078,6 +12163,13 @@
           "type": "number"
         },
         "200.products[].variants[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].variants[].sourcePriceTiers": {
           "enum": [
             "true"
           ],
@@ -14614,6 +14706,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].sourcePriceTiers": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceProductId": {
           "enum": [],
           "required": false,
@@ -15423,6 +15522,13 @@
           "type": "number"
         },
         "200.products[].variants[].sourcePackaging": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].variants[].sourcePriceTiers": {
           "enum": [
             "true"
           ],

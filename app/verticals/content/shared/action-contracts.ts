@@ -12,6 +12,8 @@ import { ContentLanguageSchema } from '@app/content-contracts/language';
 import { ContentScopeSchema } from '@app/content-contracts/scope';
 import { ProductSubjectSchema } from '@app/content-contracts/subject';
 import { ContentUseSchema } from '@app/content-contracts/use';
+import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
+import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import { Schema } from 'effect';
 
 /*
@@ -46,6 +48,15 @@ export const CreateVariantResultSchema = Schema.Struct({
   publicationVersion: version,
   variantId: ContentIdSchema,
 });
+
+export const UploadArticleImagePayloadSchema = Schema.Struct({
+  contentId: ContentIdSchema,
+  image: MediaImageUploadSchema.check(
+    Schema.makeFilter(({ full }) => full.width !== undefined && full.height !== undefined),
+  ),
+  variantId: ContentIdSchema,
+});
+export const UploadArticleImageResultSchema = Schema.Struct({ mediaAssetRef: MediaAssetRefSchema });
 
 export const SaveRevisionPayloadSchema = Schema.Struct({
   contentId: ContentIdSchema,

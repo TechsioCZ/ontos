@@ -210,6 +210,8 @@ export const projectContent = (content: PublishedContent, shown: ShownCatalog): 
   }
   const { attribution, subject } = content;
   const required = {
+    ...(content.coverImage && { coverImage: content.coverImage }),
+    ...(content.ogImage && { ogImage: content.ogImage }),
     blocks: keptBlocks(content.blocks, (block) => withheldBlock(block, shown)),
     changePosition: content.changePosition,
     contentId: content.contentRef.resourceId,

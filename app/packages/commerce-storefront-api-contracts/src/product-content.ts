@@ -9,7 +9,7 @@
  * - A unit (block, table row or column, attribution, SEO entry) that names a Product the storefront's public
  *   visibility does not show is withheld whole, and nothing tells that or how many were withheld. A text whose subject
  *   or title names one is not answered at all. A Variant is shown only as a Variant of the Product the route names.
- * - A media placement names an asset and its words; it is no download right and no address of a file.
+ * - Linked article images carry a path; serving bytes still requires the current publication.
  * - No fallback: another language, variant or context never answers instead.
  */
 import { Schema } from 'effect';
@@ -47,6 +47,8 @@ const { attribution, blocks, legal, seo, title } = PublishedContentSchema.fields
 export const StorefrontContentSchema = Schema.Struct({
   attribution,
   blocks,
+  coverImage: PublishedContentSchema.fields.coverImage,
+  ogImage: PublishedContentSchema.fields.ogImage,
   /** The Tenant's change position the text was read at; a later change feed entry can make it stale. */
   changePosition: ChangePositionSchema,
   contentId,

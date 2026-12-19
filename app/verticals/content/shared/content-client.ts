@@ -26,7 +26,11 @@ export {
   executeRenameContentWithAuthorization,
 } from '../src/api/rename-content-action-client.ts';
 export type { RenameContentActionClientOptions } from '../src/api/rename-content-action-client.ts';
-export { executeSaveRevision, executeSaveRevisionWithAuthorization } from '../src/api/save-revision-action-client.ts';
+export {
+  executeUploadArticleImage,
+  executeSaveRevision,
+  executeSaveRevisionWithAuthorization,
+} from '../src/api/save-revision-action-client.ts';
 export type { SaveRevisionActionClientOptions } from '../src/api/save-revision-action-client.ts';
 export {
   executePublishRevision,

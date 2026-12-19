@@ -2,11 +2,12 @@ import { categoryReferenceId } from "@app/merchandise-storefront-contracts/categ
 import { cache } from "react";
 import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
 import { getConfig } from "@/ontos/config";
+import Image from "next/image";
 import type { ReactNode } from "react";
 
 import StoreLink from "@/components/store-link";
 import { articleSlugOf } from "@/ontos/articles";
-import type { ArticleBlock, ArticleSpans } from "@/ontos/articles";
+import type { Article, ArticleBlock, ArticleSpans } from "@/ontos/articles";
 
 type Span = ArticleSpans[number];
 type LinkSpan = Extract<Span, { type: "link" }>;
@@ -188,10 +189,24 @@ const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResu
   </aside>
 );
 
-// Published Content grants no file access. Never turn a Core Media identity into a download URL.
+export const ArticleImage = ({ image }: { image: NonNullable<Article["coverImage"]> }) => (
+  <Image
+    alt={image.alt}
+    height={image.height}
+    loading="lazy"
+    src={image.path}
+    style={{ height: "auto", maxWidth: "100%" }}
+    unoptimized
+    width={image.width}
+  />
+);
 const Media = ({ block }: { block: Extract<ArticleBlock, { type: "mediaPlacement" }> }) => (
   <figure>
-    {!block.decorative && <p>Médium není dostupné. {block.alt}</p>}
+    {block.image ? (
+      <ArticleImage image={block.image} />
+    ) : (
+      !block.decorative && <p>Médium není dostupné. {block.alt}</p>
+    )}
     {block.purpose !== undefined && <p>{block.purpose}</p>}
     {block.summary && (
       <p>

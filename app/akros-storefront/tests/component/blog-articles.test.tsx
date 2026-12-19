@@ -361,6 +361,36 @@ it("retains test context and links the allowed source", async () => {
   expect(article.querySelector("aside a")?.getAttribute("href")).toBe("https://www.akros.cz/");
 });
 
+it("renders governed images in the list, detail, social preview and body", async () => {
+  const coverImage = { alt: "Kryt", height: 200, path: "/obrazky/clanky/cover/full", width: 400 };
+  const ogImage = { ...coverImage, path: "/obrazky/clanky/share/full" };
+  published = [publishedArticle({ coverImage, ogImage, useKey: outdoor.useKey })];
+  const Blog = runtime.listPage.default;
+  const { default: Page, generateMetadata } = runtime.articlePage;
+  const params = Promise.resolve({ slug: "venkovni-srouby" });
+  const list = await runtime.renderPage(<Blog />);
+  const detail = await runtime.renderPage(<Page params={params} />);
+  expect(list.container.querySelector('.sf-blog-card img[alt="Kryt"]')?.getAttribute("src")).toBe(
+    coverImage.path,
+  );
+  expect(detail.container.querySelector('.sf-article img[alt="Kryt"]')?.getAttribute("src")).toBe(
+    coverImage.path,
+  );
+  const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
+  expect(metadata.openGraph?.images).toMatchObject([{ url: `https://shop.test${ogImage.path}` }]);
+  const article = await renderBlocks({
+    alt: "Kryt",
+    assetRef: reference("asset", "core.media"),
+    image: coverImage,
+    type: "mediaPlacement",
+  });
+  expect(
+    article
+      .querySelector('figure img[width="400"][height="200"][loading="lazy"]')
+      ?.getAttribute("src"),
+  ).toBe(coverImage.path);
+});
+
 it("publishes the media wording without treating an asset identity as a file grant", async () => {
   const article = await renderBlocks({
     alt: "Šroub",

@@ -14,6 +14,7 @@ import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
 
+import { articleAssets, projectImages } from '../domain/article-images.ts';
 import { answeredBytes } from '../domain/answer-budget.ts';
 import {
   contentReference,
@@ -139,8 +140,22 @@ const publishedText = Effect.fnUntraced(function* publishedText(
     // The schema error quotes the stored key; only the fact that it cannot be read leaves here.
     Effect.catchTag('SchemaError', () => Effect.fail(contentReadUnavailable())),
   );
+  const images =
+    kind.value === 'ARTICLE' && asked.target.kind === 'TENANT'
+      ? yield* answerableOrUnavailable(
+          services.articleDimensions(
+            selected.variantId,
+            articleAssets(document).map((ref) => ref.resourceId),
+          ),
+        )
+      : [];
   const statement = {
     ...text.value,
+    ...projectImages(document, text.value.blocks, images, {
+      ...selected,
+      language: input.language,
+      useKey: input.use.useKey,
+    }),
     dependencies: publishedDependencies(document, blockDocuments),
     kind: kind.value,
     scope: page.scope,

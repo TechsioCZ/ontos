@@ -1,3 +1,10 @@
+import {
+  savedRevision,
+  contentModel,
+  draftPayload,
+  storefrontAnswers,
+  storefrontConfirms,
+} from '../support/model.fixture.ts';
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
 import {
@@ -23,7 +30,6 @@ import { answerPublishedContent } from '../../src/api/published-content.read.ts'
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../../src/services/published-content-query.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload, storefrontAnswers, storefrontConfirms } from '../support/model.fixture.ts';
 import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
@@ -78,7 +84,10 @@ const newModel = Effect.fnUntraced(function* newModel() {
     target: { readonly contentId: string; readonly variantId: string },
     document: Document,
     expectedHeadRevisionId?: string,
-  ) => model.actions.run(saveRevisionAction, draftPayload(target, encodedDocument(document), expectedHeadRevisionId));
+  ) =>
+    model.actions
+      .run(saveRevisionAction, draftPayload(target, encodedDocument(document), expectedHeadRevisionId))
+      .pipe(Effect.map(savedRevision));
   /** A variant publishing exactly this document. */
   const publishing = Effect.fnUntraced(function* publishing<Document>(
     document: Document,

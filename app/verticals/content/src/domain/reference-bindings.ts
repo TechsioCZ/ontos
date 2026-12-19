@@ -53,10 +53,11 @@ const blockBindings = (block: Block) => [
  * Content's own subject, as its stored key, is one of them.
  */
 export const documentBindings = (
-  { attribution, blocks, seo, titleSubjects }: ContentDocument,
+  { attribution, blocks, coverImage, ogImage, seo, titleSubjects }: ContentDocument,
   contentSubjectKey: string,
 ): ReadonlySet<string> =>
   new Set([
+    ...[coverImage, ogImage].flatMap((image) => (image === undefined ? [] : [`asset|${image.assetRef.resourceId}`])),
     ...(contentSubjectKey === '' ? [] : [`product|${contentSubjectKey}`]),
     ...productBindings(titleSubjects),
     ...blocks.flatMap(blockBindings),

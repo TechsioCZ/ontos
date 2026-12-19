@@ -111,7 +111,24 @@ const contentRead = (entry: {
 
 const subjectOperations = [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, PUBLISHED_CONTENT] as const;
 
+export const ArticleImageQuerySchema = Schema.Struct({
+  assetId: Schema.toEncoded(selector.pipe(Schema.brand('MediaAssetId'))),
+  language: StorefrontContentLanguageSchema,
+  rendition: Schema.Literals(['full', 'thumbnail']),
+  revisionId: Schema.toEncoded(selector.pipe(Schema.brand('RevisionId'))),
+  useKey: StorefrontContentUseKeySchema,
+  variantId,
+});
+export type ArticleImageQuery = typeof ArticleImageQuerySchema.Type;
 const contentsEndpoints = [
+  HttpApiEndpoint.get('article-image', '/storefront/v1/article-image', {
+    error: storefrontProblemSchemas,
+    query: ArticleImageQuerySchema,
+    success: Schema.Struct({
+      contentBase64: Schema.String,
+      mimeType: Schema.Literals(['image/jpeg', 'image/png', 'image/webp']),
+    }),
+  }),
   HttpApiEndpoint.get('read', '/storefront/v1/contents/:useKey', {
     error: storefrontProblemSchemas,
     params: useParams,
@@ -153,6 +170,11 @@ export const contentsGroupDefinition = HttpApiGroup.make('contents')
   .middleware(StorefrontChannelBoundary)
   .annotateMerge(
     storefrontEndpoints(contentsEndpoints, {
+      'article-image': contentRead({
+        errorCodes: textCodes,
+        ownerOperations: [PUBLISHED_CONTENT, 'commerce.content.api.article-image'],
+        purpose: 'One linked image shown in the current publication of an article, after product visibility checks.',
+      }),
       changes: contentRead({
         errorCodes: [...contentCodes, 'CONTENT_CHANGES_RESTART_REQUIRED'],
         ownerOperations: [CONTENT_CHANGES],

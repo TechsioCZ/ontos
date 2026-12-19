@@ -7,7 +7,12 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
-import { SaveRevisionPayloadSchema, SaveRevisionResultSchema } from '../../shared/action-contracts.ts';
+import {
+  UploadArticleImagePayloadSchema,
+  UploadArticleImageResultSchema,
+  SaveRevisionPayloadSchema,
+  SaveRevisionResultSchema,
+} from '../../shared/action-contracts.ts';
 import {
   ContentKindNotAllowed,
   ContentRecordNotFound,
@@ -27,7 +32,11 @@ import {
   requireOwnTenant,
 } from './content-action-support.ts';
 
+// Staging and saving use one governed Action: the same grant, record selector, idempotency and audit policy.
+const Command = Schema.Union([SaveRevisionPayloadSchema, UploadArticleImagePayloadSchema]);
+const ImageRejected = Schema.TaggedError<{ readonly _tag: 'ImageRejected' }>()('ImageRejected', {});
 const ErrorSchema = Schema.Union([
+  ImageRejected,
   ContentKindNotAllowed,
   ContentRecordNotFound,
   ContentReferenceRejected,
@@ -38,6 +47,7 @@ const ErrorSchema = Schema.Union([
 const domainEvents = {} as const;
 const encodeDocument = Schema.encodeOption(ContentDocumentSchema);
 const AuditEvidenceSchema = auditEvidence({
+  assetId: Schema.optionalKey(auditId),
   /** The head the draft was written over; absent for the first revision. */
   baseRevisionId: Schema.optionalKey(auditId),
   contentId: auditId,
@@ -74,13 +84,33 @@ const requireStorable = Effect.fn('SaveRevisionAction.requireStorable')(function
 });
 
 const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* saveRevision(
-  { contentId, document, editorialNote, expectedHeadRevisionId, variantId }: typeof SaveRevisionPayloadSchema.Type,
+  command: typeof Command.Type,
   context: Handled,
 ) {
+  const { contentId, variantId } = command;
   const variant = yield* context.services.lockVariant(contentId, variantId);
   if (Option.isNone(variant)) {
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
   }
+  if (Schema.is(UploadArticleImagePayloadSchema)(command)) {
+    if (variant.value.kind !== 'ARTICLE') {
+      return yield* new ImageRejected({});
+    }
+    const assetId = context.actionInvocationId;
+    yield* context.services
+      .stageArticleImage(variantId, assetId, command.image)
+      .pipe(Effect.catchTag('MediaUploadRejected', () => Effect.fail(new ImageRejected({}))));
+    yield* context.recordAuditEvidence({ assetId, contentId, outcome: 'APPLIED', variantId });
+    return {
+      mediaAssetRef: {
+        moduleId: 'core.media' as const,
+        resourceId: assetId,
+        resourceType: 'core.media.asset' as const,
+        tenantId: context.scope.tenantId,
+      },
+    };
+  }
+  const { document, editorialNote, expectedHeadRevisionId } = command;
   const { headRevisionId } = variant.value;
   const base = expectedHeadRevisionId === undefined ? {} : { baseRevisionId: expectedHeadRevisionId };
   if (headRevisionId !== (expectedHeadRevisionId ?? null)) {
@@ -130,10 +160,12 @@ export const saveRevisionAction = defineAction(
     auditProfile: 'standard',
     deniedAuditEvidence: refusedAttempt(
       { baseRevisionId: Schema.optionalKey(auditId), contentId: auditId, variantId: auditId },
-      ({ contentId, expectedHeadRevisionId, variantId }: typeof SaveRevisionPayloadSchema.Type) =>
-        expectedHeadRevisionId === undefined
-          ? { contentId, variantId }
-          : { baseRevisionId: expectedHeadRevisionId, contentId, variantId },
+      (input: typeof Command.Type) => {
+        const { contentId, variantId } = input;
+        return Schema.is(SaveRevisionPayloadSchema)(input) && input.expectedHeadRevisionId !== undefined
+          ? { baseRevisionId: input.expectedHeadRevisionId, contentId, variantId }
+          : { contentId, variantId };
+      },
     ),
     domainErrorSchema: ErrorSchema,
     domainEvents,
@@ -147,9 +179,9 @@ export const saveRevisionAction = defineAction(
     idempotency: 'required',
     legalEntityScope: 'forbidden',
     owningModuleKey: 'commerce.content',
-    payloadSchema: SaveRevisionPayloadSchema,
+    payloadSchema: Command,
     policies: [],
-    resultSchema: SaveRevisionResultSchema,
+    resultSchema: Schema.Union([SaveRevisionResultSchema, UploadArticleImageResultSchema]),
     schemaVersion: '1',
   },
   handleSaveRevision,

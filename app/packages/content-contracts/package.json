@@ -31,6 +31,8 @@
     "./external-url": "./src/domain/external-url.ts",
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
+    "./article-image": "./src/apis/article-image.ts",
+    "./article-image/client": "./src/api/article-image-client.ts",
     "./published-content": "./src/apis/published-content.ts",
     "./published-content-search-routine": "./src/published-content-search-routine.ts",
     "./published-content-set": "./src/apis/published-content-set.ts",
@@ -77,6 +79,7 @@
       "content-media-current",
       "content-revision-preview",
       "content-selection-list",
+      "article-image",
       "published-content",
       "published-content-set",
       "published-wording"

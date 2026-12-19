@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { BlogOutage } from "@/components/blog-outage";
-import { ArticleDate } from "@/components/content-blocks";
+import { ArticleImage, ArticleDate } from "@/components/content-blocks";
 import { ContentLink } from "@/components/content-link";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
@@ -33,6 +33,7 @@ const BlogPage = async () => {
         {articles.map((article) => (
           <article className="sf-blog-card" key={article.slug}>
             <div className="sf-blog-card__content">
+              {article.coverImage && <ArticleImage image={article.coverImage} />}
               <h2>{article.title}</h2>
               <ArticleDate date={article.updatedOn} />
               {article.perex === undefined ? null : <p>{article.perex}</p>}
