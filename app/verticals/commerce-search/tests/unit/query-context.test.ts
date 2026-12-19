@@ -15,7 +15,10 @@ import {
 } from '@app/core-runtime';
 import type { OperationalScope, VerifiedGatewayActor } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { CoreSearchStructuredStore } from '@app/core-runtime/search/structured/contracts';
+import {
+  coreSearchStructuredProfileFingerprint,
+  CoreSearchStructuredStore,
+} from '@app/core-runtime/search/structured/contracts';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
@@ -37,8 +40,10 @@ import {
 } from '../../src/capabilities/registry.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { OptionsSectionSchema, SearchOptionsSchema } from '../../src/configuration/policy/schema.ts';
 import { discoveryProjectionUnit } from '../../src/projection/run/registration.ts';
-import { OptionsSectionSchema } from '../../src/configuration/policy/schema.ts';
+import { GroupUnitIdSchema } from '../../src/projection/groups/units.ts';
 import { LexiconSectionSchema } from '../../shared/configuration/lexicon.ts';
 import { EffectiveConfigurationCacheLive, readEffectiveConfiguration } from '../../src/query/configuration.ts';
 import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
@@ -49,13 +54,14 @@ import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import {
+  decodeServingEntry,
   laneAtRevisions,
   makeSliceDirectory,
   makeStorefrontFenceReads,
   readBoundLane,
   readServingLane,
 } from '../../src/query/slice-directory.ts';
-import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+import type { DiscoveryGroupPointers, SliceDirectory } from '../../src/query/slice-directory.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -502,6 +508,7 @@ describe('guest discovery context', () => {
       const slice = `${schema}."discovery_slices"`;
       const lane = `${schema}."slice_lanes"`;
       const head = `${schema}."configuration_heads"`;
+      const groups = `${schema}."discovery_group_units"`;
       const predicates = [
         'tenant_id',
         'selling_legal_entity_id',
@@ -510,11 +517,11 @@ describe('guest discovery context', () => {
         'channel',
         'language_tag',
       ];
-      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 2})`).join(' and ');
+      const where = predicates.map((column, index) => `(${slice}."${column}" = $${index + 4})`).join(' and ');
       expect(statement?.sql).toContain(`where (${where} and `);
       // A Guest key resolves only the Guest slice of the tuple, never a company's slice.
       expect(statement?.sql).toContain(
-        `(((${slice}."subject_class" = $8) and ((${slice}."counterparty_id" is null)))))`,
+        `(((${slice}."subject_class" = $10) and ((${slice}."counterparty_id" is null)))))`,
       );
       const tupleParams = [
         guest.tenantId,
@@ -525,9 +532,15 @@ describe('guest discovery context', () => {
         guest.languageTag,
         guest.subject.kind,
       ];
-      expect(statement?.params).toEqual(['RETIRED', ...tupleParams, 2]);
+      expect(statement?.params).toEqual(['RETIRED', 'SERVING', 'SERVING', ...tupleParams, 2]);
       expect(statement?.sql).toContain(
         `left join ${lane} on ((${lane}."tenant_id" = ${slice}."tenant_id") and (${lane}."slice_id" = ${slice}."slice_id") and (${lane}."lane_id" = ${slice}."serving_lane_id") and (${slice}."state" <> $1))`,
+      );
+      expect(statement?.sql).toContain(
+        `left join ${groups} "category_unit" on (("category_unit"."tenant_id" = ${slice}."tenant_id") and ("category_unit"."unit_id" = ${slice}."category_unit_id") and ("category_unit"."state" = $2))`,
+      );
+      expect(statement?.sql).toContain(
+        `left join ${groups} "content_unit" on (("content_unit"."tenant_id" = ${slice}."tenant_id") and ("content_unit"."unit_id" = ${slice}."content_unit_id") and ("content_unit"."state" = $3))`,
       );
       expect(statement?.sql).toContain(`left join ${head} on ${head}."tenant_id" = ${slice}."tenant_id"`);
       expect(statement?.sql).toContain(`coalesce(${head}."active_generation", 0)`);
@@ -543,7 +556,7 @@ describe('guest discovery context', () => {
       expect(statements[2]?.sql).toContain(
         `(${lane}."lane_id" = $1) and (${lane}."lane_id" = ${slice}."serving_lane_id")`,
       );
-      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', ...tupleParams, 2]);
+      expect(statements[1]?.params).toEqual([laneId, 'RETIRED', 'SERVING', 'SERVING', ...tupleParams, 2]);
       expect(statements[2]?.params).toEqual(statements[1]?.params);
       yield* directory.lookup({ ...guest, tenantId: principalId }, { expectedState: 'VERIFIED', laneId });
       yield* directory.lookup({ ...guest, sellingLegalEntityId: principalId }, { expectedState: 'VERIFIED', laneId });
@@ -557,9 +570,11 @@ describe('guest discovery context', () => {
         storefrontAppId: storefront,
         tenantId: tenant,
       });
-      expect(statements[3]?.sql).toContain(`(${slice}."storefront_app_id" = $4) and (${slice}."state" <> $5)`);
+      expect(statements[3]?.sql).toContain(`(${slice}."storefront_app_id" = $6) and (${slice}."state" <> $7)`);
       expect(statements[3]?.params).toEqual([
         'RETIRED',
+        'SERVING',
+        'SERVING',
         tenant,
         sellingLegalEntityId,
         storefront,
@@ -573,10 +588,12 @@ describe('guest discovery context', () => {
       const company = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
       yield* directory.lookup({ ...guest, channel: 'B2B', counterpartyId: company.toUpperCase() });
       expect(statements[4]?.sql).toContain(
-        `(((${slice}."subject_class" = $8) and (${slice}."counterparty_id" = $9))))`,
+        `(((${slice}."subject_class" = $10) and (${slice}."counterparty_id" = $11))))`,
       );
       expect(statements[4]?.params).toEqual([
         'RETIRED',
+        'SERVING',
+        'SERVING',
         ...tupleParams.slice(0, 4),
         'B2B',
         guest.languageTag,
@@ -587,10 +604,9 @@ describe('guest discovery context', () => {
     }),
   );
 
-  // D26 steps 6 and 7 build group units and point slices at them, but no storefront read follows a pointer until
-  // step 8: the directory and fence statements name neither a unit nor a pointer, so every answer stays as it was.
-  it.effect('reads no group unit or group pointer for a storefront answer', () =>
-    Effect.gen(function* checkGroupPointersUnread() {
+  // D26 step 8 reads the serving group pointers in the lane's own statement; the fence statements name none.
+  it.effect('reads the group pointers with the lane in the directory statement only', () =>
+    Effect.gen(function* checkGroupPointersRead() {
       const guest = guestAt(yield* testNow);
       const statements: ReturnType<PgDialect['sqlToQuery']>[] = [];
       const db = yield* recordingDatabase(statements);
@@ -604,11 +620,43 @@ describe('guest discovery context', () => {
       yield* fence.generations();
       yield* fence.catalogStamp();
       expect(statements).toHaveLength(4);
-      for (const { sql } of statements) {
-        for (const groupName of ['discovery_group_units', 'category_unit_id', 'content_unit_id']) {
+      const groupNames = ['discovery_group_units', 'category_unit_id', 'content_unit_id'];
+      for (const groupName of groupNames) {
+        expect(statements[0]?.sql).toContain(groupName);
+      }
+      for (const { sql } of statements.slice(1)) {
+        for (const groupName of groupNames) {
           expect(sql).not.toContain(groupName);
         }
       }
+    }),
+  );
+
+  it.effect('decodeServingEntry passes the serving group units through', () =>
+    Effect.gen(function* checkGroupUnitsPassThrough() {
+      const now = yield* testNow;
+      const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+      const profile = yield* discoveryStructuredProfile({
+        analyzer: { kind: 'none' },
+        group: 'CATEGORIES',
+        language: 'cs',
+        metrics: [],
+        options,
+      });
+      const groupUnits: DiscoveryGroupPointers = {
+        CATEGORIES: {
+          profile,
+          profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+          unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)('7c000000-0000-4000-8000-000000000001'),
+        },
+      };
+      const decoded = decodeServingEntry(
+        Option.some({ ...readyEntry(now), groupUnits }),
+        guestAt(now),
+        now,
+        (lane) => lane,
+      );
+      expect(Result.getOrThrow(decoded).groupUnits).toEqual(groupUnits);
     }),
   );
 

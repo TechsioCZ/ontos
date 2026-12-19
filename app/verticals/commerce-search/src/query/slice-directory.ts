@@ -5,9 +5,11 @@ import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-con
 import { CoreSearchProjectionStore } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { coreSearchGenerationCurrentSql } from '@app/core-runtime/search/structured/live';
+import { CoreSearchStructuredProfileSchema } from '@app/core-runtime/search/structured/contracts';
 import type { CoreSearchPublicGenerationPin } from '@app/core-runtime/search/structured/live';
 import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
+import { alias } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { ASSORTMENT_DECISION_SET_GENERATION_FUNCTION } from '@app/assortment-contracts/storefront-search-read-functions';
 import {
@@ -23,14 +25,27 @@ import {
   MARKET_CATALOG_COMPLETENESS_GENERATION_FUNCTION,
 } from '@app/commerce-customer-context-contracts/storefront-search-read-functions';
 import { STOREFRONT_REGISTRY_GENERATION_FUNCTION } from '@app/storefront-registry-contracts/storefront-search-read-functions';
-import { configurationHeads, discoverySlices, sliceLanes } from '../database/schema.ts';
+import { configurationHeads, discoveryGroupUnits, discoverySlices, sliceLanes } from '../database/schema.ts';
 import { discoveryGenerationReadRegistration, discoveryProjectionUnit } from '../projection/run/registration.ts';
+import { GroupUnitIdSchema } from '../projection/groups/units.ts';
+import type { DiscoveryGroupKind } from '../projection/groups/units.ts';
 import { logProductSearchFailure, storefrontEdgeRelay } from '../services/guest-admission.ts';
 import { QueryUnavailable } from './outcome.ts';
 
 type LaneRow = typeof sliceLanes.$inferSelect;
+const DiscoveryGroupPointerSchema = Schema.Struct({
+  profile: CoreSearchStructuredProfileSchema,
+  profileFingerprint: Schema.String,
+  unitId: GroupUnitIdSchema,
+});
+/** One serving group unit a slice points at: its id and the profile it was built under. */
+export type DiscoveryGroupPointer = typeof DiscoveryGroupPointerSchema.Type;
+/** The serving group units of a slice; a group without a serving unit has no entry. */
+export type DiscoveryGroupPointers = Readonly<Partial<Record<DiscoveryGroupKind, DiscoveryGroupPointer>>>;
+const decodeGroupPointer = Schema.decodeUnknownOption(DiscoveryGroupPointerSchema);
 interface DirectoryEntry {
   readonly configurationGeneration: number;
+  readonly groupUnits?: DiscoveryGroupPointers;
   readonly lane: LaneRow | null;
   readonly marketId: string;
   readonly sliceState: string;
@@ -132,11 +147,23 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
     if (tx.scope.tenantId !== key.tenantId || tx.scope.legalEntityId !== key.sellingLegalEntityId) {
       return Effect.succeed(Option.none());
     }
+    const categoryUnits = alias(discoveryGroupUnits, 'category_unit');
+    const contentUnits = alias(discoveryGroupUnits, 'content_unit');
     return (
       tx
         // Both pointers move in the same activation; read them in one statement snapshot.
         .select({
+          categoryUnit: {
+            profile: categoryUnits.profile,
+            profileFingerprint: categoryUnits.profileFingerprint,
+            unitId: categoryUnits.unitId,
+          },
           configurationGeneration: sql<number>`coalesce(${configurationHeads.activeGeneration}, 0)`,
+          contentUnit: {
+            profile: contentUnits.profile,
+            profileFingerprint: contentUnits.profileFingerprint,
+            unitId: contentUnits.unitId,
+          },
           lane: sliceLanes,
           marketId: discoverySlices.marketId,
           sliceState: discoverySlices.state,
@@ -150,6 +177,22 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
             selection === undefined ? undefined : eq(sliceLanes.laneId, selection.laneId),
             selection?.expectedState === 'VERIFIED' ? undefined : eq(sliceLanes.laneId, discoverySlices.servingLaneId),
             ne(discoverySlices.state, retired),
+          ),
+        )
+        .leftJoin(
+          categoryUnits,
+          and(
+            eq(categoryUnits.tenantId, discoverySlices.tenantId),
+            eq(categoryUnits.unitId, discoverySlices.categoryUnitId),
+            eq(categoryUnits.state, serving),
+          ),
+        )
+        .leftJoin(
+          contentUnits,
+          and(
+            eq(contentUnits.tenantId, discoverySlices.tenantId),
+            eq(contentUnits.unitId, discoverySlices.contentUnitId),
+            eq(contentUnits.state, serving),
           ),
         )
         .leftJoin(configurationHeads, eq(configurationHeads.tenantId, discoverySlices.tenantId))
@@ -167,7 +210,33 @@ export const makeSliceDirectory = (tx: Pick<ScopedTransactionExecutor, 'scope' |
           ),
         )
         .limit(2)
-        .pipe(Effect.map((entries) => (entries.length === 1 ? Option.fromNullishOr(entries[0]) : Option.none())))
+        .pipe(
+          Effect.map((entries) => {
+            if (entries.length !== 1) {
+              return Option.none();
+            }
+            const [row] = entries;
+            if (row === undefined) {
+              return Option.none();
+            }
+            const groupUnits: Partial<Record<DiscoveryGroupKind, DiscoveryGroupPointer>> = {};
+            const category = decodeGroupPointer(row.categoryUnit);
+            if (Option.isSome(category)) {
+              groupUnits.CATEGORIES = category.value;
+            }
+            const content = decodeGroupPointer(row.contentUnit);
+            if (Option.isSome(content)) {
+              groupUnits.CONTENT = content.value;
+            }
+            return Option.some({
+              configurationGeneration: row.configurationGeneration,
+              groupUnits,
+              lane: row.lane,
+              marketId: row.marketId,
+              sliceState: row.sliceState,
+            });
+          }),
+        )
     );
   },
 });
@@ -463,6 +532,7 @@ export const decodeServingEntry = (
 ): Result.Result<
   {
     readonly configurationGeneration: number;
+    readonly groupUnits?: DiscoveryGroupPointers;
     readonly guest: DiscoveryGuest;
     readonly lane: ServingLane;
   },
@@ -504,7 +574,7 @@ export const decodeServingEntry = (
   ) {
     return Result.fail('LaneExpired');
   }
-  return Result.succeed({
+  const accepted = {
     configurationGeneration,
     guest: servedAudience(key, marketId),
     lane: {
@@ -515,7 +585,10 @@ export const decodeServingEntry = (
       validFrom,
       validUntil,
     } satisfies ServingLane,
-  });
+  };
+  return Result.succeed(
+    entry.value.groupUnits === undefined ? accepted : { ...accepted, groupUnits: entry.value.groupUnits },
+  );
 };
 
 const readLane = Effect.fn('CommerceSearch.readLane')(function* readLane(
