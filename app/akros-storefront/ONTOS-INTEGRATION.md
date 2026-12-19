@@ -243,12 +243,18 @@ Public, read-only, no sign-in. `<locale>` is a live market's path segment (`cs`,
   There is no per-product feed opt-out yet: publishing is the switch.
 - Prices are the public gross prices of the market in its currency (no customer group prices). Links are the
   market's own page words; a variant links to `/produkt/<slug>?variantDetail=<id>`.
+- An ID outside an engine's allowed length or alphabet (e.g. a 42-character Symmy ID on Heureka) is represented
+  by `h_` and the first 32 hex digits of its SHA-256. This prefix is reserved. Links always use the original ID.
+- Descriptions use plain variant or full product copy, then SEO copy; where prose is absent they describe the
+  actual item and its minimum order. Zboží recommends up to 1,024 characters; Google allows 5,000.
+- Both [Heureka](https://sluzby.heureka.cz/napoveda/xml-feed/) and [Zboží](https://napoveda.zbozi.cz/xml-feed/specifikace/)
+  use 0 for in stock. The catalog has no restock lead time: unknown delivery is empty for Heureka, -1 for Zboží.
 - OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
   (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
 - Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
   (about 1–2 MB each). Each owner read returns products up to the variant budget (200 variants, at most 250 products)
-  with `productsNextOffset`; a walk reads the pages one after another, so a market's whole catalogue is tens of
-  reads, not one read per product. Walks of up to four markets share the gateway's four owner slots. The first
+  with `productsNextOffset`; a walk reads the pages one after another, so the read count follows variant-budget
+  pages, not individual products. Walks of up to four markets share the gateway's four owner slots. The first
   request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
   ETag/Last-Modified and `s-maxage=3600`; after an hour the next request refreshes it in the background. The sitemap
   reads only the tree and listing cards, shared for an hour.

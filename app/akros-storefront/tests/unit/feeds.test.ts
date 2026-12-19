@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { setTimeout as delay } from "node:timers/promises";
+import { StorefrontRecordsAnswerSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedItem } from "@/feeds/catalog-walk";
@@ -22,7 +23,7 @@ const variant: FeedItem = {
   brand: "Würth & syn",
   categoryTrail: ["Šrouby", "Šrouby DIN 933"],
   currency: "EUR",
-  description: "Nerezový šroub\n\nA2",
+  description: "Nerezový šroub A2",
   groupId: "p1",
   id: "item-7904",
   imageSrc: "/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111",
@@ -60,8 +61,22 @@ describe("feed serializers", () => {
     );
   });
 
-  it("leaves out an item Heureka cannot identify and says nothing of an unknown delivery", () => {
-    expect(heurekaItem({ ...variant, id: "x".repeat(37) }, context)).toBe("");
+  it("keeps long Symmy IDs distinct on Heureka without changing their links", () => {
+    const prefix = "symmy-a3f95890-e43c-4eb3-9580-12145678901";
+    const render = (id: string) =>
+      heurekaItem(
+        { ...variant, groupId: `${prefix}0`, id, path: `/produkt/sroub?variantDetail=${id}` },
+        context,
+      );
+    const first = render(`${prefix}1`);
+    expect(first).toMatch(/<ITEM_ID>[\w-]{1,36}<\/ITEM_ID>/u);
+    expect(first).toMatch(/<ITEMGROUP_ID>[\w-]{1,36}<\/ITEMGROUP_ID>/u);
+    expect(first).toContain(`?variantDetail=${prefix}1`);
+    expect(first).toBe(render(`${prefix}1`));
+    expect(first.split("</ITEM_ID>")[0]).not.toBe(render(`${prefix}2`).split("</ITEM_ID>")[0]);
+  });
+
+  it("leaves Heureka delivery empty when restocking time is unknown", () => {
     expect(heurekaItem({ ...variant, inStock: false }, context)).toContain(
       "<DELIVERY_DATE></DELIVERY_DATE>",
     );
@@ -71,6 +86,15 @@ describe("feed serializers", () => {
     expect(zboziItem({ ...variant, inStock: false }, context)).toContain(
       "<DELIVERY_DATE>-1</DELIVERY_DATE>",
     );
+  });
+
+  it("limits the same catalogue copy independently for each engine", () => {
+    const item = { ...variant, description: "č".repeat(5100) };
+    expect(zboziItem(item, context)).toContain(`<DESCRIPTION>${"č".repeat(1024)}</DESCRIPTION>`);
+    expect(googleItem(item, context)).toContain(
+      `<g:description>${"č".repeat(5000)}</g:description>`,
+    );
+    expect(heurekaItem(item, context)).toContain(`<DESCRIPTION>${item.description}</DESCRIPTION>`);
   });
 
   it("writes a Google item with the market currency, availability and no identifiers", () => {
@@ -100,11 +124,14 @@ const grouped = {
   brand: "AKROS",
   categoryId: "c2",
   currency: "CZK",
+  description:
+    "<p>Nerezový &amp; odolný</p>\n\n<p>Pro <b>venkovní</b> použití.</p><script>ignore()</script>",
   grossPriceMinor: 121,
   id: "p1",
   imageSrc: "/akros/products/product-02.jpg",
   name: "Šroub DIN 933 A2",
   published: true,
+  seoDescription: "SEO",
   sku: "933A2",
   slug: "sroub-din-933-a2",
   variantSummary: { count: 3, minGrossPriceMinor: 121, stockOnHand: 20, units: ["ks"] },
@@ -216,6 +243,15 @@ const extraProduct = (index: number) => {
   };
 };
 
+// Exercise the same public answer projection as the channel, with reduced product and market fixtures.
+const publicPage = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...StorefrontRecordsAnswerSchema.fields,
+    market: Schema.JsonObject,
+    products: Schema.Array(Schema.JsonObject),
+  }),
+);
+
 const merchandiseRecords = (catalog: CatalogRead) => {
   catalogReads.push(catalog);
   if (catalog.mode === "categories") {
@@ -235,15 +271,16 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     const offset = catalog.offset ?? 0;
     const products = all.slice(offset, offset + 2);
     const next = offset + products.length;
-    return {
+    const page = {
       market,
+      orders: [],
       page: 1,
       pageSize: products.length,
       products,
-      productsNextOffset: next < all.length ? next : undefined,
       revision: 1,
       total: all.length,
     };
+    return publicPage(next < all.length ? { ...page, productsNextOffset: next } : page);
   }
   const extra = Array.from({ length: extraGroups }, (_, index) => ({
     ...grouped,
@@ -320,9 +357,12 @@ describe("feed route", () => {
       "<URL>https://shop.test/cs/produkt/sroub-din-933-a2?variantDetail=v1</URL><IMGURL>https://shop.test/akros/products/product-02.jpg</IMGURL><PRICE_VAT>1.21</PRICE_VAT>",
     );
     expect(streamed).toContain("<ITEM_ID>v3</ITEM_ID>");
+    expect(streamed).toContain(
+      "<DESCRIPTION>Nerezový &amp; odolný Pro venkovní použití.</DESCRIPTION>",
+    );
     expect(streamed).not.toContain("<ITEM_ID>v2</ITEM_ID>");
     expect(streamed).toContain(
-      "<ITEM_ID>p2</ITEM_ID><PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME><PRODUCT>Podložka &lt;M8&gt;</PRODUCT><URL>https://shop.test/cs/produkt/podlozka-m8</URL><PRICE_VAT>12.10</PRICE_VAT><CATEGORYTEXT>Šrouby</CATEGORYTEXT><DELIVERY_DATE></DELIVERY_DATE></SHOPITEM>",
+      "<ITEM_ID>p2</ITEM_ID><PRODUCTNAME>Podložka &lt;M8&gt;</PRODUCTNAME><PRODUCT>Podložka &lt;M8&gt;</PRODUCT><DESCRIPTION>Podložka &lt;M8&gt;. Minimální odběr: 1 ks.</DESCRIPTION><URL>https://shop.test/cs/produkt/podlozka-m8</URL><PRICE_VAT>12.10</PRICE_VAT><CATEGORYTEXT>Šrouby</CATEGORYTEXT><DELIVERY_DATE></DELIVERY_DATE></SHOPITEM>",
     );
     // Both products come in one page of the variant-budget walk, which asks for the largest page the owner allows.
     expect(catalogReads.filter((read) => read.fields === "full")).toEqual([

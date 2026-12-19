@@ -238,6 +238,7 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   pageSize: Schema.optionalKey(Schema.Int),
   paymentOrder: Schema.optionalKey(Schema.OptionFromNullOr(StorefrontPaymentOrderSchema)),
   products: Schema.Array(ProductRecordSchema),
+  productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),

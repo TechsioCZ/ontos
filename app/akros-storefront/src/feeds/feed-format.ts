@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { parseFragment } from "parse5";
+import type { DefaultTreeAdapterTypes } from "parse5";
 import type { StoreCurrency } from "@/lib/format";
 import { localizeHref } from "@/ontos/market-locale";
 import type { FeedItem } from "./catalog-walk";
@@ -14,7 +17,14 @@ export interface FeedContext {
   origin: string;
 }
 
-/** One feed format: the document head, one item (empty when the format cannot list it) and the tail. */
+/** Preserve public IDs where allowed. Reserve a namespace for longer/unsupported IDs (e.g. Symmy UUIDs)
+ * rather than dropping the offer or truncating away the part that distinguishes it. */
+export const feedId = (id: string, allowed: RegExp): string =>
+  allowed.test(id) && !id.startsWith("h_")
+    ? id
+    : `h_${createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+
+/** One feed format: the document head, one item and the tail. */
 export interface FeedFormat {
   head: (context: FeedContext) => string;
   item: (item: FeedItem, context: FeedContext) => string;
@@ -57,11 +67,31 @@ export const imageUrl = (item: FeedItem, context: FeedContext): string | undefin
   return imageSrc;
 };
 
-/** A description's paragraphs and lines joined into one line. */
+/** Index visible copy, not markup, scripts or styles. Keep technical plain text (e.g. 2 < 3) intact. */
+const visibleText = (value: string): string => {
+  if (!value.includes("<") && !value.includes("&")) {
+    return value;
+  }
+  const stack: DefaultTreeAdapterTypes.ChildNode[] = parseFragment(value).childNodes.toReversed();
+  const parts: string[] = [];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node !== undefined && "value" in node) {
+      parts.push(node.value);
+    } else if (
+      node !== undefined &&
+      "tagName" in node &&
+      !["script", "style", "template"].includes(node.tagName)
+    ) {
+      stack.push(...node.childNodes.toReversed());
+    }
+  }
+  return parts.join(" ");
+};
+
 export const plainText = (value: string | undefined): string | undefined => {
-  const text = (value ?? "")
-    .split(/\s/u)
-    .filter((word) => word !== "")
-    .join(" ");
+  const text = visibleText(value ?? "")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
   return text === "" ? undefined : text;
 };

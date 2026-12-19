@@ -1,9 +1,9 @@
 import type { FeedItem } from "./catalog-walk";
-import { amount, element, imageUrl, pageUrl, plainText, xmlText } from "./feed-format";
+import { amount, element, feedId, imageUrl, pageUrl, xmlText } from "./feed-format";
 import type { FeedContext, FeedFormat } from "./feed-format";
 
 /** Google Merchant Center limits (https://support.google.com/merchants/answer/7052112). */
-const ID_MAX = 50;
+const GOOGLE_ID = /^[\s\S]{1,50}$/u;
 const TITLE_MAX = 150;
 const DESCRIPTION_MAX = 5000;
 
@@ -17,15 +17,12 @@ const clip = (value: string, max: number) => (value.length <= max ? value : valu
  * which assigns it from the title and the product type.
  */
 export const googleItem = (item: FeedItem, context: FeedContext): string => {
-  if (item.id.length > ID_MAX) {
-    return "";
-  }
   const title = clip(item.title, TITLE_MAX);
   return [
     "<item>",
-    element("g:id", item.id),
+    element("g:id", feedId(item.id, GOOGLE_ID)),
     element("g:title", title),
-    element("g:description", clip(plainText(item.description) ?? title, DESCRIPTION_MAX)),
+    element("g:description", clip(item.description ?? title, DESCRIPTION_MAX)),
     element("g:link", pageUrl(item, context)),
     element("g:image_link", imageUrl(item, context)),
     element("g:availability", item.inStock ? "in_stock" : "out_of_stock"),
@@ -33,7 +30,7 @@ export const googleItem = (item: FeedItem, context: FeedContext): string => {
     element("g:condition", "new"),
     element("g:brand", item.brand),
     element("g:identifier_exists", "no"),
-    element("g:item_group_id", item.groupId),
+    item.groupId === undefined ? "" : element("g:item_group_id", feedId(item.groupId, GOOGLE_ID)),
     element("g:product_type", item.categoryTrail.join(" > ")),
     "</item>\n",
   ].join("");
