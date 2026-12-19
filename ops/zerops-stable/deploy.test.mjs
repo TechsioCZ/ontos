@@ -273,7 +273,8 @@ test("the build decodes the app setup's whole storefront route limits with the r
   const last = /,"storefront-orders\.place":\{[^}]*\}/u;
   assert.match(canonical, last);
   assert.throws(() => assertRouteLimits(canonical.replace(last, '')), /Missing key/u);
-  const unknown = canonical.replace('{"contents.changes":', '{"guest-sessions.issue":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":2},"contents.changes":');
+  const unknown = canonical.replace('"contents.changes":{', '"guest-sessions.issue":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":2},"contents.changes":{');
+  assert.notEqual(unknown, canonical);
   assert.throws(() => assertRouteLimits(unknown), /excess property/u);
   assert.throws(() => assertRouteLimits('zerops:\n  - setup: app\n    run: {}\n'), /sets no ONTOS_STOREFRONT_ROUTE_LIMITS/u);
 });
