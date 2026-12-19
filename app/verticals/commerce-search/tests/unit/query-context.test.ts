@@ -908,6 +908,74 @@ describe('guest discovery context', () => {
     }).pipe(Effect.provide(configurationLayers)),
   );
 
+  it.effect('reloads the policy after a material variant or price policy activation instead of the cached one', () => {
+    const policies = [
+      {
+        expected: { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'BROAD_PRODUCT' },
+      },
+      {
+        expected: { priceAvailabilityPolicy: 'PRODUCT_LEVEL', variantPolicy: 'STRICT_COMPATIBILITY' },
+      },
+    ] as const;
+    return Effect.forEach(
+      policies,
+      ({ expected }) =>
+        Effect.gen(function* policyActivation() {
+          const now = yield* testNow;
+          const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+          const discovery = yield* establishDiscoveryContext('cs', context);
+          let generation: 1 | 2 = 1;
+          let sectionLoads = 0;
+          const repository: QueryConfigurationReads = {
+            loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
+            loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+            loadRetirements: () => Effect.succeed([]),
+            loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+            loadSections: () =>
+              Effect.sync(() => {
+                sectionLoads += 1;
+                return {
+                  lexicon: empty,
+                  merchandising: empty,
+                  options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+                    layers: [
+                      {
+                        kind: 'TENANT',
+                        options:
+                          generation === 1
+                            ? { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'STRICT_COMPATIBILITY' }
+                            : expected,
+                      },
+                    ],
+                    schemaVersion: 1,
+                  }),
+                };
+              }),
+          };
+          const before = yield* readEffectiveConfiguration(discovery, repository, scope);
+          expect(before.options.priceAvailabilityPolicy).toBe('MATCHING_SELECTIONS');
+          expect(before.options.variantPolicy).toBe('STRICT_COMPATIBILITY');
+          expect(yield* readEffectiveConfiguration(discovery, repository, scope)).toBe(before);
+          expect(sectionLoads).toBe(1);
+
+          generation = 2;
+          // A read admitted under the earlier policy activation never answers from the cached policy.
+          expectRetryableUnavailable(yield* Effect.flip(readEffectiveConfiguration(discovery, repository, scope)));
+          const next = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, 2))));
+          const after = yield* readEffectiveConfiguration(
+            yield* establishDiscoveryContext('cs', next.context),
+            repository,
+            scope,
+          );
+          expect(after.generation).toBe(2);
+          expect(after.options.priceAvailabilityPolicy).toBe(expected.priceAvailabilityPolicy);
+          expect(after.options.variantPolicy).toBe(expected.variantPolicy);
+          expect(sectionLoads).toBe(2);
+        }).pipe(Effect.provide(configurationLayers)),
+      { concurrency: 1, discard: true },
+    );
+  });
+
   it.effect('materializes separate immutable revisions under the same head without poisoning the active cache', () =>
     Effect.gen(function* checkNamedConfiguration() {
       const now = yield* testNow;
