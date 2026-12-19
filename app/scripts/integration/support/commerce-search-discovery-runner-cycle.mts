@@ -4,6 +4,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import type { Statement } from 'effect/sql';
 
 import { discoveryProjectionWorker } from '../../../verticals/commerce-search/src/projection/run/registration.ts';
+import type { observeMarketCatalogMarketSuspendedWorker } from '../../../verticals/commerce-search/src/workers/observe-market-catalog-market-suspended.worker.ts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import { startDiscoveryWorker, waitForDiscoveryWorker } from './commerce-search-discovery-worker.mts';
 
@@ -294,9 +295,79 @@ const runCycle = Effect.fn('DiscoveryRunner.runCycle')(function* runCycle<A, E, 
 export const runDiscoveryRunnerCycle = (input: DiscoveryRunnerInput) =>
   runCycle(input, (watermark, waitMs) => observeDiscoveryIdle(readDelivery(input, watermark), waitMs));
 
-export const runDiscoveryUnservedCycle = (input: DiscoveryRunnerInput) =>
+interface NoticeObservation {
+  readonly awaited: number;
+  readonly settled_at: string;
+  readonly terminal: number;
+  readonly unsettled: number;
+}
+
+export const discoveryNoticesStatement = (
+  {
+    admin,
+    awaitedWorkerKey,
+    tenantId,
+  }: { readonly admin: Statement.Constructor; readonly awaitedWorkerKey: string; readonly tenantId: string },
+  watermark: string,
+) => admin<NoticeObservation>`
+select count(*) filter (where d.status <> 'done')::int as unsettled,
+  count(*) filter (where d.status in ('dead','released'))::int as terminal,
+  count(*) filter (where d.worker_key = ${awaitedWorkerKey} and d.status = 'done')::int as awaited,
+  greatest(${watermark}::timestamptz, coalesce(max(a.finished_at), ${watermark}::timestamptz))::text as settled_at
+from core.outbox_messages m
+join core.outbox_deliveries d on d.outbox_message_id = m.outbox_message_id
+left join lateral (select max(x.finished_at) as finished_at from core.outbox_attempts x
+  where x.outbox_delivery_id = d.outbox_delivery_id) a on true
+where m.tenant_id = ${tenantId} and m.matched_at is not null
+  and d.consumer_module_key = ${discoveryProjectionWorker.producerModuleKey}
+  and d.worker_key <> ${discoveryProjectionWorker.workerKey}
+`;
+
+export const observeDiscoveryNoticesSettled = <E, R>(
+  read: Effect.Effect<readonly NoticeObservation[], E, R>,
+  waitMs: number,
+) =>
+  Effect.gen(function* observeNotices() {
+    let latest: NoticeObservation | undefined;
+    return yield* Effect.gen(function* inspectNotices() {
+      const [notice] = yield* read;
+      latest = notice;
+      if (notice !== undefined && notice.terminal > 0) {
+        return yield* Effect.fail(
+          new Error('Discovery notice terminal: a Search notice delivery of the Tenant is dead'),
+        );
+      }
+      if (notice?.unsettled === 0 && notice.awaited === 1) {
+        return notice.settled_at;
+      }
+      yield* Effect.sleep(100);
+      return null;
+    }).pipe(
+      Effect.repeat({ until: (value) => value !== null }),
+      Effect.timeoutOrElse({
+        duration: waitMs,
+        orElse: () =>
+          Effect.fail(
+            new Error(`Discovery notice deadline: unsettled=${latest?.unsettled}, awaited=${latest?.awaited}`),
+          ),
+      }),
+    );
+  });
+
+export const runDiscoveryUnservedCycle = (
+  input: DiscoveryRunnerInput & {
+    readonly awaitedNoticeWorkerKey: typeof observeMarketCatalogMarketSuspendedWorker.descriptor.workerKey;
+  },
+) =>
   runCycle(input, (watermark, waitMs) =>
-    observeDiscoveryUnservedIdle(discoveryDeliveryStatement(input, watermark), waitMs),
+    Effect.gen(function* unserved() {
+      const settledAt = yield* observeDiscoveryNoticesSettled(
+        discoveryNoticesStatement({ ...input, awaitedWorkerKey: input.awaitedNoticeWorkerKey }, watermark),
+        waitMs,
+      );
+      // The idle holder must have started after the last Search notice of the Tenant settled, so its latched reconciliation and woken continuation are already part of B's state.
+      return yield* observeDiscoveryUnservedIdle(discoveryDeliveryStatement(input, settledAt), waitMs);
+    }),
   );
 
 // The failed build leaves its run open, so the first deferred wake has no settled lane in this query.

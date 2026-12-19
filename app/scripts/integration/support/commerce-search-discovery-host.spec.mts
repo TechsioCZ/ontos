@@ -13,6 +13,7 @@ import {
   RequestSearchProjectionWorkPayloadSchema,
   RequestSearchProjectionWorkResultSchema,
 } from '../../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
+import { observeMarketCatalogMarketSuspendedWorker } from '../../../verticals/commerce-search/src/workers/observe-market-catalog-market-suspended.worker.ts';
 import {
   RegisterStorefrontApplicationPayloadSchema,
   RegisterStorefrontApplicationResultSchema,
@@ -482,12 +483,21 @@ const prepareSecondStorefront = Effect.fn('Discovery.prepareSecondStorefront')(f
     },
     secondPage,
     // Suspend through the owner only after the last Guest read, then fence B without retiring its slices.
+    // Search observes the suspension as B's own notice: B is quiescent only after that notice is consumed and B's runner turned after it.
     interrupt: Effect.gen(function* interrupt() {
       yield* host.grantRecoveryAccess;
       yield* suspendMarket;
       const target = { ...slice, languageTag };
       const request = yield* requestSlice(host, 'RECOVER', target);
-      yield* runDiscoveryUnservedCycle({ ...host.worker, ...request, ...target, admin, legalEntityId, tenantId });
+      yield* runDiscoveryUnservedCycle({
+        ...host.worker,
+        ...request,
+        ...target,
+        admin,
+        awaitedNoticeWorkerKey: observeMarketCatalogMarketSuspendedWorker.descriptor.workerKey,
+        legalEntityId,
+        tenantId,
+      });
       return request.requestId;
     }),
     signOperator: signBuyer(search, true),

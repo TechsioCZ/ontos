@@ -3,6 +3,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import {
+  observeDiscoveryNoticesSettled,
   observeDiscoveryRebuildRetry,
   observeDiscoveryUnservedIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
@@ -112,5 +113,35 @@ it.effect('bounds the retry wait when processing still shows the last deferred a
     const failure = yield* Fiber.join(cycle);
     expect(failure.message).toContain('Discovery runner deadline');
     expect(failure.message).toContain('lease=processing/deferred');
+  }),
+);
+
+it.effect('waits until every Search notice of the Tenant settled and the awaited one is done', () =>
+  Effect.gen(function* notices() {
+    const pending = { awaited: 0, settled_at: 't0', terminal: 0, unsettled: 1 };
+    const observations = [
+      pending,
+      { ...pending, unsettled: 0 },
+      { ...pending, awaited: 1, settled_at: 't1', unsettled: 0 },
+    ];
+    let reads = 0;
+    const read = Effect.sync(() => {
+      reads += 1;
+      return observations.slice(reads - 1, reads);
+    });
+    const cycle = yield* observeDiscoveryNoticesSettled(read, 500).pipe(Effect.forkChild);
+    yield* TestClock.adjust('200 millis');
+    expect(yield* Fiber.join(cycle)).toBe('t1');
+    expect(reads).toBe(3);
+    const terminal = yield* observeDiscoveryNoticesSettled(Effect.succeed([{ ...pending, terminal: 1 }]), 500).pipe(
+      Effect.flip,
+    );
+    expect(terminal.message).toContain('Discovery notice terminal');
+    const deadline = yield* observeDiscoveryNoticesSettled(Effect.succeed([pending]), 500).pipe(
+      Effect.flip,
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('500 millis');
+    expect((yield* Fiber.join(deadline)).message).toContain('Discovery notice deadline: unsettled=1, awaited=0');
   }),
 );

@@ -8,12 +8,32 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { parse } from 'libpg-query';
 
+import { discoveryProjectionWorker } from '../../verticals/commerce-search/src/projection/run/registration.ts';
 import {
   discoveryDeliveryStatement,
+  discoveryNoticesStatement,
   observeDiscoveryIdle,
 } from '../integration/support/commerce-search-discovery-runner-cycle.mts';
 import { waitForDiscoveryWorker } from '../integration/support/commerce-search-discovery-worker.mts';
 import { hostProofTeardown } from '../outbox-worker-host-proof-teardown.mts';
+
+it.effect('scopes settled Search notices to the Tenant and excludes projection work', () =>
+  Effect.gen(function* noticeQuery() {
+    const admin = Statement.make(Effect.die('offline statement only'), PgClient.makeCompiler(), [], (rows) => rows);
+    const tenantId = '00000000-0000-4000-8000-000000000002';
+    const awaitedWorkerKey = 'commerce.search.observe-market-catalog-market-suspended';
+    const [sql, parameters] = discoveryNoticesStatement(
+      { admin, awaitedWorkerKey, tenantId },
+      '2030-01-01T00:00:00Z',
+    ).compile();
+    const { stmts } = yield* Effect.tryPromise(() => parse(sql));
+    expect(stmts).toHaveLength(1);
+    expect(stmts?.[0]?.stmt).toHaveProperty('SelectStmt');
+    expect(parameters).toContain(tenantId);
+    expect(parameters).toContain(awaitedWorkerKey);
+    expect(parameters).toContain(discoveryProjectionWorker.workerKey);
+  }),
+);
 
 it.effect('joins the governed wake, ordered lease and serving lane revision in one observation', () =>
   Effect.gen(function* checkObservationStatement() {
