@@ -1,0 +1,451 @@
+import { EmptyState, PageHeader, SectionCard } from '@app/admin-ui';
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
+import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
+import { Button } from '@techsio/ui-kit/atoms/button';
+import { StatusText } from '@techsio/ui-kit/atoms/status-text';
+import { DateTime, Effect, Fiber, Option, Schema } from 'effect';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
+import {
+  loadArticleEditor,
+  newArticleWorkspace,
+  publishVariant,
+  saveArticleDraft,
+  slugOfVariant,
+  withdrawVariant,
+} from './article-client.ts';
+import type {
+  ArticleFailure,
+  ArticleWorkspace,
+  EditorData,
+  SaveArticleDraftInput,
+  SavedArticle,
+} from './article-client.ts';
+import { editorKey, failureKey } from './article-copy.ts';
+import { ArticleForm } from './article-form.tsx';
+import {
+  articleDraftIssues,
+  articleLanguagesFor,
+  articleSlugOfSelections,
+  articleStatusOf,
+  draftFromDocument,
+  emptyArticleDraft,
+  formatContentDate,
+} from './article-model.ts';
+import type { ArticleDraft, ArticleStatus, ArticleVariantState } from './article-model.ts';
+import { ArticleStatusBadge } from './article-status-badge.tsx';
+
+const BusySchema = Schema.Literals(['save', 'publish', 'withdraw']);
+type Busy = typeof BusySchema.Type;
+
+interface Notice {
+  readonly kind: 'error' | 'success';
+  readonly messageKey: string;
+}
+
+interface EditorState {
+  readonly busy: Busy | null;
+  readonly drafts: Readonly<Record<string, ArticleDraft>>;
+  readonly language: string;
+  readonly lastChange: Option.Option<DateTime.Utc>;
+  readonly lastPublishedAt: Option.Option<DateTime.Utc>;
+  readonly notice: Notice | null;
+  readonly submitted: boolean;
+  readonly workspace: ArticleWorkspace;
+}
+
+const emptyEditorData: EditorData = {
+  documents: new Map(),
+  lastChange: Option.none(),
+  lastPublishedAt: Option.none(),
+  workspace: newArticleWorkspace,
+};
+
+const draftsOf = (data: EditorData): Readonly<Record<string, ArticleDraft>> =>
+  Object.fromEntries(
+    data.workspace.variants.map((variant) => {
+      const document = Option.fromNullishOr(data.documents.get(variant.variantId));
+      const base = Option.match(document, { onNone: emptyArticleDraft, onSome: draftFromDocument });
+      return [variant.language, { ...base, slug: Option.getOrElse(slugOfVariant(data.workspace, variant), () => '') }];
+    }),
+  );
+
+const initialLanguageOf = (variants: readonly ArticleVariantState[]): string =>
+  (variants.find((variant) => variant.language === 'cs') ?? variants[0])?.language ?? 'cs';
+
+const initialStateOf = (data: EditorData): EditorState => ({
+  busy: null,
+  drafts: draftsOf(data),
+  language: initialLanguageOf(data.workspace.variants),
+  lastChange: data.lastChange,
+  lastPublishedAt: data.lastPublishedAt,
+  notice: null,
+  submitted: false,
+  workspace: data.workspace,
+});
+
+const upsertVariant = (variants: readonly ArticleVariantState[], next: ArticleVariantState) =>
+  variants.some((variant) => variant.variantId === next.variantId)
+    ? variants.map((variant) => (variant.variantId === next.variantId ? next : variant))
+    : [...variants, next];
+
+const EditorHeader = ({
+  busy,
+  canWithdraw,
+  isNew,
+  onBack,
+  onPublish,
+  onSave,
+  onWithdraw,
+}: {
+  readonly busy: Busy | null;
+  readonly canWithdraw: boolean;
+  readonly isNew: boolean;
+  readonly onBack: () => void;
+  readonly onPublish: () => void;
+  readonly onSave: () => void;
+  readonly onWithdraw: () => void;
+}) => {
+  const { t } = useModernI18n();
+  return (
+    <PageHeader
+      actions={
+        <div className="flex flex-wrap items-center gap-100">
+          <Button
+            appearance="outline"
+            disabled={busy !== null}
+            onClick={onBack}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {t(editorKey('backToList'))}
+          </Button>
+          <Button
+            appearance="outline"
+            disabled={busy !== null}
+            isLoading={busy === 'save'}
+            loadingText={t(editorKey('actions.saving'))}
+            onClick={onSave}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {t(editorKey('actions.save'))}
+          </Button>
+          <Button
+            disabled={busy !== null}
+            isLoading={busy === 'publish'}
+            loadingText={t(editorKey('actions.publishing'))}
+            onClick={onPublish}
+            severity="primary"
+            size="sm"
+            type="button"
+          >
+            {t(editorKey('actions.publish'))}
+          </Button>
+          {canWithdraw ? (
+            <Button
+              disabled={busy !== null}
+              isLoading={busy === 'withdraw'}
+              loadingText={t(editorKey('actions.withdrawing'))}
+              onClick={onWithdraw}
+              severity="danger"
+              size="sm"
+              type="button"
+            >
+              {t(editorKey('actions.unpublish'))}
+            </Button>
+          ) : null}
+        </div>
+      }
+      description={t(editorKey('description'))}
+      title={isNew ? t(editorKey('newTitle')) : t(editorKey('title'))}
+    />
+  );
+};
+
+const MetadataRow = ({ children, label }: { readonly children: ReactNode; readonly label: string }) => (
+  <div className="flex flex-col gap-50">
+    <dt className="text-fg-secondary text-xs">{label}</dt>
+    <dd className="break-words">{children}</dd>
+  </div>
+);
+
+const ArticleMetadata = ({
+  language,
+  lastChange,
+  lastPublishedAt,
+  slug,
+  status,
+  uiLanguage,
+}: {
+  readonly language: string;
+  readonly lastChange: Option.Option<DateTime.Utc>;
+  readonly lastPublishedAt: Option.Option<DateTime.Utc>;
+  readonly slug: string;
+  readonly status: ArticleStatus;
+  readonly uiLanguage: string;
+}) => {
+  const { t } = useModernI18n();
+  return (
+    <SectionCard title={t(editorKey('metadata.title'))}>
+      <dl className="flex flex-col gap-150 text-sm">
+        <MetadataRow label={t(editorKey('metadata.status'))}>
+          <ArticleStatusBadge status={status} />
+        </MetadataRow>
+        <MetadataRow label={t(editorKey('metadata.language'))}>
+          {t(`content.languages.${language}`, { defaultValue: language })}
+        </MetadataRow>
+        <MetadataRow label={t(editorKey('metadata.slugPreview'))}>
+          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : `/blog/${slug}`}
+        </MetadataRow>
+        <MetadataRow label={t(editorKey('metadata.lastPublished'))}>
+          {Option.isNone(lastPublishedAt)
+            ? t(editorKey('metadata.neverPublished'))
+            : formatContentDate(lastPublishedAt, uiLanguage)}
+        </MetadataRow>
+        <MetadataRow label={t(editorKey('metadata.lastChange'))}>
+          {formatContentDate(lastChange, uiLanguage)}
+        </MetadataRow>
+      </dl>
+    </SectionCard>
+  );
+};
+
+/** Runs one Action sequence for the editor: busy while it runs, a notice for how it ended. */
+const editorRunner =
+  (state: EditorState, patch: (change: Partial<EditorState>) => void) =>
+  <A,>(busy: Busy, work: Effect.Effect<A, ArticleFailure>, onDone: (value: A) => void) => {
+    if (state.busy !== null) {
+      return;
+    }
+    patch({ busy, notice: null });
+    void browserRuntime.runPromise(
+      work.pipe(
+        Effect.match({
+          onFailure: (failure) => {
+            patch({ busy: null, notice: { kind: 'error', messageKey: failureKey(failure) } });
+          },
+          onSuccess: onDone,
+        }),
+      ),
+    );
+  };
+
+/** Saves the draft and publishes what was saved, so the shop never gets a text staff did not see. */
+const saveAndPublish = Effect.fn('ArticleEditor.saveAndPublish')(function* saveAndPublishOf(
+  input: SaveArticleDraftInput,
+) {
+  const saved = yield* saveArticleDraft(input);
+  const published = yield* publishVariant(saved.workspace.contentId, saved.variant);
+  const at = yield* DateTime.now;
+  return { at, published, saved };
+});
+
+const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
+  const { language: uiLanguage, t } = useModernI18n();
+  const navigate = useNavigate();
+  const [state, setState] = useState<EditorState>(() => initialStateOf(initial));
+  const patch = (change: Partial<EditorState>) => setState((current) => ({ ...current, ...change }));
+  const run = editorRunner(state, patch);
+  const { drafts, language, workspace } = state;
+  const draft = drafts[language] ?? emptyArticleDraft();
+  const variant = workspace.variants.find((candidate) => candidate.language === language) ?? null;
+  const status = variant === null ? 'draft' : articleStatusOf([variant]);
+  const blocked = articleDraftIssues(draft).length > 0;
+
+  const applySaved = (saved: SavedArticle, notice: string) =>
+    setState((current) => ({
+      ...current,
+      busy: null,
+      lastChange: Option.some(saved.savedAt),
+      notice: { kind: 'success', messageKey: editorKey(notice) },
+      workspace: saved.workspace,
+    }));
+
+  const save = () => {
+    patch({ submitted: true });
+    if (!blocked) {
+      run('save', saveArticleDraft({ draft, language, workspace }), (saved) => applySaved(saved, 'actions.saved'));
+    }
+  };
+
+  const publish = () => {
+    patch({ submitted: true });
+    if (blocked) {
+      return;
+    }
+    run('publish', saveAndPublish({ draft, language, workspace }), ({ at, published, saved }) =>
+      setState((current) => ({
+        ...current,
+        busy: null,
+        lastChange: Option.some(at),
+        lastPublishedAt: Option.some(at),
+        notice: { kind: 'success', messageKey: editorKey('actions.published') },
+        workspace: { ...saved.workspace, variants: upsertVariant(saved.workspace.variants, published) },
+      })),
+    );
+  };
+
+  const withdraw = () => {
+    if (workspace.contentId === null || variant === null) {
+      return;
+    }
+    run('withdraw', withdrawVariant(workspace.contentId, variant), (withdrawn) =>
+      setState((current) => ({
+        ...current,
+        busy: null,
+        notice: { kind: 'success', messageKey: editorKey('actions.withdrawn') },
+        workspace: { ...current.workspace, variants: upsertVariant(current.workspace.variants, withdrawn) },
+      })),
+    );
+  };
+
+  const changeLanguage = (next: string) =>
+    setState((current) => ({
+      ...current,
+      drafts:
+        current.drafts[next] === undefined
+          ? {
+              ...current.drafts,
+              [next]: {
+                ...emptyArticleDraft(),
+                slug: Option.getOrElse(articleSlugOfSelections(current.workspace.selections, 'cs'), () => ''),
+              },
+            }
+          : current.drafts,
+      language: next,
+      submitted: false,
+    }));
+
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
+      <EditorHeader
+        busy={state.busy}
+        canWithdraw={workspace.contentId !== null && status === 'published'}
+        isNew={workspace.contentId === null}
+        onBack={() => {
+          void navigate({ to: `/${uiLanguage}/obsah/clanky` });
+        }}
+        onPublish={publish}
+        onSave={save}
+        onWithdraw={withdraw}
+      />
+      {state.notice === null ? null : (
+        <StatusText aria-live="polite" showIcon status={state.notice.kind}>
+          {t(state.notice.messageKey)}
+        </StatusText>
+      )}
+      <ArticleForm
+        draft={draft}
+        issuesShown={state.submitted}
+        language={language}
+        languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
+        onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
+        onLanguageChange={changeLanguage}
+      />
+      <ArticleMetadata
+        language={language}
+        lastChange={state.lastChange}
+        lastPublishedAt={state.lastPublishedAt}
+        slug={draft.slug.trim()}
+        status={status}
+        uiLanguage={uiLanguage}
+      />
+    </div>
+  );
+};
+
+const LoadFailure = ({ failure, onRetry }: { readonly failure: ArticleFailure; readonly onRetry: () => void }) => {
+  const { t } = useModernI18n();
+  if (failure === 'forbidden') {
+    return <EmptyState title={t(editorKey('forbidden'))} />;
+  }
+  if (failure === 'notFound') {
+    return <EmptyState title={t(editorKey('notFound'))} />;
+  }
+  return (
+    <EmptyState
+      action={
+        <Button appearance="outline" onClick={onRetry} severity="secondary" size="sm" type="button">
+          {t(editorKey('retry'))}
+        </Button>
+      }
+      title={t(editorKey('unavailable'))}
+    />
+  );
+};
+
+type LoadState =
+  | { readonly status: 'loading' }
+  | { readonly data: EditorData; readonly status: 'ready' }
+  | { readonly failure: ArticleFailure; readonly status: 'failed' };
+
+const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; readonly onRetry: () => void }) => {
+  const { language, t } = useModernI18n();
+  const navigate = useNavigate();
+  const [load, setLoad] = useState<LoadState>({ status: 'loading' });
+
+  useEffect(() => {
+    const fiber = browserRuntime.runFork(
+      loadArticleEditor(contentId).pipe(
+        Effect.match({
+          onFailure: (failure) => setLoad({ failure, status: 'failed' }),
+          onSuccess: (data) => setLoad({ data, status: 'ready' }),
+        }),
+      ),
+    );
+    return () => {
+      browserRuntime.runFork(Fiber.interrupt(fiber));
+    };
+  }, [contentId]);
+
+  if (load.status === 'ready') {
+    return <ArticleWorkbench initial={load.data} />;
+  }
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
+      {load.status === 'loading' ? (
+        <StatusText aria-live="polite">{t(editorKey('loading'))}</StatusText>
+      ) : (
+        <>
+          <PageHeader
+            actions={
+              <Button
+                appearance="outline"
+                onClick={() => {
+                  void navigate({ to: `/${language}/obsah/clanky` });
+                }}
+                severity="secondary"
+                size="sm"
+                type="button"
+              >
+                {t(editorKey('backToList'))}
+              </Button>
+            }
+            title={t(editorKey('title'))}
+          />
+          <LoadFailure failure={load.failure} onRetry={onRetry} />
+        </>
+      )}
+    </div>
+  );
+};
+
+/** The editor of one article, or of a new one when `contentId` is null. */
+export const ArticleEditor = ({ contentId }: { readonly contentId: string | null }) => {
+  const [attempt, setAttempt] = useState(0);
+  if (contentId === null) {
+    return <ArticleWorkbench initial={emptyEditorData} />;
+  }
+  return (
+    <ArticleLoader
+      contentId={contentId}
+      key={`${contentId}:${attempt}`}
+      onRetry={() => setAttempt((value) => value + 1)}
+    />
+  );
+};

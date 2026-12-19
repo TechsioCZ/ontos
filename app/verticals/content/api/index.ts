@@ -1,4 +1,4 @@
-import { contentRegistration as governedOwnerRegistration } from '../vertical.registration.ts';
+import { contentBackendRegistration as governedOwnerRegistration } from '../vertical.runtime-declaration.ts';
 import {
   ultramodernDeliveryUnit as governedActionDeliveryUnit,
   ultramodernApiMarker,

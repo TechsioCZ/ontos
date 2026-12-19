@@ -19,6 +19,7 @@
     "server",
     "api",
     "vertical.manifest.ts",
+    "vertical.runtime-declaration.ts",
     "vertical.registration.ts",
     "tests",
     "*.config.ts"
@@ -38,6 +39,9 @@
     },
     {
       "path": "../../packages/storefront-registry-contracts"
+    },
+    {
+      "path": "../../tsconfig.federation-shared.json"
     }
   ]
 }

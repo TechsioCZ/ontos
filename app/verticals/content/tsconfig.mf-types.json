@@ -1,7 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["shared/api.ts"],
+  "include": ["src/federation-entry.tsx", "src/routes/[lang]/**/page.tsx", "src/modern-app-env.d.ts"],
   "compilerOptions": {
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "noCheck": true,
+    "rootDir": "."
   }
 }
