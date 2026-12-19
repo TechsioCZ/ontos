@@ -2,7 +2,13 @@
 
 ## What is included
 
-No third-party data is included.
+No third-party data is included in a shipped data module. `cs-data-v1.ts` still ships alone and
+reports coverage `seed`; the seed text is described below.
+
+The offline converter `scripts/convert-cs-lexicon-sources.mts` and the fixture-built test files
+exist, and `scripts/build-cs-morphology.mts` accepts a licence notice for the data-module header.
+The real import waits on the licence gate below; no Wiktionary dump has been downloaded and no
+`cs-data-v2.ts` has been built.
 
 `cs-data-v1.ts` is generated from the seed lexicon authored in this repository for TechsioCZ/ontos
 #1599. The reviewed seed text is `CS_SEED_SOURCE` in `scripts/build-cs-morphology.mts`. It holds
@@ -36,26 +42,42 @@ identity (`kolej:noun:1`, `kolej:noun:2`), also when their paradigms are identic
 
 ## Adding a larger lexicon
 
-A general lexicon needs a source and a licence decision by the product owner. Until then nothing
-may be imported, downloaded or pasted from any external dictionary.
+The product owner and legal approved option A (#1766): the Majka Czech Limited 2.0 automaton as
+the main source plus a Czech Wiktionary inflection-table supplement.
 
-Sign-off needed before a source is used:
+| Source                                       | Licence         | Position                  |
+| -------------------------------------------- | --------------- | ------------------------- |
+| Majka Czech Limited 2.0                      | CC BY-SA 4.0    | Approved.                 |
+| Majka Czech Free                             | CC BY-NC-SA 4.0 | Rejected: non-commercial. |
+| Wiktionary inflection tables                 | CC BY-SA 4.0    | Approved as supplement.   |
+| MorfFlex CZ, MorphoDiTa, UDPipe Czech models | CC BY-NC-SA     | Rejected: non-commercial. |
+| Hunspell `cs_CZ`                             | GPL-2.0         | Not pursued.              |
 
-1. Product owner: names the source and its exact version or snapshot date, and accepts its licence
-   for commercial use inside OntOS.
-2. Legal: confirms the licence obligations for a derived data file shipped in this repository
-   (attribution, share-alike, notice text).
-3. The approving pull request records both decisions and adds to this file: source name, version,
-   URL, licence, required attribution text, and how the source was converted to the input format,
-   including how negated forms were told apart from positive forms.
+Required attribution texts:
 
-Assessed in the engine design, not approved:
+- Majka Czech Limited 2.0, Natural Language Processing Centre, Faculty of Informatics, Masaryk
+  University, Brno (https://nlp.fi.muni.cz/ma/), CC BY-SA 4.0. Cite: Pavel Šmerk, Fast
+  Morphological Analysis of Czech, RASLAN 2009.
+- Czech Wiktionary contributors (https://cs.wiktionary.org), CC BY-SA 4.0.
 
-| Source                                       | Licence      | Position                                                               |
-| -------------------------------------------- | ------------ | ---------------------------------------------------------------------- |
-| Wiktionary inflection tables                 | CC BY-SA 4.0 | Candidate. Attribution and share-alike apply to the derived data file. |
-| Hunspell `cs_CZ`                             | GPL-2.0      | Only after legal sign-off.                                             |
-| MorfFlex CZ, MorphoDiTa, UDPipe Czech models | CC BY-NC-SA  | Rejected: non-commercial.                                              |
+The derived data file is CC BY-SA 4.0 and share-alike applies to that file. The notice is written
+into the data module header by `build-cs-morphology.mts --notice <file>`.
+
+Conversion rules:
+
+- Majka nouns (`k1`), adjectives (`k2`) and verbs (`k5`) only; eN forms go to column 4;
+- root `!` and `^` compound parts are dropped;
+- lemmas or forms that are not all lowercase are dropped;
+- seed lemma and part-of-speech pairs are dropped from both sources;
+- Wiktionary contributes only Substantivum (cs) and Adjektivum (cs) tables in the čeština section,
+  and only for lemmas Majka lacks.
+
+Licence gate: the downloaded `majka-com.w-lt` (SHA-256
+`a876aa313e351c2fa2c842361fbb27755d4e6f8d5d3443bbe4152670e98bb344`, 1,065,180 bytes) contains no
+licence text; CC BY-SA 4.0 is stated only on https://nlp.fi.muni.cz/ma/. The import waits for the
+owner to confirm that the page counts as the licence. The Majka reader is checked only against the
+fixture encoder; on the first real run, compare the printed Majka entry count with the page's
+3,393,080 triplets.
 
 ## How data is produced
 
@@ -75,7 +97,7 @@ Build a larger lexicon from a caller-supplied, signed-off source:
 ```
 node scripts/build-cs-morphology.mts --source <lexicon.tsv> --source-date <YYYY-MM-DD> \
   --coverage full --out src/search/lexical/morphology/cs-data-v<slot>.ts --slot <slot> \
-  [--supplement <supplement.tsv>] [--without-seed]
+  [--supplement <supplement.tsv>] [--without-seed] [--notice <file>]
 ```
 
 `--coverage full` is refused unless `--source` names a lexicon that contributes lexemes of its own:
@@ -126,9 +148,19 @@ unavailable with reason `cs-lexicon-<code>`, never as matching without morpholog
 
 Once the source is signed off (see above):
 
-1. Convert the source to the input format, one lexeme per line, negated forms in the fourth column.
-2. Build it into the next slot with `--coverage full`, normally with `--without-seed` after merging
-   the seed rows into the reviewed source. Run the formatter on the output.
+1. Run the converter on the downloaded Majka automaton and Czech Wiktionary dump, where
+   `<dump-date>` is the latest date listed at https://dumps.wikimedia.org/cswiktionary/:
+
+```
+D=$(mktemp -d /tmp/d26-dict-src.XXXXXX)
+curl -fL --proto '=https' -o "$D/majka-com.w-lt" https://nlp.fi.muni.cz/ma/majka-com.w-lt
+curl -fL --proto '=https' -o "$D/cswiktionary-<dump-date>-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/<dump-date>/cswiktionary-<dump-date>-pages-articles.xml.bz2
+bunzip2 -k "$D"/*.bz2
+node scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-<dump-date>-pages-articles.xml" --downloaded <YYYY-MM-DD> --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
+node scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date <YYYY-MM-DD> --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
+```
+
+2. Format the output.
 3. Import the new module in `live.ts` and append it to `CS_LEXICON_DATA_VERSIONS`.
 
 The new data version changes the analyzer identity, so every Czech scope gets a new structured
