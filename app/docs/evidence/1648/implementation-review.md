@@ -14,6 +14,10 @@ GOLD readiness of #1309 and its five children is business and domain readiness: 
 owner boundaries are decided. GOLD is not code, runtime or E2E proof and is never a production PASS. D26/A–C
 contracts are reused; Full Search 1C and the suggestion groups are not rebuilt per child.
 
+The four proof boundaries in [search-evidence schema](../../../scripts/search-evidence/schema.mts) are
+`UNIT_REFERENCE`, `POSTGRESQL`, `NATIVE_COMPOSITION` and `CAPACITY`; a D25 browser journey is reported inside
+`NATIVE_COMPOSITION`.
+
 The evidence levels stay separate. A passing test at one level never stands in for another level:
 
 | Evidence level                 | What it proves                                                                                                                                 | Evidence in this tree                                                                                                                                                                                                                                                                                                                     | State                                                                                        |
