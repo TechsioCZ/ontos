@@ -7,7 +7,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -107,7 +107,8 @@ const handle = Effect.fn('AddPartyOfficialIdentifierAction.handle')(function* ad
   return result;
 });
 const servicesWithVies =
-  (vies?: ViesObservations) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+  (vies?: ViesObservations): ActionServiceFactory<Services> =>
+  (transaction, scope) =>
     Effect.succeed({
       add: Effect.fn('addPartyOfficialIdentifierAction.add')(function* add(
         payload: AddPartyOfficialIdentifierPayload,

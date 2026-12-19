@@ -8,7 +8,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext, OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
@@ -81,8 +81,11 @@ const handle = Effect.fn('ResolveDuplicateCandidateCreateAction.handle')(functio
   );
   return result;
 });
+type StaffIndexRequirements = Effect.Services<ReturnType<typeof partyStaffIndexForTransaction>>;
+
 const servicesWithVies =
-  (vies?: ViesObservations) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
+  (vies?: ViesObservations): ActionServiceFactory<Services, StaffIndexRequirements> =>
+  (transaction, scope) =>
     Effect.map(partyStaffIndexForTransaction(transaction, scope), (indexParty) => ({
       resolve: (payload: ResolveDuplicateCandidateCreatePayload, invocationId: string) => {
         const input: Parameters<typeof resolveDuplicateCandidateCreate>[1] = {
