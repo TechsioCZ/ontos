@@ -100,6 +100,8 @@ export interface DefineOutboxWorkerEntryInput<Registration extends AnyOutboxWork
 export interface OutboxWorkerLoopInput {
   readonly config: OutboxPollingConfig;
   readonly health?: Pick<OutboxWorkerHealth, 'cycleFailed' | 'cycleSucceeded'>;
+  /** Runs after the loop runtime is built and before the first polling cycle. */
+  readonly startup?: Effect.Effect<void>;
 }
 
 /**
@@ -140,7 +142,7 @@ export const defineOutboxWorkerEntry = <Registration extends AnyOutboxWorkerRegi
   return Object.freeze({
     claimOwnerPrefix: input.claimOwnerPrefix,
     registrations: registrations.length,
-    runLoop: ({ config, health }: OutboxWorkerLoopInput) => {
+    runLoop: ({ config, health, startup }: OutboxWorkerLoopInput) => {
       const loop = Effect.gen(function* runCompiledOutboxWorkerLoop() {
         const report = yield* OutboxWorkerAdmissionReport;
         yield* report.identify({ appId: expectedDeployment.appId, buildMarker: expectedDeployment.buildMarker });
@@ -233,7 +235,9 @@ export const defineOutboxWorkerEntry = <Registration extends AnyOutboxWorkerRegi
         (runtime) =>
           Effect.all([runtime.contextEffect, Effect.service(OutboxWorkerAdmissionReport)], { concurrency: 1 }).pipe(
             Effect.flatMap(([context, report]) =>
-              Effect.provideContext(loop, Context.add(context, OutboxWorkerAdmissionReport, report)),
+              (startup ?? Effect.void).pipe(
+                Effect.andThen(Effect.provideContext(loop, Context.add(context, OutboxWorkerAdmissionReport, report))),
+              ),
             ),
           ),
         (runtime) => runtime.disposeEffect,

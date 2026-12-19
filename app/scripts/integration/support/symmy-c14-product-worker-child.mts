@@ -12,22 +12,24 @@ const run = Effect.gen(function* runActualSymmyWorker() {
   const line = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('ready') })))({
     type: 'ready',
   });
-  yield* Effect.sync(() => process.stdout.write(`${line}\n`));
   const startGate = yield* Config.option(Config.String('ONTOS_C14_WORKER_START_GATE'));
-  yield* Option.match(startGate, {
+  const files = yield* FileSystem.FileSystem;
+  const awaitStartGate = Option.match(startGate, {
     onNone: () => Effect.void,
     onSome: (gate) =>
-      Effect.gen(function* awaitStartGate() {
-        const files = yield* FileSystem.FileSystem;
-        yield* files
-          .exists(gate)
-          .pipe(
-            Effect.repeat({ schedule: Schedule.spaced('25 millis'), until: (exists) => exists }),
-            Effect.timeout(Duration.minutes(2)),
-          );
-      }),
+      files.exists(gate).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.repeat({ schedule: Schedule.spaced('25 millis'), until: (exists) => exists }),
+        Effect.timeout(Duration.minutes(2)),
+        Effect.orDie,
+      ),
   });
-  return yield* outboxWorkerEntry.runLoop({ config: { claimOwner, maxDeliveries: 1, pollIntervalMs: 100 } });
+  // Announce readiness only once the loop runtime is built, so a start gate holds a warmed worker.
+  const startup = Effect.sync(() => process.stdout.write(`${line}\n`)).pipe(Effect.andThen(awaitStartGate));
+  return yield* outboxWorkerEntry.runLoop({
+    config: { claimOwner, maxDeliveries: 1, pollIntervalMs: 100 },
+    startup,
+  });
 });
 NodeRuntime.runMain(
   run.pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))),
