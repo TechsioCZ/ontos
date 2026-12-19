@@ -55,6 +55,7 @@ import { runStaffProof, signInAll, staffSearchRequest } from './staff.mts';
 import type { StaffProofInput, StaffProofResult, StaffSearchMode } from './staff.mts';
 import { runRetailProof } from './retail.mts';
 import { openGuestReader, questionOf, runStorefrontProof, withGuestReader } from './storefront.mts';
+import { runStockChecks } from './stock.mts';
 import { runSuggestionGroupsProof } from './suggestion-groups.mts';
 import { openTextProducts, runSynonymLifecycle, runTextChecks } from './text-proof.mts';
 import { runTimings } from './timing.mts';
@@ -147,6 +148,11 @@ const measuredProof = (
       sealAge: Duration.seconds(options.sealAgeSeconds),
       token,
     });
+    // The run Product's stock as the storefront serves it now (P6). Read-only, so it runs before the timings.
+    yield* runStockChecks(
+      Option.isSome(storefront) ? yield* openGuestReader(config, storefront.value.client) : Option.none(),
+      storefront.pipe(Option.map(({ client, productId, query }) => ({ marketId: client.marketId, productId, query }))),
+    );
     enter('timing');
     const owner = staff.pipe(Option.flatMap(timingOwner));
     if (Option.isNone(owner)) {

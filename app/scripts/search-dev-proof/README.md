@@ -122,6 +122,15 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      that Variant current. A missing link, an unavailable route or a storefront that does not answer is BLOCKED.
      The exact-Variant hits of the Variant GTIN are followed too. Step 10 follows Category and article links on the
      suggestion groups' run Categories and Content.
+   - **Stock** (`stock.mts`, P6): read-only, on the run Product once it is served. A stocked listing and a stocked
+     Full Search (`stock: { marketId }`, the Storefront Client's Market) must name the Product with its stock as
+     Availability reads it now: IN_STOCK or OUT_OF_STOCK, each proven Variant with its amount in its own Unit. The
+     in-stock filter (`filters.stock.inStock`) must then keep the Product exactly when it is in stock, on a complete
+     answer, and the listing without `stock` must carry no stock at all. BLOCKED, and listed in `needsOnDev`: a stock
+     outage (`stock: unavailable`), a 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (DEV's `search.full` below 5 owner
+     attempts), an UNKNOWN stock without any Variant (Search's Catalog roster names no Variant of the Product, so
+     Availability is not asked) and an UNKNOWN Variant (Availability could not prove its stock). DEV has no governed
+     Action that sets an on-hand quantity (the Inventory worker host binds no backend adapter for stock receipts).
 
    These suites read with the same release-pinned bearer as the other storefront reads; without one they are BLOCKED.
 
