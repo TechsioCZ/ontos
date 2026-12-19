@@ -180,10 +180,13 @@ if [[ "${1:-}" == --execute ]]; then
   fi
   # The storefront acceptance and Current Price worlds run as their own whole: tasks, never inside a Shell shard.
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
+    # The command line replaces rstest.config.ts's exclude list, so the config's operator and replay files are repeated here.
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
       mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
       --exclude tests/integration/storefront-e0-acceptance.test.ts \
-      --exclude tests/integration/commerce-storefront-price.test.ts
+      --exclude tests/integration/commerce-storefront-price.test.ts \
+      --exclude tests/integration/person-invitation-runtime.test.ts \
+      --exclude tests/integration/agent-entities-replay.test.ts
   fi
   if [[ "$task" == *#* ]]; then
     if [[ "${task%#*}" == ./verticals/privacy ]]; then

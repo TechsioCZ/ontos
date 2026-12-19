@@ -1608,6 +1608,10 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
             'tests/integration/storefront-e0-acceptance.test.ts',
             '--exclude',
             'tests/integration/commerce-storefront-price.test.ts',
+            '--exclude',
+            'tests/integration/person-invitation-runtime.test.ts',
+            '--exclude',
+            file,
           ]),
     ]);
   }
