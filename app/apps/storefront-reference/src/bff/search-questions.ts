@@ -12,7 +12,7 @@ import type {
   StorefrontSearchSort,
   StorefrontSearchSuggestionsResponse,
 } from '@app/storefront-foundation/render/view';
-import { Option, Schema } from 'effect';
+import { Option, Predicate, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import type {
@@ -176,7 +176,9 @@ const refusalOfCode = (code: string): SearchRefusal => {
 
 /** Why a failed ask could not be answered. A failure is never shown as zero hits. */
 export const refusalOfFailure = (error: OwnerFactsError): SearchRefusal =>
-  error.ownerCode === undefined ? 'SEARCH_UNAVAILABLE' : refusalOfCode(error.ownerCode);
+  Predicate.isTagged(error, 'OwnerResponseMismatchError') || error.ownerCode === undefined
+    ? 'SEARCH_UNAVAILABLE'
+    : refusalOfCode(error.ownerCode);
 
 interface AnswerBody {
   readonly full: StorefrontSearchResponse;

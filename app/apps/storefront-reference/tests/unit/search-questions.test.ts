@@ -129,8 +129,14 @@ it('a request the owner calls invalid is REQUEST_INVALID', () => {
   );
 });
 
-it('an owner data outage keeps its own code', () => {
+it('does not expose an undeclared owner code from a mismatched response', () => {
   expect(refusalOfFailure(new OwnerResponseMismatchError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }))).toBe(
+    'SEARCH_UNAVAILABLE',
+  );
+});
+
+it('an owner data outage keeps its own code', () => {
+  expect(refusalOfFailure(new OwnerUnavailableError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }))).toBe(
     'PRODUCT_DATA_UNAVAILABLE',
   );
   expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'SEARCH_RESTART_REQUIRED', reason: 'x' }))).toBe(
