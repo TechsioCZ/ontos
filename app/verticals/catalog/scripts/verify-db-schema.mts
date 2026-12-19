@@ -359,10 +359,11 @@ const verification = Effect.gen(function* verifyCatalogDatabase() {
     (count, table) => count + getTableConfig(table).foreignKeys.length,
     0,
   );
-  // Existing guards, the Product creation classification fence, two commit-coupled inventory triggers and, for
-  // each of the three discovery authority families: append-only and ordered decisions, immutable
-  // head identity and the two commit-time head-names-latest-decision guards.
-  const expectedTriggerCount = 101 + sourceTriggers.length + publicationFenceTriggerCount;
+  // Existing guards, the Product creation classification fence, the two Package Option ledger append-only
+  // guards (name and tax category), two commit-coupled inventory triggers and, for each of the three
+  // discovery authority families: append-only and ordered decisions, immutable head identity and the
+  // two commit-time head-names-latest-decision guards.
+  const expectedTriggerCount = 102 + sourceTriggers.length + publicationFenceTriggerCount;
   const tenantFreeTables = new Set(['gateway_assertion_redemptions', 'standard_symbol_conversions']);
   const expectedInfrastructure = [
     CATALOG_TABLES.filter((table) => !tenantFreeTables.has(getTableConfig(table).name)).length,
