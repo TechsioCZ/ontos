@@ -10,6 +10,8 @@ import { googleItem } from "@/feeds/google";
 import { heurekaItem } from "@/feeds/heureka";
 import { zboziItem } from "@/feeds/zbozi";
 import { xmlText } from "@/feeds/feed-format";
+import { publishedArticle, publishedEntry } from "../support/content-fixture";
+import { STOREFRONT_API_PREFIX } from "../support/storefront-api";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 
@@ -308,23 +310,33 @@ beforeEach(async () => {
   extraGroups = 0;
   reading = 0;
   mostReading = 0;
-  network = await serveHttp(
-    ownerDouble(async (owner) => {
-      if (owner.owner === "commerce-market-catalog") {
-        return Response.json(marketCatalog());
-      }
-      reading += 1;
-      mostReading = Math.max(mostReading, reading);
-      try {
-        await delay(5);
-        return Response.json(
-          merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
-        );
-      } finally {
-        reading -= 1;
-      }
-    }),
-  );
+  const owners = ownerDouble(async (owner) => {
+    if (owner.owner === "commerce-market-catalog") {
+      return Response.json(marketCatalog());
+    }
+    reading += 1;
+    mostReading = Math.max(mostReading, reading);
+    try {
+      await delay(5);
+      return Response.json(
+        merchandiseRecords(parseCatalogRead(owner.query).view.storefrontCatalog),
+      );
+    } finally {
+      reading -= 1;
+    }
+  });
+  const page = publishedArticle({ kind: "PAGE", useKey: "page-o-nas" });
+  network = await serveHttp(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === `${STOREFRONT_API_PREFIX}/contents`)
+      {return Response.json({
+        changePosition: 42,
+        complete: true,
+        entries: [publishedEntry(page.useKey, "cs", page.contentId)],
+      });}
+    if (pathname === `${STOREFRONT_API_PREFIX}/contents/${page.useKey}`) {return Response.json(page);}
+    return await owners(request);
+  });
   vi.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
@@ -466,6 +478,7 @@ describe("sitemap", () => {
         "https://shop.test/cs",
         "https://shop.test/cs/kategorie/din-933",
         "https://shop.test/cs/kategorie/srouby",
+        "https://shop.test/cs/o-nas",
         "https://shop.test/cs/produkt/podlozka-m8",
         "https://shop.test/cs/produkt/sroub-din-933-a2",
       ]);
