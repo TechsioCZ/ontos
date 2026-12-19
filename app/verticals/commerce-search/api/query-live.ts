@@ -8,6 +8,7 @@ import { configurationStorageCodecs } from '../src/configuration/lifecycle/opera
 import { makeConfigurationRepository } from '../src/configuration/persistence/configuration-persistence.ts';
 import { makeQueryConfigurationReads } from '../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../src/query/configuration.ts';
+import { noteGuestRefusal } from '../src/query/guest-timing.ts';
 import type { DiscoveryContext } from '../src/query/context.ts';
 import { resolveLaneListing } from '../src/query/listing-facets.ts';
 import type { ReadLaneFacets } from '../src/query/listing-facets.ts';
@@ -36,7 +37,7 @@ const resolveScopeTerms = Effect.fnUntraced(function* resolveScopeTerms(
   const capabilities = yield* CommerceSearchCapabilities;
   const facts = Option.getOrUndefined(capabilities.scopeEvidence(configuration.scope));
   if (facts?.catalog === undefined) {
-    return yield* unavailable();
+    return yield* noteGuestRefusal('ScopeFactsMissing').pipe(Effect.andThen(Effect.fail(unavailable())));
   }
   const states = yield* capabilities.read;
   return {

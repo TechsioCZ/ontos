@@ -84,6 +84,7 @@ import { QueryInvalid, decodeFullSearch, decodeListing, decodeSuggestions } from
 import type { DiscoveryIntent } from '../../src/query/request.ts';
 import { readBoundLane } from '../../src/query/slice-directory.ts';
 import type { SliceDirectory } from '../../src/query/slice-directory.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -1626,7 +1627,9 @@ describe('shared discovery pipeline', () => {
       expect(original.requests).toHaveLength(2);
 
       const outage = yield* fixture({ categoryDictionary: 'outage', restart: true });
-      expectUnavailable(yield* Effect.flip(outage.run(continued)));
+      const observed = yield* observeGuestRefusal(outage.runResult(continued));
+      expect(observed.refusal).toBe('FacetDictionaryReadFailed');
+      expectUnavailable(observed.failure);
       expect(outage.steps).toContain('dictionary');
       expect(outage.requests).toHaveLength(0);
 

@@ -59,7 +59,7 @@ import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
-import { timeGuestPhase } from './guest-timing.ts';
+import { noteGuestRefusal, timeGuestPhase } from './guest-timing.ts';
 import { invalidCoreQuery } from './order.ts';
 import { authorizeRetailPublication, readRetailInventory, retailReleaseWithoutProducts } from './retail-publication.ts';
 import { releaseCurrent, sameIdentity, StorefrontReleaseGuard, verifyDiscoveryRelease } from './release.ts';
@@ -1085,12 +1085,17 @@ const resolveBoundTerms = Effect.fnUntraced(function* resolveBoundTerms(
       constraint,
     ).pipe(
       Effect.catchTags({
-        CoreSearchProjectionInvalid: (failure) => queryUnavailable(scope, stages, failure),
-        CoreSearchProjectionUnavailable: (failure) => queryUnavailable(scope, stages, failure),
+        CoreSearchProjectionInvalid: (failure) =>
+          noteGuestRefusal('FacetDictionaryReadFailed').pipe(Effect.andThen(queryUnavailable(scope, stages, failure))),
+        CoreSearchProjectionUnavailable: (failure) =>
+          noteGuestRefusal('FacetDictionaryReadFailed').pipe(Effect.andThen(queryUnavailable(scope, stages, failure))),
       }),
     );
     if (!matchesPublication(dictionary.basis, identity)) {
-      return yield* fast?.laneMoved ?? queryUnavailable(scope, stages);
+      return yield* (
+        fast?.laneMoved ??
+        noteGuestRefusal('FacetDictionaryPublicationMoved').pipe(Effect.andThen(queryUnavailable(scope, stages)))
+      );
     }
     return dictionary;
   });
