@@ -1,0 +1,21 @@
+diff --git a/dist/dom/features/hydration/full.js b/dist/dom/features/hydration/full.js
+--- a/dist/dom/features/hydration/full.js
++++ b/dist/dom/features/hydration/full.js
+@@ -39,5 +39,6 @@
+   }
+   skipClaimedMarkers() {
+-    while (this.n && (CLAIMED.has(this.n) || this.n.nodeType === 8 && /^\/?&$/.test(this.n.data)))
++    // A streamed fragment can start with hoisted styles. acquireResource owns them, not the boundary.
++    while (this.n && (this.n.matches?.("style[data-precedence][data-href]") || CLAIMED.has(this.n) || this.n.nodeType === 8 && /^\/?&$/.test(this.n.data)))
+       this.n = this.n.nextSibling;
+   }
+@@ -200,5 +201,8 @@
+   const isHeadish = parentTag === "head" || parentTag === "html" || !!documentHeadParent;
+   const metadataParent = documentHeadParent || (isHeadish ? cursor.p : cursor.p.nodeType === 9 && tag !== "html" ? cursor.p.body : null);
+-  const candidate = metadataParent ? findMetadata(metadataParent, tag, props, documentHeadParent ? cursor : void 0) : cursor.take();
++  let candidate = metadataParent ? findMetadata(metadataParent, tag, props, documentHeadParent ? cursor : void 0) : cursor.take();
++  // Server-only theme bootstrap scripts have already run and have no corresponding client host.
++  if (!metadataParent && tag !== "script" && candidate?.matches?.("script:not([src])") && candidate.nextSibling?.localName === tag)
++    candidate = cursor.take();
+   if (!candidate) {
+     if (!isHeadish)

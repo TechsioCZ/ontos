@@ -327,6 +327,7 @@ packageExtensionsChecksum: sha256-f4Kr5Acv4dm1qyHYKapVV3u0EBaVn/8M20P60tQ6+g0=
 patchedDependencies:
   '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.18': 3b52d696d371225b3100e0f3b4eb0d4f2531a2cb5fda27c209b2ed350b832816
   '@bleedingdev/modern-js-code-tools@3.11.3-ultramodern.18': af3ba2802a4cc01bdc3498a0c0666135c2abd10c59e651eb4d5fe06884674adb
+  '@bleedingdev/tanstack-redact@0.3.2': a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c
   '@rstest/core': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
   '@techsio/ui-kit@0.73.0': ff97f19910f5f8ca14efdca1589249547690fc7b8af7fb59ca8202d6de7288e8
   drizzle-orm@1.0.0-rc.5-ab785fc: ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379
@@ -19715,7 +19716,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -19789,7 +19790,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -19863,7 +19864,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -19937,7 +19938,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20011,7 +20012,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20085,7 +20086,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20159,7 +20160,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20233,7 +20234,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20307,7 +20308,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20381,7 +20382,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -20553,7 +20554,7 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0
@@ -20562,7 +20563,7 @@ snapshots:
       next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2)
       vite: 8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
 
-  '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0
@@ -20571,7 +20572,7 @@ snapshots:
       next: 16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2)
       vite: 8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
 
-  '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0
@@ -20580,7 +20581,7 @@ snapshots:
       next: 16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2)
       vite: 8.3.8(@types/node@26.6.3)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
 
-  '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0
@@ -20589,7 +20590,7 @@ snapshots:
       next: 16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2)
       vite: 8.3.8(@types/node@26.6.4)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
 
-  '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@bleedingdev/tanstack-redact@0.3.2(patch_hash=a195c0e29059fad21f127555fa8d7233fa9e83a84b20a653ef4b3e87118b082c)(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/remapping': 2.3.5
       acorn: 8.19.0
