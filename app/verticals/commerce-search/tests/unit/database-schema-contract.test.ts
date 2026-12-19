@@ -1001,7 +1001,9 @@ describe('Commerce Search database contract', () => {
 
   it('replaces the lane work read with the active merchandising section after the configuration snapshot', () => {
     const folders = migrationFolders();
-    const [predecessorFolder, folder] = folders.slice(-2);
+    const index = folders.indexOf('20261218020000_lane_work_merchandising');
+    expect(index).toBeGreaterThan(0);
+    const [predecessorFolder, folder] = folders.slice(index - 1, index + 1);
     expect(predecessorFolder).toBe('20261218010000_configuration_lane_snapshot');
     expect(folder).toBe('20261218020000_lane_work_merchandising');
     expect(readFileSync(new URL(`${folder}/migration.sql`, migrationRoot), 'utf-8')).toBe(

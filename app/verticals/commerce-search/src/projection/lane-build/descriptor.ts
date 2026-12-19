@@ -204,7 +204,7 @@ export const discoveryLexicalScope = (input: {
   });
 
 /** Future schedule edges of rules that can apply to one lane's storefront and exact language. */
-export const merchandisingReleaseHorizons = ({
+const merchandisingReleaseHorizons = ({
   languageTag,
   now,
   rules,

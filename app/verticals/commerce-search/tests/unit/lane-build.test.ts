@@ -17,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Deferred, Effect, Fiber, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -554,13 +554,60 @@ const catalogPage = (sourceEpoch: string) =>
 const nameOf = (sql: string) =>
   Object.values(runRoutines).find((routine) => new RegExp(`\\b${routine.name}\\b`, 'u').test(sql))?.name ?? 'unknown';
 
+const RunStatusSchema = Schema.Literals(['ABANDONED', 'ACTIVATED', 'RUNNING']);
+const decodeBuildCoverage = Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema);
+const ReleaseDeadlineParameterSchema = Schema.Struct({
+  value: Schema.Struct({ releaseDeadline: Schema.String }),
+});
+
+interface BuildRunState {
+  runStatus: typeof RunStatusSchema.Type;
+}
+
+const answerBuildRunState = (
+  name: string,
+  params: readonly unknown[],
+  state: BuildRunState,
+): readonly object[] | undefined => {
+  if (name === runRoutines.readClaimStatus.name) {
+    return [{ claimStatus: state.runStatus }];
+  }
+  if (name === runRoutines.readRunRecord.name) {
+    return [{ current: true, laneId: servingLaneId, records: {}, recoveryEpoch: '0', status: state.runStatus }];
+  }
+  if (
+    name === runRoutines.writeRunRecord.name ||
+    name === runRoutines.recordRunPage.name ||
+    name === runRoutines.stageLaneSuccessor.name ||
+    name === runRoutines.sealLane.name
+  ) {
+    return [{ applied: true }];
+  }
+  if (name === runRoutines.finishRun.name) {
+    state.runStatus = Schema.decodeUnknownSync(RunStatusSchema)(params[4]);
+    return [{ applied: true }];
+  }
+  return undefined;
+};
+
 /** A seller transaction whose routines answer from an in-memory lane table of the enrolled slice. */
-const sqlFixture = (verified?: { current: boolean; readonly lane: ReturnType<typeof lane> }) => {
+const sqlFixture = (
+  verified?: { current: boolean; readonly lane: ReturnType<typeof lane> },
+  options?: { readonly work?: () => Schema.Json },
+) => {
   const dialect = new PgDialect();
   const routines: { readonly name: string; readonly params: readonly unknown[] }[] = [];
   let stored: Schema.Json[] = verified === undefined ? [] : [verified.lane];
+  const buildRun: BuildRunState = { runStatus: 'RUNNING' };
   const answer = (name: string, params: readonly unknown[]): readonly object[] => {
+    const buildAnswer = answerBuildRunState(name, params, buildRun);
+    if (buildAnswer !== undefined) {
+      return buildAnswer;
+    }
     if (name === runRoutines.readLaneWork.name) {
+      if (options?.work !== undefined) {
+        return [{ work: options.work() }];
+      }
       const work = workJson();
       return [{ work: { ...work, slices: work.slices.slice(0, 1).map((slice) => ({ ...slice, lanes: stored })) } }];
     }
@@ -789,6 +836,219 @@ it.effect('the lane release horizons carry the earliest future merchandising edg
     });
     expect(horizons.map((edge) => DateTime.toEpochMillis(edge))).toEqual([3000, 4000, 5000]);
   }),
+);
+
+const releaseDeadlineMs = 1_800_000_000_000;
+const merchandisingBuildNowMs = 1_700_000_000_000;
+const merchandisingGenerationKey = '00000000-0000-4000-8000-0000000000c1';
+const merchandisingRunId = '00000000-0000-4000-8000-0000000000d1';
+
+const merchandisingBuildWork = (activeGeneration: number) => ({
+  activeGeneration,
+  configuration: {
+    businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+    merchandising: {
+      layers: [
+        {
+          kind: 'STOREFRONT',
+          rules: [
+            {
+              amount: 10,
+              endsAt: releaseDeadlineMs,
+              id: 'storefront-end',
+              kind: 'BOOST',
+              priority: 0,
+              revision: '1',
+              selector: {
+                kind: 'PRODUCT',
+                ref: {
+                  moduleId: 'commerce.catalog',
+                  resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  resourceType: 'commerce.catalog.product',
+                  tenantId,
+                },
+              },
+            },
+          ],
+          storefrontAppId: tuple.storefrontAppId,
+        },
+      ],
+      schemaVersion: 1,
+    },
+    options: { layers: [], schemaVersion: 1 },
+    revisionId: 'revision-1',
+  },
+  slices: [
+    {
+      ...tuple,
+      channel: 'B2C',
+      counterpartyId: null,
+      lanes: [
+        {
+          attributeRoleBindings: {},
+          catalogBasis: null,
+          coreActiveRevision: null,
+          coreInvalidationRevision: null,
+          coverageDigest: null,
+          coverageSetId: null,
+          laneId: plannedLaneId,
+          profileFingerprint: 'fingerprint',
+          run: { generationKey: merchandisingGenerationKey, rebuildVersion: '1', runId: merchandisingRunId },
+          sealRevision: '0',
+          sliceBasisKey: null,
+          state: 'REQUESTED',
+          validFromMs: null,
+          validUntilMs: null,
+        },
+      ],
+      servingLaneId: null,
+      sliceId: plannedSliceId,
+      state: 'PLANNED',
+    },
+  ],
+});
+
+const merchandisingBuildFixture = (work: () => Schema.Json) =>
+  Effect.gen(function* fixture() {
+    const capabilities = yield* CommerceSearchCapabilities;
+    const worker = attestOutboxWorkerHandlerContext({
+      ...context,
+      consumerModuleKey: 'commerce.search',
+      legalEntityScope: 'required',
+    });
+    const basis = {
+      incarnation: plannedSliceId,
+      inventoryEpoch: '1',
+      locale: tuple.languageTag,
+      schemaVersion: '1',
+      sourceEpoch: '1',
+      tenantId,
+    } as const;
+    const catalogAnswer = Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+      _tag: 'PAGE',
+      basis,
+      interval: { _tag: 'ROOT' },
+      position: { _tag: 'SUFFIX_EXHAUSTED' },
+      rows: [],
+    });
+    const seal = {
+      catalogBasis: catalogSearchBasisStamp(basis),
+      classificationBasis: 'classification-1',
+      digest: `v1-${'a'.repeat(64)}`,
+      policyEpoch: 'policy-1',
+      setId: merchandisingRunId,
+      sliceBasisKey: 'slice-1',
+      validFrom: '1970-01-01T00:00:00.000Z',
+      validUntil: '2099-01-01T00:00:00.000Z',
+    };
+    const { routines, withLease } = sqlFixture(undefined, { work });
+    const ports = deliveryLaneBuildPorts(
+      {
+        capabilities,
+        companies: noCompanies,
+        context: worker,
+        leaseDurationMs: 300_000,
+        owners: {
+          catalog: () => Effect.succeed(catalogAnswer),
+          coverage: (coverageRequest) => {
+            if (coverageRequest.step === 'BEGIN') {
+              return Effect.succeed(
+                decodeBuildCoverage({
+                  buildId: coverageRequest.buildId,
+                  outcome: 'STARTED',
+                  sliceBasisKey: 'slice-1',
+                  step: 'BEGIN',
+                }),
+              );
+            }
+            if (coverageRequest.step === 'PAGE') {
+              return Effect.succeed(
+                decodeBuildCoverage({
+                  buildId: coverageRequest.buildId,
+                  includedProductRefs: [],
+                  outcome: 'STAGED',
+                  pageOrdinal: coverageRequest.pageOrdinal,
+                  step: 'PAGE',
+                }),
+              );
+            }
+            if (coverageRequest.step === 'SEAL') {
+              return Effect.succeed(decodeBuildCoverage({ outcome: 'SEALED', seal, step: 'SEAL' }));
+            }
+            if (coverageRequest.step === 'STATUS') {
+              return Effect.succeed(decodeBuildCoverage({ outcome: 'CURRENT', seal, step: 'STATUS' }));
+            }
+            return Effect.die(`Unexpected coverage step ${coverageRequest.step}`);
+          },
+          sliceBasis: () => Effect.die('unused'),
+        },
+        runState: { forScope: makeRunState },
+        seller: { legalEntityId: seller, tenantId },
+        stores: {
+          forRegistration: (registration) => Effect.succeed(makeInMemoryCoreSearchProjectionStore([registration])),
+          forRetirement: () => Effect.die('unused'),
+        },
+      },
+      { deadlineMs: merchandisingBuildNowMs + 60_000, runnerId: 'runner', withLease },
+    );
+    const decodedWork = yield* decodeLaneWork(work());
+    const [slice] = decodedWork.slices;
+    if (slice === undefined) {
+      return yield* Effect.die('The build work has a slice');
+    }
+    const [buildLane] = slice.lanes;
+    if (buildLane === undefined) {
+      return yield* Effect.die('The build work has a lane');
+    }
+    const run = Option.getOrUndefined(buildLane.run);
+    if (run === undefined) {
+      return yield* Effect.die('The build lane has a run');
+    }
+    const claimed = {
+      kind: 'BUILD',
+      lane: buildLane,
+      run,
+      sliceId: plannedSliceId,
+      sliceState: 'PLANNED',
+    } satisfies ClaimedLane;
+    return { claimed, descriptor: yield* ports.describe(decodedWork, slice), ports, routines };
+  });
+
+it.effect('the lane build stages and publishes the scheduled merchandising release deadline', () =>
+  Effect.gen(function* stagesAndPublishesDeadline() {
+    yield* TestClock.setTime(merchandisingBuildNowMs);
+    const work = merchandisingBuildWork(1);
+    const { claimed, descriptor: buildDescriptor, ports, routines } = yield* merchandisingBuildFixture(() => work);
+    expect(yield* ports.build(claimed, buildDescriptor)).toBe('ACTIVATED');
+    const staged = routines.filter(({ name }) => name === runRoutines.stageLaneSuccessor.name);
+    expect(staged).toHaveLength(1);
+    const publication = routines.filter(
+      ({ name, params }) => name === runRoutines.writeRunRecord.name && params[4] === 'publication',
+    );
+    expect(publication).toHaveLength(1);
+    const expected = DateTime.formatIso(DateTime.makeUnsafe(releaseDeadlineMs));
+    const stagedParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(staged[0]?.params[3]);
+    const publicationParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(publication[0]?.params[6]);
+    expect(stagedParameter.value.releaseDeadline).toBe(expected);
+    expect(publicationParameter.value.releaseDeadline).toBe(expected);
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+);
+
+it.effect('the lane build fails as unavailable when the active configuration generation moves', () =>
+  Effect.gen(function* failsMovedGeneration() {
+    yield* TestClock.setTime(merchandisingBuildNowMs);
+    let work = merchandisingBuildWork(1);
+    const { claimed, descriptor: buildDescriptor, ports } = yield* merchandisingBuildFixture(() => work);
+    work = merchandisingBuildWork(2);
+    expect(yield* Effect.flip(ports.build(claimed, buildDescriptor))).toMatchObject({
+      cause: {
+        code: 'core_search_projection_unavailable',
+        reason: 'The active configuration moved during the lane build',
+      },
+      code: 'core_search_projection_unavailable',
+      reason: 'Discovery lane build failed',
+    });
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 
 it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
