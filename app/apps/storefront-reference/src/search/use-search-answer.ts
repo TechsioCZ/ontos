@@ -44,5 +44,9 @@ export const useSearchAnswer = (identity: SearchIdentity | undefined, delay: Dur
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
   }, [key, delay]);
-  return panel.phase !== 'IDLE' && identityKey(panel.identity) !== key ? idle : panel;
+  if (identity === undefined) {
+    return idle;
+  }
+  // Keep same-query controls mounted between the URL render and the effect starting its request.
+  return panel.phase === 'IDLE' || identityKey(panel.identity) !== key ? ask(panel, identity, 0) : panel;
 };
