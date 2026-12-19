@@ -99,6 +99,31 @@ for (const [status, code, tag] of [
     }),
   );
 }
+for (const [asked, reason] of [
+  [{ ...question, cursor: 'abc', filters: {}, kind: 'list', sort: 'RELEVANCE' }, 'SEARCH_RESTART_REQUIRED'],
+  [question, 'SEARCH_UNAVAILABLE'],
+] as const) {
+  it.effect(`reports ${reason} for a restart conflict on ${asked.kind}`, () =>
+    Effect.gen(function* check() {
+      const { body } = yield* run(
+        request('', JSON.stringify(asked)),
+        'B2C',
+        json(409, {
+          _tag: 'StorefrontConflictProblem',
+          code: 'SEARCH_RESTART_REQUIRED',
+          correlationId: 'edge-correlation',
+          detail: 'search',
+          messageKey: 'storefront.search',
+          severity: 'error',
+          status: 409,
+          title: 'search',
+          type: 'https://ontos.dev/problems/search',
+        }),
+      );
+      expect(body).toMatchObject({ outcome: 'REFUSED', reason });
+    }),
+  );
+}
 it('recognizes only the search POST and reserves the path segment', () => {
   expect(asksForSearch(request())).toBe(true);
   expect(asksForSearch(new Request(url))).toBe(false);

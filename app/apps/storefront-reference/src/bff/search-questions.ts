@@ -3,6 +3,7 @@
  * the B2B channel sends a session; this application holds no Retail profile choice, so retail pricing is never asked and
  * no price is ever answered.
  */
+import { DECLARED_CODES } from '@app/storefront-foundation/d24';
 import type { D24Result } from '@app/storefront-foundation/d24';
 import type { OwnerFactsError } from '@app/storefront-foundation/resolution';
 import type {
@@ -12,7 +13,7 @@ import type {
   StorefrontSearchSort,
   StorefrontSearchSuggestionsResponse,
 } from '@app/storefront-foundation/render/view';
-import { Option, Predicate, Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import type {
@@ -175,8 +176,11 @@ const refusalOfCode = (code: string): SearchRefusal => {
 };
 
 /** Why a failed ask could not be answered. A failure is never shown as zero hits. */
-export const refusalOfFailure = (error: OwnerFactsError): SearchRefusal =>
-  Predicate.isTagged(error, 'OwnerResponseMismatchError') || error.ownerCode === undefined
+export const refusalOfFailure = (
+  operation: `search.${SearchQuestion['kind']}`,
+  error: OwnerFactsError,
+): SearchRefusal =>
+  error.ownerCode === undefined || DECLARED_CODES.get(operation)?.has(error.ownerCode) !== true
     ? 'SEARCH_UNAVAILABLE'
     : refusalOfCode(error.ownerCode);
 

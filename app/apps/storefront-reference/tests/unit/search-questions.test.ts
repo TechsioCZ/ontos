@@ -121,38 +121,38 @@ it('the full payload asks the query in its language only', () => {
 });
 
 it('a request the owner calls invalid is REQUEST_INVALID', () => {
-  expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'REQUEST_INVALID', reason: 'x' }))).toBe(
-    'REQUEST_INVALID',
-  );
-  expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'REQUEST_TOO_LARGE', reason: 'x' }))).toBe(
-    'REQUEST_TOO_LARGE',
-  );
+  expect(
+    refusalOfFailure('search.list', new OwnerConfigurationError({ ownerCode: 'REQUEST_INVALID', reason: 'x' })),
+  ).toBe('REQUEST_INVALID');
+  expect(
+    refusalOfFailure('search.list', new OwnerConfigurationError({ ownerCode: 'REQUEST_TOO_LARGE', reason: 'x' })),
+  ).toBe('REQUEST_TOO_LARGE');
 });
 
-it('does not expose an undeclared owner code from a mismatched response', () => {
-  expect(refusalOfFailure(new OwnerResponseMismatchError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }))).toBe(
-    'SEARCH_UNAVAILABLE',
-  );
-});
-
-it('an owner data outage keeps its own code', () => {
-  expect(refusalOfFailure(new OwnerUnavailableError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }))).toBe(
-    'PRODUCT_DATA_UNAVAILABLE',
-  );
-  expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'SEARCH_RESTART_REQUIRED', reason: 'x' }))).toBe(
-    'SEARCH_RESTART_REQUIRED',
-  );
+it('only reports failures declared by the operation', () => {
+  const restart = new OwnerResponseMismatchError({ ownerCode: 'SEARCH_RESTART_REQUIRED', reason: 'x' });
+  expect(refusalOfFailure('search.list', restart)).toBe('SEARCH_RESTART_REQUIRED');
+  expect(refusalOfFailure('search.suggestions', restart)).toBe('SEARCH_UNAVAILABLE');
+  expect(
+    refusalOfFailure(
+      'search.suggestions',
+      new OwnerResponseMismatchError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' }),
+    ),
+  ).toBe('SEARCH_UNAVAILABLE');
+  expect(
+    refusalOfFailure('search.list', new OwnerUnavailableError({ ownerCode: 'PRODUCT_DATA_UNAVAILABLE', reason: 'x' })),
+  ).toBe('PRODUCT_DATA_UNAVAILABLE');
 });
 
 it('a denied profile is ACCESS_DENIED', () => {
-  expect(refusalOfFailure(new OwnerConfigurationError({ ownerCode: 'PROFILE_ACCESS_DENIED', reason: 'x' }))).toBe(
-    'ACCESS_DENIED',
-  );
+  expect(
+    refusalOfFailure('search.list', new OwnerConfigurationError({ ownerCode: 'PROFILE_ACCESS_DENIED', reason: 'x' })),
+  ).toBe('ACCESS_DENIED');
 });
 
 it('a failure with no code or an unlisted code is SEARCH_UNAVAILABLE', () => {
-  expect(refusalOfFailure(new OwnerUnavailableError({ reason: 'x' }))).toBe('SEARCH_UNAVAILABLE');
-  expect(refusalOfFailure(new OwnerUnavailableError({ ownerCode: 'SOMETHING_ELSE', reason: 'x' }))).toBe(
+  expect(refusalOfFailure('search.list', new OwnerUnavailableError({ reason: 'x' }))).toBe('SEARCH_UNAVAILABLE');
+  expect(refusalOfFailure('search.list', new OwnerUnavailableError({ ownerCode: 'SOMETHING_ELSE', reason: 'x' }))).toBe(
     'SEARCH_UNAVAILABLE',
   );
 });

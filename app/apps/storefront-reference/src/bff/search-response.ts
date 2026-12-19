@@ -72,7 +72,7 @@ const resolveSearch = Effect.fn('StorefrontBff.resolveSearch')(function* resolve
           .pipe(Effect.map((result) => answerOfResult<'suggestions'>({ ...identity, question: asked }, result))),
     }),
     Effect.catch((error) => {
-      const reason = refusalOfFailure(error);
+      const reason = refusalOfFailure(`search.${question.kind}` as const, error);
       return Effect.succeed(refused(reason));
     }),
   );
