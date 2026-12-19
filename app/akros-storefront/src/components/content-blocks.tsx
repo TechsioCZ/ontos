@@ -1,6 +1,7 @@
 import { categoryReferenceId } from "@app/merchandise-storefront-contracts/category-reference";
 import { cache } from "react";
 import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
+import { requestChannel } from "@/ontos/channel";
 import { getConfig } from "@/ontos/config";
 import Image from "next/image";
 import type { ReactNode } from "react";
@@ -30,6 +31,9 @@ const productPath = cache(async (id: string) => {
 });
 
 const CatalogLink = async ({ link }: LinkSpan) => {
+  if ((await requestChannel()) === "B2B") {
+    return link.text;
+  }
   const { target } = link;
   let path: string | undefined;
   try {

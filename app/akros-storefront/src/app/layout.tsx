@@ -1,3 +1,5 @@
+import { requestChannel } from "@/ontos/channel";
+import { isCompanyInfoPage } from "@/ontos/public-company-pages";
 import { getShellSnapshot } from "@/ontos/catalog-server";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import localFont from "next/font/local";
@@ -88,8 +90,17 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  const snapshot = await getShellSnapshot();
   const market = toClientMarket(resolution);
+  if (isCompanyInfoPage(path) && (await requestChannel()) === "B2B") {
+    return (
+      <html className={`${inter.variable} light bg-base`} lang="cs">
+        <body>
+          <MarketProvider market={market}>{children}</MarketProvider>
+        </body>
+      </html>
+    );
+  }
+  const snapshot = await getShellSnapshot();
   return (
     <html
       className={`${inter.variable} light ${pageBackground}`}

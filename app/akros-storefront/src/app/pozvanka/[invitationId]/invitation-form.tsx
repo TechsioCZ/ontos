@@ -4,12 +4,16 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { Result, Schema } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { LoginForm } from "@/components/auth-form";
-import { useStoreHref } from "@/ontos/market-context";
 
 const encode = Schema.encodeResult(Schema.fromJsonString(Schema.JsonObject));
 
-export const InvitationForm = ({ invitationId }: { invitationId: string }) => {
-  const href = useStoreHref();
+export const InvitationForm = ({
+  invitationId,
+  registration,
+}: {
+  invitationId: string;
+  registration: string | undefined;
+}) => {
   const body = useRef<string | null>(null);
   const [state, setState] = useState<
     "invalid" | "ready" | "pending" | "login" | "denied" | "retry"
@@ -49,7 +53,7 @@ export const InvitationForm = ({ invitationId }: { invitationId: string }) => {
       });
       if (status === 204) {
         body.current = null;
-        window.location.replace(href("/muj-ucet"));
+        window.location.replace("/cs/muj-ucet");
       } else if (status === 401) {
         setState("login");
       } else if (status === 403) {
@@ -71,6 +75,16 @@ export const InvitationForm = ({ invitationId }: { invitationId: string }) => {
       <>
         {state === "denied" && <p role="alert">Pro tento účet se pozvánku nepodařilo přijmout.</p>}
         <p>Přihlaste se ověřeným e-mailem, na který vám přišla pozvánka.</p>
+        {registration !== undefined && (
+          <p>
+            Ještě nemáte účet AKROS?{" "}
+            <a href={registration} rel="noopener noreferrer" target="_blank">
+              Vytvořte si účet a nastavte heslo
+            </a>{" "}
+            v nové kartě. Použijte e-mail z pozvánky. Po ověření e-mailu se vraťte na tuto kartu a
+            přihlaste se. Pokud jste ji zavřeli, otevřete znovu odkaz z pozvánky.
+          </p>
+        )}
         <LoginForm
           onSignedIn={() => {
             void accept();

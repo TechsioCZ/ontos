@@ -4,6 +4,7 @@ import { Schema } from "effect";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { portalCookie, portalRequest } from "./account";
+import { isCompanyInfoImage, isCompanyInfoPage } from "./public-company-pages";
 import { requestOrigin } from "./http";
 
 const login = "/cs/prihlaseni";
@@ -22,7 +23,8 @@ const accessPage = (refused: boolean) =>
 <form method="post" action="/api/ontos/account">
 ${refused ? `<p>${denied}</p>` : `<label>E-mail<input type="email" name="email" autocomplete="username" required></label><label>Heslo<input type="password" name="password" autocomplete="current-password" required></label>`}
 <p role="alert"></p><button>${refused ? "Odhlásit se" : "Přihlásit se"}</button></form>
-<p>Firemní účty zakládá AKROS. O přístup požádejte na <a href="mailto:akros@akros.cz">akros@akros.cz</a>.</p></main>
+<p>Firemní účty zakládá AKROS. O přístup požádejte na <a href="mailto:akros@akros.cz">akros@akros.cz</a>.</p>
+<nav><a href="/cs/kontakty">Kontakty</a> · <a href="/cs/doprava-a-platba">Doprava a platba</a> · <a href="/cs/obchodni-podminky">Obchodní podmínky</a> · <a href="/cs/gdpr">Ochrana osobních údajů</a></nav></main>
 <script>document.querySelector('form').onsubmit=async event=>{
  event.preventDefault();const form=event.currentTarget;const button=form.querySelector('button');button.disabled=true;
  try{const response=await fetch(form.action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({operation:'${refused ? "logout" : "login"}',...Object.fromEntries(new FormData(form))})});
@@ -73,8 +75,28 @@ const publicAccountRequest = (method: string, path: string) =>
   (method === "GET" && path.startsWith("/_next/static/")) ||
   (method === "POST" && ["/api/ontos/account/invitation", "/api/ontos/account"].includes(path));
 
+const publicInfo = (request: NextRequest) => {
+  const { pathname } = request.nextUrl;
+  if (request.method === "GET" || request.method === "HEAD") {
+    if (pathname.startsWith("/cs/") && isCompanyInfoPage(pathname.slice(3))) {
+      return null;
+    }
+    if (isCompanyInfoPage(pathname)) {
+      return NextResponse.redirect(new URL(`/cs${pathname}`, requestOrigin(request)), 308);
+    }
+    if (isCompanyInfoImage(pathname)) {
+      return NextResponse.next();
+    }
+  }
+  return "gated" as const;
+};
+
 export const b2bGate = async (request: NextRequest) => {
   const { pathname } = request.nextUrl;
+  const info = publicInfo(request);
+  if (info !== "gated") {
+    return info;
+  }
   // The recipient does not yet have a grant. Only the claim page, its static bundles and
   // the proof-bearing POST are available before admission, never a product or media route.
   if (

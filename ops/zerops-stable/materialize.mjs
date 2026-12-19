@@ -128,7 +128,10 @@ const stableSetup = (setups, config, setup) => {
   const b2b = config.projectId === 'TMULOfPyTFWAKabzFcvANQ' ? 'https://ontos-akros-b2b.web-revolution.cz' : config.variables.app.AKROS_B2B_ORIGIN;
   if (b2b && Object.values(config.origins).includes(b2b)) fail('B2B needs a dedicated hostname');
   if (b2b && setup === 'app') env.AKROS_B2B_ORIGIN = b2b;
-  if (b2b && setup === 'storefront') env.AKROS_B2B_HOSTS = new URL(b2b).hostname;
+  if (b2b && setup === 'storefront') {
+    env.AKROS_B2B_HOSTS = new URL(b2b).hostname;
+    env.AKROS_RETAIL_ORIGIN = config.origins.storefront;
+  }
   if (setup === 'app') {
     env.ONTOS_DEMO_FIXTURES_ENABLED = 'false';
     env.ONTOS_N1_STOREFRONT_ORIGIN = config.origins.n1;

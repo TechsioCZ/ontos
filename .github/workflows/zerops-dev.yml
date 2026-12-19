@@ -664,6 +664,7 @@ jobs:
       deployment: false
     env:
       AKROS_URL: https://ontos-akros.web-revolution.cz
+      AKROS_B2B_URL: https://ontos-akros-b2b.web-revolution.cz
       AKROS_STAFF_URL: https://ontos.web-revolution.cz
     steps:
       - name: Checkout the deployed commit

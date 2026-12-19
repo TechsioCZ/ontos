@@ -30,6 +30,11 @@ it.each([
   "/cs/kategorie/matice",
   "/cs/vyhledavani",
   "/cs/registrace",
+  "/cs/kontakty/produkt",
+  "/cs/pokladna",
+  "/cs/muj-ucet",
+  "/cs/kosik",
+  "/obrazky/clanky/blog-kontakty/cs/a/b/c/full",
   "/obrazky/item/image",
   "/_next/image",
 ])("gates %s before routing", async (path) => {
@@ -176,6 +181,16 @@ it("resolves simultaneous Czech requests with separate applications, tokens and 
     await network.close();
   }
 });
+
+it.each(["kontakty", "doprava-a-platba", "obchodni-podminky", "gdpr"])(
+  "opens the public %s page without a company session",
+  async (slug) => {
+    const direct = await run(`/${slug}`);
+    expect(direct.headers.get("location")).toBe(`https://${host}/cs/${slug}`);
+    const page = await run(`/cs/${slug}`);
+    expect(page.headers.get("x-middleware-rewrite")).toContain(`/${slug}`);
+  },
+);
 
 it("allows only the invitation page and its static assets before approval", async () => {
   const id = crypto.randomUUID();

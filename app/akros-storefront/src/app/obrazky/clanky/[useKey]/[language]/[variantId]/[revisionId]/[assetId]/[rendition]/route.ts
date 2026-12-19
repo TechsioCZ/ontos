@@ -1,6 +1,8 @@
 import "server-only";
 import { Option } from "effect";
 import { OntosError, storefrontRead } from "@/ontos/gateway";
+import { inChannel, requestChannel } from "@/ontos/channel";
+import { isCompanyInfoImage } from "@/ontos/public-company-pages";
 import { ASSET_ID } from "@/ontos/media-path";
 import { decodeMediaResponse } from "@/ontos/media-response";
 
@@ -25,13 +27,13 @@ export const GET = async (request: Request, { params }: { params: Promise<Addres
     return missing();
   }
   try {
-    const raw = await storefrontRead(
-      `/article-image?${new URLSearchParams({ ...address })}`,
-      undefined,
-      {
+    const read = async () =>
+      await storefrontRead(`/article-image?${new URLSearchParams({ ...address })}`, undefined, {
         signal: request.signal,
-      },
-    );
+      });
+    const shared =
+      isCompanyInfoImage(new URL(request.url).pathname) && (await requestChannel()) === "B2B";
+    const raw = shared ? await inChannel("B2C", read) : await read();
     const body = Option.getOrUndefined(decodeMediaResponse(raw));
     if (!body) {
       throw new OntosError("Media response is malformed", 502, "media_malformed");

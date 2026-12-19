@@ -28,14 +28,15 @@ trace.
 
 ## Environment
 
-| Variable                                          | Default              | Meaning                                                    |
-| ------------------------------------------------- | -------------------- | ---------------------------------------------------------- |
-| `AKROS_URL`                                       | STABLE storefront    | AKROS storefront under test                                |
-| `AKROS_STAFF_URL`                                 | STABLE back office   | OntOS back office of the same environment                  |
-| `AKROS_N1_URL`                                    | STABLE N1 storefront | N1 storefront of the same environment                      |
-| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`   | reads AKROS orders and edits articles                      |
-| `AKROS_STAFF_PASSWORD`                            | required             | its password (order and article checks)                    |
-| `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required             | a customer whose e-mail is already verified (sign-in test) |
+| Variable                                          | Default                   | Meaning                                                    |
+| ------------------------------------------------- | ------------------------- | ---------------------------------------------------------- |
+| `AKROS_URL`                                       | STABLE storefront         | AKROS storefront under test                                |
+| `AKROS_B2B_URL`                                   | required for `akros-next` | Host of the gated company storefront                       |
+| `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
+| `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |
+| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | reads AKROS orders and edits articles                      |
+| `AKROS_STAFF_PASSWORD`                            | required                  | its password (order and article checks)                    |
+| `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required                  | a customer whose e-mail is already verified (sign-in test) |
 
 A missing required variable fails the test that needs it, naming the variable (never its value). Credentials come only
 from the environment.

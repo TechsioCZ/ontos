@@ -8,11 +8,18 @@ export const metadata = {
 
 const InvitationPage = async ({ params }: { params: Promise<{ invitationId: string }> }) => {
   const { invitationId } = await params;
+  // Enrollment is a B2C operation. Only the deployed seller's retail origin can receive a new password.
+  const retail = process.env.AKROS_RETAIL_ORIGIN;
+  const registration = retail === undefined ? undefined : new URL("/cs/registrace", retail).href;
   return (
     <section className="sf-auth-page">
       <div className="sf-auth-card">
         <h1>Pozvánka do firemního účtu</h1>
-        <InvitationForm invitationId={invitationId} key={invitationId} />
+        <InvitationForm
+          invitationId={invitationId}
+          key={invitationId}
+          registration={registration}
+        />
       </div>
     </section>
   );
