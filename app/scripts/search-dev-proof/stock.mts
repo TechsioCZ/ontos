@@ -1,5 +1,7 @@
 import { Effect, Option, Schema } from 'effect';
 
+import { channelRouteOwnerAttempts } from '../../packages/commerce-storefront-api-contracts/src/deployment.ts';
+import type { ChannelRouteKey } from '../../packages/commerce-storefront-api-contracts/src/deployment.ts';
 import {
   StorefrontProductSearchResultsSchema,
   StorefrontSearchResultsSchema,
@@ -39,9 +41,19 @@ const AVAILABILITY_NEED =
   'app/topology/application-release-intent.json, ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS naming the Demo ' +
   "tenant's Inventory Customer Configuration, commerce.availability active for ontos-demo, and Customer Context " +
   "issuing the Demo Market's display purchasing context; without them a stocked answer says stock unavailable.";
-const ROUTE_LIMIT_NEED =
-  "search.full with 5 owner attempts in DEV's ONTOS_STOREFRONT_ROUTE_LIMITS (app/zerops.yaml): with 3 a stocked " +
-  'Full Search answers 503 STOREFRONT_CONFIGURATION_UNAVAILABLE.';
+/** The Storefront route each stocked question asks: a stocked question needs that route's full owner attempts. */
+const ROUTE_KEYS = { full: 'search.full', listing: 'search.list' } satisfies Readonly<
+  Record<StockRoute, ChannelRouteKey>
+>;
+
+/** What DEV lacks when a stocked question answers 503 STOREFRONT_CONFIGURATION_UNAVAILABLE on its route. */
+const routeLimitNeed = (route: StockRoute) => {
+  const routeKey = ROUTE_KEYS[route];
+  return (
+    `${routeKey} with ${channelRouteOwnerAttempts(routeKey)} owner attempts in DEV's ONTOS_STOREFRONT_ROUTE_LIMITS ` +
+    `(app/zerops.yaml): with fewer a stocked ${route} question answers 503 ${CONFIGURATION_UNAVAILABLE}.`
+  );
+};
 const ROSTER_NEED =
   "A stock Variant of the run Product in Search's Catalog roster: Search names a Variant for stock only when " +
   "Catalog's roster gives it a Product Unit quantity basis. Without one the Product states UNKNOWN with no Variant " +
@@ -121,10 +133,10 @@ const recordStocked = (read: GuestRead, route: StockRoute, target: StockTarget) 
     const step = `${route} with stock states the run Product's stock`;
     const status = httpStatusField(answer.status);
     if (answer.status === 503 && problemOf(answer) === CONFIGURATION_UNAVAILABLE) {
-      yield* needOnDev(ROUTE_LIMIT_NEED);
+      yield* needOnDev(routeLimitNeed(route));
       yield* record(
         check(PHASE, step, 'BLOCKED', {
-          expected: ROUTE_LIMIT_NEED,
+          expected: routeLimitNeed(route),
           fields: { code: CONFIGURATION_UNAVAILABLE, route },
           ...status,
         }),

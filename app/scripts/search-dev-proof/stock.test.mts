@@ -151,6 +151,20 @@ it.effect('blocks the in-stock filter on a stock outage after the listing proved
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
+it.effect('blocks a stocked 503 on each route with that route and its stocked owner attempts', () =>
+  Effect.gen(function* routeLimits() {
+    const { read } = scriptedReader([configurationUnavailable, configurationUnavailable, listing([product])]);
+    yield* runStockChecks(Option.some(read), target).pipe(offline);
+    const recorder = yield* ProofRecorder;
+    const checks = yield* recorder.checks;
+    expect(checks.map(({ verdict }) => verdict)).toEqual(['BLOCKED', 'BLOCKED', 'BLOCKED', 'PASS']);
+    expect(checks[0]).toMatchObject({ fields: { code: CONFIGURATION_UNAVAILABLE, route: 'listing' }, httpStatus: 503 });
+    expect(checks[0]?.expected).toContain('search.list with 8 owner attempts');
+    expect(checks[1]?.expected).toContain('search.full with 5 owner attempts');
+    expect(yield* recorder.needsOnDev).toEqual([checks[0]?.expected, checks[1]?.expected]);
+  }).pipe(Effect.provide(ProofRecorderLive)),
+);
+
 it.effect('blocks a stock Availability could not prove and a Product whose roster names no Variant', () =>
   Effect.gen(function* unproven() {
     const { read } = scriptedReader([

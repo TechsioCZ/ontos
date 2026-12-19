@@ -127,8 +127,9 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      Availability reads it now: IN_STOCK or OUT_OF_STOCK, each proven Variant with its amount in its own Unit. The
      in-stock filter (`filters.stock.inStock`) must then keep the Product exactly when it is in stock, on a complete
      answer, and the listing without `stock` must carry no stock at all. BLOCKED, and listed in `needsOnDev`: a stock
-     outage (`stock: unavailable`), a 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (DEV's `search.full` below 5 owner
-     attempts), an UNKNOWN stock without any Variant (Search's Catalog roster names no Variant of the Product, so
+     outage (`stock: unavailable`), a 503 `STOREFRONT_CONFIGURATION_UNAVAILABLE` (DEV's `search.list` below 8 owner
+     attempts for the stocked listing, `search.full` below 5 for the stocked Full Search; the check names the route
+     that answered), an UNKNOWN stock without any Variant (Search's Catalog roster names no Variant of the Product, so
      Availability is not asked) and an UNKNOWN Variant (Availability could not prove its stock). DEV has no governed
      Action that sets an on-hand quantity (the Inventory worker host binds no backend adapter for stock receipts).
 
