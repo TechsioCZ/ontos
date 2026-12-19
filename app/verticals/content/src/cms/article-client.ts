@@ -1,3 +1,5 @@
+import { isEditorialKind } from '@app/content-contracts/content';
+import type { EditorialKind } from '@app/content-contracts/content';
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import type { ContentDocument } from '@app/content-contracts/document';
 import { executeContentHistory } from '@app/content-contracts/content-history/client';
@@ -25,7 +27,7 @@ import {
   articleSlugOfSelections,
   articleStatusOf,
   articleUseKey,
-  BLOG_USE_PREFIX,
+  prefixFor,
   documentFromDraft,
   latestInstant,
 } from './article-model.ts';
@@ -140,6 +142,7 @@ const loadPreview = Effect.fn('ArticleClient.loadPreview')(function* loadPreview
 interface ArticleRead {
   readonly documents: ReadonlyMap<string, ContentDocument>;
   readonly internalName: string;
+  readonly kind: EditorialKind;
   readonly lastChange: Option.Option<DateTime.Utc>;
   readonly lastPublishedAt: Option.Option<DateTime.Utc>;
   readonly selections: readonly ArticleSelectionState[];
@@ -149,6 +152,9 @@ interface ArticleRead {
 
 const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticleOf(contentId: string) {
   const [detail, history] = yield* Effect.all([loadDetail(contentId), loadHistory(contentId)], { concurrency: 2 });
+  if (!isEditorialKind(detail.kind) || detail.subject !== undefined) {
+    return yield* Effect.fail({ status: 404 });
+  }
   const variants = tenantVariants(detail);
   const previews = yield* Effect.forEach(
     variants,
@@ -167,6 +173,7 @@ const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticle
   return {
     documents: new Map(found.map(({ preview, variantId }) => [variantId, preview.revision.document])),
     internalName: detail.internalName,
+    kind: detail.kind,
     lastChange: latestInstant([
       detail.createdAt,
       ...found.map(({ preview }) => preview.revision.createdAt),
@@ -181,6 +188,7 @@ const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticle
 
 export interface ArticleSummary {
   readonly contentId: string;
+  readonly kind: EditorialKind;
   readonly lastChange: Option.Option<DateTime.Utc>;
   readonly slug: Option.Option<string>;
   readonly status: ArticleStatus;
@@ -197,8 +205,9 @@ const summaryOf = Effect.fn('ArticleClient.summaryOf')(function* summaryOfConten
   const language = Option.match(primary, { onNone: () => 'cs', onSome: (variant) => variant.language });
   return {
     contentId: content.contentId,
+    kind: read.kind,
     lastChange: read.lastChange,
-    slug: articleSlugOfSelections(read.selections, language),
+    slug: articleSlugOfSelections(read.selections, language, read.kind),
     status: articleStatusOf(read.variants),
     title: Option.getOrElse(title, () => read.internalName),
     variants: read.variants,
@@ -219,18 +228,23 @@ const loadListPage = Effect.fn('ArticleClient.loadListPage')(function* loadListP
 });
 
 /** The Tenant's articles: every page of its Content read, the ARTICLEs summarised. */
-export const listArticles = Stream.paginate(firstPage, loadListPage).pipe(
-  Stream.filter((content) => content.kind === ARTICLE_KIND),
-  Stream.mapEffect(summaryOf, { concurrency: 4 }),
-  Stream.runCollect,
-  Effect.mapError(failureOf),
-);
+export const listArticles = (pages: boolean) =>
+  Stream.paginate(firstPage, loadListPage).pipe(
+    Stream.filter(
+      (content) =>
+        content.subject === undefined && isEditorialKind(content.kind) && (content.kind !== ARTICLE_KIND) === pages,
+    ),
+    Stream.mapEffect(summaryOf, { concurrency: 4 }),
+    Stream.runCollect,
+    Effect.mapError(failureOf),
+  );
 
 /** What the editor knows about the article it works on; a new article has no Content yet. */
 export interface ArticleWorkspace {
   readonly contentId: string | null;
   readonly contentVersion: number;
   readonly internalName: string | null;
+  readonly kind: EditorialKind;
   readonly selections: readonly ArticleSelectionState[];
   readonly variants: readonly ArticleVariantState[];
 }
@@ -239,6 +253,7 @@ export const newArticleWorkspace: ArticleWorkspace = {
   contentId: null,
   contentVersion: 0,
   internalName: null,
+  kind: ARTICLE_KIND,
   selections: [],
   variants: [],
 };
@@ -251,8 +266,11 @@ export interface EditorData {
   readonly workspace: ArticleWorkspace;
 }
 
-export const loadArticleEditor = (contentId: string) =>
+export const loadArticleEditor = (contentId: string, pages: boolean) =>
   readArticle(contentId).pipe(
+    Effect.flatMap((read) =>
+      (read.kind !== ARTICLE_KIND) === pages ? Effect.succeed(read) : Effect.fail({ status: 404 }),
+    ),
     Effect.map(
       (read) =>
         ({
@@ -263,6 +281,7 @@ export const loadArticleEditor = (contentId: string) =>
             contentId,
             contentVersion: read.version,
             internalName: read.internalName,
+            kind: read.kind,
             selections: read.selections,
             variants: read.variants,
           },
@@ -273,7 +292,7 @@ export const loadArticleEditor = (contentId: string) =>
 
 /** The slug an opened variant is addressed by, none when it has no blog use yet. */
 export const slugOfVariant = (workspace: ArticleWorkspace, variant: ArticleVariantState): Option.Option<string> =>
-  articleSlugForVariant(workspace.selections, variant.variantId, variant.language);
+  articleSlugForVariant(workspace.selections, variant.variantId, variant.language, workspace.kind);
 
 const findSelection = Effect.fn('ArticleClient.findSelection')(function* findSelectionOf(
   useKey: string,
@@ -307,9 +326,13 @@ const ensureContent = Effect.fn('ArticleClient.ensureContent')(function* ensureC
   const { contentId, contentVersion, internalName } = workspace;
   if (contentId === null) {
     const auth = yield* actionAuth('create-content');
-    const created = yield* executeCreateContent({ internalName: title, kind: ARTICLE_KIND }, auth.requestCorrelation, {
-      idempotencyKey: auth.idempotencyKey,
-    }).pipe(Effect.flatMap(committed));
+    const created = yield* executeCreateContent(
+      { internalName: title, kind: workspace.kind },
+      auth.requestCorrelation,
+      {
+        idempotencyKey: auth.idempotencyKey,
+      },
+    ).pipe(Effect.flatMap(committed));
     return { contentId: created.contentId, contentVersion: created.version };
   }
   if (internalName === title) {
@@ -397,17 +420,17 @@ const unsetSelection = Effect.fn('ArticleClient.unsetSelection')(function* unset
 });
 
 /** The article's blog use in this language names this variant, and no other blog use of it does. */
-const selectBlogUse = Effect.fn('ArticleClient.selectBlogUse')(function* selectBlogUseOf(
+const selectEditorialUse = Effect.fn('ArticleClient.selectEditorialUse')(function* selectEditorialUseOf(
   workspace: ArticleWorkspace,
   variant: ArticleVariantState,
   slug: string,
 ) {
-  const useKey = articleUseKey(slug);
+  const useKey = articleUseKey(slug, workspace.kind);
   const stale = workspace.selections.filter(
     (selection) =>
       selection.language === variant.language &&
       selection.target.kind === 'TENANT' &&
-      selection.useKey.startsWith(BLOG_USE_PREFIX) &&
+      selection.useKey.startsWith(prefixFor(workspace.kind)) &&
       selection.useKey !== useKey,
   );
   yield* Effect.forEach(stale, unsetSelection, { concurrency: 1, discard: true });
@@ -465,6 +488,7 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
       contentId: content.contentId,
       contentVersion: content.contentVersion,
       internalName: title,
+      kind: workspace.kind,
       selections: workspace.selections,
       variants: upsertBy(workspace.variants, variant, (item) => item.variantId === variant.variantId),
     },
@@ -511,10 +535,10 @@ export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function
   slug: string,
 ) {
   const published = yield* publishVariant(contentId, variant);
-  const selection = yield* selectBlogUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
+  const selection = yield* selectEditorialUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
   const selections = [
     ...workspace.selections.filter(
-      (item) => item.language !== variant.language || !item.useKey.startsWith(BLOG_USE_PREFIX),
+      (item) => item.language !== variant.language || !item.useKey.startsWith(prefixFor(workspace.kind)),
     ),
     selection,
   ];

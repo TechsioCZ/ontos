@@ -510,7 +510,7 @@ export const reviewedRole = Effect.fn('AkrosStaffScope.reviewedRole')(function* 
   }
   if (
     holder === ESHOP_REGISTRY &&
-    slots.has('commerce.content.article-editor.view run') &&
+    (slots.has('commerce.content.article-editor.view run') || slots.has('commerce.content.system-editor.view run')) &&
     !slots.has('commerce.content.article-image.read run')
   ) {
     return yield* stop(

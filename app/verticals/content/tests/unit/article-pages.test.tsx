@@ -1,3 +1,5 @@
+import { NewSystemPage } from '../../src/routes/[lang]/obsah/stranky/nova/page.tsx';
+import { SystemPage } from '../../src/routes/[lang]/obsah/stranky/page.tsx';
 // @rstest-environment happy-dom
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
@@ -147,7 +149,7 @@ const detailResponse = (contentId: string) => {
         language: 'cs',
         selectionId: uuid(Number(contentId.slice(-12)) + 200),
         target: TENANT,
-        use: { useKey: `blog-${article.slug}` },
+        use: { useKey: `${article.kind === 'ARTICLE' ? 'blog' : 'page'}-${article.slug}` },
         variantId: variantOf(article),
         version: 1,
       },
@@ -655,3 +657,37 @@ it('the Czech copy of both pages is complete', () => {
   expect(csResource.content.pages.articles.title).toBe('Články');
   expect(csResource.content.pages.articleEditor.validation.title.required).toBe('Zadejte název článku.');
 });
+
+it.live('lists only standalone pages, with a root address rather than a blog link', () =>
+  Effect.gen(function* listPages() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<SystemPage />, { language: 'cs', path: 'obsah/stranky', url: '/cs/obsah/stranky' });
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes('Obchodní podmínky'));
+    expect(text()).toContain('/podminky');
+    expect(text()).not.toContain('/blog/');
+  }).pipe(Effect.provide(network)),
+);
+
+it.live('publishes the saved page under its own root address without requiring a blog lead', () =>
+  Effect.gen(function* publishPage() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<NewSystemPage />, {
+      language: 'cs',
+      path: 'obsah/stranky/nova',
+      url: '/cs/obsah/stranky/nova',
+    });
+    yield* networkIdle;
+    yield* typeInto('#article-title', 'O nás');
+    yield* typeInto('#article-slug', 'o-nas');
+    yield* pasteText(1, 'Historie firmy');
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes('Stránka byla uložena.'));
+    expect(payloadOf('create-content')).toEqual({ internalName: 'O nás', kind: 'PAGE' });
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes('Stránka byla publikována.'));
+    expect(payloadOf('change-selection')).toMatchObject({ use: { useKey: 'page-o-nas' }, variantId: NEW_VARIANT });
+  }).pipe(Effect.provide(network)),
+);

@@ -643,6 +643,10 @@ export const commerceEnrollmentOperatorActionKeys: readonly string[] = [
 
 export const articleEditorCapabilities = [
   'commerce.content.navigation-articles.view',
+  'commerce.content.navigation-system.view',
+  'commerce.content.system.view',
+  'commerce.content.system-new.view',
+  'commerce.content.system-editor.view',
   'commerce.content.page-content-home.read',
   'commerce.content.articles.view',
   'commerce.content.article-new.view',

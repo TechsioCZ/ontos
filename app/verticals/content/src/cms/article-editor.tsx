@@ -1,3 +1,5 @@
+import { PAGE_KINDS } from '@app/content-contracts/content';
+import { SelectTemplate } from '@app/admin-ui/select-template';
 import { ArticleImages } from './media/article-images.tsx';
 import { ArticleMediaOwner } from './media/media-dialog.tsx';
 import { EmptyState, PageHeader, SectionCard } from '@app/admin-ui';
@@ -24,6 +26,7 @@ import { editorKey, failureKey } from './article-copy.ts';
 import { ArticleForm } from './article-form.tsx';
 import {
   articleDraftIssues,
+  publicPath,
   articleLanguagesFor,
   articleSlugOfSelections,
   articleStatusOf,
@@ -102,6 +105,7 @@ const EditorHeader = ({
   onPublish,
   onSave,
   onWithdraw,
+  pages,
 }: {
   readonly busy: Busy | null;
   readonly canPublish: boolean;
@@ -111,6 +115,7 @@ const EditorHeader = ({
   readonly onPublish: () => void;
   readonly onSave: () => void;
   readonly onWithdraw: () => void;
+  readonly pages: boolean;
 }) => {
   const { t } = useModernI18n();
   return (
@@ -125,7 +130,7 @@ const EditorHeader = ({
             size="sm"
             type="button"
           >
-            {t(editorKey('backToList'))}
+            {t(pages ? 'content.pages.system.editor.backToList' : editorKey('backToList'))}
           </Button>
           {canWithdraw ? (
             <Button
@@ -167,8 +172,12 @@ const EditorHeader = ({
           </Button>
         </div>
       }
-      description={t(editorKey('description'))}
-      title={isNew ? t(editorKey('newTitle')) : t(editorKey('title'))}
+      description={t(pages ? 'content.pages.system.editor.description' : editorKey('description'))}
+      title={
+        isNew
+          ? t(pages ? 'content.pages.system.editor.newTitle' : editorKey('newTitle'))
+          : t(pages ? 'content.pages.system.editor.title' : editorKey('title'))
+      }
     />
   );
 };
@@ -181,6 +190,7 @@ const MetadataRow = ({ children, label }: { readonly children: ReactNode; readon
 );
 
 const ArticleMetadata = ({
+  kind,
   language,
   lastChange,
   lastPublishedAt,
@@ -188,6 +198,7 @@ const ArticleMetadata = ({
   status,
   uiLanguage,
 }: {
+  readonly kind: ArticleWorkspace['kind'];
   readonly language: string;
   readonly lastChange: Option.Option<DateTime.Utc>;
   readonly lastPublishedAt: Option.Option<DateTime.Utc>;
@@ -197,7 +208,7 @@ const ArticleMetadata = ({
 }) => {
   const { t } = useModernI18n();
   return (
-    <SectionCard title={t(editorKey('metadata.title'))}>
+    <SectionCard title={t(kind === 'ARTICLE' ? editorKey('metadata.title') : 'content.pages.system.metadata')}>
       <dl className="flex flex-col gap-150 text-sm">
         <MetadataRow label={t(editorKey('metadata.status'))}>
           <ArticleStatusBadge status={status} />
@@ -206,7 +217,7 @@ const ArticleMetadata = ({
           {t(`content.languages.${language}`, { defaultValue: language })}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.slugPreview'))}>
-          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : `/blog/${slug}`}
+          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : publicPath(kind, slug)}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.lastPublished'))}>
           {Option.isNone(lastPublishedAt)
@@ -248,6 +259,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const patch = (change: Partial<EditorState>) => setState((current) => ({ ...current, ...change }));
   const run = editorRunner(state, patch);
   const { drafts, language, workspace } = state;
+  const pages = workspace.kind !== 'ARTICLE';
   const draft = drafts[language] ?? emptyArticleDraft();
   const variant = workspace.variants.find((candidate) => candidate.language === language) ?? null;
   const mediaOwner =
@@ -255,7 +267,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       ? null
       : { contentId: workspace.contentId, variantId: variant.variantId };
   const status = variant === null ? 'draft' : articleStatusOf([variant]);
-  const blocked = articleDraftIssues(draft).length > 0;
+  const blocked = articleDraftIssues(draft, pages).length > 0;
 
   const canPublish =
     !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
@@ -264,7 +276,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       ...current,
       busy: null,
       lastChange: Option.some(saved.savedAt),
-      notice: { kind: 'success', messageKey: editorKey(notice) },
+      notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
       savedDrafts: { ...current.savedDrafts, [language]: draft },
       workspace: saved.workspace,
     }));
@@ -290,7 +302,10 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
           busy: null,
           lastChange: Option.some(at),
           lastPublishedAt: Option.some(at),
-          notice: { kind: 'success', messageKey: editorKey('actions.published') },
+          notice: {
+            kind: 'success',
+            messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
+          },
           workspace: { ...workspace, selections, variants: upsertVariant(workspace.variants, published) },
         })),
     );
@@ -304,7 +319,10 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       setState((current) => ({
         ...current,
         busy: null,
-        notice: { kind: 'success', messageKey: editorKey('actions.withdrawn') },
+        notice: {
+          kind: 'success',
+          messageKey: pages ? 'content.pages.system.actions.withdrawn' : editorKey('actions.withdrawn'),
+        },
         workspace: { ...current.workspace, variants: upsertVariant(current.workspace.variants, withdrawn) },
       })),
     );
@@ -319,7 +337,10 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               ...current.drafts,
               [next]: {
                 ...emptyArticleDraft(),
-                slug: Option.getOrElse(articleSlugOfSelections(current.workspace.selections, 'cs'), () => ''),
+                slug: Option.getOrElse(
+                  articleSlugOfSelections(current.workspace.selections, 'cs', current.workspace.kind),
+                  () => '',
+                ),
               },
             }
           : current.drafts,
@@ -335,11 +356,12 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
         canWithdraw={workspace.contentId !== null && status === 'published'}
         isNew={workspace.contentId === null}
         onBack={() => {
-          void navigate({ to: `/${uiLanguage}/obsah/clanky` });
+          void navigate({ to: `/${uiLanguage}/obsah/${pages ? 'stranky' : 'clanky'}` });
         }}
         onPublish={publish}
         onSave={save}
         onWithdraw={withdraw}
+        pages={pages}
       />
       {state.notice === null ? null : (
         <StatusText aria-live="polite" showIcon status={state.notice.kind}>
@@ -355,9 +377,26 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
             onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
             onLanguageChange={changeLanguage}
+            pages={pages}
           />
           <aside className="flex min-w-0 flex-col gap-250">
+            {pages && (
+              <SelectTemplate
+                disabled={workspace.contentId !== null || state.busy !== null}
+                items={PAGE_KINDS.map((value) => ({ label: t(`content.pages.system.${value}`), value }))}
+                label={t('content.pages.system.kind')}
+                name="page-kind"
+                onValueChange={({ value }) => {
+                  const kind = PAGE_KINDS.find((item) => item === value[0]);
+                  if (kind !== undefined && workspace.contentId === null) {
+                    patch({ workspace: { ...workspace, kind } });
+                  }
+                }}
+                value={[workspace.kind]}
+              />
+            )}
             <ArticleMetadata
+              kind={workspace.kind}
               language={language}
               lastChange={state.lastChange}
               lastPublishedAt={state.lastPublishedAt}
@@ -402,14 +441,22 @@ type LoadState =
   | { readonly data: EditorData; readonly status: 'ready' }
   | { readonly failure: ArticleFailure; readonly status: 'failed' };
 
-const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; readonly onRetry: () => void }) => {
+const ArticleLoader = ({
+  contentId,
+  onRetry,
+  pages,
+}: {
+  readonly contentId: string;
+  readonly onRetry: () => void;
+  readonly pages: boolean;
+}) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
 
   useEffect(() => {
     const fiber = browserRuntime.runFork(
-      loadArticleEditor(contentId).pipe(
+      loadArticleEditor(contentId, pages).pipe(
         Effect.match({
           onFailure: (failure) => setLoad({ failure, status: 'failed' }),
           onSuccess: (data) => setLoad({ data, status: 'ready' }),
@@ -419,7 +466,7 @@ const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; rea
     return () => {
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
-  }, [contentId]);
+  }, [contentId, pages]);
 
   if (load.status === 'ready') {
     return <ArticleWorkbench initial={load.data} />;
@@ -427,7 +474,9 @@ const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; rea
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
       {load.status === 'loading' ? (
-        <StatusText aria-live="polite">{t(editorKey('loading'))}</StatusText>
+        <StatusText aria-live="polite">
+          {t(pages ? 'content.pages.system.editor.loading' : editorKey('loading'))}
+        </StatusText>
       ) : (
         <>
           <PageHeader
@@ -435,16 +484,16 @@ const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; rea
               <Button
                 appearance="ghost"
                 onClick={() => {
-                  void navigate({ to: `/${language}/obsah/clanky` });
+                  void navigate({ to: `/${language}/obsah/${pages ? 'stranky' : 'clanky'}` });
                 }}
                 severity="secondary"
                 size="sm"
                 type="button"
               >
-                {t(editorKey('backToList'))}
+                {t(pages ? 'content.pages.system.editor.backToList' : editorKey('backToList'))}
               </Button>
             }
-            title={t(editorKey('title'))}
+            title={t(pages ? 'content.pages.system.editor.title' : editorKey('title'))}
           />
           <LoadFailure failure={load.failure} onRetry={onRetry} />
         </>
@@ -454,16 +503,27 @@ const ArticleLoader = ({ contentId, onRetry }: { readonly contentId: string; rea
 };
 
 /** The editor of one article, or of a new one when `contentId` is null. */
-export const ArticleEditor = ({ contentId }: { readonly contentId: string | null }) => {
+export const ArticleEditor = ({
+  contentId,
+  pages = false,
+}: {
+  readonly contentId: string | null;
+  readonly pages?: boolean;
+}) => {
   const [attempt, setAttempt] = useState(0);
   if (contentId === null) {
-    return <ArticleWorkbench initial={emptyEditorData} />;
+    return (
+      <ArticleWorkbench
+        initial={pages ? { ...emptyEditorData, workspace: { ...newArticleWorkspace, kind: 'PAGE' } } : emptyEditorData}
+      />
+    );
   }
   return (
     <ArticleLoader
       contentId={contentId}
       key={`${contentId}:${attempt}`}
       onRetry={() => setAttempt((value) => value + 1)}
+      pages={pages}
     />
   );
 };

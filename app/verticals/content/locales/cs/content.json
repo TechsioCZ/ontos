@@ -157,6 +157,36 @@
             "required": "Seznam musí mít alespoň jednu položku."
           }
         }
+      },
+      "system": {
+        "title": "Stránky",
+        "newArticle": "Nová stránka",
+        "description": "Informační, servisní a právní stránky e-shopu.",
+        "loading": "Načítám stránky…",
+        "emptyTitle": "Zatím žádné stránky",
+        "emptyDescription": "Vytvořte první stránku.",
+        "forbidden": "Ke stránkám nemáte přístup.",
+        "unavailable": "Stránky se nepodařilo načíst.",
+        "kind": "Typ stránky",
+        "PAGE": "Informační stránka",
+        "SERVICE_PAGE": "Servisní stránka",
+        "LEGAL_PAGE": "Právní stránka",
+        "slug": "Adresa stránky (slug)",
+        "slugHelp": "Adresa na e-shopu: /{{slug}}. Jen malá písmena, číslice a pomlčky.",
+        "body": "Obsah stránky",
+        "metadata": "Informace o stránce",
+        "editor": {
+          "title": "Úprava stránky",
+          "newTitle": "Nová stránka",
+          "description": "Typ stránky nelze po prvním uložení změnit. Změny se na e-shopu projeví po publikování.",
+          "backToList": "Zpět na stránky",
+          "loading": "Načítám stránku…"
+        },
+        "actions": {
+          "saved": "Stránka byla uložena.",
+          "published": "Stránka byla publikována.",
+          "withdrawn": "Stránka byla stažena z e-shopu."
+        }
       }
     },
     "languages": {

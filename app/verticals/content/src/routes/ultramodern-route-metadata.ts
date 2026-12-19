@@ -2,10 +2,13 @@
 import { routeMeta as route0 } from './[lang]/obsah/clanky/[id]/route.meta';
 import { routeMeta as route1 } from './[lang]/obsah/clanky/novy/route.meta';
 import { routeMeta as route2 } from './[lang]/obsah/clanky/route.meta';
-import { routeMeta as route3 } from './[lang]/route.meta';
+import { routeMeta as route3 } from './[lang]/obsah/stranky/[id]/route.meta';
+import { routeMeta as route4 } from './[lang]/obsah/stranky/nova/route.meta';
+import { routeMeta as route5 } from './[lang]/obsah/stranky/route.meta';
+import { routeMeta as route6 } from './[lang]/route.meta';
 
 export const ultramodernRouteNamespace = route0.namespace;
-export const ultramodernRouteMetadata = [route0, route1, route2, route3] as const;
+export const ultramodernRouteMetadata = [route0, route1, route2, route3, route4, route5, route6] as const;
 export const ultramodernLocalisedUrls = Object.fromEntries(
   ultramodernRouteMetadata
     .filter((route: { canonicalPath: string }) => route.canonicalPath !== '/')

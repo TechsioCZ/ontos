@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /** From app: node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
  * For system pages add --pages and use akros-pages.json as posts.json. Save each URL as html/<slug>.html,
- * then run with --download-covers before publishing.
+ * except FAQ: use fixtures/akros-faq.html (the former Czech shop FAQ; the source site has none).
+ * Then run with --download-covers before publishing.
  * Remove --dry-run to publish on DEV with ONTOS_STAFF_PASSWORD. Inventory is posts.json + html/<slug>.html.
  * Other environments must explicitly supply all three of origin, tenant and company.
  */
@@ -312,20 +313,41 @@ const command = Command.make(
         const receipts = `${options.inventory}/uploads`;
         yield* fs.makeDirectory(receipts, { recursive: true });
         const password = yield* Config.Redacted('ONTOS_STAFF_PASSWORD');
-        const client = yield* connectSeedClient(
-          { legalEntityId: options.company, shellUrl: options.origin, tenantId },
-          options.email,
-          password,
-        );
-        const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
-          Effect.ensuring(client.signOut.pipe(Effect.ignore)),
-        );
-        for (const [slug, target] of catalog) {
-          if (!targets.has(slug)) {
-            targets.set(slug, target);
+        if (!pages) {
+          const client = yield* connectSeedClient(
+            { legalEntityId: options.company, shellUrl: options.origin, tenantId },
+            options.email,
+            password,
+          );
+          const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
+            Effect.ensuring(client.signOut.pipe(Effect.ignore)),
+          );
+          for (const [slug, target] of catalog) {
+            if (!targets.has(slug)) {
+              targets.set(slug, target);
+            }
           }
         }
         const call = yield* openContent(options.origin, tenantId, options.email, password);
+        const verifyPublication = Effect.fn('AKROS.verifyPublication')(function* verify(
+          slug: string,
+          contentId: string,
+          variantId: string,
+          revisionId: string,
+        ) {
+          const confirmed = (yield* detailOf(call, contentId)).variants.find((v) => v.variantId === variantId);
+          const active = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
+          if (
+            confirmed?.publication.state !== 'PUBLISHED' ||
+            confirmed.publication.publishedRevisionId !== revisionId ||
+            active?.variantId !== variantId ||
+            active.contentId !== contentId
+          ) {
+            return yield* fail(`${slug}: publication verification failed`);
+          }
+          return yield* Effect.void;
+        });
+
         const withImages = Effect.fn('AKROS.withImages')(function* withImages(
           post: (typeof posts)[number],
           contentId: string,
@@ -481,8 +503,9 @@ const command = Command.make(
                 ChangeSelectionResultSchema,
               );
             }
+            yield* verifyPublication(slug, contentId, variantId, revisionId);
             return yield* Console.log(
-              `${slug}: published ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
+              `${slug}: published revision ${revisionId}, ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }),
           { discard: true },

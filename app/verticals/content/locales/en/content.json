@@ -157,6 +157,36 @@
             "required": "A list must contain at least one item."
           }
         }
+      },
+      "system": {
+        "title": "Pages",
+        "newArticle": "New page",
+        "description": "Storefront information, service and legal pages.",
+        "loading": "Loading pages…",
+        "emptyTitle": "No pages yet",
+        "emptyDescription": "Create your first page.",
+        "forbidden": "You cannot view these pages.",
+        "unavailable": "Could not load pages.",
+        "kind": "Page type",
+        "PAGE": "Information page",
+        "SERVICE_PAGE": "Service page",
+        "LEGAL_PAGE": "Legal page",
+        "slug": "Page address (slug)",
+        "slugHelp": "Storefront address: /{{slug}}. Lowercase letters, numbers and hyphens only.",
+        "body": "Page content",
+        "metadata": "Page information",
+        "editor": {
+          "title": "Edit page",
+          "newTitle": "New page",
+          "description": "The page type cannot change after saving. Publish to show changes on the storefront.",
+          "backToList": "Back to pages",
+          "loading": "Loading page…"
+        },
+        "actions": {
+          "saved": "Page saved.",
+          "published": "Page published.",
+          "withdrawn": "Page withdrawn."
+        }
       }
     },
     "languages": {

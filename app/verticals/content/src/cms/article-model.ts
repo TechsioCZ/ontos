@@ -1,5 +1,5 @@
 import { SecureRandom } from 'effect/crypto';
-import type { PublicationState } from '@app/content-contracts/content';
+import type { EditorialKind, PublicationState } from '@app/content-contracts/content';
 import type { ContentDocument } from '@app/content-contracts/document';
 import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import type { ContentBlock } from '@app/content-contracts/document/block';
@@ -10,6 +10,8 @@ import { Array as Arr, DateTime, Option, Record, Schema } from 'effect';
 /** The Content kind of a blog article and the use prefix the storefront reads it from (`blog-<slug>`). */
 export const ARTICLE_KIND = 'ARTICLE';
 export const BLOG_USE_PREFIX = 'blog-';
+export const prefixFor = (kind: EditorialKind) => (kind === ARTICLE_KIND ? BLOG_USE_PREFIX : 'page-');
+export const publicPath = (kind: EditorialKind, slug: string) => (kind === ARTICLE_KIND ? `/blog/${slug}` : `/${slug}`);
 export const ARTICLE_LANGUAGES = ['cs', 'sk', 'en'] as const;
 
 export const ARTICLE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -116,11 +118,12 @@ export const documentFromDraft = (draft: ArticleDraft): ContentDocument => ({
   title: draft.title.trim(),
 });
 
-export const articleUseKey = (slug: string): string => `${BLOG_USE_PREFIX}${slug}`;
+export const articleUseKey = (slug: string, kind: EditorialKind = ARTICLE_KIND): string => `${prefixFor(kind)}${slug}`;
 
 /** The slug of a blog use; none for any other use or a slug the storefront cannot address. */
-export const articleSlugOfUseKey = (useKey: string): Option.Option<string> => {
-  const slug = useKey.startsWith(BLOG_USE_PREFIX) ? useKey.slice(BLOG_USE_PREFIX.length) : '';
+export const articleSlugOfUseKey = (useKey: string, kind: EditorialKind = ARTICLE_KIND): Option.Option<string> => {
+  const prefix = prefixFor(kind);
+  const slug = useKey.startsWith(prefix) ? useKey.slice(prefix.length) : '';
   return ARTICLE_SLUG_PATTERN.test(slug) ? Option.some(slug) : Option.none();
 };
 
@@ -171,10 +174,10 @@ const seoIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => [
 ];
 
 /** What keeps the draft from being saved, in the order the form shows it. */
-export const articleDraftIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => [
+export const articleDraftIssues = (draft: ArticleDraft, pages = false): readonly ArticleDraftIssue[] => [
   ...requiredText('title', draft.title, TITLE_MAX, 'title'),
   ...slugIssues(draft),
-  ...requiredText('perex', spanText(draft.perex.spans), TEXT_MAX, 'perex'),
+  ...(pages ? [] : requiredText('perex', spanText(draft.perex.spans), TEXT_MAX, 'perex')),
   ...seoIssues(draft),
   ...draft.body.flatMap(blockIssues),
 ];
@@ -208,19 +211,20 @@ export const articleStatusOf = (variants: readonly ArticleVariantState[]): Artic
   return states.has('WITHDRAWN') ? 'withdrawn' : 'draft';
 };
 
-const isBlogSelectionOfTenant = (selection: ArticleSelectionState): boolean =>
-  selection.target.kind === 'TENANT' && Option.isSome(articleSlugOfUseKey(selection.useKey));
+const isSelectionOfTenant = (selection: ArticleSelectionState, kind: EditorialKind): boolean =>
+  selection.target.kind === 'TENANT' && Option.isSome(articleSlugOfUseKey(selection.useKey, kind));
 
 /** The slug of the article's blog use at the Tenant; the preferred language's when several languages differ. */
 export const articleSlugOfSelections = (
   selections: readonly ArticleSelectionState[],
   preferredLanguage: string,
+  kind: EditorialKind = ARTICLE_KIND,
 ): Option.Option<string> => {
-  const candidates = selections.filter(isBlogSelectionOfTenant);
+  const candidates = selections.filter((selection) => isSelectionOfTenant(selection, kind));
   const chosen = Option.fromNullishOr(candidates.find((selection) => selection.language === preferredLanguage)).pipe(
     Option.orElse(() => Arr.head(candidates)),
   );
-  return chosen.pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey)));
+  return chosen.pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)));
 };
 
 /** The slug the article is addressed by in one language, from that language's variant selection. */
@@ -228,12 +232,13 @@ export const articleSlugForVariant = (
   selections: readonly ArticleSelectionState[],
   variantId: string,
   language: string,
+  kind: EditorialKind = ARTICLE_KIND,
 ): Option.Option<string> =>
   Arr.findFirst(
     selections,
     (selection) =>
-      selection.variantId === variantId && selection.language === language && isBlogSelectionOfTenant(selection),
-  ).pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey)));
+      selection.variantId === variantId && selection.language === language && isSelectionOfTenant(selection, kind),
+  ).pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)));
 
 /** The latest of the instants, none for no instant. */
 export const latestInstant = (instants: readonly DateTime.Utc[]): Option.Option<DateTime.Utc> =>
