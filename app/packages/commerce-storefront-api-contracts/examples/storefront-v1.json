@@ -15,6 +15,165 @@
     }
   },
   "routes": {
+    "contents.article-image": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/article-image",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "assetId": "11111111-1111-4111-8111-111111111111",
+              "variantId": "66666666-6666-4666-8666-666666666666",
+              "revisionId": "55555555-5555-4555-8555-555555555555",
+              "language": "cs-CZ",
+              "useKey": "blog-novinky",
+              "rendition": "full"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "contentBase64": "/9j/2Q==",
+              "mimeType": "image/jpeg"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/article-image",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "assetId": "11111111-1111-4111-8111-111111111111",
+              "variantId": "66666666-6666-4666-8666-666666666666",
+              "revisionId": "55555555-5555-4555-8555-555555555555",
+              "language": "cs-CZ",
+              "useKey": "blog-novinky",
+              "rendition": "full"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Tento obsah není v požadovaném jazyce k dispozici.",
+              "status": 404,
+              "title": "content language missing",
+              "type": "https://ontos.dev/problems/commerce-storefront/content-language-missing",
+              "code": "CONTENT_LANGUAGE_MISSING",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.content.languageMissing",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/article-image",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "assetId": "11111111-1111-4111-8111-111111111111",
+              "variantId": "66666666-6666-4666-8666-666666666666",
+              "revisionId": "55555555-5555-4555-8555-555555555555",
+              "language": "cs-CZ",
+              "useKey": "blog-novinky",
+              "rendition": "full"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadovaný obsah není k dispozici.",
+              "status": 404,
+              "title": "content not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/content-not-found",
+              "code": "CONTENT_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.content.notFound",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/article-image",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "assetId": "11111111-1111-4111-8111-111111111111",
+              "variantId": "66666666-6666-4666-8666-666666666666",
+              "revisionId": "55555555-5555-4555-8555-555555555555",
+              "language": "cs-CZ",
+              "useKey": "blog-novinky",
+              "rendition": "full"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Obsah teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "content unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/content-unavailable",
+              "retryable": true,
+              "code": "CONTENT_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.content.readUnavailable",
+              "severity": "error"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/article-image",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "assetId": "11111111-1111-4111-8111-111111111111",
+              "variantId": "66666666-6666-4666-8666-666666666666",
+              "revisionId": "55555555-5555-4555-8555-555555555555",
+              "language": "cs-CZ",
+              "useKey": "blog-novinky",
+              "rendition": "full"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Tento prodejní kanál není pro e-shop povolen.",
+              "status": 403,
+              "title": "storefront channel forbidden",
+              "type": "https://ontos.dev/problems/commerce-storefront/storefront-channel-forbidden",
+              "code": "STOREFRONT_CHANNEL_FORBIDDEN",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.channelForbidden",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "contents.changes": {
       "availability": "PUBLISHED",
       "exchanges": [

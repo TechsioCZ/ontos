@@ -3,6 +3,7 @@ import { executeStorefrontProductListingWithAuthorization } from '@app/assortmen
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_CONTENT_PAGE_MAXIMUM } from '@app/commerce-storefront-api-contracts/contents';
 import type {
+  ArticleImageQuery,
   StorefrontContentChangesQuery,
   StorefrontContentScope,
   StorefrontContentListQuery,
@@ -15,6 +16,7 @@ import type {
   StorefrontContentPage,
   StorefrontContent,
 } from '@app/commerce-storefront-api-contracts/product-content';
+import { executeArticleImageWithAuthorization } from '@app/content-contracts/article-image/client';
 import { ContentChangesRequestSchema } from '@app/content-contracts/content-changes';
 import type { ContentChangeEntry } from '@app/content-contracts/content-changes';
 import { executeContentChangesWithAuthorization } from '@app/content-contracts/content-changes/client';
@@ -248,6 +250,38 @@ export const answerRead = Effect.fn('ContentsIngress.read')(function* read(
   channel: StorefrontChannelRequestContext,
 ) {
   return yield* readText(channel, query, { useKey: params.useKey });
+});
+
+/**
+ * One linked image of the current publication of an article. The storefront's own projection of that article is read
+ * again first: an image in a withheld unit, another revision or another variant is not public.
+ */
+export const answerArticleImage = Effect.fn('ContentsIngress.articleImage')(function* articleImage(
+  { query }: { readonly query: ArticleImageQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const { assetId, language, rendition, revisionId, useKey, variantId } = query;
+  const article = yield* readText(channel, { language }, { useKey });
+  const path = `/obrazky/clanky/${useKey}/${language}/${variantId}/${revisionId}/${assetId}/full`;
+  const visible =
+    article.coverImage?.path === path ||
+    article.ogImage?.path === path ||
+    article.blocks.some((block) => block.type === 'mediaPlacement' && block.image?.path === path);
+  if (article.kind !== 'ARTICLE' || article.variantId !== variantId || article.revisionId !== revisionId || !visible) {
+    return yield* channel.refuse(contentOutcomeRefusals.NOT_FOUND);
+  }
+  const target = contentTargetOf(channel);
+  const [credential, options] = ownerCall(yield* contentCredential(channel, target));
+  return yield* callStorefrontOwner(
+    channel,
+    executeArticleImageWithAuthorization(
+      { assetId, rendition, revisionId, useKey, variantId },
+      credential,
+      channel.correlationId,
+      options,
+    ),
+    mapContentReadFailure('published', target.scope),
+  );
 });
 
 export const readVisibleProductText = Effect.fn('Storefront.visibleProductText')(function* productText(

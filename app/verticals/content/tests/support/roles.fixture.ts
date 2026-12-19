@@ -15,6 +15,7 @@ import type { ContentTenant } from './production-http.fixture.ts';
 
 /** Every capability Content declares, one per entrypoint. */
 export const CONTENT_CAPABILITIES = [
+  'commerce.content.article-image.read',
   'commerce.content.content.create',
   'commerce.content.content.list',
   'commerce.content.content.read',

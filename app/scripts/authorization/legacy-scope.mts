@@ -4,7 +4,7 @@ import demoLegacyScopes from './demo-legacy-scopes.json' with { type: 'json' };
 import legacyScopes from './legacy-scopes.json' with { type: 'json' };
 
 // Frozen from d3651ad4ab16. Its releases did not record scope.
-// The demo trunk's list is frozen from demo 928285954f, whose DEV releases did not record scope either; it holds the
+// The demo trunk's list is frozen from demo 7355104b10, whose DEV releases did not record scope either; it holds the
 // scope demo served, so it is consulted first for a key both lines served with different scopes.
 const originalScopes = new Map(
   [legacyScopes, demoLegacyScopes].flatMap((inventory) =>

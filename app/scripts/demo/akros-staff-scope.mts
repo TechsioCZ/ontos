@@ -447,6 +447,7 @@ export const REVIEWED_ROLE_CONTENTS = {
       'commerce.content.content.list',
       'commerce.content.content.read',
       'commerce.content.history.read',
+      'commerce.content.article-image.read',
       'commerce.content.revision.preview',
       'commerce.content.selection.read',
       'commerce.content.content.create',

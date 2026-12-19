@@ -1,8 +1,10 @@
+import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts';
+import { SaveRevisionResultSchema } from '../../shared/action-contracts.ts';
+import { Schema, Effect, Layer } from 'effect';
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { ProductSubject } from '@app/content-contracts/subject';
 import { asc, eq } from 'drizzle-orm';
-import { Effect, Layer } from 'effect';
 
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
@@ -45,9 +47,10 @@ export interface DraftTarget {
 }
 
 /** The draft payload over the stated head; the first revision of a variant states none. */
+export const savedRevision = Schema.decodeUnknownSync(SaveRevisionResultSchema);
 export const draftPayload = (
   { contentId, variantId }: DraftTarget,
-  document: typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document,
+  document: typeof SaveRevisionPayloadSchema.Encoded.document,
   expectedHeadRevisionId?: string,
 ) =>
   expectedHeadRevisionId === undefined
@@ -142,7 +145,9 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
   });
 
   const save = (target: DraftTarget, title: string, expectedHeadRevisionId?: string) =>
-    actions.run(saveRevisionAction, draftPayload(target, { blocks: [], title }, expectedHeadRevisionId));
+    actions
+      .run(saveRevisionAction, draftPayload(target, { blocks: [], title }, expectedHeadRevisionId))
+      .pipe(Effect.map(savedRevision));
 
   const publish = (
     { contentId, variantId }: DraftTarget,

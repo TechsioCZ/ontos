@@ -35,6 +35,7 @@ import { makeContentActions } from '../support/actions.fixture.ts';
 import {
   contentModel,
   draftPayload,
+  savedRevision,
   STOREFRONT_REGISTRATION,
   storefrontAnswers,
   storefrontConfirms,
@@ -94,7 +95,10 @@ const newModel = Effect.fnUntraced(function* newModel() {
     target: { readonly contentId: string; readonly variantId: string },
     document: Document,
     expectedHeadRevisionId?: string,
-  ) => model.actions.run(saveRevisionAction, draftPayload(target, encodedDocument(document), expectedHeadRevisionId));
+  ) =>
+    model.actions
+      .run(saveRevisionAction, draftPayload(target, encodedDocument(document), expectedHeadRevisionId))
+      .pipe(Effect.map(savedRevision));
   /** A variant publishing exactly this document. */
   const publishing = Effect.fnUntraced(function* publishing<Document>(
     document: Document,

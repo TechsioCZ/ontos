@@ -30,6 +30,9 @@ import { forkBackgroundWork } from '../../runtime/background-work.ts';
  * retried on the next pass; it never stops the sweep.
  */
 
+/** Seeded snapshots start at revision zero. Use the same positive sequence for backfills, edits and deletions. */
+export const staffVersionFromZeroBasedRevision = (revision: number): string => String(revision + 1);
+
 /** How long a sweep waits after a pass before it reads the tenants again. */
 export const CORE_SEARCH_STAFF_FIRST_BUILD_INTERVAL = Duration.seconds(30);
 

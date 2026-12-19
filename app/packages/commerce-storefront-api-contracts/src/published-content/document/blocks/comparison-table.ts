@@ -10,7 +10,7 @@ const ColumnKeySchema = BlockIdSchema.check(
 );
 
 export const comparisonColumnFields = {
-  header: boundedText(300),
+  header: Schema.optionalKey(boundedText(300)),
   key: ColumnKeySchema,
   /** The product the whole column describes. */
   subject: Schema.optionalKey(ProductSubjectSchema),
@@ -20,7 +20,7 @@ export const comparisonColumnFields = {
 export const comparisonRowFields = <Spans extends Schema.Constraint>(spans: Spans) =>
   ({
     cells: Schema.Record(Schema.String, spans),
-    label: boundedText(300),
+    label: Schema.optionalKey(boundedText(300)),
     rowId: BlockIdSchema,
     /** The product the row describes. */
     subject: Schema.optionalKey(ProductSubjectSchema),
@@ -40,6 +40,8 @@ export const comparisonTableFields = <
   ({
     caption: Schema.optionalKey(spans),
     columns: Schema.Array(column).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+    /** Rich headers use the same spans and link traversal as body cells. */
+    firstRowIsHeader: Schema.optionalKey(Schema.Literal(true)),
     rows: Schema.Array(row).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
     type: Schema.Literal('comparisonTable'),
   }) as const;

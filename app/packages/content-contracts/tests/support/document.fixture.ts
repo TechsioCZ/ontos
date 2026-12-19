@@ -152,7 +152,9 @@ export const fullDocument = () => ({
       type: 'collectionItem',
     },
   ],
+  coverImage: { alt: 'Guide cover', assetRef: assetRef(36) },
   legal: { context: 'Distance selling', purpose: 'Information duty' },
+  ogImage: { alt: 'Guide preview', assetRef: assetRef(37) },
   seo: {
     entries: [{ field: 'title', subjects: [productRef(33)], text: 'Choosing well' }],
     publisher: { about: 'A shop', contact: 'help@example.org', name: 'Shop', subjects: [productRef(34)] },

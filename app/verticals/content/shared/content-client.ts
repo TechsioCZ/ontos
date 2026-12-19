@@ -45,6 +45,8 @@ export {
 export type { ChangeExternalDomainActionClientOptions } from '../src/api/change-external-domain-action-client.ts';
 // </generated-action-http-client-exports>
 
+export { executeUploadArticleImage } from '../src/api/save-revision-action-client.ts';
+
 export class ContentApiClient extends Context.Service<ContentApiClient, HttpApiClient.ForApi<typeof contentApi>>()(
   '@app/content/shared/content-client/ContentApiClient',
 ) {}

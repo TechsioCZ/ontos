@@ -231,16 +231,18 @@ jobs:
           [[ "$BOOTSTRAP_MODE" != full ]] || args+=(--full)
           [[ "$APPLY_AFFECTED" != true ]] || args+=(--apply-affected)
           bash scripts/plan-ci-without-install.sh "${args[@]}"
-      # A full candidate plan against the demo trunk is the proof a STABLE release accepts (scripts/ci/commit-proof.sh
-      # require-full), so exactly such a run builds the STABLE units that release takes (the stage-units job).
-      - name: Select the STABLE unit builds of a releasable proof
+      # Prove the actual release bundles on demo pushes and on demo candidates. The ordinary Node
+      # artifacts have no Zerops entry. A proven push already ran the candidate gates.
+      - name: Select STABLE unit builds for runtime proof
         id: stage-units
         env:
-          RELEASABLE: >-
-            ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
-            inputs.base-ref == 'demo/sales-crm' && (steps.selection.outputs.mode || steps.changes.outputs.mode) == 'full' }}
+          BUILD_STABLE: >-
+            ${{ !contains(fromJSON('["docs","proven"]'), steps.selection.outputs.mode || steps.changes.outputs.mode) &&
+            ((github.event_name == 'push' && github.ref == 'refs/heads/demo/sales-crm') ||
+            (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/candidate/') &&
+            inputs.base-ref == 'demo/sales-crm')) }}
         run: |
-          if [[ "$RELEASABLE" == true ]]; then shards='[0,1,2,3,4,5,6]'; else shards='[]'; fi
+          if [[ "$BUILD_STABLE" == true ]]; then shards='[0,1,2,3,4,5,6]'; else shards='[]'; fi
           echo "shards=$shards" >>"$GITHUB_OUTPUT"
       # A later push of this exact commit to the base branch skips its gates only when this run compared with the
       # commit that push starts from (scripts/ci/commit-proof.sh). The runs API keeps no dispatch inputs and no job
@@ -1572,6 +1574,98 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  stage-runtime:
+    name: Prove STABLE app runtime
+    needs: [stage-units]
+    if: ${{ !cancelled() && needs.stage-units.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+
+      - name: Download this run's STABLE bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: zerops-units-*
+          path: ${{ runner.temp }}/stable-units
+
+      - name: Import every packaged entry without excluded dependencies
+        working-directory: app
+        run: |
+          for archive in "$RUNNER_TEMP"/stable-units/*/units.tar.zst; do
+            tar --extract --zstd --file "$archive"
+          done
+          mise exec -- node scripts/zerops/prove-app-runtime.mts
+
+  # storefront and shop share one AKROS standalone server. N1 ships its own.
+  storefront-build:
+    name: Build production ${{ matrix.package }}
+    needs: [ci-plan]
+    if: ${{ !cancelled() && needs.ci-plan.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-gate'] == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: akros-storefront, setup: storefront }
+          - { package: n1-storefront, setup: n1 }
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install the app workspace
+        uses: ./.github/actions/install-app
+        with:
+          install-args: --trust-lockfile
+
+      - name: Restore the Next compiler cache
+        id: next-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/${{ matrix.package }}/.next/cache
+          key: next-cache-v2-${{ matrix.package }}-${{ hashFiles('app/pnpm-lock.yaml', 'app/.mise.toml') }}-${{ hashFiles(format('app/{0}/src/**', matrix.package), format('app/{0}/public/**', matrix.package), format('app/{0}/*.ts', matrix.package), format('app/{0}/*.mjs', matrix.package), format('app/{0}/*.json', matrix.package)) }}
+          restore-keys: |
+            next-cache-v2-${{ matrix.package }}-${{ hashFiles('app/pnpm-lock.yaml', 'app/.mise.toml') }}-
+            next-cache-v2-${{ matrix.package }}-
+
+      - name: Build and prove the standalone server as deployed
+        working-directory: app
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SETUP: ${{ matrix.setup }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: bash scripts/zerops/build-storefront.sh "$PACKAGE" "$SETUP"
+
+      - name: Save the Next compiler cache
+        if: steps.next-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/${{ matrix.package }}/.next/cache
+          key: ${{ steps.next-cache.outputs.cache-primary-key }}
+
   # Keep one required check. Selected jobs must succeed and every skipped job must be explicitly planned.
   workspace-gates:
     name: Workspace gates
@@ -1591,6 +1685,8 @@ jobs:
         node-artifact-build,
         node-topology-proof,
         stage-units,
+        stage-runtime,
+        storefront-build,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

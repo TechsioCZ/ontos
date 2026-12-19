@@ -4,6 +4,7 @@ import { boundedText } from '../domain/text.ts';
 import { attributionFields } from './attribution.ts';
 import { SubjectsSchema } from './block-base.ts';
 import { ContentBlockSchema, SourceSchema } from './block.ts';
+import { ContentAssetRefSchema } from './blocks/media-placement.ts';
 import { LegalContextSchema } from './legal.ts';
 import { publisherFields, seoEntryFields, seoFields } from './seo.ts';
 import { blockTargets, dataBlockIdOf, sourceTargets } from './traversal.ts';
@@ -33,10 +34,13 @@ export const AttributionSchema = Schema.Struct({
 });
 export type Attribution = typeof AttributionSchema.Type;
 
+const ArticleImage = Schema.Struct({ alt: boundedText(1000), assetRef: ContentAssetRefSchema });
 const DocumentStructSchema = Schema.Struct({
   attribution: Schema.optionalKey(AttributionSchema),
   blocks: Schema.Array(ContentBlockSchema).check(Schema.isMaxLength(400)),
+  coverImage: Schema.optionalKey(ArticleImage),
   legal: Schema.optionalKey(LegalContextSchema),
+  ogImage: Schema.optionalKey(ArticleImage),
   seo: Schema.optionalKey(SeoSchema),
   title: boundedText(300),
   titleSubjects: Schema.optionalKey(SubjectsSchema),

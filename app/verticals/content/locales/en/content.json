@@ -62,7 +62,12 @@
         "notFound": "Article was not found.",
         "retry": "Try again",
         "language": "Article language",
+        "seoHeading": "Search and sharing",
         "fields": {
+          "linkAddress": "Link address (HTTPS)",
+          "imageAlt": "Alternative text (required)",
+          "imageCaption": "Caption (optional)",
+          "uploading": "Uploading",
           "title": "Title",
           "slug": "Article address (slug)",
           "perex": "Perex",
@@ -108,7 +113,7 @@
           "slugPreviewEmpty": "The address appears after saving."
         },
         "actions": {
-          "save": "Save",
+          "save": "Save draft",
           "saving": "Saving…",
           "saved": "Article was saved.",
           "publish": "Publish",

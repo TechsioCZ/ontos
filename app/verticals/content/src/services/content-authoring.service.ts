@@ -6,6 +6,9 @@ import { CONTENT_DOCUMENT_FORMAT_VERSION } from '@app/content-contracts/document
 import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ProductSubject } from '@app/content-contracts/subject';
+import { storeLinkedMediaImage } from '@app/core-runtime';
+import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
+import { articleImageTarget } from '../domain/article-images.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, count, eq, inArray } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
@@ -87,6 +90,15 @@ const makeService = (transaction: ScopedTransactionExecutor, operationalScope: O
       yield* indexContent(created);
       return { contentId: created.contentId, version: created.version };
     }),
+    stageArticleImage: (variantId: string, actionInvocationId: string, upload: MediaImageUpload) =>
+      storeLinkedMediaImage(transaction, {
+        actionInvocationId,
+        ingestionSource: 'user',
+        mediaAssetId: actionInvocationId,
+        principalId: operationalScope.principalId,
+        target: articleImageTarget(variantId),
+        upload,
+      }).pipe(Effect.catchTag('MediaStoreUnavailable', () => Effect.fail(contentPersistenceUnavailable()))),
     /**
      * The Content under a row lock held to commit, so a version compared here is the version replaced. Referencing the
      * held row never waits, as for variants.

@@ -48,5 +48,15 @@ const execute = Effect.fn('SaveRevisionActionServer.execute')(function* executeS
 });
 
 export const saveRevisionActionApiLive = HttpApiBuilder.group(contentApi, 'saveRevisionAction', (handlers) =>
-  handlers.handle('execute', ({ payload, request }) => execute(payload, request)),
+  handlers
+    .handle('execute', ({ payload, request }) =>
+      execute(payload, request).pipe(
+        Effect.filterOrFail((result) => 'revisionId' in result, saveRevisionActionProblem.internal),
+      ),
+    )
+    .handle('uploadArticleImage', ({ payload, request }) =>
+      execute(payload, request).pipe(
+        Effect.filterOrFail((result) => 'mediaAssetRef' in result, saveRevisionActionProblem.internal),
+      ),
+    ),
 ).pipe(Layer.provide(saveRevisionActionSchemaErrorLive));

@@ -2,6 +2,10 @@
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { ArticleImageApi } from '@app/content-contracts/article-image';
+import { downloadImage } from '../../src/cms/media/media-client.ts';
+import { storeImage } from '../../src/cms/article-client.ts';
+import type { UploadArticleImagePayloadSchema } from '../../shared/action-contracts.ts';
 import { ContentHistoryApi, ContentHistoryResponseSchema } from '@app/content-contracts/content-history';
 import {
   ContentManagementDetailApi,
@@ -91,6 +95,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 let articles: StoredArticle[] = [];
 let listRefused = false;
 type RecordedPayload =
+  | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
   | typeof CreateContentPayloadSchema.Encoded
   | typeof CreateVariantPayloadSchema.Encoded
@@ -216,6 +221,7 @@ const previewResponse = (contentId: string) => {
   });
 };
 
+const ImageApi = ArticleImageApi.prefix('/content-api');
 const ListApi = ContentManagementListApi.prefix('/content-api');
 const DetailApi = ContentManagementDetailApi.prefix('/content-api');
 const HistoryApi = ContentHistoryApi.prefix('/content-api');
@@ -246,6 +252,17 @@ const record = (action: string, payload: RecordedPayload) => {
 
 const network = browserNetwork(
   shellGatewayIssuer({ content: '/content-api' }).application,
+  serveApi(
+    ImageApi,
+    HttpApiBuilder.group(ImageApi, 'articleImage', (group) =>
+      group.handle('execute', ({ payload }) =>
+        Effect.sync(() => {
+          expect(payload).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
+          return { contentBase64: '/9j/', mimeType: 'image/jpeg' as const };
+        }),
+      ),
+    ),
+  ),
   serveApi(
     ListApi,
     HttpApiBuilder.group(ListApi, 'contentManagementList', (group) =>
@@ -303,12 +320,26 @@ const network = browserNetwork(
   serveApi(
     SaveRevision,
     HttpApiBuilder.group(SaveRevision, 'saveRevisionAction', (group) =>
-      group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
-          record('save-revision', payload);
-          return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
-        }),
-      ),
+      group
+        .handle('uploadArticleImage', ({ payload }) =>
+          Effect.sync(() => {
+            record('upload-article-image', payload);
+            return {
+              mediaAssetRef: {
+                moduleId: 'core.media',
+                resourceId: uuid(73),
+                resourceType: 'core.media.asset',
+                tenantId: uuid(74),
+              },
+            } as const;
+          }),
+        )
+        .handle('execute', ({ payload }) =>
+          Effect.sync(() => {
+            record('save-revision', payload);
+            return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
+          }),
+        ),
     ).pipe(Layer.provide(saveRevisionActionSchemaErrorLive)),
   ),
   serveApi(
@@ -404,6 +435,18 @@ const typeInto = (selector: string, value: string) =>
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+const pasteText = (index: number, value: string) =>
+  Effect.gen(function* paste() {
+    yield* waitUntil(() => document.querySelectorAll('[contenteditable="true"]').length === 2);
+    yield* acted(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', value);
+      document
+        .querySelectorAll('[contenteditable="true"]')
+        .item(index)
+        ?.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+    });
+  });
 const rowOf = (title: string) => {
   const row = [...document.querySelectorAll('tbody tr')].find((candidate) => candidate.textContent?.includes(title));
   if (row === undefined) {
@@ -427,6 +470,20 @@ const rowButton = (title: string, label: string) => {
 
 beforeEach(resetFixtures);
 afterEach(unmountAll);
+
+it.live('uploads to the saved variant and reads private bytes through its staff preview', () =>
+  Effect.gen(function* articleImage() {
+    yield* mountEdit(uuid(1));
+    yield* waitUntil(() => text().includes('Perex: Jak vybrat správný šroub'));
+    const owner = { contentId: NEW_ARTICLE, variantId: NEW_VARIANT };
+    const image = { filename: 'dilna.jpg', full: { contentBase64: '/9j/', height: 100, width: 200 } };
+    const ref = yield* storeImage(owner, image);
+    expect(payloadOf('upload-article-image')).toEqual({ ...owner, image });
+    const preview = yield* downloadImage(owner.variantId, ref.resourceId);
+    expect(preview.type).toBe('image/jpeg');
+    expect(preview.size).toBe(3);
+  }).pipe(Effect.provide(network)),
+);
 
 it.live('the list shows the tenant articles with status, address and last change, and no other content', () =>
   Effect.gen(function* listsArticles() {
@@ -504,7 +561,7 @@ it.live('saving an empty article shows the Czech validation and sends no Action'
     expect(sent()).toEqual([]);
     yield* typeInto('#article-title', 'Nový článek o šroubech');
     yield* typeInto('#article-slug', 'Špatná adresa');
-    yield* typeInto('#article-perex', 'Perex.');
+    yield* pasteText(0, 'Perex.');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     expect(text()).toContain('Adresa smí obsahovat jen malá písmena, číslice a pomlčky');
     expect(text()).not.toContain('Zadejte název článku.');
@@ -512,18 +569,17 @@ it.live('saving an empty article shows the Czech validation and sends no Action'
   }).pipe(Effect.provide(network)),
 );
 
-it.live('saving a new article creates the Content, its Tenant variant, the revision and the blog selection', () =>
+it.live('saving a new article creates the Content, its Tenant variant, the revision but not the blog selection', () =>
   Effect.gen(function* saves() {
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek o šroubech');
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
-    yield* typeInto('#article-perex', 'Krátký úvod článku.');
-    yield* acted(() => buttons(editor('body.addParagraph'))[0]?.click());
-    yield* typeInto('#article-block-paragraph-1', 'Text prvního odstavce.');
+    yield* pasteText(0, 'Krátký úvod článku.');
+    yield* pasteText(1, 'Text prvního odstavce.');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => text().includes(editor('actions.saved')));
-    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision', 'change-selection']);
+    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision']);
     expect(payloadOf('create-content')).toEqual({ internalName: 'Nový článek o šroubech', kind: 'ARTICLE' });
     expect(payloadOf('create-variant')).toEqual({ contentId: NEW_ARTICLE, language: 'cs', scope: TENANT });
     expect(payloadOf('save-revision')).toMatchObject({
@@ -537,23 +593,19 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       },
       variantId: NEW_VARIANT,
     });
-    expect(payloadOf('change-selection')).toMatchObject({
-      choice: 'VARIANT',
-      expectedVersion: 0,
-      language: 'cs',
-      target: TENANT,
-      use: { useKey: 'blog-novy-clanek-o-roubech' },
-      variantId: NEW_VARIANT,
-    });
   }).pipe(Effect.provide(network)),
 );
 
-it.live('publishing from the editor saves first and then publishes the saved revision', () =>
+it.live('publishing requires an explicit save and publishes exactly that revision', () =>
   Effect.gen(function* savesThenPublishes() {
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek');
     yield* typeInto('#article-slug', 'novy-clanek');
-    yield* typeInto('#article-perex', 'Perex nového článku.');
+    yield* pasteText(0, 'Perex nového článku.');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes(editor('actions.saved')));
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => text().includes(editor('actions.published')));
@@ -561,9 +613,13 @@ it.live('publishing from the editor saves first and then publishes the saved rev
       'create-content',
       'create-variant',
       'save-revision',
-      'change-selection',
       'publish-revision',
+      'change-selection',
     ]);
+    expect(payloadOf('change-selection')).toMatchObject({
+      use: { useKey: 'blog-novy-clanek' },
+      variantId: NEW_VARIANT,
+    });
     expect(payloadOf('publish-revision')).toEqual({
       contentId: NEW_ARTICLE,
       expectedPublicationVersion: 0,
@@ -581,9 +637,7 @@ it.live('an existing published article opens with its text and unpublishes throu
       () => document.querySelector<HTMLInputElement>('#article-title')?.value === 'Jak vybrat správný šroub',
     );
     expect(document.querySelector<HTMLInputElement>('#article-slug')?.value).toBe('jak-vybrat-sroub');
-    expect(document.querySelector<HTMLTextAreaElement>('#article-perex')?.value).toBe(
-      'Perex: Jak vybrat správný šroub',
-    );
+    yield* waitUntil(() => text().includes('Perex: Jak vybrat správný šroub'));
     expect(text()).toContain('/blog/jak-vybrat-sroub');
     yield* acted(() => buttons(editor('actions.unpublish'))[0]?.click());
     yield* networkIdle;

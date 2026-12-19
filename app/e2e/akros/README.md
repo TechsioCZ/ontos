@@ -33,8 +33,8 @@ trace.
 | `AKROS_URL`                                       | STABLE storefront    | AKROS storefront under test                                |
 | `AKROS_STAFF_URL`                                 | STABLE back office   | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront | N1 storefront of the same environment                      |
-| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`   | back-office login that can read AKROS orders               |
-| `AKROS_STAFF_PASSWORD`                            | required             | its password (order check in `checkout.e2e.ts`)            |
+| `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`   | reads AKROS orders and edits articles                      |
+| `AKROS_STAFF_PASSWORD`                            | required             | its password (order and article checks)                    |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required             | a customer whose e-mail is already verified (sign-in test) |
 
 A missing required variable fails the test that needs it, naming the variable (never its value). Credentials come only
@@ -51,7 +51,8 @@ from the environment.
 | `tests/n1.e2e.ts`       | the N1 storefront home loads with products                                                                                                                                                                                                                                   |
 
 The `akros-next` tag covers ERP minimum and multiple rounding, carrier/payment compatibility, the blog and product XML
-(`tests/requirements.e2e.ts`), plus CSV/XLSX round trips and unknown-code previews (`tests/files.e2e.ts`). DEV runs it
+(`tests/requirements.e2e.ts`), CSV/XLSX round trips and unknown-code previews (`tests/files.e2e.ts`), and the
+article editor and anonymous blog publication lifecycle (`tests/article.e2e.ts`). DEV runs it
 by default. The STABLE job passes `--exclude-tag akros-next`; remove that exclusion and the tags when the release carries
 these features. To run just these guest checks without credentials:
 
@@ -91,7 +92,9 @@ touch emulation): it checks the narrow layout, not touch.
 - The suite places real orders through the shopper UI (one per target per run). STABLE sends them to the Abra company
   `AKROS_WMS_TEST`, which is for testing. It never calls Abra and must not be pointed at an environment that writes to
   the production Abra company `AKROS`.
-- The back office is only read.
+- The article test writes only the reserved `e2e-editor-desktop` and `e2e-editor-mobile` articles. It briefly
+  publishes each on the public blog, then withdraws it and retains the draft for reuse. Do not run two copies of the
+  same target against one environment at once. Other tests only read the back office.
 
 ## CI
 
@@ -119,7 +122,7 @@ It is not `continue-on-error`: nothing reads DEV run conclusions, so a red suite
 
 | Credential                                         | Source                                                                                                              |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `AKROS_STAFF_PASSWORD` (`eshop@akros.demo` on DEV) | the accounts file of the `STABLE_BOOTSTRAP_JSON` secret, the file DEV's accounts are reconciled from                |
+| `AKROS_STAFF_PASSWORD` (`eshop@akros.demo` on DEV) | `members.akros` in the `DEV_EXTRA_ACCOUNTS_JSON` secret                                                             |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD`  | secrets `AKROS_E2E_CUSTOMER_EMAIL`, `AKROS_E2E_CUSTOMER_PASSWORD`: a DEV storefront customer with a verified e-mail |
 
 DEV seeds no storefront shopper, so those two secrets exist only once someone registers one on DEV and verifies the

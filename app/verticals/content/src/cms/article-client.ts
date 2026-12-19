@@ -1,3 +1,4 @@
+import { ContentDocumentSchema } from '@app/content-contracts/document';
 import type { ContentDocument } from '@app/content-contracts/document';
 import { executeContentHistory } from '@app/content-contracts/content-history/client';
 import { executeContentManagementDetail } from '@app/content-contracts/content-management-detail/client';
@@ -15,7 +16,8 @@ import { executeCreateContent } from '../api/create-content-action-client.ts';
 import { executeCreateVariant } from '../api/create-variant-action-client.ts';
 import { executePublishRevision } from '../api/publish-revision-action-client.ts';
 import { executeRenameContent } from '../api/rename-content-action-client.ts';
-import { executeSaveRevision } from '../api/save-revision-action-client.ts';
+import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
+import { executeSaveRevision, executeUploadArticleImage } from '../api/save-revision-action-client.ts';
 import { executeWithdrawPublication } from '../api/withdraw-publication-action-client.ts';
 import {
   ARTICLE_KIND,
@@ -343,6 +345,21 @@ const ensureVariant = Effect.fn('ArticleClient.ensureVariant')(function* ensureV
   } satisfies ArticleVariantState;
 });
 
+export interface MediaOwner {
+  readonly contentId: string;
+  readonly variantId: string;
+}
+export const storeImage = Effect.fn('ArticleClient.storeImage')(function* storeArticleImage(
+  owner: MediaOwner,
+  image: MediaImageUpload,
+) {
+  const auth = yield* actionAuth('upload-article-image');
+  const saved = yield* executeUploadArticleImage({ ...owner, image }, auth.requestCorrelation, {
+    idempotencyKey: auth.idempotencyKey,
+  }).pipe(Effect.mapError(failureOf));
+  return saved.mediaAssetRef;
+});
+
 const saveRevision = Effect.fn('ArticleClient.saveRevision')(function* saveRevisionOf(
   contentId: string,
   variant: ArticleVariantState,
@@ -427,17 +444,19 @@ const selectBlogUse = Effect.fn('ArticleClient.selectBlogUse')(function* selectB
 const upsertBy = <A>(items: readonly A[], next: A, same: (item: A) => boolean): readonly A[] =>
   items.some(same) ? items.map((item) => (same(item) ? next : item)) : [...items, next];
 
-/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision and the blog use. */
+/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision (the blog address changes only on publication). */
 export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(function* saveArticleDraftOf(
   input: SaveArticleDraftInput,
 ) {
   const { draft, language, workspace } = input;
+  const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema, { onExcessProperty: 'error' })(
+    documentFromDraft(draft),
+  ).pipe(Effect.mapError((cause) => ({ cause, status: 422 })));
   const title = draft.title.trim();
   const content = yield* ensureContent(workspace, title);
   const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
   const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
-  const variant = yield* saveRevision(content.contentId, created, documentFromDraft(draft));
-  const selection = yield* selectBlogUse(workspace, variant, draft.slug.trim());
+  const variant = yield* saveRevision(content.contentId, created, document);
   const savedAt = yield* DateTime.now;
   return {
     savedAt,
@@ -446,11 +465,7 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
       contentId: content.contentId,
       contentVersion: content.contentVersion,
       internalName: title,
-      selections: upsertBy(
-        workspace.selections,
-        selection,
-        (item) => item.language === language && item.useKey.startsWith(BLOG_USE_PREFIX),
-      ),
+      selections: workspace.selections,
       variants: upsertBy(workspace.variants, variant, (item) => item.variantId === variant.variantId),
     },
   } satisfies SavedArticle;
@@ -488,6 +503,23 @@ export const publishVariant = Effect.fn('ArticleClient.publishVariant')(function
     },
   } satisfies ArticleVariantState;
 }, Effect.mapError(failureOf));
+
+export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function* publishArticleOf(
+  workspace: ArticleWorkspace,
+  contentId: string,
+  variant: ArticleVariantState,
+  slug: string,
+) {
+  const published = yield* publishVariant(contentId, variant);
+  const selection = yield* selectBlogUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
+  const selections = [
+    ...workspace.selections.filter(
+      (item) => item.language !== variant.language || !item.useKey.startsWith(BLOG_USE_PREFIX),
+    ),
+    selection,
+  ];
+  return { at: yield* DateTime.now, published, selections };
+});
 
 /** Withdraws the variant from the shop; a variant that is not published is left as it is. */
 export const withdrawVariant = Effect.fn('ArticleClient.withdrawVariant')(function* withdrawVariantOf(

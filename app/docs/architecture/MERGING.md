@@ -201,7 +201,7 @@ for this merge only, every row above that would keep those changes out: V3 for t
 - The stage accounts file accepts the workload keys the composition declares, read from `declaredWorkloadKeys`
   in `topology/authorization-catalog.json`, not main's fixed `STAGE_DECLARED_WORKLOAD_KEYS` list (V52).
 - The scope DEV served for every demo key: `scripts/authorization/demo-legacy-scopes.json`, frozen at
-  `928285954f` like main's `legacy-scopes.json` at `d3651ad4ab16`, because DEV releases recorded no scope.
+  `7355104b10` (first at `928285954f`) like main's `legacy-scopes.json` at `d3651ad4ab16`, because DEV releases recorded no scope.
   `legacy-scope.mts` checks it first. Without it main's scope check refused 151 demo declarations (the demo-only
   keys and the 26 main keys whose scope demo changed), and marking them `scope.*` instead would have made each a
   changed declaration on DEV, denied to every non-preset Role until adopted again. A later forward merge whose

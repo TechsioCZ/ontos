@@ -3,7 +3,11 @@ import type {
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriters,
 } from '@app/core-runtime/search/foundation/contracts';
-import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import {
+  staffOwnerFirstBuildSweep,
+  staffVersionFromZeroBasedRevision,
+  withStaffWriterOf,
+} from '@app/core-runtime/search/foundation/staff-first-build';
 import { Effect, Option } from 'effect';
 
 import type { SubjectKind, Tag, TaggingState } from '../../shared/apis/records.ts';
@@ -52,7 +56,7 @@ export const tagStaffIndexEntry = (tag: Tag, legalEntityId: string, revision: nu
   listAccess: { recordKey: tag.id },
   resourceId: tag.id,
   title: tag.name,
-  version: String(revision),
+  version: staffVersionFromZeroBasedRevision(revision),
 });
 
 /** What a tag's entry is made of, so a save that changes none of it writes nothing. */
@@ -97,7 +101,16 @@ export const writeTagStaffEntries = (
         : [upsertTagStaffIndexEntry(tagStaffIndexEntry(tag, legalEntityId, change.revision), scope)],
     ),
     ...change.before.tags.flatMap((tag) =>
-      kept.has(tag.id) ? [] : [tombstoneTagStaffIndexEntry(tag.id, String(change.revision), legalEntityId, scope)],
+      kept.has(tag.id)
+        ? []
+        : [
+            tombstoneTagStaffIndexEntry(
+              tag.id,
+              staffVersionFromZeroBasedRevision(change.revision),
+              legalEntityId,
+              scope,
+            ),
+          ],
     ),
   ];
   return Effect.forEach(

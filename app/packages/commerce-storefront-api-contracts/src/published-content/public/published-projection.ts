@@ -86,6 +86,15 @@ const row = Schema.Struct({ ...comparisonRowFields(spans), subjects });
 const block = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
   Schema.Struct({ ...blockBaseFields, ...fields, subjects });
 
+const articleImage = Schema.optionalKey(
+  Schema.Struct({
+    alt: Schema.String,
+    height: Schema.Int,
+    path: Schema.String.check(Schema.isPattern(/^\/obrazky\/clanky\//u)),
+    width: Schema.Int,
+  }),
+);
+
 /** The blocks a named block can hold. */
 const generalBlocks = [
   block(headingFields),
@@ -95,7 +104,7 @@ const generalBlocks = [
   block(comparisonTableFields(spans, column, row)),
   spans.pipe(questionAnswerFields, block),
   block(testResultFields(spans, source)),
-  spans.pipe(mediaPlacementFields, block),
+  block({ ...mediaPlacementFields(spans), image: articleImage }),
 ] as const;
 
 const publishedAttribution = Schema.Struct({ ...attributionFields(source), subjects });
@@ -149,9 +158,7 @@ export const PublishedDependenciesSchema = Schema.Struct({
  * other Catalog reference here is the stored identity only: `catalogVerification` says Content never asked Catalog, so
  * none of them is a statement that the thing exists, is current, visible or offered.
  *
- * A media placement names a Core Media asset and carries the words written for it. The published reads ask Core Media
- * nothing: no member here says that the asset exists or is usable, grants a download or is an address of one, and the
- * words stay readable whatever becomes of the file. A placement naming a data block is about that block's products too.
+ * Linked article images carry their governed rendition path. An asset reference alone never grants delivery.
  */
 export const PublishedContentSchema = Schema.Struct({
   attribution: Schema.optionalKey(publishedAttribution),
@@ -159,11 +166,13 @@ export const PublishedContentSchema = Schema.Struct({
   catalogVerification: unverified,
   changePosition: ChangePositionSchema,
   contentRef: ContentRefSchema,
+  coverImage: articleImage,
   dependencies: PublishedDependenciesSchema,
   kind: ContentKindSchema,
   language: ContentLanguageSchema,
   legal: Schema.optionalKey(LegalContextSchema),
   matchedTarget: ContentScopeSchema,
+  ogImage: articleImage,
   revisionRef: ContentRevisionRefSchema,
   scope: ContentScopeSchema,
   seo: Schema.optionalKey(

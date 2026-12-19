@@ -60,6 +60,7 @@ const OWNER_INTEGRATION_JOB = 'owner-integration';
 const NODE_TOPOLOGY_PROOF_JOB = 'node-topology-proof';
 /** Builds the STABLE units of a releasable proof (zerops-stage.yml takes them from the proving run). */
 const STAGE_UNITS_JOB = 'stage-units';
+const STAGE_RUNTIME_JOB = 'stage-runtime';
 const WORKSPACE_GATE_JOB = 'workspace-gate';
 const WEIGHTED_SHARD_SCRIPT = 'scripts/ci/rstest-weighted-shard.sh';
 const WORKSPACE_GATES_JOB = 'workspace-gates';
@@ -216,6 +217,8 @@ const GATE_JOBS = [
   NODE_ARTIFACT_BUILD_JOB,
   NODE_TOPOLOGY_PROOF_JOB,
   STAGE_UNITS_JOB,
+  STAGE_RUNTIME_JOB,
+  'storefront-build',
 ] as const;
 const GatedJobsSchema = Schema.Struct({
   env: Schema.Record(Schema.String, Schema.String),
@@ -288,12 +291,19 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
   expect(passes(needs('full', passed, 'failure'))).toBe(false);
   const affected = needs('affected', passed);
   expect(passes(affected)).toBe(true);
+  for (const job of [STAGE_RUNTIME_JOB, 'storefront-build']) {
+    expect(passes({ ...affected, [job]: { result: 'skipped' } }), job).toBe(false);
+  }
   // A job that runs a planned row list passes only as planned: run and green with rows, skipped without.
   for (const [job, output] of PLANNED_ROW_JOBS) {
     expect(passes({ ...affected, [job]: { result: 'skipped' } }), job).toBe(false);
     expect(passes({ ...affected, [job]: { result: 'failure' } }), job).toBe(false);
     const empty = needs('affected', passed);
     empty[CI_PLAN_JOB].outputs[output] = '[]';
+    if (job === STAGE_UNITS_JOB) {
+      expect(passes({ ...empty, [job]: { result: 'skipped' } })).toBe(false);
+      Object.assign(empty, { [STAGE_RUNTIME_JOB]: { result: 'skipped' } });
+    }
     expect(passes({ ...empty, [job]: { result: 'skipped' } }), job).toBe(true);
     expect(passes(empty), job).toBe(false);
     const missingRows = needs('affected', passed);
@@ -332,7 +342,7 @@ it('requires the exact CI plan and rejects missing, failed or unplanned skipped 
     value[CI_PLAN_JOB].outputs.mode = 'scoped';
     return value;
   };
-  const unbuilt = [...testMatrices, ...rowJobs, NODE_ARTIFACT_BUILD_JOB];
+  const unbuilt = [...testMatrices, ...rowJobs, NODE_ARTIFACT_BUILD_JOB, STAGE_RUNTIME_JOB];
   expect(passes(scoped(unbuilt))).toBe(true);
   expect(passes(scoped(unbuilt.filter((gate) => gate !== WORKSPACE_UNIT_JOB)))).toBe(true);
   for (const required of [WORKSPACE_GATE_JOB, STATIC_CONTRACTS_JOB, FORMAT_AND_LINT_JOB]) {

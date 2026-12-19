@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 
 import { BlogOutage } from "@/components/blog-outage";
-import { ContentBlocks } from "@/components/content-blocks";
+import { ArticleImage, ArticleDate, ContentBlocks, Spans } from "@/components/content-blocks";
 import { ContentLink } from "@/components/content-link";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
@@ -57,6 +57,7 @@ export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Me
     Object.fromEntries(languages.map((language) => [language, slug] as const)),
   );
   const title = article.seoTitle ?? article.title;
+  const shareImage = article.ogImage ?? article.coverImage;
   const description = article.seoDescription ?? article.perex;
   return {
     alternates: {
@@ -68,7 +69,23 @@ export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Me
       ),
     },
     description,
-    openGraph: { description, title, type: "article", url: canonical },
+    openGraph: {
+      ...(shareImage && {
+        images: [
+          {
+            alt: shareImage.alt,
+            height: shareImage.height,
+            url: absolute(shareImage.path),
+            width: shareImage.width,
+          },
+        ],
+      }),
+      description: article.shareDescription ?? description,
+      modifiedTime: article.updatedOn,
+      title: article.shareTitle ?? title,
+      type: "article",
+      url: canonical,
+    },
     title,
   };
 };
@@ -110,10 +127,14 @@ const ArticlePage = async ({ params }: ArticlePageProps) => {
       <article className="sf-content-page sf-article" lang={article.language}>
         <header className="sf-content-page__heading">
           <h1>{article.title}</h1>
-          {article.perex === undefined ? null : (
-            <p className="sf-article__perex">{article.perex}</p>
+          <ArticleDate date={article.updatedOn} />
+          {article.lead && (
+            <p className="sf-article__perex">
+              <Spans owner="lead" spans={article.lead} />
+            </p>
           )}
         </header>
+        {article.coverImage && <ArticleImage image={article.coverImage} />}
         <ContentBlocks blocks={article.blocks} />
         <ContentLink
           appearance="ghost"

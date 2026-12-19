@@ -1,18 +1,51 @@
+import { categoryReferenceId } from "@app/merchandise-storefront-contracts/category-reference";
+import { cache } from "react";
+import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
+import { getConfig } from "@/ontos/config";
+import Image from "next/image";
 import type { ReactNode } from "react";
 
 import StoreLink from "@/components/store-link";
 import { articleSlugOf } from "@/ontos/articles";
-import type { ArticleBlock, ArticleSpans } from "@/ontos/articles";
+import type { Article, ArticleBlock, ArticleSpans } from "@/ontos/articles";
 
 type Span = ArticleSpans[number];
 type LinkSpan = Extract<Span, { type: "link" }>;
 
 const HEADINGS = { 2: "h2", 3: "h3", 4: "h4" } as const;
 
-/**
- * Where a link of an article goes on this shop: another article, or a usable external address. A link the storefront
- * cannot place (a Product, Variant or category by its Catalog id, a refused address, other Content) stays plain text.
- */
+// Resolve only records visible in this market; slugs may have changed since publication.
+const categoryPaths = cache(async () => {
+  const { legalEntityId } = getConfig();
+  const tree = await getCategoryTree();
+  return new Map(
+    tree.map(({ id, slug }) => [categoryReferenceId(legalEntityId, id), `/kategorie/${slug}`]),
+  );
+});
+
+const productPath = cache(async (id: string) => {
+  const { model } = await getCatalogPage({ pageSize: 1, productIds: [id] });
+  const product = model.getProductById(id);
+  return product && `/produkt/${product.slug}`;
+});
+
+const CatalogLink = async ({ link }: LinkSpan) => {
+  const { target } = link;
+  let path: string | undefined;
+  try {
+    if (target.type === "productCategory") {
+      const paths = await categoryPaths();
+      path = paths.get(target.productCategoryRef.resourceId);
+    } else if (target.type === "product") {
+      path = await productPath(target.productRef.resourceId);
+    }
+  } catch {
+    // A catalog outage must not take the article down.
+    return link.text;
+  }
+  return path === undefined ? link.text : <StoreLink href={path}>{link.text}</StoreLink>;
+};
+
 const linkHref = ({ link }: LinkSpan): { external: boolean; href: string } | undefined => {
   const { target } = link;
   if (target.type === "external" && target.usable) {
@@ -31,6 +64,9 @@ const SpanText = ({ span }: { span: Span }) => {
       return <strong>{span.text}</strong>;
     }
     return span.emphasis === "emphasis" ? <em>{span.text}</em> : span.text;
+  }
+  if (span.link.target.type === "productCategory" || span.link.target.type === "product") {
+    return <CatalogLink {...span} />;
   }
   const href = linkHref(span);
   if (href === undefined) {
@@ -52,14 +88,156 @@ const SpanText = ({ span }: { span: Span }) => {
 const keyed = <Part,>(owner: string, parts: readonly Part[]) =>
   parts.map((part, position) => ({ key: `${owner}-${position}`, part }));
 
-const Spans = ({ owner, spans }: { owner: string; spans: ArticleSpans }) =>
-  keyed(owner, spans).map(({ key, part }) => <SpanText key={key} span={part} />);
+export const Spans = ({ owner, spans }: { owner: string; spans: ArticleSpans }) => (
+  <span>
+    {keyed(owner, spans).map(({ key, part }) => (
+      <SpanText key={key} span={part} />
+    ))}
+  </span>
+);
 
-/**
- * Headings, paragraphs, lists and banners are the blog's blocks. A media placement names a Core Media asset the
- * storefront has no public address for (D23-G37); product data sheets, procedures, FAQs and placed blocks belong to
- * product and service pages, so the blog leaves them out.
- */
+export const ArticleDate = ({ date }: { date: string | undefined }) => {
+  if (date === undefined) {
+    return null;
+  }
+  const [year, month, day] = date.split("-");
+  return (
+    <small>
+      Aktualizováno{" "}
+      <time dateTime={date}>
+        {Number(day)}. {Number(month)}. {year}
+      </time>
+    </small>
+  );
+};
+
+const Table = ({ block }: { block: Extract<ArticleBlock, { type: "comparisonTable" }> }) => {
+  const labels = block.rows.some((row) => row.label !== undefined || row.unit !== undefined);
+  const headers = block.columns.some(
+    (column) => column.header !== undefined || column.unit !== undefined,
+  );
+  const richHeader = block.firstRowIsHeader ? block.rows[0] : undefined;
+  const renderRow = (row: (typeof block.rows)[number]) => (
+    <tr key={row.rowId}>
+      {labels && (
+        <th scope="row">
+          {row.label}
+          {row.unit !== undefined && ` (${row.unit})`}
+        </th>
+      )}
+      {block.columns.map(({ key }) => {
+        const cell = Object.hasOwn(row.cells, key) ? row.cells[key] : undefined;
+        const value = cell && <Spans owner={key} spans={cell} />;
+        return row === richHeader ? (
+          <th key={key} scope="col">
+            {value}
+          </th>
+        ) : (
+          <td key={key}>{value}</td>
+        );
+      })}
+    </tr>
+  );
+  return (
+    <div className="sf-article-table">
+      <table>
+        {block.caption && (
+          <caption>
+            <Spans owner="caption" spans={block.caption} />
+          </caption>
+        )}
+        {(headers || richHeader) && (
+          <thead>
+            {headers && (
+              <tr>
+                {labels && <th scope="col">Parametr</th>}
+                {block.columns.map((column) => (
+                  <th key={column.key} scope="col">
+                    {column.header}
+                    {column.unit !== undefined && ` (${column.unit})`}
+                  </th>
+                ))}
+              </tr>
+            )}
+            {richHeader && renderRow(richHeader)}
+          </thead>
+        )}
+        <tbody>{block.rows.slice(richHeader ? 1 : 0).map(renderRow)}</tbody>
+      </table>
+    </div>
+  );
+};
+
+const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResult" }> }) => (
+  <aside className="sf-article-banner">
+    {block.testedOn !== undefined && (
+      <p>
+        Datum testu: <time dateTime={block.testedOn}>{block.testedOn}</time>
+      </p>
+    )}
+    {block.method !== undefined && <p>Metoda: {block.method}</p>}
+    {block.conditions !== undefined && <p>Podmínky: {block.conditions}</p>}
+    <p>
+      <Spans owner="findings" spans={block.findings} />
+    </p>
+    {block.source && (
+      <p>
+        Zdroj: {block.source.text}{" "}
+        {block.source.link && <SpanText span={{ link: block.source.link, type: "link" }} />}
+      </p>
+    )}
+  </aside>
+);
+
+export const ArticleImage = ({ image }: { image: NonNullable<Article["coverImage"]> }) => (
+  <Image
+    alt={image.alt}
+    height={image.height}
+    loading="lazy"
+    src={image.path}
+    style={{ height: "auto", maxWidth: "100%" }}
+    unoptimized
+    width={image.width}
+  />
+);
+const Media = ({ block }: { block: Extract<ArticleBlock, { type: "mediaPlacement" }> }) => (
+  <figure>
+    {block.image ? (
+      <ArticleImage image={block.image} />
+    ) : (
+      !block.decorative && <p>Médium není dostupné. {block.alt}</p>
+    )}
+    {block.purpose !== undefined && <p>{block.purpose}</p>}
+    {block.summary && (
+      <p>
+        <Spans owner="summary" spans={block.summary} />
+      </p>
+    )}
+    {block.transcript && (
+      <p>
+        <Spans owner="transcript" spans={block.transcript} />
+      </p>
+    )}
+    {block.caption && (
+      <figcaption>
+        <Spans owner="caption" spans={block.caption} />
+      </figcaption>
+    )}
+  </figure>
+);
+
+const Banner = ({ block }: { block: Extract<ArticleBlock, { type: "banner" }> }) => (
+  <aside className="sf-article-banner">
+    <strong>{block.headline}</strong>
+    {block.text === undefined ? null : (
+      <p>
+        <Spans owner={block.blockId} spans={block.text} />
+      </p>
+    )}
+    {block.link && <SpanText span={{ link: block.link, type: "link" }} />}
+  </aside>
+);
+
 const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
   if (block.type === "heading") {
     const Heading = HEADINGS[block.level];
@@ -83,21 +261,93 @@ const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
       </ul>
     );
   }
+  if (block.type === "procedure") {
+    return (
+      <ol>
+        {keyed(block.blockId, block.steps).map(({ key, part }) => (
+          <li key={key}>
+            <Spans owner={key} spans={part.spans} />
+          </li>
+        ))}
+      </ol>
+    );
+  }
+  if (block.type === "comparisonTable") {
+    return <Table block={block} />;
+  }
+  if (block.type === "testResult") {
+    return <ResultBlock block={block} />;
+  }
+  if (block.type === "mediaPlacement") {
+    return <Media block={block} />;
+  }
+  if (block.type === "questionAnswer") {
+    return (
+      <section className="sf-article-question">
+        <h3>{block.question}</h3>
+        {block.otherPhrasings?.map((phrase) => (
+          <p key={phrase}>{phrase}</p>
+        ))}
+        <p>
+          <Spans owner={block.blockId} spans={block.answer} />
+        </p>
+      </section>
+    );
+  }
+  if (block.type === "blockReference") {
+    const { content } = block;
+    return content.status === "PUBLISHED" ? (
+      <section className="sf-content-section">
+        <h2>{content.title}</h2>
+        {content.blocks.map((part) => (
+          <Block block={part} key={part.blockId} />
+        ))}
+      </section>
+    ) : (
+      <p>Tato část článku není dostupná.</p>
+    );
+  }
   if (block.type === "banner") {
+    return <Banner block={block} />;
+  }
+  if (block.type === "marketing") {
     return (
       <aside className="sf-article-banner">
         <strong>{block.headline}</strong>
-        {block.text === undefined ? null : (
+        {block.sellingArgument && (
           <p>
-            <Spans owner={block.blockId} spans={block.text} />
+            <Spans owner="argument" spans={block.sellingArgument} />
+          </p>
+        )}
+        {block.topicalText && (
+          <p>
+            <Spans owner="topic" spans={block.topicalText} />
           </p>
         )}
       </aside>
     );
   }
-  return null;
+  if (block.type === "collectionItem") {
+    return (
+      <p>
+        <SpanText
+          span={{
+            link: { target: block.target, text: block.label ?? "Položka kolekce" },
+            type: "link",
+          }}
+        />{" "}
+        {block.text && <Spans owner={block.blockId} spans={block.text} />}
+      </p>
+    );
+  }
+  return block satisfies never;
 };
 
 /** An article's body as Content published it, block by block. */
-export const ContentBlocks = ({ blocks }: { blocks: readonly ArticleBlock[] }) =>
-  blocks.map((block) => <Block block={block} key={block.blockId} />);
+export const ContentBlocks = ({ blocks }: { blocks: readonly ArticleBlock[] }) => (
+  <div className="sf-content-section">
+    {blocks.map((block) => (
+      <Block block={block} key={block.blockId} />
+    ))}
+  </div>
+);

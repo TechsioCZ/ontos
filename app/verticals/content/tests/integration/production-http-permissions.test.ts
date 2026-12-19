@@ -519,7 +519,7 @@ describe('Content permissions over the production HTTP assembly', () => {
         yield* makeWorkload(reader, 'commerce.storefront-client');
         expect(yield* statuses(reader)).toEqual(operations.map(() => 403));
         expect(yield* statuses(relayedClient(reader))).toEqual(
-          operations.map(({ machine }) => (machine === true ? 200 : 403)),
+          operations.map(({ admitted, machine }) => (machine === true ? admitted : 403)),
         );
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     300_000,

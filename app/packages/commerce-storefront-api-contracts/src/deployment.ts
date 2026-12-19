@@ -70,6 +70,7 @@ export const STOREFRONT_MARKETS_BUDGET = 10;
  * not a fact of the definition, so it stays here; a route without an entry makes one attempt per declared owner call.
  */
 const ownerAttemptsOf = {
+  'contents.article-image': contentOwnerAttempts,
   'contents.changes': contentOwnerAttempts,
   'contents.list': () => routingOwnerAttempts(false),
   'contents.product-read': () => routingOwnerAttempts(false),
@@ -95,6 +96,7 @@ const declared = (key: ChannelRouteKey) => Option.getOrThrow(Option.fromNullishO
 export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoint>> = Option.getOrThrow(
   Option.liftPredicate(
     {
+      'contents.article-image': declared('contents.article-image'),
       'contents.changes': declared('contents.changes'),
       'contents.list': declared('contents.list'),
       'contents.product-read': declared('contents.product-read'),

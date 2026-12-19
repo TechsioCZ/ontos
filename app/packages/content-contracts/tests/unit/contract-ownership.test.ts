@@ -16,6 +16,7 @@ const PLANNED_READS = [
   'published-content',
   'published-content-set',
   'content-changes',
+  'article-image',
   'published-wording',
   'content-media-current',
 ];

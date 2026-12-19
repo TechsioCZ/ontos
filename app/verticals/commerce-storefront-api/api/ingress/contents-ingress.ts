@@ -4,7 +4,7 @@ import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Aead, Mac } from 'effect/crypto';
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { answerChanges, readLinkedVariantContent } from '../application/read-content.ts';
+import { answerArticleImage, answerChanges, readLinkedVariantContent } from '../application/read-content.ts';
 import { ResourceServices } from '../application/read-page.ts';
 
 export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -17,6 +17,7 @@ export const contentsChannelEntrypoint = defineTenantModuleEntrypoint({
 
 export const contentsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'contents', (handlers) =>
   handlers
+    .handle('article-image', publicRead({ channels: ['B2C'], routeKey: 'contents.article-image' }, answerArticleImage))
     .handle('read', publicRead({ channels: ['B2C'], routeKey: 'contents.read' }, readContent))
     .handle('product-read', publicRead({ channels: ['B2C'], routeKey: 'contents.product-read' }, readProductContent))
     .handle(

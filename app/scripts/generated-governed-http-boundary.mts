@@ -5974,30 +5974,78 @@ const nativeActionGroupRoot = (source: Expression | undefined): Expression | und
   return undefined;
 };
 
-const hasNativeActionExecuteHandler = (root: Expression | undefined): boolean => {
-  if (!oxcMemberCall(root, 'HttpApiBuilder', 'group') || root?.type !== 'CallExpression') {
+const callsActionExecute = (endpoint: Argument | undefined): boolean => {
+  if (endpoint?.type !== 'ArrowFunctionExpression' || endpoint.body.type !== 'CallExpression') {
     return false;
+  }
+  let call = endpoint.body;
+  // A shared Action may narrow its result union for each HTTP operation, but cannot replace the runner.
+  if (call.callee.type === 'MemberExpression') {
+    const [filter] = call.arguments;
+    if (
+      call.optional ||
+      call.callee.optional ||
+      call.callee.computed ||
+      call.callee.property.type !== 'Identifier' ||
+      call.callee.property.name !== 'pipe' ||
+      call.callee.object.type !== 'CallExpression' ||
+      call.arguments.length !== 1 ||
+      filter?.type !== 'CallExpression' ||
+      !oxcMemberCall(filter, 'Effect', 'filterOrFail')
+    ) {
+      return false;
+    }
+    call = call.callee.object;
+  }
+  return !call.optional && call.callee.type === 'Identifier' && call.callee.name === 'execute';
+};
+
+const actionHandlerStep = (
+  call: CallExpression,
+): { readonly method: string; readonly receiver: Expression } | undefined => {
+  const { arguments: args, callee } = call;
+  const [method, endpoint] = args;
+  if (
+    call.optional ||
+    callee.type !== 'MemberExpression' ||
+    callee.optional ||
+    callee.computed ||
+    callee.property.type !== 'Identifier' ||
+    callee.property.name !== 'handle' ||
+    method?.type !== 'Literal' ||
+    !Schema.is(Schema.String)(method.value) ||
+    !callsActionExecute(endpoint)
+  ) {
+    return undefined;
+  }
+  return { method: method.value, receiver: callee.object };
+};
+
+const nativeActionHandlerCount = (root: Expression | undefined): number => {
+  if (!oxcMemberCall(root, 'HttpApiBuilder', 'group') || root?.type !== 'CallExpression') {
+    return 0;
   }
   const handler = root.arguments.at(2);
   if (
     handler?.type !== 'ArrowFunctionExpression' ||
     handler.params.length !== 1 ||
-    handler.params[0]?.type !== 'Identifier' ||
-    handler.body.type !== 'CallExpression' ||
-    !oxcMemberCall(handler.body, handler.params[0].name, 'handle')
+    handler.params[0]?.type !== 'Identifier'
   ) {
-    return false;
+    return 0;
   }
-  const [method, endpoint] = handler.body.arguments;
-  return (
-    method?.type === 'Literal' &&
-    method.value === 'execute' &&
-    endpoint?.type === 'ArrowFunctionExpression' &&
-    endpoint.body.type === 'CallExpression' &&
-    !endpoint.body.optional &&
-    endpoint.body.callee.type === 'Identifier' &&
-    endpoint.body.callee.name === 'execute'
-  );
+  const methods = new Set<string>();
+  let current = handler.body;
+  while (current.type === 'CallExpression') {
+    const step = actionHandlerStep(current);
+    if (step === undefined || methods.has(step.method)) {
+      return 0;
+    }
+    methods.add(step.method);
+    current = step.receiver;
+  }
+  return current.type === 'Identifier' && current.name === handler.params[0].name && methods.has('execute')
+    ? methods.size
+    : 0;
 };
 
 /** The actual governed runner binding flows through the native Effect.fn endpoint and exported group. */
@@ -6011,8 +6059,19 @@ export const hasGeneratedActionHttpRunnerBinding = (source: string, layer: strin
     return false;
   }
   const tokens = tokenizeGovernedClient(source);
+  const handlerCount = nativeActionHandlerCount(
+    nativeActionGroupRoot(
+      ownOxcConstInitializer(
+        parsed.program.body.filter((statement) => statement.type === 'ExportNamedDeclaration'),
+        layer,
+      ),
+    ),
+  );
   if (
-    ['runActionHttp', 'bindActionHttpRunner', 'execute'].some(
+    handlerCount === 0 ||
+    tokens.filter((token) => token.kind === SyntaxKind.Identifier && token.value === 'execute').length !==
+      handlerCount + 1 ||
+    ['runActionHttp', 'bindActionHttpRunner'].some(
       (name) => tokens.filter((token) => token.kind === SyntaxKind.Identifier && token.value === name).length !== 2,
     )
   ) {
@@ -6027,15 +6086,7 @@ export const hasGeneratedActionHttpRunnerBinding = (source: string, layer: strin
   return (
     (outer === undefined || inner === undefined) &&
     nativeActionRunnerCall(outer ?? inner) &&
-    directYieldedActionRun(body) &&
-    hasNativeActionExecuteHandler(
-      nativeActionGroupRoot(
-        ownOxcConstInitializer(
-          parsed.program.body.filter((statement) => statement.type === 'ExportNamedDeclaration'),
-          layer,
-        ),
-      ),
-    )
+    directYieldedActionRun(body)
   );
 };
 

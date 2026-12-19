@@ -31,6 +31,8 @@
     "./external-url": "./src/domain/external-url.ts",
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
+    "./article-image": "./src/apis/article-image.ts",
+    "./article-image/client": "./src/api/article-image-client.ts",
     "./outbox/commerce-content-publication-changed-v1": "./src/outbox/commerce-content-publication-changed-v1.ts",
     "./outbox/commerce-content-selection-changed-v1": "./src/outbox/commerce-content-selection-changed-v1.ts",
     "./published-content": "./src/apis/published-content.ts",
@@ -80,6 +82,7 @@
       "content-media-current",
       "content-revision-preview",
       "content-selection-list",
+      "article-image",
       "published-content",
       "published-content-set",
       "published-wording"

@@ -249,3 +249,221 @@ describe("blog articles from OntOS Content", () => {
     );
   });
 });
+
+const words = (text: string) => [{ text, type: "text" }];
+const reference = (resourceType: string, moduleId = "commerce.content") => ({
+  moduleId,
+  resourceId: outdoor.contentId,
+  resourceType: `${moduleId}.${resourceType}`,
+  tenantId: outdoor.variantId,
+});
+const renderBlocks = async (...blocks: readonly object[]) => {
+  published = [
+    publishedArticle({
+      attribution: { factualUpdatedOn: "2026-05-12", subjects: [] },
+      blocks: blocks.map((block, index) => ({ blockId: `part-${index}`, subjects: [], ...block })),
+      useKey: outdoor.useKey,
+    }),
+  ];
+  const Page = runtime.articlePage.default;
+  const { container } = await runtime.renderPage(
+    <Page params={Promise.resolve({ slug: "venkovni-srouby" })} />,
+  );
+  const article = container.querySelector(".sf-article");
+  if (!article) {
+    throw new Error("Article unavailable");
+  }
+  return article;
+};
+
+it("keeps emphasis, escaped text and refused link wording in the lead, and heading levels in order", async () => {
+  const article = await renderBlocks(
+    {
+      spans: [
+        { emphasis: "emphasis", text: "<script>", type: "text" },
+        { link: { target: { type: "external", usable: false }, text: "odkaz" }, type: "link" },
+      ],
+      type: "paragraph",
+    },
+    ...[2, 3, 4].map((level) => ({ level, text: `Nadpis ${level}`, type: "heading" })),
+  );
+  expect(article.querySelector(".sf-article__perex em")?.textContent).toBe("<script>");
+  expect(article.querySelector(".sf-article__perex")?.textContent).toBe("<script>odkaz");
+  expect(article.querySelector(".sf-article__perex :is(a,script)")).toBeNull();
+  expect(article.querySelector("time")?.textContent).toBe("12. 5. 2026");
+  expect([...article.querySelectorAll("h2,h3,h4")].map((node) => node.tagName)).toEqual([
+    "H2",
+    "H3",
+    "H4",
+  ]);
+});
+
+it("numbers procedure steps in authored order", async () => {
+  const article = await renderBlocks({
+    steps: [{ spans: words("Vrtat") }, { spans: words("Upevnit") }],
+    type: "procedure",
+  });
+  expect([...article.querySelectorAll("ol li")].map((node) => node.textContent)).toEqual([
+    "Vrtat",
+    "Upevnit",
+  ]);
+});
+
+it("aligns sparse comparison values by column key and keeps both units", async () => {
+  const article = await renderBlocks({
+    caption: words("Rozměry"),
+    columns: [
+      { header: "A", key: "a", subjects: [] },
+      { header: "B", key: "b", subjects: [], unit: "mm" },
+    ],
+    rows: [
+      { cells: { b: words("25") }, label: "Délka", rowId: "length", subjects: [], unit: "mm" },
+    ],
+    type: "comparisonTable",
+  });
+  expect(article.querySelector("caption")?.textContent).toBe("Rozměry");
+  expect(article.querySelector("th:last-child")?.textContent).toBe("B (mm)");
+  expect([...article.querySelectorAll("tbody tr > *")].map((node) => node.textContent)).toEqual([
+    "Délka (mm)",
+    "",
+    "25",
+  ]);
+});
+
+it("shows alternate questions alongside their answer", async () => {
+  const article = await renderBlocks({
+    answer: words("Opatrně."),
+    otherPhrasings: ["Jak na to?"],
+    question: "Jak?",
+    type: "questionAnswer",
+  });
+  expect(article.querySelector("section")?.textContent).toBe("Jak?Jak na to?Opatrně.");
+});
+
+it("retains test context and links the allowed source", async () => {
+  const article = await renderBlocks({
+    conditions: "Sucho",
+    findings: words("Vyhovuje"),
+    method: "Tah",
+    source: {
+      link: {
+        target: { type: "external", url: "https://www.akros.cz/", usable: true },
+        text: "Protokol",
+      },
+      text: "Laboratoř",
+    },
+    testedOn: "2026-01-02",
+    type: "testResult",
+  });
+  expect(article.querySelector("aside")?.textContent).toMatch(
+    /2026-01-02.*Tah.*Sucho.*Vyhovuje.*Laboratoř.*Protokol/u,
+  );
+  expect(article.querySelector("aside a")?.getAttribute("href")).toBe("https://www.akros.cz/");
+});
+
+it("renders governed images in the list, detail, social preview and body", async () => {
+  const coverImage = { alt: "Kryt", height: 200, path: "/obrazky/clanky/cover/full", width: 400 };
+  const ogImage = { ...coverImage, path: "/obrazky/clanky/share/full" };
+  published = [publishedArticle({ coverImage, ogImage, useKey: outdoor.useKey })];
+  const Blog = runtime.listPage.default;
+  const { default: Page, generateMetadata } = runtime.articlePage;
+  const params = Promise.resolve({ slug: "venkovni-srouby" });
+  const list = await runtime.renderPage(<Blog />);
+  const detail = await runtime.renderPage(<Page params={params} />);
+  expect(list.container.querySelector('.sf-blog-card img[alt="Kryt"]')?.getAttribute("src")).toBe(
+    coverImage.path,
+  );
+  expect(detail.container.querySelector('.sf-article img[alt="Kryt"]')?.getAttribute("src")).toBe(
+    coverImage.path,
+  );
+  const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
+  expect(metadata.openGraph?.images).toMatchObject([{ url: `https://shop.test${ogImage.path}` }]);
+  const article = await renderBlocks({
+    alt: "Kryt",
+    assetRef: reference("asset", "core.media"),
+    image: coverImage,
+    type: "mediaPlacement",
+  });
+  expect(
+    article
+      .querySelector('figure img[width="400"][height="200"][loading="lazy"]')
+      ?.getAttribute("src"),
+  ).toBe(coverImage.path);
+});
+
+it("publishes the media wording without treating an asset identity as a file grant", async () => {
+  const article = await renderBlocks({
+    alt: "Šroub",
+    assetRef: reference("asset", "core.media"),
+    caption: words("Obrázek 1"),
+    summary: words("Detail"),
+    transcript: words("Přepis"),
+    type: "mediaPlacement",
+  });
+  expect(article.querySelector("figure")?.textContent).toContain("ŠroubDetailPřepisObrázek 1");
+  expect(article.querySelector("figcaption")?.textContent).toBe("Obrázek 1");
+  expect(article.querySelector("figure img")).toBeNull();
+});
+
+it("expands the public reference and explains an unavailable slot", async () => {
+  const ref = {
+    blockVariantRef: reference("content-variant"),
+    contentRef: reference("content"),
+    type: "blockReference",
+  };
+  const article = await renderBlocks(
+    {
+      ...ref,
+      content: {
+        blocks: [{ blockId: "step", spans: words("Utáhnout"), subjects: [], type: "paragraph" }],
+        revisionRef: reference("content-revision"),
+        status: "PUBLISHED",
+        title: "Montáž",
+        titleSubjects: [],
+      },
+    },
+    { ...ref, content: { reason: "WITHDRAWN", status: "UNAVAILABLE" } },
+  );
+  expect(article.querySelector("section")?.textContent).toBe("MontážUtáhnout");
+  expect(article.textContent).toContain("Tato část článku není dostupná.");
+});
+
+it("places a published category reference only in the current company's live tree", async () => {
+  const { categoryReferenceId } =
+    await import("@app/merchandise-storefront-contracts/category-reference");
+  const { getConfig } = await import("@/ontos/config");
+  const { fixtureCategories } = await import("../support/catalog-fixture");
+  const catalog = await import("@/ontos/catalog-server");
+  const tree = vi
+    .spyOn(catalog, "getCategoryTree")
+    .mockResolvedValue([{ ...fixtureCategories[0], id: "290", slug: "din-933" }]);
+  const category = (company: string, text: string) => ({
+    link: {
+      target: {
+        productCategoryRef: {
+          moduleId: "commerce.catalog",
+          resourceId: categoryReferenceId(company, "290"),
+          resourceType: "commerce.catalog.product-category",
+          tenantId: "a9de836a-96c4-446b-9473-310186b906bb",
+        },
+        type: "productCategory",
+        verification: "NOT_VERIFIED_BY_CONTENT",
+      },
+      text,
+    },
+    type: "link",
+  });
+  try {
+    const article = await renderBlocks({
+      spans: [
+        category(getConfig().legalEntityId, "Šrouby"),
+        category("d4f137d5-d089-4345-b7de-72a2d8a3ed10", "Jiná firma"),
+      ],
+      type: "paragraph",
+    });
+    expect(article.querySelector('a[href="/cs/kategorie/din-933"]')?.textContent).toBe("Šrouby");
+    expect(article.textContent).toContain("Jiná firma");
+  } finally {
+    tree.mockRestore();
+  }
+});

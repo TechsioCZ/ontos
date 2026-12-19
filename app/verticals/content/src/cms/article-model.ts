@@ -1,5 +1,7 @@
+import { SecureRandom } from 'effect/crypto';
 import type { PublicationState } from '@app/content-contracts/content';
 import type { ContentDocument } from '@app/content-contracts/document';
+import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import type { ContentBlock } from '@app/content-contracts/document/block';
 import { spanText } from '@app/content-contracts/document/inline';
 import type { ContentScope } from '@app/content-contracts/scope';
@@ -14,12 +16,7 @@ export const ARTICLE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 export const ARTICLE_SLUG_MAX_LENGTH = 115;
 const TITLE_MAX = 300;
 const TEXT_MAX = 10_000;
-const HEADING_MAX = 1000;
 const SEO_MAX = 1000;
-
-export const ArticleHeadingLevelSchema = Schema.Literals([2, 3, 4]);
-export type ArticleHeadingLevel = typeof ArticleHeadingLevelSchema.Type;
-export const articleHeadingLevels = ArticleHeadingLevelSchema.literals;
 
 export const ArticleStatusSchema = Schema.Literals(['published', 'withdrawn', 'draft']);
 export type ArticleStatus = typeof ArticleStatusSchema.Type;
@@ -27,45 +24,17 @@ export type ArticleStatus = typeof ArticleStatusSchema.Type;
 type Seo = NonNullable<ContentDocument['seo']>;
 type SeoEntry = Seo['entries'][number];
 
-type HeadingBlock = Extract<ContentBlock, { readonly type: 'heading' }>;
-type ParagraphBlock = Extract<ContentBlock, { readonly type: 'paragraph' }>;
-type BulletListBlock = Extract<ContentBlock, { readonly type: 'bulletList' }>;
-
-/** One block of the article body as the editor shows it. `original` keeps links and attribution of untouched text. */
-export type ArticleBodyBlock =
-  | {
-      readonly id: string;
-      readonly kind: 'heading';
-      readonly level: ArticleHeadingLevel;
-      readonly original: HeadingBlock | null;
-      readonly text: string;
-    }
-  | {
-      readonly id: string;
-      readonly kind: 'paragraph';
-      readonly original: ParagraphBlock | null;
-      readonly text: string;
-    }
-  | {
-      readonly id: string;
-      readonly items: readonly string[];
-      readonly kind: 'bulletList';
-      readonly original: BulletListBlock | null;
-    }
-  | {
-      readonly block: ContentBlock;
-      readonly id: string;
-      readonly kind: 'preserved';
-    };
+type Paragraph = Extract<ContentBlock, { type: 'paragraph' }>;
 
 export interface ArticleDraft {
-  readonly body: readonly ArticleBodyBlock[];
+  readonly body: readonly ContentBlock[];
   /** What the document carries beside title, blocks and SEO (attribution, legal context): saved back as it was. */
   readonly extra: Omit<ContentDocument, 'blocks' | 'seo' | 'title'>;
-  readonly perex: string;
+  readonly perex: Paragraph;
+  readonly perexIndex: number;
   readonly seoDescription: string;
-  /** SEO entries the editor does not edit (summary, share texts), saved back as they were. */
-  readonly seoOtherEntries: readonly SeoEntry[];
+  /** Keep entry order and subjects when updating individual search texts. */
+  readonly seoEntries: readonly SeoEntry[];
   readonly seoPublisher: Seo['publisher'] | null;
   readonly seoTitle: string;
   readonly slug: string;
@@ -81,42 +50,24 @@ export interface ArticleDraftIssue {
 export const emptyArticleDraft = (): ArticleDraft => ({
   body: [],
   extra: {},
-  perex: '',
+  perex: { blockId: 'perex', spans: [], type: 'paragraph' },
+  perexIndex: 0,
   seoDescription: '',
-  seoOtherEntries: [],
+  seoEntries: [],
   seoPublisher: null,
   seoTitle: '',
   slug: '',
   title: '',
 });
 
-const textOfSpans = (spans: Parameters<typeof spanText>[0]): string => spanText(spans).trim();
-const plainSpans = (text: string) => [{ text: text.trim(), type: 'text' as const }];
-
-const bodyBlockOf = (block: ContentBlock, id: string): ArticleBodyBlock => {
-  if (block.type === 'heading') {
-    return { id, kind: 'heading', level: block.level, original: block, text: block.text };
-  }
-  if (block.type === 'paragraph') {
-    return { id, kind: 'paragraph', original: block, text: textOfSpans(block.spans) };
-  }
-  if (block.type === 'bulletList') {
-    return { id, items: block.items.map((spans) => textOfSpans(spans)), kind: 'bulletList', original: block };
-  }
-  return { block, id, kind: 'preserved' };
-};
-
 /** The editor's view of a stored document: the first paragraph is the perex, every other block is the body. */
 export const draftFromDocument = (document: ContentDocument): ArticleDraft => {
   const perexIndex = document.blocks.findIndex((block) => block.type === 'paragraph');
-  const perexBlock = Option.fromNullishOr(document.blocks[perexIndex]);
-  const perex = Option.match(perexBlock, {
-    onNone: () => '',
-    onSome: (block) => (block.type === 'paragraph' ? textOfSpans(block.spans) : ''),
-  });
-  const body = document.blocks.flatMap((block, index) =>
-    index === perexIndex ? [] : [bodyBlockOf(block, `block-${index}`)],
-  );
+  const perex = document.blocks.find((block) => block.type === 'paragraph') ?? {
+    ...emptyArticleDraft().perex,
+    blockId: `b-${SecureRandom.uuidV4Unsafe()}`,
+  };
+  const body = document.blocks.filter((_, index) => index !== perexIndex);
   const entries = document.seo?.entries ?? [];
   const entryText = (field: SeoEntry['field']) => entries.find((entry) => entry.field === field)?.text ?? '';
   const { blocks: _blocks, seo: _seo, title: _title, ...extra } = document;
@@ -124,8 +75,9 @@ export const draftFromDocument = (document: ContentDocument): ArticleDraft => {
     body,
     extra,
     perex,
+    perexIndex: Math.max(0, perexIndex),
     seoDescription: entryText('description'),
-    seoOtherEntries: entries.filter((entry) => entry.field !== 'title' && entry.field !== 'description'),
+    seoEntries: entries,
     seoPublisher: document.seo?.publisher ?? null,
     seoTitle: entryText('title'),
     slug: '',
@@ -133,79 +85,33 @@ export const draftFromDocument = (document: ContentDocument): ArticleDraft => {
   };
 };
 
-/** Untouched text keeps its stored spans (links); changed text becomes plain text. */
-const spansFor = (original: ParagraphBlock['spans'] | null, text: string) =>
-  original !== null && textOfSpans(original) === text.trim() ? original : plainSpans(text);
-
-const extrasOf = (original: ContentBlock | null) => {
-  const claimOrigin = Option.fromNullishOr(
-    original !== null && 'claimOrigin' in original ? original.claimOrigin : null,
-  );
-  const subjects = Option.fromNullishOr(original !== null && 'subjects' in original ? original.subjects : null);
-  return { ...Record.getSomes({ claimOrigin }), ...Record.getSomes({ subjects }) };
-};
-
-const writtenBlock = (
-  block: Exclude<ArticleBodyBlock, { readonly kind: 'preserved' }>,
-  blockId: string,
-): ContentBlock => {
-  if (block.kind === 'heading') {
-    return { ...extrasOf(block.original), blockId, level: block.level, text: block.text.trim(), type: 'heading' };
-  }
-  if (block.kind === 'paragraph') {
-    return {
-      ...extrasOf(block.original),
-      blockId,
-      spans: spansFor(block.original?.spans ?? null, block.text),
-      type: 'paragraph',
-    };
-  }
-  return {
-    ...extrasOf(block.original),
-    blockId,
-    items: block.items.map((item, index) => spansFor(block.original?.items[index] ?? null, item)),
-    type: 'bulletList',
-  };
-};
-
-/** Fresh ids for the blocks the editor wrote; a preserved block keeps its own, so no two blocks share one. */
-const writtenBodyBlocks = (body: readonly ArticleBodyBlock[]): readonly ContentBlock[] => {
-  const reserved = new Set([
-    'perex',
-    ...body.flatMap((block) => (block.kind === 'preserved' ? [block.block.blockId] : [])),
-  ]);
-  return body.map((block, index) => {
-    if (block.kind === 'preserved') {
-      return block.block;
-    }
-    const preferred = `b${index + 1}`;
-    const blockId = Arr.range(0, body.length)
-      .map((suffix) => (suffix === 0 ? preferred : `${preferred}-${suffix}`))
-      .find((candidate) => !reserved.has(candidate));
-    const chosen = blockId ?? `${preferred}-${reserved.size}`;
-    reserved.add(chosen);
-    return writtenBlock(block, chosen);
-  });
-};
-
 const seoOf = (draft: ArticleDraft): ContentDocument['seo'] | null => {
-  const title = draft.seoTitle.trim();
-  const description = draft.seoDescription.trim();
-  const entries: readonly SeoEntry[] = [
-    ...(title === '' ? [] : [{ field: 'title' as const, text: title }]),
-    ...(description === '' ? [] : [{ field: 'description' as const, text: description }]),
-    ...draft.seoOtherEntries,
-  ];
+  const changes = { description: draft.seoDescription.trim(), title: draft.seoTitle.trim() };
+  const entries = draft.seoEntries.flatMap<SeoEntry>((entry) => {
+    if (entry.field !== 'title' && entry.field !== 'description') {
+      return [entry];
+    }
+    const text = changes[entry.field];
+    return text === '' ? [] : [{ ...entry, text }];
+  });
+  for (const field of ['title', 'description'] as const) {
+    if (changes[field] !== '' && !entries.some((entry) => entry.field === field)) {
+      entries.push({ field, text: changes[field] });
+    }
+  }
   if (entries.length === 0 && draft.seoPublisher === null) {
     return null;
   }
   return { entries, ...Record.getSomes({ publisher: Option.fromNullOr(draft.seoPublisher) }) };
 };
 
-/** The document the draft saves: the perex first, then the body, in the shape the storefront renders. */
 export const documentFromDraft = (draft: ArticleDraft): ContentDocument => ({
   ...draft.extra,
-  blocks: [{ blockId: 'perex', spans: plainSpans(draft.perex), type: 'paragraph' }, ...writtenBodyBlocks(draft.body)],
+  blocks: [
+    ...draft.body.slice(0, draft.perexIndex),
+    ...(draft.perex.spans.length > 0 ? [draft.perex] : []),
+    ...draft.body.slice(draft.perexIndex),
+  ],
   ...Record.getSomes({ seo: Option.fromNullOr(seoOf(draft)) }),
   title: draft.title.trim(),
 });
@@ -222,9 +128,6 @@ export const articleSlugOfUseKey = (useKey: string): Option.Option<string> => {
 export const articleLanguagesFor = (languages: readonly string[]): readonly string[] => [
   ...new Set([...ARTICLE_LANGUAGES, ...languages]),
 ];
-
-const BLOCK_REQUIRED = 'block.required';
-const BLOCK_TOO_LONG = 'block.tooLong';
 
 const tooLong = (value: string, maximum: number): boolean => value.trim().length > maximum;
 
@@ -245,22 +148,21 @@ const slugIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => {
     : [];
 };
 
-const blockIssues = (block: ArticleBodyBlock): readonly ArticleDraftIssue[] => {
-  if (block.kind === 'preserved') {
+const blockIssues = (block: ContentBlock): readonly ArticleDraftIssue[] => {
+  if (Option.isSome(Schema.decodeUnknownOption(ContentBlockSchema)(block))) {
     return [];
   }
-  if (block.kind === 'bulletList') {
-    if (block.items.every((item) => item.trim() === '')) {
-      return [{ code: 'list.required', field: block.id }];
-    }
-    return block.items.some((item) => tooLong(item, TEXT_MAX)) ? [{ code: BLOCK_TOO_LONG, field: block.id }] : [];
+  const empty =
+    block.type === 'heading'
+      ? block.text.trim() === ''
+      : block.type === 'paragraph' && spanText(block.spans).trim() === '';
+  const emptyItem =
+    (block.type === 'bulletList' && block.items.some((item) => spanText(item).trim() === '')) ||
+    (block.type === 'procedure' && block.steps.some((step) => spanText(step.spans).trim() === ''));
+  if (emptyItem) {
+    return [{ code: 'list.required', field: block.blockId }];
   }
-  if (block.text.trim() === '') {
-    return [{ code: BLOCK_REQUIRED, field: block.id }];
-  }
-  return tooLong(block.text, block.kind === 'heading' ? HEADING_MAX : TEXT_MAX)
-    ? [{ code: BLOCK_TOO_LONG, field: block.id }]
-    : [];
+  return [{ code: empty ? 'block.required' : 'block.tooLong', field: block.blockId }];
 };
 
 const seoIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => [
@@ -272,7 +174,7 @@ const seoIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => [
 export const articleDraftIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => [
   ...requiredText('title', draft.title, TITLE_MAX, 'title'),
   ...slugIssues(draft),
-  ...requiredText('perex', draft.perex, TEXT_MAX, 'perex'),
+  ...requiredText('perex', spanText(draft.perex.spans), TEXT_MAX, 'perex'),
   ...seoIssues(draft),
   ...draft.body.flatMap(blockIssues),
 ];
@@ -354,3 +256,15 @@ export const formatContentDate = (instant: Option.Option<DateTime.Utc>, language
       return format.format(DateTime.toDateUtc(value));
     },
   });
+
+export type ArticleImage = NonNullable<ContentDocument['coverImage']>;
+export const ImageFieldSchema = Schema.Literals(['coverImage', 'ogImage']);
+export type ImageField = typeof ImageFieldSchema.Type;
+
+export const withArticleImage = (draft: ArticleDraft, field: ImageField, image: ArticleImage | null): ArticleDraft => {
+  const { [field]: _previous, ...rest } = draft.extra;
+  return { ...draft, extra: image === null ? rest : { ...rest, [field]: image } };
+};
+
+// An absent override follows the cover, including after a replacement or removal.
+export const sharingImage = ({ extra }: ArticleDraft) => extra.ogImage ?? extra.coverImage;

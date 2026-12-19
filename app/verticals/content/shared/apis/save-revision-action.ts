@@ -5,6 +5,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import { HttpApiMiddleware } from 'effect/http-api';
+import { UploadArticleImagePayloadSchema, UploadArticleImageResultSchema } from '../action-contracts.ts';
 import { SaveRevisionPayloadSchema, SaveRevisionResultSchema } from '../actions/save-revision.ts';
 
 export { SaveRevisionPayloadSchema } from '../actions/save-revision.ts';
@@ -150,6 +151,11 @@ export const saveRevisionActionGroupDefinition = HttpApiGroup.make('saveRevision
       error: actionErrors,
       payload: Schema.toEncoded(SaveRevisionPayloadSchema),
       success: SaveRevisionResultSchema,
+    }),
+    HttpApiEndpoint.post('uploadArticleImage', '/content/actions/upload-article-image', {
+      error: actionErrors,
+      payload: Schema.toEncoded(UploadArticleImagePayloadSchema),
+      success: UploadArticleImageResultSchema,
     }),
   )
   .middleware(SaveRevisionActionSchemaErrorMiddleware);

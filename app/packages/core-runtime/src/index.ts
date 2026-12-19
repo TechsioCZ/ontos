@@ -1506,6 +1506,7 @@ export {
 export type { MediaDocumentMimeType, MediaDocumentUpload } from './media/media-document-contract.ts';
 export {
   readLinkedMediaDocument,
+  linkedImageDimensions,
   readLinkedMediaRendition,
   relinkMediaToResource,
   storeLinkedMediaDocument,
