@@ -6,6 +6,8 @@ import { expect, it } from 'effect-rstest';
 
 import { ownerRefused } from '../search-local/outcomes.mts';
 import {
+  NOTICE_DUE_NEED,
+  NOTICE_KEY_NEED,
   awaitNotice,
   businessQuestion,
   judgeExactListing,
@@ -183,26 +185,43 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
   }).pipe(Effect.provide(ProofRecorderLive)),
 );
 
-it('credits the enrolment notice only with an answer received before the periodic reconciliation fell due', () => {
+it('credits the enrolment notice only with an answer received 30 s before the periodic reconciliation fell due', () => {
   const grant = 1_800_000_000_000;
   const notice = {
     dueAtMs: Option.some(grant + 600_000),
-    limitMs: 300_000,
+    keyed: true,
     servedAtMs: Option.some(grant + 20_000),
     startedAtMs: grant,
   };
   expect(judgeNotice(notice)).toMatchObject({ fields: { dueInMs: 600_000, servedInMs: 20_000 }, verdict: 'PASS' });
-  // The whole bound passed before the periodic reconciliation was due and A was not answered: the notice failed.
+  // The bound is Search's due time, not --company-timeout-seconds: a late answer still before it counts.
+  expect(judgeNotice({ ...notice, servedAtMs: Option.some(grant + 569_999) }).verdict).toBe('PASS');
+  // No answer although the due time lay five minutes or more after the grant: the notice failed.
   expect(judgeNotice({ ...notice, servedAtMs: Option.none() }).verdict).toBe('FAIL');
-  expect(judgeNotice({ ...notice, servedAtMs: Option.some(grant + 300_000) }).verdict).toBe('FAIL');
-  // The periodic reconciliation fell due inside the bound: only an answer before it counts.
-  const early = { ...notice, dueAtMs: Option.some(grant + 60_000) };
+  const atLead = { ...notice, dueAtMs: Option.some(grant + 300_000) };
+  expect(judgeNotice({ ...atLead, servedAtMs: Option.none() }).verdict).toBe('FAIL');
+  // An answer in the last 30 s before the due time may be the periodic pass's own: never credited.
+  expect(judgeNotice({ ...notice, servedAtMs: Option.some(grant + 570_000) }).verdict).toBe('FAIL');
+  // A due time under five minutes after the grant credits an early answer but cannot fail a missing one.
+  const early = { ...notice, dueAtMs: Option.some(grant + 299_999) };
   expect(judgeNotice({ ...early, servedAtMs: Option.some(grant + 30_000) }).verdict).toBe('PASS');
-  expect(judgeNotice({ ...early, servedAtMs: Option.some(grant + 60_000) }).verdict).toBe('BLOCKED');
-  expect(judgeNotice({ ...early, servedAtMs: Option.none() }).verdict).toBe('BLOCKED');
+  expect(judgeNotice({ ...early, servedAtMs: Option.some(grant + 269_999) }).verdict).toBe('BLOCKED');
+  expect(judgeNotice({ ...early, servedAtMs: Option.none() })).toMatchObject({
+    expected: NOTICE_DUE_NEED,
+    verdict: 'BLOCKED',
+  });
   // No due time read, or one already due at the grant: nothing tells the notice apart.
-  expect(judgeNotice({ ...notice, dueAtMs: Option.none() }).verdict).toBe('BLOCKED');
+  expect(judgeNotice({ ...notice, dueAtMs: Option.none() })).toMatchObject({
+    expected: NOTICE_DUE_NEED,
+    verdict: 'BLOCKED',
+  });
   expect(judgeNotice({ ...notice, dueAtMs: Option.some(grant) }).verdict).toBe('BLOCKED');
+  // Without the projection key no due time is read, and the reason names the key.
+  expect(judgeNotice({ ...notice, dueAtMs: Option.none(), keyed: false })).toMatchObject({
+    expected: NOTICE_KEY_NEED,
+    verdict: 'BLOCKED',
+  });
+  expect(NOTICE_KEY_NEED).toContain('--projection-key');
 });
 
 /** A's listing: Search has no index for A until `fromMs` after the grant, then A's own index answers it, empty. */
@@ -210,22 +229,32 @@ const answeredFrom = (startedAtMs: number, fromMs: number) =>
   Clock.currentTimeMillis.pipe(
     Effect.map((now) => (now - startedAtMs >= fromMs ? listing([]) : refused('SEARCH_UNAVAILABLE', 'x', 503))),
   );
-const awaitAnswer = (fromMs: number, dueInMs: number) =>
+/** One wait for A from the grant; a due time `dueInMs` after it, none without the projection key. */
+const awaitAnswer = (fromMs: number, dueInMs: Option.Option<number>) =>
   Effect.gen(function* wait() {
     const startedAtMs = yield* Clock.currentTimeMillis;
-    yield* awaitNotice(Duration.seconds(300), answeredFrom(startedAtMs, fromMs), [], {
-      dueAtMs: Option.some(startedAtMs + dueInMs),
+    yield* awaitNotice(answeredFrom(startedAtMs, fromMs), [], {
+      dueAtMs: Option.map((inMs: number) => startedAtMs + inMs)(dueInMs),
+      keyed: Option.isSome(dueInMs),
       startedAtMs,
     });
   });
 
-it.effect('polls A once a second with no request and stops at the bound or the periodic reconciliation', () =>
+it.effect('polls A once a second with no request until 30 s before the periodic reconciliation falls due', () =>
   Effect.gen(function* notice() {
+    const due = Option.some(600_000);
     const fiber = yield* Effect.all(
       [
-        awaitAnswer(20_000, 600_000),
-        awaitAnswer(Number.POSITIVE_INFINITY, 600_000),
-        awaitAnswer(Number.POSITIVE_INFINITY, 60_000),
+        awaitAnswer(20_000, due),
+        // Later than any short --company-timeout-seconds, still well before the due time: the notice served A.
+        awaitAnswer(400_000, due),
+        // Never answered, or only in the last 30 s before the due time: the notice did not serve A.
+        awaitAnswer(Number.POSITIVE_INFINITY, due),
+        awaitAnswer(580_000, due),
+        // Due a minute after the grant: too soon to fail the notice.
+        awaitAnswer(Number.POSITIVE_INFINITY, Option.some(60_000)),
+        // Without the projection key A is not asked at all.
+        awaitAnswer(0, Option.none()),
       ],
       { discard: true },
     ).pipe(Effect.forkChild);
@@ -234,8 +263,11 @@ it.effect('polls A once a second with no request and stops at the bound or the p
     const recorder = yield* ProofRecorder;
     expect(yield* recorder.checks).toMatchObject([
       { fields: { attempts: 21, servedInMs: 20_000 }, verdict: 'PASS' },
-      { fields: { attempts: 300, servedInMs: null }, verdict: 'FAIL' },
-      { fields: { attempts: 60, servedInMs: null }, verdict: 'BLOCKED' },
+      { fields: { attempts: 401, servedInMs: 400_000 }, verdict: 'PASS' },
+      { fields: { attempts: 570, servedInMs: null }, verdict: 'FAIL' },
+      { fields: { attempts: 570, servedInMs: null }, verdict: 'FAIL' },
+      { expected: NOTICE_DUE_NEED, fields: { attempts: 30, servedInMs: null }, verdict: 'BLOCKED' },
+      { expected: NOTICE_KEY_NEED, fields: { attempts: 0, dueInMs: null }, verdict: 'BLOCKED' },
     ]);
   }).pipe(Effect.provide(ProofRecorderLive)),
 );

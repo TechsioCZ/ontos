@@ -156,16 +156,26 @@ export const judgeLikeUnknown = (
   };
 };
 
+/** The least time the enrolment notice has had when no answer FAILs it; below Search's 900 s interval. */
+const NOTICE_LEAD_MS = 300_000;
+/** An answer this close to the periodic reconciliation may be its own, seen on a workstation clock behind DEV's. */
+const CLOCK_MARGIN_MS = 30_000;
 const ANSWERED_BY_NOTICE =
-  "company A's own index answering A's listing within the bound, before Search's periodic reconciliation and with " +
-  'no reconcile request';
+  "company A's own index answering A's listing, with no reconcile request, at least 30 s before Search's periodic " +
+  'reconciliation fell due';
+export const NOTICE_KEY_NEED =
+  "the DEV projection integration key (--projection-key): without it no due time of Search's periodic reconciliation " +
+  'is read';
+export const NOTICE_DUE_NEED =
+  "Search's next periodic reconciliation of the seller, read from its projection status within " +
+  '--company-timeout-seconds and at least 300 s after the grant';
 
 /** What one wait for company A's listing saw after A's enrolment, in epoch milliseconds of the proof's clock. */
 interface NoticeWait {
   /** Search's next periodic reconciliation of the seller, read before the grant; none when it could not be read. */
   readonly dueAtMs: Option.Option<number>;
-  /** How long A's index may take to answer (`--company-timeout-seconds`). */
-  readonly limitMs: number;
+  /** Whether `--projection-key` was given: the due time is read only with it. */
+  readonly keyed: boolean;
   /** When A's own index first answered, received before the wait ended; none when it never did. */
   readonly servedAtMs: Option.Option<number>;
   /** Just before the grant; nothing was asked of Search's projection since. */
@@ -173,32 +183,28 @@ interface NoticeWait {
 }
 
 /**
- * NOTICES (b): the enrolment notice served company A when A's own index answered A's listing before Search's periodic
- * reconciliation fell due and within the bound, with no reconcile asked. When that reconciliation fell due first, or
- * no due time ahead of the grant was read, a later answer cannot be told from it: BLOCKED, never PASS.
+ * NOTICES (b): the enrolment notice served company A when A's own index answered A's listing, with no reconcile
+ * asked, more than `CLOCK_MARGIN_MS` before Search's periodic reconciliation fell due. No answer by then FAILs when
+ * the due time lay at least `NOTICE_LEAD_MS` after the grant, whatever `--company-timeout-seconds` says. Without the
+ * key, without a due time, or with no answer and a due time too close to the grant: BLOCKED, never PASS.
  */
 export const judgeNotice = (wait: NoticeWait): Judgement => {
-  const { dueAtMs, limitMs, servedAtMs, startedAtMs } = wait;
+  const { dueAtMs, keyed, servedAtMs, startedAtMs } = wait;
   const sinceGrant = (at: Option.Option<number>) =>
     Option.match(at, { onNone: () => null, onSome: (ms) => Math.round(ms - startedAtMs) });
-  const fields = { dueInMs: sinceGrant(dueAtMs), limitMs, servedInMs: sinceGrant(servedAtMs) };
-  if (Option.isNone(dueAtMs) || dueAtMs.value <= startedAtMs) {
-    return {
-      expected: "Search's next periodic reconciliation of the seller, read from its projection status and still ahead",
-      fields,
-      verdict: 'BLOCKED',
-    };
+  const fields = { dueInMs: sinceGrant(dueAtMs), servedInMs: sinceGrant(servedAtMs) };
+  if (!keyed) {
+    return { expected: NOTICE_KEY_NEED, fields, verdict: 'BLOCKED' };
   }
-  const endsAtMs = Math.min(dueAtMs.value, startedAtMs + limitMs);
+  if (Option.isNone(dueAtMs)) {
+    return { expected: NOTICE_DUE_NEED, fields, verdict: 'BLOCKED' };
+  }
+  const endsAtMs = dueAtMs.value - CLOCK_MARGIN_MS;
   if (Option.exists(servedAtMs, (at) => at < endsAtMs)) {
     return { expected: ANSWERED_BY_NOTICE, fields, verdict: 'PASS' };
   }
-  if (dueAtMs.value < startedAtMs + limitMs) {
-    return {
-      expected: "A answered before Search's periodic reconciliation fell due inside the bound",
-      fields,
-      verdict: 'BLOCKED',
-    };
+  if (dueAtMs.value - startedAtMs < NOTICE_LEAD_MS) {
+    return { expected: NOTICE_DUE_NEED, fields, verdict: 'BLOCKED' };
   }
   return { expected: ANSWERED_BY_NOTICE, fields, verdict: 'FAIL' };
 };
@@ -447,14 +453,17 @@ const pollUntil = <R,>(
   });
 
 const STATUS_INTERVAL = Duration.seconds(2);
+/** How far ahead the due time must be read: the notice's lead and one status interval for the grant after the read. */
+const READ_LEAD_MS = NOTICE_LEAD_MS + Duration.toMillis(STATUS_INTERVAL);
 
 const nextDueOf = (status: ProjectionStatus) =>
   Option.fromUndefinedOr(status.nextReconciliationAt).pipe(Option.map(DateTime.toEpochMillis));
 
 /**
  * Search's next periodic reconciliation of the seller, read through the projection operator before A is enrolled. A
- * due time already past is a notice Search has not taken in yet, so it is read again until it lies ahead or the bound
- * passes; none when the status or its due time cannot be read.
+ * due time already past is a notice Search has not taken in yet, and one closer than `READ_LEAD_MS` leaves the notice
+ * too little time to fail it, so it is read again until it lies that far ahead or the bound passes; none when the
+ * status or its due time cannot be read.
  */
 const reconciliationDue = (operator: ProjectionOperator, timeout: Duration.Duration) =>
   Effect.gen(function* due() {
@@ -462,7 +471,8 @@ const reconciliationDue = (operator: ProjectionOperator, timeout: Duration.Durat
     for (;;) {
       const dueAtMs = (yield* Effect.option(operator.status)).pipe(Option.flatMap(nextDueOf));
       const now = yield* Clock.currentTimeMillis;
-      if (Option.isNone(dueAtMs) || dueAtMs.value > now || now >= endsAtMs) {
+      const ahead = Option.exists(dueAtMs, (dueAt) => dueAt - now >= READ_LEAD_MS);
+      if (Option.isNone(dueAtMs) || ahead || now >= endsAtMs) {
         return dueAtMs;
       }
       yield* Effect.sleep(STATUS_INTERVAL);
@@ -470,22 +480,20 @@ const reconciliationDue = (operator: ProjectionOperator, timeout: Duration.Durat
   });
 
 /**
- * NOTICES (b): company A's listing, asked with no reconcile request, until A's own index answers it as `expected`,
- * until Search's periodic reconciliation falls due or until the bound passes, whichever comes first; judged by
- * `judgeNotice`.
+ * NOTICES (b): company A's listing, asked with no reconcile request, until A's own index answers it as `expected` or
+ * until `CLOCK_MARGIN_MS` before Search's periodic reconciliation falls due, whatever `--company-timeout-seconds`
+ * says; not asked at all without a due time. Judged by `judgeNotice`.
  */
 export const awaitNotice = <R,>(
-  timeout: Duration.Duration,
   attempt: Effect.Effect<Exchange, never, R>,
   expected: readonly string[],
-  opened: Pick<NoticeWait, 'dueAtMs' | 'startedAtMs'>,
+  opened: Pick<NoticeWait, 'dueAtMs' | 'keyed' | 'startedAtMs'>,
 ) =>
   Effect.gen(function* notice() {
-    const { dueAtMs, startedAtMs } = opened;
-    const limitMs = Duration.toMillis(timeout);
+    const { dueAtMs, keyed, startedAtMs } = opened;
     const endsAtMs = Option.match(dueAtMs, {
       onNone: () => startedAtMs,
-      onSome: (dueAt) => Math.min(dueAt, startedAtMs + limitMs),
+      onSome: (dueAt) => dueAt - CLOCK_MARGIN_MS,
     });
     let attempts = 0;
     let servedAtMs = Option.none<number>();
@@ -501,7 +509,7 @@ export const awaitNotice = <R,>(
         now = yield* Clock.currentTimeMillis;
       }
     }
-    const judgement = judgeNotice({ dueAtMs, limitMs, servedAtMs, startedAtMs });
+    const judgement = judgeNotice({ dueAtMs, keyed, servedAtMs, startedAtMs });
     yield* recordVerdict('business: the enrolment notice makes Search serve company A without a request', {
       ...judgement,
       fields: { ...judgement.fields, attempts },
@@ -589,12 +597,11 @@ const seed = (journey: Journey) =>
       return Option.none();
     }
     // No run Product exists yet: A's own index answers the run word with a complete, empty listing.
-    yield* awaitNotice(
-      journey.timeout,
-      ask(journey, Option.some(people.buyerA), 'listing', words.common, people.a.counterpartyId),
-      [],
-      { dueAtMs, startedAtMs },
-    );
+    yield* awaitNotice(ask(journey, Option.some(people.buyerA), 'listing', words.common, people.a.counterpartyId), [], {
+      dueAtMs,
+      keyed: Option.isSome(journey.operator),
+      startedAtMs,
+    });
     const shared = yield* seedProduct(journey, 'company shared', words.common, ORDINAL.common);
     const hidden = yield* seedProduct(journey, 'company A private', `${words.common} ${words.hidden}`, ORDINAL.private);
     const products = Option.all({ hidden, shared });
