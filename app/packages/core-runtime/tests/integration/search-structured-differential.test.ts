@@ -891,16 +891,14 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           window: { include: { matchedMembers: 0, total: false }, pageSize: 24 },
         };
       };
-      // Before: every range count reads the lifted paths in a pass of its own, as each count alone does.
-      const before = countsStatement(
-        structuredPageRelations(planOf([])),
-        counts.map((count) => structuredCountExpressions(planOf([count]))[0] ?? sql`null`),
-      );
-      // After: the counts in mm and g share an own bit (no filter of theirs is lifted) and one pass.
+      // Before: the same page relations (the same doc, paths and summary lookups), every range count in a pass of its own as each count alone does; the unread rv0 is never executed.
       const full = planOf(counts);
+      const beforeExpressions = counts.map((count) => structuredCountExpressions(planOf([count]))[0] ?? sql`null`);
+      const before = countsStatement(structuredPageRelations(full), beforeExpressions);
+      // After: the counts in mm and g share an own bit (no filter of theirs is lifted) and one pass.
       const after = countsStatement(structuredPageRelations(full), structuredCountExpressions(full));
       expect(after.sql).toContain('rv0 as (');
-      expect(before.sql).not.toContain('rv0');
+      expect(dialect.sqlToQuery(sql`select ${structuredSqlList(beforeExpressions)}`).sql).not.toContain('rv0');
       // The same answers, column by column.
       const [beforeRow] = yield* admin.unsafe(before.sql, before.params);
       const [afterRow] = yield* admin.unsafe(after.sql, after.params);
