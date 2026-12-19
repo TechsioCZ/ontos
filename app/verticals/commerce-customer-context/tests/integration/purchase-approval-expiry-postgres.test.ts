@@ -5,7 +5,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { and, eq, sql } from 'drizzle-orm';
 import { Config, Deferred, Effect, Fiber, FileSystem, Layer, Path, Result, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import {
   DecidePurchaseApprovalRequestInputSchema,
   PurchasingApprovalRejected,
@@ -276,11 +276,11 @@ const scenario = Effect.fn('ApprovalExpiry.nativeScenario')(function* nativeScen
       },
       { concurrency: 1 },
     );
-  const waitUntilExpired = () =>
+  const waitUntilExpired = (deadline = expiresAtText) =>
     Effect.gen(function* awaitServerExpiry() {
       for (let attempt = 0; attempt < 1000; attempt += 1) {
         const [row] = yield* admin.execute<{ expired: boolean }>(
-          sql`select clock_timestamp() >= ${expiresAtText}::timestamptz as expired, pg_sleep(0.01)`,
+          sql`select clock_timestamp() >= ${deadline}::timestamptz as expired, pg_sleep(0.01)`,
           'objects',
         );
         if (row?.expired === true) {
@@ -290,20 +290,18 @@ const scenario = Effect.fn('ApprovalExpiry.nativeScenario')(function* nativeScen
       }
       yield* Effect.die('The server clock did not reach the request expiry deadline');
     });
-  const waitForBlock = (blocker: number, tenantLock = false) =>
+  // A session blocked behind the given backend may wait either on its tenant-row FK check or in its
+  // module-state recheck; both take the same Core tenant row lock, B's only conflicting lock here.
+  const waitForBlock = (blocker: number, deadline = expiresAtText) =>
     Effect.gen(function* awaitNativeLock() {
       for (let attempt = 0; attempt < 1000; attempt += 1) {
-        const [row] = yield* admin.execute<{ pid: number; startedBeforeExpiry: boolean; tenantLock: boolean }>(
-          sql`select pid, xact_start < ${expiresAtText}::timestamptz as "startedBeforeExpiry",
-          position('"core"."tenants"' in query) > 0 as "tenantLock"
+        const [row] = yield* admin.execute<{ pid: number; startedBeforeExpiry: boolean }>(
+          sql`select pid, xact_start < ${deadline}::timestamptz as "startedBeforeExpiry"
           from pg_stat_activity where datname = current_database() and ${blocker}::integer = any(pg_blocking_pids(pid))`,
           'objects',
         );
         if (row !== undefined) {
           expect(row.startedBeforeExpiry).toBe(true);
-          if (tenantLock) {
-            expect(row.tenantLock).toBe(true);
-          }
           return row.pid;
         }
         yield* Effect.yieldNow;
@@ -524,8 +522,26 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* tenantSerializationExpiry() {
-        const current = yield* scenario();
-        const other = yield* current.native.createRequest();
+        // A long initial window keeps request setup independent of the expiry race; the test then
+        // moves both rows to one server-clock deadline once they exist.
+        const current = yield* scenario({ ttlMilliseconds: 30_000 });
+        const other = yield* current.native.createRequest({ ttlMilliseconds: 30_000 });
+        const shortened = yield* current.admin.execute<{ deadline: string }>(
+          sql`with deadline as (select clock_timestamp() + interval '5 seconds' as at)
+          update commerce_customer_context.purchase_approval_requests
+          set expires_at = (select at from deadline)
+          where tenant_id = ${current.tenantId}
+            and request_resource_id in (
+              ${current.request.request.requestRef.resourceId},
+              ${other.request.request.requestRef.resourceId}
+            )
+          returning expires_at::text as "deadline"`,
+          'objects',
+        );
+        expect(shortened).toHaveLength(2);
+        const deadline = shortened[0]?.deadline;
+        assert.isDefined(deadline);
+        expect(new Set(shortened.map(({ deadline: value }) => value)).size).toBe(1);
         const before = yield* current.readState();
         const held = yield* Deferred.make<number>();
         const release = yield* Deferred.make<boolean>();
@@ -555,27 +571,15 @@ it.live(
           .pipe(Effect.forkScoped);
         const pidA = yield* Deferred.await(held);
         const actionB = yield* current.decide().pipe(Effect.result, Effect.forkScoped);
-        const pidB = yield* current.waitForBlock(pidA);
+        const pidB = yield* current.waitForBlock(pidA, deadline);
         const actionC = yield* other.decide().pipe(Effect.result, Effect.forkScoped);
-        const pidC = yield* current.waitForBlock(pidB, true);
+        const pidC = yield* current.waitForBlock(pidB, deadline);
         expect(pidC).not.toBe(pidB);
         expect(yield* current.readState()).toEqual(before);
         // Server clock, not a frozen Effect time or a sleep-only guess, determines release.
-        yield* current.waitUntilExpired();
-        for (let attempt = 0; attempt < 1000; attempt += 1) {
-          const [clock] = yield* current.admin.execute<{ expired: boolean }>(
-            sql`select clock_timestamp() >= ${other.expiresAtText}::timestamptz as expired, pg_sleep(0.01)`,
-            'objects',
-          );
-          if (clock?.expired === true) {
-            break;
-          }
-          if (attempt === 999) {
-            yield* Effect.die('The unrelated request did not reach server expiry');
-          }
-        }
-        expect(yield* current.waitForBlock(pidA)).toBe(pidB);
-        expect(yield* current.waitForBlock(pidB, true)).toBe(pidC);
+        yield* current.waitUntilExpired(deadline);
+        expect(yield* current.waitForBlock(pidA, deadline)).toBe(pidB);
+        expect(yield* current.waitForBlock(pidB, deadline)).toBe(pidC);
         yield* Deferred.succeed(release, true);
         yield* Fiber.join(orchestrator);
         expectConflict(yield* Fiber.join(actionB));
