@@ -8,7 +8,8 @@ Search engine serves two consumers:
 
 How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md). Which owner provides each
 fact Commerce Search shows or decides on, and through which contract, is in
-[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md).
+[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md). What customer autocomplete hands to D24, D25 and D26/H is in
+[AUTOCOMPLETE_HANDOFF.md](AUTOCOMPLETE_HANDOFF.md).
 
 ## One engine
 
