@@ -7,6 +7,10 @@ import {
   SaveCustomerCartsPayloadSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 
-export const PlaceStorefrontOrderPayloadSchema = Schema.Union([OrderPayload, SaveCustomerCartsPayloadSchema]);
+// The module contract discovers the tagged commands under one shared revision envelope.
+export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
+  command: Schema.Union([OrderPayload.fields.command, SaveCustomerCartsPayloadSchema.fields.command]),
+  expectedRevision: OrderPayload.fields.expectedRevision,
+});
 export { ApplyCommandResultSchema as PlaceStorefrontOrderResultSchema } from '../actions/apply-command.ts';
 export type PlaceStorefrontOrderPayload = typeof PlaceStorefrontOrderPayloadSchema.Type;
