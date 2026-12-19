@@ -134,7 +134,8 @@ export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogCompo
     const program = `import { createRequire } from 'node:module';
       import { readFileSync } from 'node:fs';
       import { Schema } from 'effect';
-      import { createSharedRuntimeConfig } from './module-federation.shared.ts';
+      import { createSharedRuntimeConfig, resolveUiKitShare } from './module-federation.shared.ts';
+      import { pathToFileURL } from 'node:url';
       const require = createRequire(process.cwd() + '/apps/shell-super-app/package.json');
       const version = (name) => Schema.decodeUnknownSync(Schema.Struct({ version: Schema.NonEmptyString }))(
         require(name + '/package.json')).version;
@@ -149,7 +150,7 @@ export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogCompo
         '@modern-js/runtime': version('@modern-js/runtime'),
         '@tanstack/react-router': dependencies['@tanstack/react-router'],
         react: version('react'), 'react-dom': version('react-dom')
-      });
+      }, { role: 'host', uiKit: resolveUiKitShare(pathToFileURL(process.cwd() + '/apps/shell-super-app/module-federation.config.ts').href) });
       const output = Schema.fromJsonString(Schema.Struct({
         name: Schema.NonEmptyString, exposes: Schema.Array(Schema.Never),
         shared: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString,
