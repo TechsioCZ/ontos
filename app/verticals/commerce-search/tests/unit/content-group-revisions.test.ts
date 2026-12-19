@@ -273,6 +273,16 @@ const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void
 const fixture = fixtureWith(() => {});
 
 describe('Search Content group revisions', () => {
+  it.effect('finds an already published page from Content inventory when no change event ever named it', () =>
+    Effect.gen(function* inventory() {
+      const { content, found, seller } = yield* fixture;
+      // The build read the owner position and its inventory only; the change read named no use.
+      expect(content.reads).toStrictEqual(['changes:0:0', 'page:100']);
+      expect(seller.current()).toMatchObject({ coveredPosition: Option.some('10'), state: 'SERVING' });
+      expect(yield* found('dubovy')).toStrictEqual([hitOf(r2)]);
+    }),
+  );
+
   it.effect('serves the Current R2, ignores a draft R3, then replaces R2 by R3 once Content publishes it', () =>
     Effect.gen(function* revisions() {
       const { catchUp, content, found, seller } = yield* fixture;

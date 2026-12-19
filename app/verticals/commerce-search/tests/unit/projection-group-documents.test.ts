@@ -115,6 +115,48 @@ describe('group documents', () => {
     ]);
   });
 
+  it('indexes no Collection ProductRef or Media from a Content page body', () => {
+    const product = {
+      moduleId: 'commerce.catalog' as const,
+      resourceId: '30000000-0000-4000-8000-000000000031',
+      resourceType: 'commerce.catalog.product' as const,
+      tenantId,
+    };
+    const asset = {
+      moduleId: 'core.media' as const,
+      resourceId: '30000000-0000-4000-8000-000000000032',
+      resourceType: 'core.media.asset' as const,
+      tenantId,
+    };
+    const pageWithRefs = {
+      ...page,
+      blocks: [
+        { blockId: 'picks', target: { productRef: product, type: 'product' }, type: 'collectionItem' },
+        { assetRef: asset, blockId: 'photo', type: 'mediaPlacement' },
+      ],
+    };
+    const outcome = contentGroupDocument(pageWithRefs, { binding: content, projectionVersion: '1' });
+    expect(outcome.kind).toBe('document');
+    if (outcome.kind !== 'document') {
+      return;
+    }
+    expect(outcome.document.metadata).toStrictEqual([
+      { key: 'content-id', kind: 'string', value: contentId },
+      { key: 'variant-id', kind: 'string', value: variantId },
+      { key: 'revision-id', kind: 'string', value: revisionId },
+    ]);
+    expect(outcome.document.structured?.fields).toStrictEqual([
+      { role: 't', text: 'O nás' },
+      { role: 'd', text: 'Popis stránky' },
+      { role: 'd', text: 'Shrnutí stránky' },
+    ]);
+    const projected = JSON.stringify(outcome);
+    expect(projected).not.toContain(product.resourceId);
+    expect(projected).not.toContain(asset.resourceId);
+    expect(projected).not.toContain(product.moduleId);
+    expect(projected).not.toContain(asset.moduleId);
+  });
+
   it('skips one bad row with a reason and keeps an over-long token', () => {
     const context = { binding: content, projectionVersion: '8' };
     expect(contentGroupDocument({ ...page, title: Option.none() }, context)).toEqual({
