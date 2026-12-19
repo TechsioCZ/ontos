@@ -5,7 +5,7 @@ import { StorefrontSearchResultsSchema } from '../../packages/commerce-storefron
 import { leakedIn } from './disclosure.mts';
 import type { Exchange } from './http.mts';
 import type { AvailabilityTally, GuestRead } from './outcomes.mts';
-import { check, needOnDev, record } from './report.mts';
+import { check, record } from './report.mts';
 import { STOREFRONT_LOCALE } from './seed.mts';
 import {
   browseQuestion,
@@ -24,13 +24,12 @@ import type { Judgement } from './settle.mts';
  * All three are first served (so the lane is alive and counts the third). Then an Assortment DENY rule hides the
  * third, and every Guest answer must count as if it never existed: the run word lists and totals exactly the other
  * two, each Category bucket counts only them, the Category filter lists and counts only them, and Full Search totals
- * only them. The company (B2B) side needs a signed-in company representative the DEV proof does not have: BLOCKED.
+ * only them. The company side runs in the business-buyer checks (business.mts) with the buyers the operator
+ * provisioned: a company outside a Product's Assortment audience gets no hit, no word and a complete listing
+ * without a facet count above it.
  */
 
 const PHASE = 'storefront';
-export const COMPANY_SESSION_NEED =
-  'A signed-in B2B company representative (Ontos-Customer-Session with a Counterparty and Market) for the DEV proof, ' +
-  'so storefront checks can ask as a company as well as a Guest.';
 
 const strict = { onExcessProperty: 'error' } as const;
 const fullPage = Schema.decodeUnknownOption(Schema.fromJsonString(StorefrontSearchResultsSchema), strict);
@@ -142,10 +141,4 @@ export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
         ),
       );
     }
-    yield* record(
-      check(PHASE, 'disclosure: the same answers for a company', 'BLOCKED', {
-        expected: 'a signed-in B2B company representative to ask as',
-      }),
-    );
-    yield* needOnDev(COMPANY_SESSION_NEED);
   });
