@@ -438,6 +438,18 @@ describe('truthful public outcomes', () => {
           }),
         ),
       ).toBe(false);
+      expect(Option.isSome(responses.listing({ ...listingPage, [field]: true }))).toBe(false);
+      expect(
+        Option.isSome(responses.listing({ ...listingPage, products: { ...listingPage.products, [field]: 7 } })),
+      ).toBe(false);
+      expect(
+        Option.isSome(
+          responses.suggestions({
+            groups: [{ group: 'PRODUCTS', hits: [{ ...publicHit, [field]: 7 }] }],
+            state: 'suggestions',
+          }),
+        ),
+      ).toBe(false);
     },
   );
 
