@@ -460,14 +460,13 @@ const useCustomerRowOpen = (
 
 const CustomersContent = ({ context }: CustomersContentProps) => {
   const { t } = useModernI18n();
-  // Every customer, archived included, so the stat tiles describe the whole register. The Shell preloads it.
-  const query = customersQuery(context);
+  const filters = Option.getOrElse(useAtomValue(customerFilterForm.values), () => defaultFilters);
+  const query = customersQuery(context, filters.search);
   const state = loadStateOf(useCustomersSnapshot(query));
   // Refresh keeps rows on screen; only a failed first load shows an error, so an error never reads as "no records".
   const reload = () => {
     browserRuntime.runFork(customersData.refresh(query));
   };
-  const filters = Option.getOrElse(useAtomValue(customerFilterForm.values), () => defaultFilters);
   const setFilters = useAtomSet(customerFilterForm.setValues);
   const { search, segment: segmentFilter, status: statusFilter } = filters;
   const [selection, setSelection] = useState<Selection>({});

@@ -142,3 +142,28 @@ it.effect('returns an empty list without loading Party facts when no customer ro
     expect(selectedTables).toEqual(['counterparties', 'counterparty_role_periods']);
   }),
 );
+
+const lookup = (current: string) => {
+  const { transaction } = harness([
+    [{ partyId: canonicalPartyId }],
+    [{ partyId: aliasPartyId }],
+    [],
+    [counterpartyRow],
+    [partyRow],
+    [{ identifierTypeKey: 'ICO', normalizedValue: current, partyId: canonicalPartyId }],
+    [],
+  ]);
+  return listCustomerRecords(
+    transaction,
+    { legalEntityId, tenantId },
+    { companyId: '27082440', includeArchived: false, limit: 1 },
+    () => Effect.succeed(new Map([[aliasPartyId, canonicalPartyId]])),
+  );
+};
+
+it.effect('finds an imported customer by current IČO through its stored alias, and never returns a stale match', () =>
+  Effect.gen(function* testCompanyLookup() {
+    expect((yield* lookup('27082440')).map((row) => row.counterpartyId)).toEqual([counterpartyId]);
+    expect(yield* lookup('45274649')).toEqual([]);
+  }),
+);

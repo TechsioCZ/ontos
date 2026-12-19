@@ -82,6 +82,12 @@ const manage = Effect.fn('CompanyAccess.manage')(function* manageAccess(
       active.set(id, [...(active.get(id) ?? []), grant]);
     }
   }
+  // This panel manages buyers, not the trusted operator and shop administrators who provisioned the company.
+  for (const [id, permissions] of active) {
+    if (permissions.some(({ permission }) => permission === 'counterparty.access.manage')) {
+      active.delete(id);
+    }
+  }
   return { active, message };
 });
 export const CompanyAccess = ({
