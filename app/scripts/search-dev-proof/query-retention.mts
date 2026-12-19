@@ -168,6 +168,14 @@ export const judgeLogReading = (input: JudgeInput): SinkJudgement => {
       verdict: 'BLOCKED',
     };
   }
+  if (reading.lines.length === 0) {
+    return {
+      expected: 'at least one line of the sink: an empty read covers nothing',
+      fields: { lines: 0 },
+      final: true,
+      verdict: 'BLOCKED',
+    };
+  }
   const { limit, lines } = reading;
   const leaked = new Set<string>();
   const routes = new Set<string>();

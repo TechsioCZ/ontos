@@ -46,6 +46,7 @@ import type { AvailabilityTally, GuestRead } from './outcomes.mts';
 import { check, record } from './report.mts';
 import type { ProofFields, ProofPhase, ProofVerdict } from './report.mts';
 import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, reason } from './seed.mts';
+import { runGroupLinkChecks } from './links.mts';
 import { openGuestReader } from './storefront.mts';
 
 /*
@@ -638,6 +639,7 @@ export const runSuggestionGroups = (input: SuggestionGroupsInput) =>
       })) {
         yield* recordJudgement(judgement);
       }
+      yield* runGroupLinkChecks(full);
     });
     yield* seedAndJudge.pipe(Effect.ensuring(cleanUp(cleanups)));
     const seeded = [...categories, ...content];

@@ -26,6 +26,28 @@ const LogTargetSchema = Schema.Struct({
 export type LogTarget = typeof LogTargetSchema.Type;
 const decodeTarget = Schema.decodeUnknownOption(Schema.fromJsonString(LogTargetSchema));
 
+/** The DEV project and its services as the operator names them on the command line; none for STABLE's project or a blank id. */
+export const argumentLogTarget = (input: {
+  readonly demoProjectId: string;
+  readonly projectId: string;
+  readonly services: { readonly app: string; readonly db18: string; readonly storefront: string };
+}): Option.Option<LogTarget> =>
+  input.projectId === input.demoProjectId ? Option.none() : Schema.decodeUnknownOption(LogTargetSchema)(input);
+
+const step = 'DEV log sinks (zcli service log)';
+export const checkZcli = (zcli: string, projectId: string) =>
+  Effect.gen(function* zcliPresent() {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const present = yield* fileSystem.exists(zcli).pipe(Effect.orElseSucceed(() => false));
+    yield* record(
+      check(PHASE, step, present ? 'PASS' : 'FAIL', {
+        expected: 'the zcli wrapper with its own Zerops session',
+        fields: { projectId, zcli },
+      }),
+    );
+    return present;
+  });
+
 /** The arguments of one zcli read of one sink. */
 export const zcliLogArguments = (target: LogTarget, source: LogSource): readonly string[] => [
   'service',
@@ -48,7 +70,6 @@ export const zcliLogArguments = (target: LogTarget, source: LogSource): readonly
 export const loadLogTarget = (devConfig: string, zcli: string) =>
   Effect.gen(function* logTarget() {
     const fileSystem = yield* FileSystem.FileSystem;
-    const step = 'DEV log sinks (zcli service log)';
     const text = yield* Effect.option(fileSystem.readFileString(devConfig));
     const target = text.pipe(Option.flatMap(decodeTarget));
     if (Option.isNone(target)) {
@@ -64,13 +85,7 @@ export const loadLogTarget = (devConfig: string, zcli: string) =>
       yield* record(check(PHASE, step, 'FAIL', { expected: 'the DEV project, never STABLE' }));
       return Option.none<LogTarget>();
     }
-    const present = yield* fileSystem.exists(zcli).pipe(Effect.orElseSucceed(() => false));
-    yield* record(
-      check(PHASE, step, present ? 'PASS' : 'FAIL', {
-        expected: 'the zcli wrapper with its own Zerops session',
-        fields: { projectId: target.value.projectId, zcli },
-      }),
-    );
+    const present = yield* checkZcli(zcli, target.value.projectId);
     return present ? target : Option.none<LogTarget>();
   });
 
