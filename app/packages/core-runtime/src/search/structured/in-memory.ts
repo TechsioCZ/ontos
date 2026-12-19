@@ -950,7 +950,10 @@ export const makeInMemoryCoreSearchStructuredSearch = Effect.fn('CoreSearchStruc
     )(function* applyStructuredChange(input, context) {
       const detached = detach(input);
       // A write that cannot be copied still names its change: it is authenticated, closes reads and fails.
-      const authenticated = yield* prepareCoreSearchProjectionChange(Result.getOrElse(detached, () => input));
+      const authenticated = yield* detached.pipe(
+        Result.getOrElse(() => input),
+        prepareCoreSearchProjectionChange,
+      );
       const { projection, ref } = authenticated;
       const unit = { moduleId: ref.moduleId, projection, resourceType: ref.resourceType, tenantId: ref.tenantId };
       return yield* locked(unitKeyOf(unit), change(authenticated, unit, detached, context));

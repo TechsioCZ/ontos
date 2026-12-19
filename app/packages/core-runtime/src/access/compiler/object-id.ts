@@ -77,7 +77,7 @@ export const capabilitySlot = (cell: Cell): CapabilitySlot =>
     Match.exhaustive,
   );
 
-const ObjectIdParts = Schema.fromJsonString(Schema.Array(Schema.String));
+const ObjectIdParts = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeObjectIdParts = Schema.encodeResult(ObjectIdParts);
 const decodeObjectIdParts = Schema.decodeResult(ObjectIdParts);
 

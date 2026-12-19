@@ -47,7 +47,7 @@ class PeopleFormProblem extends Schema.TaggedError<PeopleFormProblem, { readonly
 ) {}
 const invalid = () => new PeopleFormProblem({ reason: 'invalid' });
 const utcDate = (value: string): string | undefined =>
-  Option.getOrUndefined(Option.map(DateTime.make(value), DateTime.formatIso));
+  DateTime.make(value).pipe(Option.map(DateTime.formatIso), Option.getOrUndefined);
 const formFailure = () => Effect.fail(invalid());
 
 const assignRole = Effect.fn('PeopleCommands.assignRole')(function* assignRoleEffect(

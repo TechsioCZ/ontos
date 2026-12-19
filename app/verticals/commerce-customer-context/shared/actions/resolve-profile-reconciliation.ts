@@ -156,7 +156,7 @@ export const ProfileReconciliationBlockingFactSchema = Schema.Struct({
   revision: RevisionSchema,
 });
 const ReconciliationProgressRecordedSchema = Schema.Struct({
-  blockingFacts: Schema.optionalKey(Schema.Array(ProfileReconciliationBlockingFactSchema)),
+  blockingFacts: ProfileReconciliationBlockingFactSchema.pipe(Schema.Array, Schema.optionalKey),
   caseRef: ProfileReconciliationCaseRefSchema,
   conflictingOwners: Schema.Array(ReconciliationOwnerSchema),
   lastProcessedEventVersion: EventVersionSchema,

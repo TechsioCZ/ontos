@@ -144,7 +144,7 @@ it.effect('preserves a typed source-unavailable failure through the service laye
       Effect.flip,
     );
     expect(failure).toBe(unavailable);
-  }).pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.fail(unavailable))));
+  }).pipe(Effect.provide(unavailable.pipe(Effect.fail, makeActiveApplicationCompositionLayer)));
 });
 
 it.effect('the snapshot authority lease bounds source caching and cannot be extended', () =>

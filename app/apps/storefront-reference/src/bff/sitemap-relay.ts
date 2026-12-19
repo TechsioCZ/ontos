@@ -102,9 +102,11 @@ const statedRelays = Effect.fn('SitemapRelays.stated')(function* readRelays(prof
     return [];
   }
   // The mismatch is not repeated: it would carry the public key.
-  const relays = yield* Schema.decodeEffect(Schema.fromJsonString(StatedRelaysSchema), { onExcessProperty: 'error' })(
-    Redacted.value(stated.value),
-  ).pipe(Effect.catchTag('SchemaError', () => refused('are not a list of relays')));
+  const relays = yield* stated.value.pipe(
+    Redacted.value,
+    Schema.decodeEffect(Schema.fromJsonString(StatedRelaysSchema), { onExcessProperty: 'error' }),
+    Effect.catchTag('SchemaError', () => refused('are not a list of relays')),
+  );
   // The Registry can release a host between requests. A stale deployment entry must
   // neither authorize that host nor disable independent scopes on remaining hosts.
   const digests = yield* Digest.Digest;

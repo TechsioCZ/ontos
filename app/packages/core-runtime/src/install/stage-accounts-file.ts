@@ -141,14 +141,10 @@ const StageTenantSchema = Schema.Struct({
    * bootstrap writes the binding through Core's own registry, so a workload Action admits exactly
    * the principals the operator declared and nothing else.
    */
-  workloads: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        principalId: PrincipalIdSchema,
-        workloadKey: StageWorkloadKeySchema,
-      }),
-    ),
-  ),
+  workloads: Schema.Struct({
+    principalId: PrincipalIdSchema,
+    workloadKey: StageWorkloadKeySchema,
+  }).pipe(Schema.Array, Schema.optionalKey),
 });
 
 /** A former stage Tenant whose authority ends and whose Core rows are archived. */

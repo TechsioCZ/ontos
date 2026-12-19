@@ -172,7 +172,7 @@ const PageRowSchema = Schema.Struct({
 const CountColumnsSchema = Schema.Record(Schema.String, Schema.Unknown);
 const TermsCountRowSchema = Schema.Array(Schema.Tuple([Schema.String, Schema.Number]));
 const RangeCountRowSchema = Schema.Struct({
-  buckets: Schema.OptionFromNullOr(Schema.Array(Schema.Number)),
+  buckets: Schema.Number.pipe(Schema.Array, Schema.OptionFromNullOr),
   max: Schema.OptionFromNullOr(Schema.String),
   min: Schema.OptionFromNullOr(Schema.String),
 });
@@ -314,10 +314,9 @@ const visibleSpansOf = (
   roles: readonly string[],
   visible: ReadonlySet<string>,
 ): readonly StructuredRoleSpan[] | undefined =>
-  Option.getOrUndefined(
-    Option.map(Option.fromNullishOr(structuredRoleSpansOf(triples, roles)), (spans) =>
-      spans.filter(({ role }) => visible.has(role)),
-    ),
+  Option.fromNullishOr(structuredRoleSpansOf(triples, roles)).pipe(
+    Option.map((spans) => spans.filter(({ role }) => visible.has(role))),
+    Option.getOrUndefined,
   );
 
 /** The vector restricted to the positions of one span; positionless lexemes belong to no span. */
@@ -589,8 +588,9 @@ const structuredHit = (
       onSome: (value) => ({ key: use.metric, value }),
     });
   }
-  const tier = Option.getOrUndefined(
-    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(compiled)[position]),
+  const tier = row.tierPosition.pipe(
+    Option.flatMapNullishOr((position) => structuredTierPriorities(compiled)[position]),
+    Option.getOrUndefined,
   );
   if (tier !== undefined) {
     hit.tier = tier;

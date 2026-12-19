@@ -14,7 +14,7 @@ const algorithm = Aead.aes256Gcm;
 
 /** Required deployment configuration, 32 random bytes in base64: there is no default and no unsealed cursor. */
 export const productCursorKey = Config.Redacted('ONTOS_STOREFRONT_CURSOR_KEY').pipe(
-  Effect.flatMap((encoded) => Effect.fromResult(Base64.decode(Redacted.value(encoded)))),
+  Effect.flatMap((encoded) => encoded.pipe(Redacted.value, Base64.decode, Effect.fromResult)),
   Effect.flatMap((bytes) => Aead.key(algorithm, bytes)),
 );
 

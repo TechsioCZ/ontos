@@ -60,7 +60,7 @@ export const StockItemSchema = Schema.Struct({
   createdAt: StockItemInstantSchema,
   exactSelectionMeaning: ExactCatalogSelectionMeaningSchema,
   lifecycle: StockItemLifecycleSchema,
-  retiredAt: Schema.toEncoded(Schema.OptionFromNullOr(StockItemInstantSchema)),
+  retiredAt: StockItemInstantSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   revision: StockItemRevisionSchema,
   stockItemRef: StockItemRefSchema,
   unitRef: ProductUnitRefSchema,

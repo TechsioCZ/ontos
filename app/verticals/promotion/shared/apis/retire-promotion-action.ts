@@ -30,7 +30,7 @@ export const RetirePromotionActionForbiddenProblemSchema = makeProblemDetailsSch
       'operation_context_denied',
       'operation_context_invalid',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const RetirePromotionActionNotFoundProblemSchema = makeProblemDetailsSchema(

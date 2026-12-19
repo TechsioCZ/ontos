@@ -3,7 +3,10 @@ import nodePath from 'node:path';
 
 import { describe, expect, it } from 'effect-rstest';
 
-import { provesDataFactoryImport } from '../../anti-slop/effect/rules/data-factory-proof.ts';
+import {
+  provesDataFactoryImport,
+  provesPublicDataCodecExport,
+} from '../../anti-slop/effect/rules/data-factory-proof.ts';
 import {
   antiSlopEffectRule,
   appRoot,
@@ -2053,6 +2056,21 @@ describe('proves closed native local Layer pipelines and same-owner transport tr
     .replace(bffEmptyGroup, 'const group = Layer.mergeAll(); const local = Layer.succeed(Service, {});')
     .replace('Layer.mergeAll(group).pipe', 'Layer.mergeAll(local.pipe(Layer.provide(group))).pipe');
   inspectBffCases([
+    {
+      expected: 0,
+      extra: "import { Effect } from 'effect'; response.pipe(setHeader, Effect.succeed);",
+      name: 'bff-piped-success',
+    },
+    {
+      expected: 1,
+      extra: "import { Effect } from 'effect'; consume(setHeader, Effect.succeed);",
+      name: 'bff-success-escape',
+    },
+    {
+      expected: 1,
+      extra: "import { Effect } from 'effect'; response.pipe(Effect.succeed, consume);",
+      name: 'bff-nonterminal-success',
+    },
     { expected: 0, name: 'bff-native-local-layer-pipe', source: localPipelineSource },
     {
       expected: 0,
@@ -3038,4 +3056,24 @@ ruleTester.run('keeps type-only constructor imports erased', serviceRule, {
       filename: consumerFilename,
     },
   ],
+});
+
+it('proves the Party result pipeline only in the native digest order', () => {
+  const ownerPath = 'verticals/party-registry';
+  const filename = `${ownerPath}/shared/domain/source-fingerprint.ts`;
+  const manifest = `${ownerPath}/package.json`;
+  const original = readFileSync(nodePath.join(appRoot, filename), 'utf-8');
+  const prove = (source: string) =>
+    provesPublicDataCodecExport(source, 'fingerprintPartySourceEffect', {
+      filename,
+      isImmutableContractSource: () => true,
+      ownerPath,
+      sources: new Map([
+        [filename, source],
+        [manifest, readFileSync(nodePath.join(appRoot, manifest), 'utf-8')],
+      ]),
+    });
+  expect(prove(original)).toBe(true);
+  expect(prove(original.replace(/utf8ToBytes,\s+sha256,/u, 'sha256, utf8ToBytes,'))).toBe(false);
+  expect(prove(original.replace('Result.getOrThrow,', 'unknownStage,'))).toBe(false);
 });

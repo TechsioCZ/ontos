@@ -191,8 +191,8 @@ export const taxEvaluationFromReads = (
       tokensOf,
     });
     const attempts = { attempts: run.attempts, discarded: run.discarded };
-    return Option.some(
-      Option.match(run.published, {
+    return run.published.pipe(
+      Option.match({
         // Exhausted: the approved indeterminate outcome, never the last candidate (#942 F19).
         onNone: () =>
           evaluated(TaxStateIndeterminateSchema.make({}), request, {
@@ -210,6 +210,7 @@ export const taxEvaluationFromReads = (
             }),
           }),
       }),
+      Option.some,
     );
   });
 

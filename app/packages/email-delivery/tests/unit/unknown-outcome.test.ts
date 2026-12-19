@@ -15,7 +15,7 @@ import type { Respond } from '../support/resend-fixture.ts';
  */
 
 const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
-  Option.getOrThrow(Result.getFailure(result));
+  result.pipe(Result.getFailure, Option.getOrThrow);
 
 /** The declared fields an error carries, so a test also proves which optional ones it does NOT carry. */
 const fieldsOf = (failure: EmailDeliveryError) =>

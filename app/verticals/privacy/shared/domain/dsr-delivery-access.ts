@@ -29,9 +29,9 @@ export const DsrDeliveryAccessSchema = Schema.Struct({
   receiptRef: Schema.optionalKey(Ref),
   recipientRef: Ref,
   representationRef: Ref,
-  revocationReason: Schema.toEncoded(Schema.OptionFromNullOr(Text)),
-  revokedAt: Schema.toEncoded(Schema.OptionFromNullOr(Timestamp)),
-  supersedesAccessRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  revocationReason: Text.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  revokedAt: Timestamp.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  supersedesAccessRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
 });
 export type DsrDeliveryAccess = typeof DsrDeliveryAccessSchema.Type;
 
@@ -69,7 +69,7 @@ export const DsrDeliveryEvidenceSchema = Schema.Struct({
   occurredAt: Timestamp,
   outcome: DeliveryEvidenceOutcomeSchema,
   policyRef: Ref,
-  providerReference: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  providerReference: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   reason: Text,
   recipientRef: Ref,
   recordedAt: Timestamp,
@@ -82,8 +82,8 @@ export const TemporaryDsrExportSchema = Schema.Struct({
   createdAt: Timestamp,
   deliveryOutputRef: Ref,
   deliveryOutputRevision: Revision,
-  disposedAt: Schema.toEncoded(Schema.OptionFromNullOr(Timestamp)),
-  dispositionEvidenceRef: Schema.toEncoded(Schema.OptionFromNullOr(Ref)),
+  disposedAt: Timestamp.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+  dispositionEvidenceRef: Ref.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   exportRef: Ref,
   retainUntil: Timestamp,
   storageRef: Ref,

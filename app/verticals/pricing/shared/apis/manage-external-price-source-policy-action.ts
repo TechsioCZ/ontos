@@ -35,7 +35,7 @@ export const ManageExternalPriceSourcePolicyActionForbiddenProblemSchema = makeP
       'operation_context_invalid',
       'external_price_source_policy_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ManageExternalPriceSourcePolicyActionNotFoundProblemSchema = makeProblemDetailsSchema(

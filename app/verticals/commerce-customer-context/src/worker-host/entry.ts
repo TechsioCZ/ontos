@@ -47,11 +47,9 @@ import {
 
 /** A relay that could not start: one error line with tags and key names only. */
 const relayNotStarted = (annotations: Readonly<Record<string, string>>) =>
-  Layer.effectDiscard(
-    Effect.annotateLogs(
-      Effect.logError('The Portal Auth communication relay could not start; nothing is relayed'),
-      annotations,
-    ),
+  Effect.logError('The Portal Auth communication relay could not start; nothing is relayed').pipe(
+    Effect.annotateLogs(annotations),
+    Layer.effectDiscard,
   );
 /**
  * The Portal Auth communication relay (#1406 D1) over Auth's own store and pool and the production relay transport. The sweep

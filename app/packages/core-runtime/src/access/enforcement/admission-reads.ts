@@ -61,9 +61,12 @@ export const rememberedAdmissionRead = <A, E, R>(
       }
       const kept = memo.value;
       const key = question.asked(parameters);
-      return Option.match(Context.getOption(kept.answers, key), {
-        onNone: () => Effect.tap(read, (answer) => keep(kept, key, answer)),
-        onSome: (answer) => Effect.succeed(answer),
-      });
+      return kept.answers.pipe(
+        Context.getOption(key),
+        Option.match({
+          onNone: () => Effect.tap(read, (answer) => keep(kept, key, answer)),
+          onSome: (answer) => Effect.succeed(answer),
+        }),
+      );
     }),
   );

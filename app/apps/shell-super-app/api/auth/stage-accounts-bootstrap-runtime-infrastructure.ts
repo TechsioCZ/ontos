@@ -126,7 +126,7 @@ const ensureAuthUser = Effect.fn('StageAccountsBootstrap.ensureAuthUser')(functi
       const replacementHash = yield* Effect.tryPromise({
         catch: persistenceFailure,
         // oxlint-disable-next-line typescript/promise-function-async -- Effect owns the Better Auth crypto boundary.
-        try: () => hashPassword(Redacted.value(accountConfiguration.password)),
+        try: () => accountConfiguration.password.pipe(Redacted.value, hashPassword),
       }).pipe(bootstrapSdkTimeout);
       const updatedAt = yield* DateTime.nowAsDate;
       yield* database

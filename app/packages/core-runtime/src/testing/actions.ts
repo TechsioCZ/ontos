@@ -390,7 +390,9 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       } else if (sql === 'select current_user::text as role') {
         return { rows: [{ role: scope.role }] };
       } else if (sql.includes('set_config')) {
-        [scope.tenantId, scope.legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
+        const [tenantId, legalEntityId] = yield* Schema.decodeUnknownEffect(scopeValuesSchema)(values);
+        scope.tenantId = tenantId;
+        scope.legalEntityId = legalEntityId;
       } else if (sql === ESTABLISH_GATEWAY_SCOPE_SQL) {
         // Models the grant Shell registered for this assertion: the database derives the scope
         // from the redeemed assertion's principal claim, never from the request.

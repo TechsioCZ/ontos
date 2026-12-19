@@ -34,7 +34,7 @@ export const ManagePriceReductionActionForbiddenProblemSchema = makeProblemDetai
       'operation_context_invalid',
       'price_reduction_scope_mismatch',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ManagePriceReductionActionNotFoundProblemSchema = makeProblemDetailsSchema(

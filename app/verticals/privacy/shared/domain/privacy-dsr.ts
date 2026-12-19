@@ -904,7 +904,7 @@ export const createDsrCase = (input: CreateDsrCaseInput): DsrCase => ({
 });
 
 const addUtcCalendarMonths = (receivedAt: string, months: number): string =>
-  DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(receivedAt), { months }));
+  DateTime.makeUnsafe(receivedAt).pipe(DateTime.add({ months }), DateTime.formatIso);
 
 /** Each exact Controller obligation retains its original receipt time through reassignment. */
 export const calculateDsrDeadline = (input: {

@@ -176,7 +176,7 @@ export type ReadOwnerPermissionDeclaration<Input> = ReadPrivateStorage<
   readonly [ownerPermissionDeclarationMarker]: true;
 };
 
-const failReadDefinition = (message: string): never => {
+const failReadDefinition: (message: string) => never = (message) => {
   throw new ReadDefinitionInvariantError({ message });
 };
 
@@ -618,24 +618,24 @@ const validateReadAccessBinding = (
     return;
   }
   if (!Predicate.isFunction(accessTarget)) {
-    return failReadDefinition('Read access target must be a resolver function');
+    failReadDefinition('Read access target must be a resolver function');
   }
   if (declaration === undefined) {
-    return failReadDefinition('Read accessTarget requires the descriptor to declare its own accessDeclaration');
+    failReadDefinition('Read accessTarget requires the descriptor to declare its own accessDeclaration');
   }
   if (declaration.selectors.length === 0) {
-    return failReadDefinition(
+    failReadDefinition(
       'Read accessTarget requires a record-scoped declaration: a scope-wide read returns no single record (Q2)',
     );
   }
   // See the action rule: a single record is never checked against a holder-relative selector (R5a-7).
   if (declaration.selectors.some((selector) => selector !== 'all')) {
-    return failReadDefinition(
+    failReadDefinition(
       'Read accessTarget decides one record, which no holder-relative selector (assigned, entrusted, team) can be checked against yet (R5a-7)',
     );
   }
   if (descriptor.accessKind !== undefined && ROW_SCOPED_READ_ACCESS_KINDS.has(descriptor.accessKind)) {
-    return failReadDefinition(
+    failReadDefinition(
       'A list, search or report read resolves one record per row inside the owner query and declares no single accessTarget (O25)',
     );
   }
@@ -654,10 +654,10 @@ const validateReadOwnerFactsBinding = (
     return;
   }
   if (!Predicate.isFunction(accessOwnerFacts)) {
-    return failReadDefinition('Read access owner facts must be a resolver function');
+    failReadDefinition('Read access owner facts must be a resolver function');
   }
   if (declaration === undefined) {
-    return failReadDefinition('Read accessOwnerFacts requires the descriptor to declare its own accessDeclaration');
+    failReadDefinition('Read accessOwnerFacts requires the descriptor to declare its own accessDeclaration');
   }
 };
 
@@ -681,7 +681,7 @@ const validateReadFieldGroupBinding = (
     return;
   }
   if (descriptor.accessTarget === undefined) {
-    return failReadDefinition(
+    failReadDefinition(
       'A detail, download or export read with accessFieldGroups must declare its accessTarget when its declaration is record-scoped: field access is decided with the record it belongs to (D14, O74)',
     );
   }
@@ -718,7 +718,7 @@ export const defineReadResourcePermission = <Input>(
 
 export const validateReadDescriptorInput = (descriptor: ReadDescriptorValidationInput): void => {
   if (!hasValidReadEntrypoint(descriptor)) {
-    return failReadDefinition('Read entrypoint must be immutable, read-only, and owner-scoped');
+    failReadDefinition('Read entrypoint must be immutable, read-only, and owner-scoped');
   }
   // Decodes the declaration and its field groups against the entrypoint (O5, O58).
   const carriers = declaredAccessCarrier(descriptor);
@@ -726,7 +726,7 @@ export const validateReadDescriptorInput = (descriptor: ReadDescriptorValidation
   validateReadOwnerFactsBinding(descriptor, carriers.accessDeclaration);
   validateReadFieldGroupBinding(descriptor, carriers.accessDeclaration);
   if (!LEGAL_ENTITY_SCOPES.some((scope) => scope === descriptor.legalEntityScope)) {
-    return failReadDefinition('Read legal-entity scope must be required, optional, or forbidden');
+    failReadDefinition('Read legal-entity scope must be required, optional, or forbidden');
   }
   if (
     descriptor.legalEntityScope === 'forbidden' &&
@@ -745,7 +745,7 @@ export const validateReadDescriptorInput = (descriptor: ReadDescriptorValidation
       descriptor.entrypoint.authorization.permission !== 'module.access'
     )
   ) {
-    return failReadDefinition(
+    failReadDefinition(
       'Tenant Read with forbidden legal-entity scope needs a permission target that can be evaluated: it requires a context permission other than module.access, because a module.access gate reuses the target decision and authentication alone evaluates nothing',
     );
   }
@@ -753,10 +753,10 @@ export const validateReadDescriptorInput = (descriptor: ReadDescriptorValidation
     descriptor.resourcePermission !== undefined &&
     !Schema.is(ReadResourcePermissionDeclarationSchema)(descriptor.resourcePermission)
   ) {
-    return failReadDefinition('Read Resource permission declaration and resolver must be valid');
+    failReadDefinition('Read Resource permission declaration and resolver must be valid');
   }
   if (descriptor.domainErrorSchema !== undefined && !Schema.isSchema(descriptor.domainErrorSchema)) {
-    return failReadDefinition('Read domain error schema must be a valid Effect Schema');
+    failReadDefinition('Read domain error schema must be a valid Effect Schema');
   }
 };
 
@@ -964,7 +964,7 @@ const validateReadVocabulary = <
       resultPermissionTargetResolver,
     )
   ) {
-    return failReadDefinition('Read metadata must use the closed governed-read vocabulary');
+    failReadDefinition('Read metadata must use the closed governed-read vocabulary');
   }
 };
 

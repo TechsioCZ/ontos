@@ -27,7 +27,7 @@ import type {
 
 const OWNER_MODULE_KEY = 'commerce.customer-context';
 const DATABASE_SCHEMA = 'commerce_customer_context';
-const generationColumn = Schema.toEncoded(Schema.OptionFromNullOr(CustomerSourceRouteGenerationSchema));
+const generationColumn = CustomerSourceRouteGenerationSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded);
 
 const lockCustomerSourceRouteRoutine = defineScopedRoutine({
   name: 'lock_customer_source_route',

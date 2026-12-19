@@ -1,7 +1,7 @@
 import { Effect, HttpEffect, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 
 const bearerChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(HttpServerResponse.setHeader(response, 'www-authenticate', 'Bearer')),
+  response.pipe(HttpServerResponse.setHeader('www-authenticate', 'Bearer'), Effect.succeed),
 );
 
 export const failAuthenticatedProblem = <Problem>(mapped: Problem, isAuthentication: (problem: Problem) => boolean) =>

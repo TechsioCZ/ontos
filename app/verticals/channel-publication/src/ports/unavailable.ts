@@ -75,9 +75,10 @@ const OperatorInputsLive = Layer.mergeAll(
  * builders, and the builders themselves stay dependency-transparent (`OutputBuildersLive`). Every build therefore ends as
  * a `NotBuilt` for the missing owner, and production publishes nothing until an owner delivers.
  */
-const OutputBuildersOverUnavailableInputs = Layer.effect(
-  OutputBuilders,
-  Layer.build(Layer.mergeAll(OwnerPortsUnavailableLive, BuilderInputsLive)).pipe(Effect.map(outputBuildersOver)),
+const OutputBuildersOverUnavailableInputs = Layer.mergeAll(OwnerPortsUnavailableLive, BuilderInputsLive).pipe(
+  Layer.build,
+  Effect.map(outputBuildersOver),
+  Layer.effect(OutputBuilders),
 );
 
 export const ChannelPublicationPortsLive = Layer.mergeAll(

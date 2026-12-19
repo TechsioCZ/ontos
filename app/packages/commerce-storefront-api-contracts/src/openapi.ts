@@ -151,9 +151,9 @@ export const storefrontDocumentationLive = <Id extends string, Groups extends Ht
     StorefrontDocumentation,
     Effect.gen(function* storefrontDocumentation() {
       const documentedApi = documented(api, mountPrefix);
-      const swagger = yield* HttpRouter.toHttpEffect(swaggerRouterLive(documentedApi));
+      const swagger = yield* documentedApi.pipe(swaggerRouterLive, HttpRouter.toHttpEffect);
       return {
-        openApi: HttpServerResponse.jsonUnsafe(OpenApi.fromApi(documentedApi)),
+        openApi: documentedApi.pipe(OpenApi.fromApi, HttpServerResponse.jsonUnsafe),
         swagger: Effect.orDie(swagger),
       };
     }),

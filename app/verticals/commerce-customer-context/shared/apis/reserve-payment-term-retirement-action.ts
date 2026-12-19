@@ -31,7 +31,7 @@ export const ReservePaymentTermRetirementActionForbiddenProblemSchema = makeProb
       'operation_context_invalid',
       'SCOPE_MISMATCH',
     ]),
-    reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+    reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   },
 );
 export const ReservePaymentTermRetirementActionNotFoundProblemSchema = makeProblemDetailsSchema(

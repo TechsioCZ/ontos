@@ -39,7 +39,7 @@ import type { OwnedNativeDatabaseFixtureIdentity } from './owned-native-fixture-
 
 export class IsolatedNativeDatabaseError extends Schema.TaggedError<IsolatedNativeDatabaseError>()(
   'IsolatedNativeDatabaseError',
-  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect())), reason: Schema.String },
+  { cause: Schema.Defect().pipe(Schema.Redacted, Schema.optionalKey), reason: Schema.String },
 ) {}
 
 const unavailable = (reason = 'The isolated native test database is unavailable', cause?: unknown) =>

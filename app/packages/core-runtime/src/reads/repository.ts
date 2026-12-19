@@ -121,7 +121,7 @@ export const persistScopedReadEvidence = (
     .pipe(
       recoverSqlTransactionError,
       Effect.catchTags({
-        OperationContextUnavailable: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
-        SqlError: (failure) => Effect.fail(readEvidencePersistenceFailure(failure)),
+        OperationContextUnavailable: (failure) => failure.pipe(readEvidencePersistenceFailure, Effect.fail),
+        SqlError: (failure) => failure.pipe(readEvidencePersistenceFailure, Effect.fail),
       }),
     );

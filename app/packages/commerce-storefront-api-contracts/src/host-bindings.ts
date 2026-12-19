@@ -83,7 +83,7 @@ const article = Schema.Struct({
   contentId: Schema.toEncoded(identifier.pipe(Schema.brand('ContentId'))),
   contentScope,
   kind: Schema.Literal('CONTENT'),
-  productId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('ProductId')))),
+  productId: identifier.pipe(Schema.brand('ProductId'), Schema.toEncoded, Schema.optionalKey),
   useKey: StorefrontContentUseKeySchema,
 });
 const publicTarget = Schema.Union([
@@ -105,12 +105,12 @@ export const StorefrontPageQuerySchema = Schema.Struct({
   host: StorefrontHostBindingSchema.fields.host,
   includeHomepage: Schema.optionalKey(Schema.Literal('true')),
   language: Schema.optionalKey(addressLanguage),
-  marketId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('MarketId')))),
+  marketId: identifier.pipe(Schema.brand('MarketId'), Schema.toEncoded, Schema.optionalKey),
   path: Schema.optionalKey(addressPath),
   productUses: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1055))),
   quantity: Schema.optionalKey(StorefrontExactQuantitySchema),
   resource: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
-  sellingLegalEntityId: Schema.optionalKey(Schema.toEncoded(identifier.pipe(Schema.brand('SellingLegalEntityId')))),
+  sellingLegalEntityId: identifier.pipe(Schema.brand('SellingLegalEntityId'), Schema.toEncoded, Schema.optionalKey),
   variantId: Schema.optionalKey(variantId),
 });
 export type StorefrontPageQuery = typeof StorefrontPageQuerySchema.Type;

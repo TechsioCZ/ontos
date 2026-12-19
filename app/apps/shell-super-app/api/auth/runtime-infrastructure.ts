@@ -7,4 +7,4 @@ import { AuthDatabaseLive } from './db/client.ts';
 export const AuthPersistenceLive = Layer.merge(AuthConfigLive, AuthDatabaseLive);
 
 /** Re-exposes the exact required configuration alongside its real Auth database pool. */
-export const AuthPersistenceFromConfigLive = Layer.merge(Layer.effect(AuthConfig, AuthConfig), AuthDatabaseLive);
+export const AuthPersistenceFromConfigLive = AuthConfig.pipe(Layer.effect(AuthConfig), Layer.merge(AuthDatabaseLive));

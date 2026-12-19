@@ -246,11 +246,11 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
     return restart();
   }
   if (verified.changed || page.coverage.kind !== 'owner-set') {
-    return restart(Chunk.toReadonlyArray(verified.rows));
+    return verified.rows.pipe(Chunk.toReadonlyArray, restart);
   }
   const { coverage } = page;
   if (!compatibleCoverage(coverage, binding, declaration, previous)) {
-    return restart(Chunk.toReadonlyArray(verified.rows));
+    return verified.rows.pipe(Chunk.toReadonlyArray, restart);
   }
   const proof = yield* policy.verifyCoverage(coverage, context, {
     endOfSet: page.position.kind === 'end',
@@ -260,7 +260,7 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
     return unavailable(OWNER_UNAVAILABLE);
   }
   if (proof !== 'valid') {
-    return restart(Chunk.toReadonlyArray(verified.rows));
+    return verified.rows.pipe(Chunk.toReadonlyArray, restart);
   }
   if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();

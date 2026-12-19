@@ -660,7 +660,7 @@ describe('Revise Price Action', () => {
         services: servicesFor(revise),
       });
 
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-27T12:00:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-09-27T12:00:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const challenge = yield* handleRevisePrice(
         payload,
         context('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', () =>
@@ -669,7 +669,7 @@ describe('Revise Price Action', () => {
       );
       expect(challenge).toBeDefined();
 
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-27T12:05:00.000Z')));
+      yield* DateTime.makeUnsafe('2026-09-27T12:05:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const redeemed = yield* handleRevisePrice(
         { ...payload, acknowledgement },
         context('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', (command) => {

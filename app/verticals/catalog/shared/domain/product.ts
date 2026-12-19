@@ -36,11 +36,11 @@ export type {
 export const ProductReasonSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(1000));
 export const ProductEvidenceReferenceSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 export const ProductAuditEvidenceSchema = Schema.Struct({
-  evidenceRefs: Schema.optionalKey(Schema.Array(ProductEvidenceReferenceSchema)),
+  evidenceRefs: ProductEvidenceReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: ProductReasonSchema,
 });
 export const CreateProductAuditEvidenceSchema = Schema.Struct({
-  evidenceRefs: Schema.optionalKey(Schema.Array(ProductEvidenceReferenceSchema)),
+  evidenceRefs: ProductEvidenceReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   reason: Schema.optionalKey(ProductReasonSchema),
 });
 export const ProductChangeKindSchema = Schema.Literals(['CREATED', 'UPDATED', 'COSMETIC_CORRECTION', 'LIFECYCLE']);

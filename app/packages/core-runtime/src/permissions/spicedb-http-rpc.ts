@@ -61,10 +61,9 @@ const decodeBulkResponse = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.StructWithRest(
       Schema.Struct({
-        pairs: Schema.optionalKey(
-          Schema.Array(
-            Schema.StructWithRest(Schema.Struct({ error: Schema.optionalKey(RpcStatusSchema) }), JsonFields),
-          ),
+        pairs: Schema.StructWithRest(Schema.Struct({ error: Schema.optionalKey(RpcStatusSchema) }), JsonFields).pipe(
+          Schema.Array,
+          Schema.optionalKey,
         ),
       }),
       JsonFields,

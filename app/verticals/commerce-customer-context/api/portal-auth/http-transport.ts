@@ -29,12 +29,10 @@ export const forwardSetCookieHeaders = (headers: readonly string[]) =>
 
 /** Every portal-auth answer is a live credential decision and must never be cached or stored. */
 export const noStoreHeaders = HttpEffect.appendPreResponseHandler((_request, response) =>
-  Effect.succeed(
-    HttpServerResponse.setHeader(
-      HttpServerResponse.setHeader(response, 'cache-control', 'no-store'),
-      'pragma',
-      'no-cache',
-    ),
+  response.pipe(
+    HttpServerResponse.setHeader('cache-control', 'no-store'),
+    HttpServerResponse.setHeader('pragma', 'no-cache'),
+    Effect.succeed,
   ),
 );
 
@@ -58,7 +56,7 @@ export const requestHeaders = (headers: CommercePortalAuthRequestHeaders): Heade
  * portal's customers and the credentials they hold.
  */
 export const hashSubjectKey = (subject: string, secret: Redacted.Redacted): string =>
-  Base64Url.encode(hmac(sha256, utf8ToBytes(Redacted.value(secret)), utf8ToBytes(subject)));
+  Base64Url.encode(hmac(sha256, secret.pipe(Redacted.value, utf8ToBytes), utf8ToBytes(subject)));
 
 /** Every request that cannot name a peer shares this key, so an unattributable caller is capped. */
 export const UNRESOLVED_PORTAL_AUTH_CLIENT_KEY = 'no-trusted-peer';

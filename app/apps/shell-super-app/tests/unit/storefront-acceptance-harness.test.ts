@@ -31,7 +31,7 @@ import { appDirectory } from '../support/storefront-acceptance/repository.ts';
 import { declaredContentIds, resourceAnswer } from '../support/storefront-acceptance/runners/page-answer.ts';
 import { scenarioRegistry } from '../support/storefront-acceptance/scenarios.ts';
 
-const net = process.getBuiltinModule('net');
+const net = process.getBuiltinModule('node:net');
 const { join } = path;
 
 const identity = {

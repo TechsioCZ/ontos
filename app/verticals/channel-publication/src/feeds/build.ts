@@ -446,7 +446,7 @@ const mergeRevisions = (entries: readonly Evaluation[]): readonly Evaluation[] =
   const addresses = [...new Set(entries.flatMap(addressesOf))];
   const addressStop = entries.filter(Result.isFailure).find(({ failure }) => failure.addressStop)?.failure.addressStop;
   const facts = exportedFactsOf(first);
-  if (others.every((other) => Equal.equals(exportedFactsOf(other), facts))) {
+  if (others.every((other) => other.pipe(exportedFactsOf, Equal.equals(facts)))) {
     return [
       Result.match(first, {
         onFailure: ({ exclusion, identity }) => withheldBy(identity, exclusion, evidence, addresses, addressStop),
@@ -854,7 +854,7 @@ export const feedOutputBuilder = (services: Context.Context<FeedBuildRequirement
   build: (request: BuildRequest) =>
     buildFeed(request).pipe(
       Effect.map(({ outcome, report }): BuildOutcome => ({ ...outcome, report: buildReportOfFeed(report) })),
-      Effect.catchTag('OutputStopped', (stopped) => Effect.succeed(notBuiltOf(stopped))),
+      Effect.catchTag('OutputStopped', (stopped) => stopped.pipe(notBuiltOf, Effect.succeed)),
       Effect.provideContext(services),
     ),
 });

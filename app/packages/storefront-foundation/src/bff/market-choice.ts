@@ -54,7 +54,7 @@ const withCookie = (
   options: Omit<typeof cookieAttributes, 'httpOnly'> & { readonly httpOnly: boolean },
 ): Effect.Effect<Option.Option<Response>> =>
   HttpServerResponse.setCookie(HttpServerResponse.fromWeb(response), name, value, options).pipe(
-    Effect.map((written) => Option.some(HttpServerResponse.toWeb(written))),
+    Effect.map((written) => written.pipe(HttpServerResponse.toWeb, Option.some)),
     Effect.orElseSucceed(() => Option.none<Response>()),
   );
 
