@@ -11,8 +11,6 @@ import {
   DATABASE_POOLS,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
-} from '@app/core-runtime/outbox/worker';
-import {
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   ContextAccessLive,
@@ -20,7 +18,7 @@ import {
   OwnerDatabasePool,
   SystemPrincipalContextResolverLive,
   TenantModuleStateServiceLive,
-} from '@app/core-runtime';
+} from '@app/core-runtime/outbox/worker';
 import {
   AccessDecisionLive,
   AccessEnforcementPortsLive,
