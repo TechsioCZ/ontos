@@ -122,6 +122,7 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
     // Introduced by main; an owner-to-owner or workload read, never a general agent tool.
     'contact-point-original-email': OntosMcpHidden,
     'ares-lookup': { title: { cs: 'Vyhledání firmy v ARES', en: 'Company lookup in ARES' } },
+    'vies-lookup': { title: { cs: 'Ověření DIČ ve VIES', en: 'VAT number check in VIES' } },
     // Owner-to-owner read: Assortment proves a Closed Boundary's Counterparty Current; never a general agent tool.
     'counterparty-current': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
