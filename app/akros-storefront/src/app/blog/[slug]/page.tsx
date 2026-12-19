@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 
 import { BlogOutage } from "@/components/blog-outage";
-import { ContentBlocks } from "@/components/content-blocks";
+import { ArticleDate, ContentBlocks, Spans } from "@/components/content-blocks";
 import { ContentLink } from "@/components/content-link";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
@@ -68,7 +68,13 @@ export const generateMetadata = async ({ params }: ArticlePageProps): Promise<Me
       ),
     },
     description,
-    openGraph: { description, title, type: "article", url: canonical },
+    openGraph: {
+      description: article.shareDescription ?? description,
+      modifiedTime: article.updatedOn,
+      title: article.shareTitle ?? title,
+      type: "article",
+      url: canonical,
+    },
     title,
   };
 };
@@ -110,8 +116,11 @@ const ArticlePage = async ({ params }: ArticlePageProps) => {
       <article className="sf-content-page sf-article" lang={article.language}>
         <header className="sf-content-page__heading">
           <h1>{article.title}</h1>
-          {article.perex === undefined ? null : (
-            <p className="sf-article__perex">{article.perex}</p>
+          <ArticleDate date={article.updatedOn} />
+          {article.lead && (
+            <p className="sf-article__perex">
+              <Spans owner="lead" spans={article.lead} />
+            </p>
           )}
         </header>
         <ContentBlocks blocks={article.blocks} />

@@ -52,14 +52,122 @@ const SpanText = ({ span }: { span: Span }) => {
 const keyed = <Part,>(owner: string, parts: readonly Part[]) =>
   parts.map((part, position) => ({ key: `${owner}-${position}`, part }));
 
-const Spans = ({ owner, spans }: { owner: string; spans: ArticleSpans }) =>
-  keyed(owner, spans).map(({ key, part }) => <SpanText key={key} span={part} />);
+export const Spans = ({ owner, spans }: { owner: string; spans: ArticleSpans }) => (
+  <span>
+    {keyed(owner, spans).map(({ key, part }) => (
+      <SpanText key={key} span={part} />
+    ))}
+  </span>
+);
 
-/**
- * Headings, paragraphs, lists and banners are the blog's blocks. A media placement names a Core Media asset the
- * storefront has no public address for (D23-G37); product data sheets, procedures, FAQs and placed blocks belong to
- * product and service pages, so the blog leaves them out.
- */
+export const ArticleDate = ({ date }: { date: string | undefined }) => {
+  if (date === undefined) {
+    return null;
+  }
+  const [year, month, day] = date.split("-");
+  return (
+    <small>
+      Aktualizováno{" "}
+      <time dateTime={date}>
+        {Number(day)}. {Number(month)}. {year}
+      </time>
+    </small>
+  );
+};
+
+const Table = ({ block }: { block: Extract<ArticleBlock, { type: "comparisonTable" }> }) => (
+  <div className="sf-article-table">
+    <table>
+      {block.caption && (
+        <caption>
+          <Spans owner="caption" spans={block.caption} />
+        </caption>
+      )}
+      <thead>
+        <tr>
+          <th scope="col">Parametr</th>
+          {block.columns.map((column) => (
+            <th key={column.key} scope="col">
+              {column.header}
+              {column.unit !== undefined && ` (${column.unit})`}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {block.rows.map((row) => (
+          <tr key={row.rowId}>
+            <th scope="row">
+              {row.label}
+              {row.unit !== undefined && ` (${row.unit})`}
+            </th>
+            {block.columns.map(({ key }) => {
+              const cell = Object.hasOwn(row.cells, key) ? row.cells[key] : undefined;
+              return <td key={key}>{cell && <Spans owner={key} spans={cell} />}</td>;
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);
+
+const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResult" }> }) => (
+  <aside className="sf-article-banner">
+    {block.testedOn !== undefined && (
+      <p>
+        Datum testu: <time dateTime={block.testedOn}>{block.testedOn}</time>
+      </p>
+    )}
+    {block.method !== undefined && <p>Metoda: {block.method}</p>}
+    {block.conditions !== undefined && <p>Podmínky: {block.conditions}</p>}
+    <p>
+      <Spans owner="findings" spans={block.findings} />
+    </p>
+    {block.source && (
+      <p>
+        Zdroj: {block.source.text}{" "}
+        {block.source.link && <SpanText span={{ link: block.source.link, type: "link" }} />}
+      </p>
+    )}
+  </aside>
+);
+
+// Published Content grants no file access. Never turn a Core Media identity into a download URL.
+const Media = ({ block }: { block: Extract<ArticleBlock, { type: "mediaPlacement" }> }) => (
+  <figure>
+    {!block.decorative && <p>Médium není dostupné. {block.alt}</p>}
+    {block.purpose !== undefined && <p>{block.purpose}</p>}
+    {block.summary && (
+      <p>
+        <Spans owner="summary" spans={block.summary} />
+      </p>
+    )}
+    {block.transcript && (
+      <p>
+        <Spans owner="transcript" spans={block.transcript} />
+      </p>
+    )}
+    {block.caption && (
+      <figcaption>
+        <Spans owner="caption" spans={block.caption} />
+      </figcaption>
+    )}
+  </figure>
+);
+
+const Banner = ({ block }: { block: Extract<ArticleBlock, { type: "banner" }> }) => (
+  <aside className="sf-article-banner">
+    <strong>{block.headline}</strong>
+    {block.text === undefined ? null : (
+      <p>
+        <Spans owner={block.blockId} spans={block.text} />
+      </p>
+    )}
+    {block.link && <SpanText span={{ link: block.link, type: "link" }} />}
+  </aside>
+);
+
 const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
   if (block.type === "heading") {
     const Heading = HEADINGS[block.level];
@@ -83,21 +191,93 @@ const Block = ({ block }: { block: ArticleBlock }): ReactNode => {
       </ul>
     );
   }
+  if (block.type === "procedure") {
+    return (
+      <ol>
+        {keyed(block.blockId, block.steps).map(({ key, part }) => (
+          <li key={key}>
+            <Spans owner={key} spans={part.spans} />
+          </li>
+        ))}
+      </ol>
+    );
+  }
+  if (block.type === "comparisonTable") {
+    return <Table block={block} />;
+  }
+  if (block.type === "testResult") {
+    return <ResultBlock block={block} />;
+  }
+  if (block.type === "mediaPlacement") {
+    return <Media block={block} />;
+  }
+  if (block.type === "questionAnswer") {
+    return (
+      <section className="sf-article-question">
+        <h3>{block.question}</h3>
+        {block.otherPhrasings?.map((phrase) => (
+          <p key={phrase}>{phrase}</p>
+        ))}
+        <p>
+          <Spans owner={block.blockId} spans={block.answer} />
+        </p>
+      </section>
+    );
+  }
+  if (block.type === "blockReference") {
+    const { content } = block;
+    return content.status === "PUBLISHED" ? (
+      <section className="sf-content-section">
+        <h2>{content.title}</h2>
+        {content.blocks.map((part) => (
+          <Block block={part} key={part.blockId} />
+        ))}
+      </section>
+    ) : (
+      <p>Tato část článku není dostupná.</p>
+    );
+  }
   if (block.type === "banner") {
+    return <Banner block={block} />;
+  }
+  if (block.type === "marketing") {
     return (
       <aside className="sf-article-banner">
         <strong>{block.headline}</strong>
-        {block.text === undefined ? null : (
+        {block.sellingArgument && (
           <p>
-            <Spans owner={block.blockId} spans={block.text} />
+            <Spans owner="argument" spans={block.sellingArgument} />
+          </p>
+        )}
+        {block.topicalText && (
+          <p>
+            <Spans owner="topic" spans={block.topicalText} />
           </p>
         )}
       </aside>
     );
   }
-  return null;
+  if (block.type === "collectionItem") {
+    return (
+      <p>
+        <SpanText
+          span={{
+            link: { target: block.target, text: block.label ?? "Položka kolekce" },
+            type: "link",
+          }}
+        />{" "}
+        {block.text && <Spans owner={block.blockId} spans={block.text} />}
+      </p>
+    );
+  }
+  return block satisfies never;
 };
 
 /** An article's body as Content published it, block by block. */
-export const ContentBlocks = ({ blocks }: { blocks: readonly ArticleBlock[] }) =>
-  blocks.map((block) => <Block block={block} key={block.blockId} />);
+export const ContentBlocks = ({ blocks }: { blocks: readonly ArticleBlock[] }) => (
+  <div className="sf-content-section">
+    {blocks.map((block) => (
+      <Block block={block} key={block.blockId} />
+    ))}
+  </div>
+);

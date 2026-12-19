@@ -32,14 +32,18 @@ export interface ArticleCard {
   readonly perex: string | undefined;
   readonly slug: string;
   readonly title: string;
+  readonly updatedOn: string | undefined;
 }
 
 /** One article in one language, as its page renders it. */
 export interface Article extends ArticleCard {
   readonly blocks: readonly ArticleBlock[];
   readonly language: string;
+  readonly lead: ArticleSpans | undefined;
   readonly seoDescription: string | undefined;
   readonly seoTitle: string | undefined;
+  readonly shareDescription: string | undefined;
+  readonly shareTitle: string | undefined;
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -93,8 +97,10 @@ export const perexOf = (blocks: readonly ArticleBlock[]): string | undefined => 
   return paragraph?.type === "paragraph" ? spanText(paragraph.spans) || undefined : undefined;
 };
 
-const seoText = (content: StorefrontContent, field: "description" | "title") =>
-  content.seo?.entries.find((entry) => entry.field === field)?.text;
+const seoText = (
+  content: StorefrontContent,
+  field: "description" | "title" | "shareTitle" | "shareDescription" | "summary",
+) => content.seo?.entries.find((entry) => entry.field === field)?.text;
 
 /** A published text is an article only when Content calls it one and it sits on a blog use. */
 export const articleOf = (content: StorefrontContent): Article | undefined => {
@@ -102,16 +108,22 @@ export const articleOf = (content: StorefrontContent): Article | undefined => {
   if (slug === undefined || content.kind !== "ARTICLE" || content.subject !== undefined) {
     return undefined;
   }
-  // The perex is shown above the body; the body starts after it.
-  const perexIndex = content.blocks.findIndex((block) => block.type === "paragraph");
+  // Only lift a leading paragraph. Moving a later one above a table or heading changes the article.
+  const summary = seoText(content, "summary");
+  const [first] = content.blocks;
+  const lead = summary === undefined && first?.type === "paragraph" ? first.spans : undefined;
   return {
-    blocks: content.blocks.filter((_, index) => index !== perexIndex),
+    blocks: lead === undefined ? content.blocks : content.blocks.slice(1),
     language: content.language,
-    perex: perexOf(content.blocks),
+    lead: summary === undefined ? lead : [{ text: summary, type: "text" }],
+    perex: summary ?? perexOf(content.blocks),
     seoDescription: seoText(content, "description"),
     seoTitle: seoText(content, "title"),
+    shareDescription: seoText(content, "shareDescription"),
+    shareTitle: seoText(content, "shareTitle"),
     slug,
     title: content.title,
+    updatedOn: content.attribution?.factualUpdatedOn,
   };
 };
 
@@ -212,7 +224,7 @@ export const listArticles = async (
   );
   return articles
     .filter((article) => article !== undefined)
-    .map(({ perex, slug, title }) => ({ perex, slug, title }));
+    .map(({ perex, slug, title, updatedOn }) => ({ perex, slug, title, updatedOn }));
 };
 
 /** The languages one article is published in, for its alternates. */

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { BlogOutage } from "@/components/blog-outage";
+import { ArticleDate } from "@/components/content-blocks";
 import { ContentLink } from "@/components/content-link";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { contentLocale } from "@/content/locale";
@@ -9,6 +10,7 @@ import { blogCopy } from "@/content/pages";
 import { articleLanguage, listArticles } from "@/ontos/articles";
 
 export const generateMetadata = async (): Promise<Metadata> => ({
+  description: blogCopy[await contentLocale()].intro,
   title: blogCopy[await contentLocale()].title,
 });
 
@@ -32,6 +34,7 @@ const BlogPage = async () => {
           <article className="sf-blog-card" key={article.slug}>
             <div className="sf-blog-card__content">
               <h2>{article.title}</h2>
+              <ArticleDate date={article.updatedOn} />
               {article.perex === undefined ? null : <p>{article.perex}</p>}
               <ContentLink
                 appearance="ghost"
