@@ -6,8 +6,8 @@ import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
-import { SaveSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
-import { ValidateSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
+import { SaveStorefrontSearchConfigurationDraftPayloadSchema } from '../../verticals/commerce-search/shared/actions/save-search-configuration-draft.ts';
+import { ValidateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/validate-search-configuration.ts';
 import type { ConfigurationView } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
 import {
   SearchOptionsPatchSchema,
@@ -18,10 +18,10 @@ import {
 } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import type { SearchOptionsPatch } from '../../verticals/commerce-search/shared/configuration/policy.ts';
 import { executeActivateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/activate-storefront-search-configuration-action-client.ts';
-import { executeSaveSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-search-configuration-draft-action-client.ts';
+import { executeSaveStorefrontSearchConfigurationDraftWithAuthorization } from '../../verticals/commerce-search/src/api/save-storefront-search-configuration-draft-action-client.ts';
 import { executeSearchConfigurationCurrentWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-current-client.ts';
 import { executeSearchConfigurationRevisionsWithAuthorization } from '../../verticals/commerce-search/src/api/search-configuration-revisions-client.ts';
-import { executeValidateSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-search-configuration-action-client.ts';
+import { executeValidateStorefrontSearchConfigurationWithAuthorization } from '../../verticals/commerce-search/src/api/validate-storefront-search-configuration-action-client.ts';
 import {
   ConfigurationJsonSchema,
   fingerprintConfigurationSection,
@@ -191,10 +191,10 @@ const activate = (
     const validated = yield* governedAction({
       audience,
       candidate: { expectedGeneration: generation, revisionId: candidateId, target },
-      execute: executeValidateSearchConfigurationWithAuthorization,
+      execute: executeValidateStorefrontSearchConfigurationWithAuthorization,
       idempotencyKey: `d26:groups:validate:${candidateId}:${yield* newId}`,
       phase,
-      schema: ValidateSearchConfigurationPayloadSchema,
+      schema: ValidateStorefrontSearchConfigurationPayloadSchema,
       session,
       step: 'validate storefront groups',
     });
@@ -263,10 +263,10 @@ export const configureDemoGroups = (session: StaffSession, { apply, resumeRevisi
       const saved = yield* governedAction({
         audience,
         candidate: { expectedDraftVersion: draftVersion, options: [{ ...target, options: enabled }], target },
-        execute: executeSaveSearchConfigurationDraftWithAuthorization,
+        execute: executeSaveStorefrontSearchConfigurationDraftWithAuthorization,
         idempotencyKey: `d26:groups:save:${revisionId}:${generation}`,
         phase,
-        schema: SaveSearchConfigurationDraftPayloadSchema,
+        schema: SaveStorefrontSearchConfigurationDraftPayloadSchema,
         session,
         step: 'save storefront groups',
       });

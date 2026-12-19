@@ -206,7 +206,7 @@ it.live(
       );
       expect(Result.getOrThrow(result).revisionId).toBe(revisionId);
       expect(actions[0]).toEqual({
-        path: 'save-search-configuration-draft',
+        path: 'save-storefront-search-configuration-draft',
         payload: { expectedDraftVersion: 7, options: [{ ...target, options: reactivated }], target },
       });
       const different = yield* fixture('custom');
@@ -225,10 +225,10 @@ it.live(
       expect(Result.getOrThrow(result)).toEqual({ generation: 5, revisionId, state: 'activated and verified' });
       expect(actions).toEqual([
         {
-          path: 'save-search-configuration-draft',
+          path: 'save-storefront-search-configuration-draft',
           payload: { expectedDraftVersion: 7, options: [{ ...target, options: enabled }], target },
         },
-        { path: 'validate-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
+        { path: 'validate-storefront-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
         {
           path: 'activate-storefront-search-configuration',
           payload: {
@@ -279,7 +279,7 @@ it.live(
         const { actions, result } = yield* run(resume, pending, updated, updated, verdict);
         expect(Result.isFailure(result)).toBe(true);
         expect(actions).toEqual([
-          { path: 'validate-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
+          { path: 'validate-storefront-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
         ]);
       }
       const success = yield* run(resume, pending, updated, updated, ready, activated, after);
