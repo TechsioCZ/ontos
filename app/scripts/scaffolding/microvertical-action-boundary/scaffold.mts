@@ -1,3 +1,4 @@
+import { readMigrations } from '../../../packages/core-runtime/src/testing/migration-reader.ts';
 import workspacePackage from '../../../package.json' with { type: 'json' };
 import { Array as EffectArray, Effect, FileSystem, Option, Schema } from 'effect';
 import { parse } from 'libpg-query';
@@ -478,8 +479,6 @@ export const GatewayAssertionRedemptionLive = Layer.effect(
 `;
 };
 
-/** Drizzle's runner submits the text between two breakpoints to PostgreSQL as one query string. */
-const DRIZZLE_STATEMENT_BREAKPOINT = '--> statement-breakpoint';
 const REDEMPTION_LEDGER_SCHEMA_PATTERN = /^[a-z][a-z0-9_]*$/u;
 const MIGRATION_ROOT_PATTERN = /^drizzle(?:-[a-z0-9]+)*$/u;
 
@@ -498,20 +497,6 @@ const parsedStatements = (migrationFile: string) => (fragment: string, index: nu
         try: async () => await parse(fragment),
       }).pipe(Effect.map(({ stmts = [] }) => stmts.flatMap(({ stmt }) => (stmt === undefined ? [] : [stmt]))));
 
-const readMigrationStatements = Effect.fn('ActionBoundaryScaffold.readMigrationStatements')(
-  function* readMigrationStatements(migrationFile: string) {
-    const fileSystem = yield* FileSystem.FileSystem;
-    if (!(yield* fileSystem.exists(migrationFile).pipe(Effect.mapError(inspectionFailed(migrationFile))))) {
-      return [];
-    }
-    const sql = yield* fileSystem.readFileString(migrationFile).pipe(Effect.mapError(inspectionFailed(migrationFile)));
-    const fragments = yield* Effect.forEach(sql.split(DRIZZLE_STATEMENT_BREAKPOINT), parsedStatements(migrationFile), {
-      concurrency: 1,
-    });
-    return fragments.flat();
-  },
-);
-
 /** The migration folders of one root in the order the runner applies them. */
 const readMigrationRoot = Effect.fn('ActionBoundaryScaffold.readMigrationRoot')(function* readMigrationRoot(
   root: string,
@@ -521,11 +506,14 @@ const readMigrationRoot = Effect.fn('ActionBoundaryScaffold.readMigrationRoot')(
   if (info.type !== 'Directory') {
     return [];
   }
-  const folders = yield* fileSystem.readDirectory(root).pipe(Effect.mapError(inspectionFailed(root)));
+  const migrations = yield* Effect.try({ catch: inspectionFailed(root), try: () => readMigrations(root) });
   const sources = yield* Effect.forEach(
-    folders.toSorted(),
-    (folder) =>
-      trySync(() => resolveContainedPath(root, folder, 'migration.sql')).pipe(Effect.flatMap(readMigrationStatements)),
+    migrations,
+    ({ name, statements }) =>
+      trySync(() => resolveContainedPath(root, name, 'migration.sql')).pipe(
+        Effect.flatMap((file) => Effect.forEach(statements, parsedStatements(file), { concurrency: 1 })),
+        Effect.map((fragments) => fragments.flat()),
+      ),
     { concurrency: 1 },
   );
   return sources.flat();

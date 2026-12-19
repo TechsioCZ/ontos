@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { fileURLToPath } from 'node:url';
 import { NodeFileSystem } from '@effect/platform-node';
 import { getTableConfig, PgDialect, PgRole } from 'drizzle-orm/pg-core';
@@ -59,7 +60,7 @@ const readMigrationNamed = Effect.fn('readMigrationNamed')(function* readMigrati
     throw new Error(`The ${suffix} migration is missing`);
   }
   const migration = yield* fileSystem.readFileString(`${drizzleDirectory}/${name}/migration.sql`);
-  return { folders, migration };
+  return { folders, migration, name };
 });
 const readMigration = readMigrationNamed(MIGRATION_SUFFIX);
 
@@ -588,10 +589,10 @@ it.layer(NodeFileSystem.layer)('the access intent migration', (suite) => {
   suite.effect(
     'binds every tenant policy to the transaction tenant and the runtime role',
     Effect.fnUntraced(function* pinsTenantPolicies() {
-      const { migration } = yield* readMigration;
-      const statements = migration
-        .split('--> statement-breakpoint')
-        .filter((statement) => statement.includes('CREATE POLICY'));
+      const { name } = yield* readMigration;
+      const statements = readMigrationStatements(drizzleDirectory, name).filter((statement) =>
+        statement.includes('CREATE POLICY'),
+      );
       expect(statements).toHaveLength(95);
       const policies = statements.map((statement) => ({
         command: /FOR (?<command>SELECT|INSERT|UPDATE|DELETE)/u.exec(statement)?.groups?.['command'] ?? '',

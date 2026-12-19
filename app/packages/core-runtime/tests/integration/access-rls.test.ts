@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, FileSystem, Option, Layer } from 'effect';
+import { Effect, Option, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -19,10 +20,7 @@ import { makeTestPgClient, makeTestPgSession } from '../support/database.ts';
  * Every refusal is paired with the allowed write beside it, so a table that refuses everything (a
  * missing grant, a trigger that fires too early) can never look isolated.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const TENANT_TABLES = [
   'access_scopes',
@@ -472,7 +470,6 @@ const accessRlsProgram = Effect.gen(function* accessTenantIsolation() {
   // One physical session: the tenant setting is transaction-local and must never leak to the next
   // statement, so every probe gets its own transaction on this connection.
   const runtime = yield* makeTestPgSession(connections.runtime.connectionString);
-  const fileSystem = yield* FileSystem.FileSystem;
   const crypto = yield* SecureRandom.SecureRandom;
   const schemaName = `access_rls_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const schema = `"${schemaName}"`;
@@ -492,7 +489,7 @@ const accessRlsProgram = Effect.gen(function* accessTenantIsolation() {
 
   // The tables live in `core` and the guard functions are defined in it; both move together so the
   // suite can apply the committed migration, unchanged, to a schema of its own.
-  const migration = yield* fileSystem.readFileString(migrationPath);
+  const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
   for (const statement of [
     `create table ${schema}.tenants (tenant_id uuid primary key)`,
     `create table ${schema}.legal_entities (
@@ -535,7 +532,7 @@ const accessRlsProgram = Effect.gen(function* accessTenantIsolation() {
        end if;
      end
      $trust$`,
-    ...migration.replaceAll('"core"', schema).replaceAll('core.', `${schemaName}.`).split('--> statement-breakpoint'),
+    ...migration.map((sql) => sql.replaceAll('"core"', schema).replaceAll('core.', `${schemaName}.`)),
   ]) {
     if (statement.trim().length > 0) {
       yield* queryEffect(admin, statement);

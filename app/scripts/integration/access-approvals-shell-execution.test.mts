@@ -1,3 +1,4 @@
+import { readMigrations } from '../../packages/core-runtime/src/testing/migration-reader.ts';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
@@ -12,7 +13,7 @@ import {
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
-import { Context, Effect, FileSystem, Layer, Option, Order, Schema, flow } from 'effect';
+import { Context, Effect, Layer, Option, Schema, flow } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it, rstest } from 'effect-rstest';
@@ -143,19 +144,11 @@ const catalogMigrationsDirectory = new URL('../../verticals/catalog/drizzle/', i
 
 /** The committed catalog schema in the case database, then the production grants of the runtime roles. */
 const provisionCatalog = Effect.fn('ShellExecution.provisionCatalog')(function* provision(accessCase: AccessAdminCase) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const directories = (yield* fileSystem.readDirectory(catalogMigrationsDirectory.pathname)).toSorted(Order.String);
-  for (const directory of directories) {
-    const path = `${catalogMigrationsDirectory.pathname}${directory}/migration.sql`;
-    if (yield* fileSystem.exists(path)) {
-      // One transaction per migration file, as the migrator applies it: a statement such as LOCK TABLE needs one.
-      const statements = (yield* fileSystem.readFileString(path))
-        .split('--> statement-breakpoint')
-        .filter((statement) => statement.trim().length > 0);
-      yield* Effect.forEach(statements, (statement) => accessCase.admin.unsafe(statement), { discard: true }).pipe(
-        accessCase.admin.withTransaction,
-      );
-    }
+  // Keep each file in its own transaction: LOCK TABLE requires one.
+  for (const { statements } of readMigrations(catalogMigrationsDirectory)) {
+    yield* Effect.forEach(statements, (statement) => accessCase.admin.unsafe(statement), { discard: true }).pipe(
+      accessCase.admin.withTransaction,
+    );
   }
   for (const entry of legacySharedEntries) {
     yield* grantSharedRuntimeRole(accessCase.admin, entry);

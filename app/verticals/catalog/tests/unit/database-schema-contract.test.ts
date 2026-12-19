@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Migration contract reads checked-in Catalog SQL; expires: 2027-03-31.
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 import { expect, it } from 'effect-rstest';
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Order } from 'effect';
@@ -923,7 +924,9 @@ it('keeps the latest Set head guard structural for successors and preserves the 
   const migrationRoot = new URL('../../drizzle/', import.meta.url);
   const original = readFileSync(new URL('20260917100244_past_living_lightning/migration.sql', migrationRoot), 'utf-8');
   const prefix = 'CREATE FUNCTION "catalog"."validate_set_composition_current"()';
-  const [originalFunction] = original.slice(original.indexOf(prefix)).split('--> statement-breakpoint');
+  const originalFunction = readMigrationStatements(migrationRoot, '20260917100244_past_living_lightning')
+    .map((statement) => statement.trimStart())
+    .find((statement) => statement.startsWith(prefix));
   const forward = readFileSync(
     new URL('20261020103114_set_successor_publication_head/migration.sql', migrationRoot),
     'utf-8',
@@ -1257,11 +1260,12 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
   expect(sharedKeys.endsWith(`\n--> statement-breakpoint\n${catalogDiscoveryFenceSharedKeyMigrationSql()}\n`)).toBe(
     true,
   );
-  const installedStatements = installed.split('\n--> statement-breakpoint\n');
-  expect(installedStatements.slice(0, 2)).toEqual([
-    `CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");--> statement-breakpoint\n${
-      EPOCH_CHECK_REPLACEMENT
-    }`,
+  const installedStatements = readMigrationStatements(MIGRATION_ROOT, fence).map((statement) =>
+    statement.replaceAll(/^\n|\n$/gu, ''),
+  );
+  expect(installedStatements.slice(0, 3)).toEqual([
+    'CREATE INDEX "catalog_search_source_impacts_epoch_idx" ON "catalog"."search_source_impacts" ("tenant_id","epoch","impact_seq");',
+    EPOCH_CHECK_REPLACEMENT,
     statements[0],
   ]);
   const replaced = new Set(
@@ -1270,11 +1274,9 @@ it('installs the ledger epoch index and exactly the rendered discovery fence in 
     ),
   );
   const isReplaced = (statement: string) => [...replaced].some((head) => statement.startsWith(head));
-  expect(installedStatements.slice(1).map((statement) => statement.replace(/\n$/u, ''))).toHaveLength(
-    statements.length,
-  );
+  expect(installedStatements.slice(2)).toHaveLength(statements.length);
   for (const [index, statement] of statements.entries()) {
-    const original = (installedStatements[index + 1] ?? '').replace(/\n$/u, '');
+    const original = installedStatements[index + 2];
     if (isReplaced(statement)) {
       expect(sharedKeys).toContain(statement.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION'));
     } else {

@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { PgClient as PgClientService } from '@effect/sql-pg';
@@ -200,26 +201,6 @@ export const DECISION_AT = DateTime.toDateUtc(DateTime.makeUnsafe('2030-01-01T00
 // PostgreSQL: one template, one clone per case
 // ---------------------------------------------------------------------------------------------
 
-const migrationStatements = (directory: URL) =>
-  Effect.gen(function* readMigrations() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = yield* fileSystem.readDirectory(directory.pathname);
-    const statements: string[] = [];
-    for (const name of directories.toSorted()) {
-      const path = `${directory.pathname}${name}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      const contents = yield* fileSystem.readFileString(path);
-      for (const statement of contents.split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    return statements;
-  }).pipe(Effect.orDie);
-
 const runStatements = (client: PgClient.PgClient, statements: readonly string[]) =>
   Effect.forEach(statements, (statement) => client.unsafe(statement).pipe(Effect.orDie), {
     concurrency: 1,
@@ -264,8 +245,8 @@ const buildTemplateDatabase = (admin: PgClient.PgClient) =>
           .pipe(Effect.orDie),
       { concurrency: 1, discard: true },
     );
-    yield* runStatements(admin, yield* migrationStatements(coreMigrationDirectory));
-    yield* runStatements(admin, yield* migrationStatements(authMigrationDirectory));
+    yield* runStatements(admin, readMigrationStatements(coreMigrationDirectory));
+    yield* runStatements(admin, readMigrationStatements(authMigrationDirectory));
     yield* runStatements(admin, [
       'grant usage on schema core to ontos_runtime',
       'grant select, insert, update, delete on all tables in schema core to ontos_runtime',

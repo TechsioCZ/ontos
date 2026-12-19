@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readMigrationStatements } from '../../packages/core-runtime/src/testing/migration-reader.ts';
 import { fileURLToPath } from 'node:url';
 
 import { NodeServices, NodeSocketServer } from '@effect/platform-node';
@@ -28,15 +28,10 @@ const identityFlag = '--identities';
 const passwords = new Map(DATABASE_IDENTITIES.map(({ role }) => [role, Redacted.make('fixture')]));
 
 const normalizeSql = (sql: string): string => sql.replaceAll('"', '').replaceAll(/\s+/gu, ' ').trim().toLowerCase();
-const ownerMigration = readFileSync(
-  new URL(
-    '../../verticals/catalog/drizzle/20261021181412_catalog_gateway_assertion_redemptions/migration.sql',
-    import.meta.url,
-  ),
-  'utf-8',
-);
-const ownerGrants = ownerMigration
-  .split('--> statement-breakpoint')
+const ownerGrants = readMigrationStatements(
+  new URL('../../verticals/catalog/drizzle/', import.meta.url),
+  '20261021181412_catalog_gateway_assertion_redemptions',
+)
   .map((statement) => normalizeSql(statement).replace(/;$/u, ''))
   .filter((statement) => /^(?:grant|revoke) /u.test(statement));
 const broadGrant = 'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime';

@@ -1,10 +1,10 @@
-import { fileURLToPath } from 'node:url';
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 
 import { DATABASE_POOLS, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { eq, sql } from 'drizzle-orm';
-import { Cause, DateTime, Effect, Exit, FileSystem, Redacted } from 'effect';
+import { Cause, DateTime, Effect, Exit, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { providerObservations } from '../../src/database/schema.ts';
@@ -25,17 +25,10 @@ import { step22Double } from '../support/step22-observation-double.ts';
  * not prove the drizzle journal order or the rewrite against the exact routines of that release, which this database has
  * already replaced.
  */
-const migrationFile = (folder: string) =>
-  fileURLToPath(new URL(`../../drizzle/${folder}/migration.sql`, import.meta.url));
-
-const statementsOf = Effect.fn('DropCauseMigrationTest.statementsOf')(function* statements(folder: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs.readFileString(migrationFile(folder));
-  return text
-    .split('--> statement-breakpoint')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-});
+const statementsOf = (folder: string) =>
+  Effect.sync(() =>
+    readMigrationStatements(new URL('../../drizzle/', import.meta.url), folder).map((statement) => statement.trim()),
+  );
 
 /** One transaction as the database owner, which the migrations run as. */
 const asOwner = (statements: readonly ReturnType<typeof sql>[]) =>

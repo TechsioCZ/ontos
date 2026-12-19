@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Contract test reads checked-in generated SQL; expires: 2027-03-31.
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Order, Schema } from 'effect';
@@ -286,15 +287,21 @@ const primaryKeyOf = (table: (typeof GUEST_COVERAGE_TABLES)[number]) => {
   return composite.length > 0 ? composite : [config.columns.filter(({ primary }) => primary).map(({ name }) => name)];
 };
 /** The one migration folder with this suffix; none or several is a failure. */
-const onlyMigration = (suffix: string) => {
+const onlyMigrationName = (suffix: string) => {
   const folders = readdirSync(migrationRoot).filter((name) => name.endsWith(suffix));
   expect(folders, suffix).toHaveLength(1);
-  return readFileSync(new URL(`${folders[0]}/migration.sql`, migrationRoot), 'utf-8');
+  const [name] = folders;
+  if (name === undefined) {
+    throw new Error(`Missing migration: ${suffix}`);
+  }
+  return name;
 };
+const onlyMigration = (suffix: string) =>
+  readFileSync(new URL(`${onlyMigrationName(suffix)}/migration.sql`, migrationRoot), 'utf-8');
 /** The statements of the schema and routine migrations that touch a Guest coverage table. */
 const coverageStatements = () =>
-  [onlyMigration('_guest-coverage-set'), onlyMigration('_guest-coverage-routines')]
-    .flatMap((sql) => sql.split('--> statement-breakpoint'))
+  ['_guest-coverage-set', '_guest-coverage-routines']
+    .flatMap((suffix) => readMigrationStatements(migrationRoot, onlyMigrationName(suffix)))
     .filter((statement) => statement.includes('"guest_coverage_'));
 const coverageMigration = () => coverageStatements().join('\n--> statement-breakpoint\n');
 

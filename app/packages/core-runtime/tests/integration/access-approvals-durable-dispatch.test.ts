@@ -1,7 +1,8 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, DateTime, Deferred, Effect, Exit, FileSystem, Layer, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -88,10 +89,7 @@ import {
  * It does not prove the owner Action's own handler, crash recovery or the live gate's composition:
  * those belong to the Action runtime lane and to the integration rollup.
  */
-const migrationPath = new URL(
-  '../../drizzle/20261103093547_authorization-v2-access-intent/migration.sql',
-  import.meta.url,
-).pathname;
+const migrationName = '20261103093547_authorization-v2-access-intent';
 
 const uid = (value: number) => `00000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const TENANT = TenantIdSchema.make(uid(1));
@@ -247,8 +245,7 @@ const approvedProposal = (proposal: Proposal): Proposal => ({
 /** Applies the committed access migration unchanged, over the identity stubs it expects to find. */
 const applyAccessMigration = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyAccessMigrationEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const migration = yield* fileSystem.readFileString(migrationPath);
+    const migration = readMigrationStatements(new URL('../../drizzle/', import.meta.url), migrationName);
     const statements = [
       'create schema core',
       'create table core.tenants (tenant_id uuid primary key)',
@@ -302,7 +299,7 @@ const applyAccessMigration = (admin: PgClient.PgClient) =>
          end if;
        end
        $$`,
-      ...migration.split('--> statement-breakpoint'),
+      ...migration,
       /*
        * A test-owned probe standing in for the owner Action's business write. It is the only table in
        * this suite that is not shipped SQL, and it exists to show one commit boundary, nothing more.

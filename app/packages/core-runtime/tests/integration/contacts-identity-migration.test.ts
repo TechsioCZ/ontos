@@ -1,6 +1,7 @@
+import { readMigrationStatements } from '../../src/testing/migration-reader.ts';
 import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, FileSystem, Schema, Layer } from 'effect';
+import { Effect, Schema, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -69,7 +70,6 @@ const runSequentially = <Value, Result, Failure, Requirements>(
 const contactsIdentityMigrationProgram = Effect.gen(function* contactsIdentityMigration() {
   const configuration = yield* loadDatabaseConnectionPair();
   const crypto = yield* SecureRandom.SecureRandom;
-  const fileSystem = yield* FileSystem.FileSystem;
   const session = yield* makeTestPgSession(configuration.admin.connectionString);
   const schema = `core_contacts_identity_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
   const quotedSchema = `"${schema}"`;
@@ -124,18 +124,17 @@ const contactsIdentityMigrationProgram = Effect.gen(function* contactsIdentityMi
       );
     });
 
-    const migrationSource = yield* fileSystem.readFileString(
-      new URL('../../drizzle/20260901102632_rename-crm-module-identity/migration.sql', import.meta.url).pathname,
-    );
     const migrationTables = ['tenant_module_states', ...Object.keys(tableColumns)];
-    let isolatedMigrationSource = migrationSource;
-    for (const table of migrationTables) {
-      isolatedMigrationSource = isolatedMigrationSource.replaceAll(`core.${table}`, `${quotedSchema}."${table}"`);
-    }
-    const statements = isolatedMigrationSource
-      .split('--> statement-breakpoint')
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
+    const statements = readMigrationStatements(
+      new URL('../../drizzle/', import.meta.url),
+      '20260901102632_rename-crm-module-identity',
+    ).map((statement) => {
+      let isolated = statement;
+      for (const table of migrationTables) {
+        isolated = isolated.replaceAll(`core.${table}`, `${quotedSchema}."${table}"`);
+      }
+      return isolated.trim();
+    });
     yield* runSequentially([...statements, ...statements], (statement) => session.unsafe(statement));
 
     const stateRows = yield* session.unsafe<{

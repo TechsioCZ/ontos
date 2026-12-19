@@ -1,3 +1,4 @@
+import { readMigrationStatements } from '@app/core-runtime/testing/migration-reader';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -479,9 +480,8 @@ const installResolverFixture = Effect.fn('PriceGroupTemporal.installResolverFixt
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const history = path.join(appRoot, 'verticals', commerceAppId, 'drizzle');
-  const current = yield* fs.readFileString(
-    path.join(history, '20261019224642_price_group_effective_current/migration.sql'),
-  );
+  const currentStatements = readMigrationStatements(history, '20261019224642_price_group_effective_current');
+  const current = currentStatements[0] ?? '';
   const declaration = 'CREATE OR REPLACE FUNCTION "commerce_customer_context"."resolve_price_group_assignments"(';
   const bodyMarker = 'AS $$';
   const currentBody = current.indexOf(bodyMarker);
@@ -502,7 +502,7 @@ const installResolverFixture = Effect.fn('PriceGroupTemporal.installResolverFixt
       `${current.slice(0, currentBody + bodyMarker.length)}${previous.slice(body + bodyMarker.length, end + 3)}`,
     ];
   } else {
-    statements = current.split('--> statement-breakpoint').filter((statement) => statement.trim().length > 0);
+    statements = currentStatements;
   }
   const context = yield* Layer.build(
     PgClient.layer({ url: bootstrap.database.adminUrl }).pipe(Layer.provide(Reactivity.layer)),
