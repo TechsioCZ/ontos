@@ -87,6 +87,7 @@
     "./api/bind-initial-variant-source-recovery-client": "./src/api/bind-initial-variant-source-recovery-client.ts",
     "./api/native-action-request-identity": "./shared/domain/native-action-request-identity.ts",
     "./testing/c14-pricing-readiness-native": "./tests/support/c14-pricing-readiness-native.ts",
+    "./testing/owner-descriptors": "./tests/support/owner-descriptors.ts",
     "./api/govern-variant-axes-action": "./shared/apis/govern-variant-axes-action.ts",
     "./api/govern-variant-axes-action-client": "./src/api/govern-variant-axes-action-client.ts",
     "./api/govern-variant-axes-recovery": "./shared/apis/govern-variant-axes-recovery.ts",

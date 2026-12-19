@@ -4,7 +4,6 @@ import {
   ReadHandlerUnavailable,
   ReadPermissionDenied,
   TrustedPrincipalContextSchema,
-  extractVerticalRuntimeSafeDescriptors,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import type { OperationalScope, TrustedPrincipalContext } from '@app/core-runtime';
@@ -22,9 +21,9 @@ import { expect, it } from 'effect-rstest';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { refuseInsideDatabaseTransaction } from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
 import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
-import { catalogRegistration } from '../../../catalog/vertical.registration.ts';
-import { commerceCustomerContextRegistration } from '../../../commerce-customer-context/vertical.registration.ts';
-import { commerceMarketCatalogRegistration } from '../../../commerce-market-catalog/vertical.registration.ts';
+import { catalogOwnerDescriptors } from '@app/catalog/testing/owner-descriptors';
+import { commerceCustomerContextOwnerDescriptors } from '@app/commerce-customer-context/testing/owner-descriptors';
+import { commerceMarketCatalogOwnerDescriptors } from '@app/commerce-market-catalog/testing/owner-descriptors';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { currentPricingDecisionRequirements } from '../../src/integrations/pricing-operation-requirements.ts';
 
@@ -543,13 +542,10 @@ it.layer(NodeCrypto.layer)('Current Pricing Decision governed read', (suite) => 
         // The actual owners Pricing depends on, composed in-process: no child process, no Git, no file walk.
         const composition = yield* makeOwnerApplicationCompositionFixture({
           additionalOwners: [
-            catalogRegistration,
-            commerceCustomerContextRegistration,
-            commerceMarketCatalogRegistration,
-          ].map((registration) => ({
-            appId: registration.moduleId.replaceAll('.', '-'),
-            descriptors: extractVerticalRuntimeSafeDescriptors(registration),
-          })),
+            { appId: 'catalog', descriptors: catalogOwnerDescriptors },
+            { appId: 'commerce-customer-context', descriptors: commerceCustomerContextOwnerDescriptors },
+            { appId: 'commerce-market-catalog', descriptors: commerceMarketCatalogOwnerDescriptors },
+          ],
           ownerRegistration: pricingRegistration,
         });
         const compositionRevision = composition.snapshot.composition.revision;

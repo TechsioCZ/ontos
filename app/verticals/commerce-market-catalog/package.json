@@ -31,7 +31,8 @@
     "./resources/market-definition-revision": "./shared/resources/market-definition-revision.ts",
     "./resources/storefront-association": "./shared/resources/storefront-association.ts",
     "./Route": "./src/federation-entry.tsx",
-    "./testing/market-revision-native": "./tests/fixtures/market-revision-native.ts"
+    "./testing/market-revision-native": "./tests/fixtures/market-revision-native.ts",
+    "./testing/owner-descriptors": "./tests/support/owner-descriptors.ts"
   },
   "scripts": {
     "build": "modern build --deploy-target node && node ../../scripts/check-remote-ui-kit.mts dist && node ../../scripts/generate-ontos-module-contract.mts --vertical commerce-market-catalog --target dist && ultramodern-create ultramodern public-surface --app commerce-market-catalog --target dist && modern deploy --skip-build --deploy-target node",
