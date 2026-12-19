@@ -199,7 +199,7 @@ describe("account orders from OntOS", () => {
         <AccountOrderDetail order={paidOrder} />
       </CartProvider>,
     );
-    expect(screen.getByText(/Platba kartou \(demo\)/u).textContent).toContain("Zaplaceno");
+    expect(screen.getByText("Platba kartou · Zaplaceno")).toBeDefined();
   });
 
   it("shows the saved cut dimensions and gross line price in both order layouts", () => {
