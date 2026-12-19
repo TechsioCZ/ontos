@@ -174,7 +174,11 @@ const shellPost = async (origin, route, body, headers) => {
     redirect: 'manual',
     signal: AbortSignal.timeout(20_000),
   });
-  if (response.status !== 200) fail(`POST ${SHELL_AUTH}${route} answered HTTP ${response.status}`);
+  if (response.status !== 200) {
+    const problem = await response.json().catch(() => ({}));
+    const tag = typeof problem?._tag === 'string' && /^[A-Za-z]{1,80}$/u.test(problem._tag) ? problem._tag : 'unknown';
+    fail(`POST ${SHELL_AUTH}${route} answered HTTP ${response.status} (${tag})`);
+  }
   return response.json();
 };
 
@@ -394,6 +398,10 @@ const main = async () => {
     try {
       results.push(await ensureStorefrontAccess({ config, log, storefront, store }));
     } catch (error) {
+      // The step summary is not available through the Actions logs API. Only publish known, value-free diagnostics.
+      if (/^POST \/shell-super-app-api\/auth\/identity\/[a-z/-]+ answered HTTP \d{3} \([A-Za-z]+\)$/u.test(error.message)) {
+        log(`${storefront.service}: ${error.message}`);
+      }
       results.push({ error: error.message, service: storefront.service, storefrontAppId: storefront.storefrontAppId });
     }
   }
