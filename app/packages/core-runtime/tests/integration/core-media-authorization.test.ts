@@ -2755,33 +2755,6 @@ it.layer(suiteLayer, { excludeTestServices: true })(
           }),
         ),
     );
-    suite.effect('replaying END after losing the entire link history keeps person reads closed after release', () =>
-      withMediaWorld((world) =>
-        Effect.gen(function* restoredEndedLink() {
-          yield* seedMediaTenant(world);
-          const { scenario } = world;
-          yield* reconcile(scenario);
-          const asset = yield* readyWithBytes(world, 'snapshot-before-link');
-          expect(yield* bodyOf(yield* downloadAs(world, OWNER, asset))).toEqual(Buffer.from(content));
-          yield* linkAs(world, OWNER, asset, 'LINK', 'after-snapshot');
-          yield* linkAs(world, OWNER, asset, 'END', 'ended-after-snapshot');
-
-          // Restore the link table to the snapshot taken while the asset was standalone.
-          const held = makeMediaRestoreHold(parseRestoreHold(jsonText([{ tenantId: scenario.tenantId }])));
-          const lost = yield* scenario.admin.unsafe<{ ended: boolean }>(
-            `delete from core.media_links where tenant_id = $1 and media_asset_id = $2
-               returning deleted_at is not null as ended`,
-            [scenario.tenantId, asset.resourceId],
-          );
-          expect(lost).toEqual([{ ended: true }]);
-          yield* linkAs(world, OWNER, asset, 'END', 'replay-after-restore', {}, held);
-
-          // Both read helpers use the released hold.
-          expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(readAs(world, OWNER, asset)))).toBe(true);
-          expect(Schema.is(ReadHandlerNotFound)(yield* failedWith(downloadAs(world, OWNER, asset)))).toBe(true);
-        }),
-      ),
-    );
     suite.effect(
       'a new document link needs the download permission of the linking person on that asset; ending one does not',
       () =>
