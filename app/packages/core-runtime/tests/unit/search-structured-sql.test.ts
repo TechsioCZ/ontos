@@ -1989,7 +1989,7 @@ describe('statement grammar', () => {
       { buckets: ['100'], filterIndex: 2, kind: 'metric-range', members: 'matching', metric: 'price', metricIndex: 0 },
     ],
   };
-  /** Two unfiltered units share one pass under a matching metric fold; the filtered unit keeps its own. */
+  /** Two units of the filtered width facet share one lifted pass; the unfiltered weight unit has a pass of its own under a matching metric fold. */
   const sharedRanges: CompiledStructuredQuery = {
     ...filteredBrowse,
     counts: [
@@ -1998,7 +1998,7 @@ describe('statement grammar', () => {
       {
         facet: 'width',
         facetUnit: structuredFacetUnitKey('width', 'mm'),
-        filterIndex: null,
+        filterIndex: 1,
         kind: 'range',
         unit: 'mm',
       },
