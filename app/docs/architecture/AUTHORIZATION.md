@@ -60,6 +60,10 @@ A protected entrypoint without a carrier is a definition-time error (`missingAcc
 
 `accessTarget` is required by the runner when the declaration names record selectors; a missing target is `deny.target_required`. A scope-wide declaration (`selectors: []`) that declares `accessTarget` is a definition-time error. A scalar `amountInput` is read from the decoded payload directly. `accessAmount` is only for an owner-derived total: when an Action declares it, the declaration's `amountInput` must name a `derived.*` path, never a client-supplied amount (O18). `accessTarget` and `accessOwnerFacts` are different channels: targets become engine selectors, owner facts go only to the owner overlay.
 
+### Explicit record targets (O7, amended 19 December 2026)
+
+By owner decision (Petr, 19 December 2026), a tenant-context role may hold explicit record targets for records the Tenant owns, such as one Storefront, so search settings can be granted for one shop alone. A tenant-context role is assigned only in the Tenant context, so its targets are decided only there and never reach a company. Still refused: targets on a capability that declares no `all` record selector, an `all` cell and a `targets` cell for the same capability and mode (O51(3)), and targets that name a company's records, which belong to company roles.
+
 ## The declaration
 
 `packages/core-runtime/src/authorization/access-declaration.ts` owns the exact schema, validation and the dangerous-verb, terminal-verb and sensitive-field-class constants. Do not restate its rules in module code.
