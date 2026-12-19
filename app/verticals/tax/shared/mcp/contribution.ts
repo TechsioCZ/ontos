@@ -65,6 +65,7 @@ export const taxMcpContribution = defineOntosMcpContribution({
     en: 'Tax and VAT',
   },
   reads: {
+    'public-gross-price': OntosMcpHidden,
     // Introduced by main for search: an owner-to-owner, workload or staff list read, never a general agent tool.
     'applicable-tax-rule-set': {
       description: {

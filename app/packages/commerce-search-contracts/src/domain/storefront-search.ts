@@ -89,7 +89,18 @@ export const StorefrontPriceRangeSchema = Schema.Struct({
 export type StorefrontPriceRange = typeof StorefrontPriceRangeSchema.Type;
 
 export const StorefrontListingFiltersSchema = Schema.Struct({
-  attributes: Schema.optionalKey(Schema.Array(AttributeFilterSchema).check(Schema.isMaxLength(20))),
+  /** A definition is ranged at most once, in one Unit: a converted Unit does not change the meaning. */
+  attributes: Schema.optionalKey(
+    Schema.Array(AttributeFilterSchema).check(
+      Schema.isMaxLength(20),
+      Schema.makeFilter((attributes) => {
+        const ranged = attributes.flatMap(({ definitionRef, range }) =>
+          range === undefined ? [] : [definitionRef.resourceId],
+        );
+        return new Set(ranged).size === ranged.length || 'A definition is ranged at most once';
+      }),
+    ),
+  ),
   brands: Schema.optionalKey(Schema.Array(FacetBrandRefSchema).check(Schema.isMaxLength(20))),
   categories: Schema.optionalKey(
     Schema.Array(ProductCategoryRefSchema.check(canonicalCatalogRefCheck)).check(Schema.isMaxLength(20)),

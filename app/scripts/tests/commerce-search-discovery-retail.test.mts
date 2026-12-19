@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Effect } from 'effect';
+import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -11,6 +12,7 @@ import {
   catalog,
   cookie,
   exactSku,
+  fullSearchPage,
   initialToken,
   journey,
   limitProductIds,
@@ -22,6 +24,7 @@ import {
   retailCursor,
   signedPage,
   subjectPage,
+  suggestionsPage,
   revokedTitle,
   title,
 } from './support/commerce-search-discovery-retail.spec.mts';
@@ -35,6 +38,22 @@ const secondRetailPage = 'retail:second';
 const revokedSecondPage = 'revoked:second';
 const revokedExactSku = 'revoked:exactSku';
 const guestSubject = 'guest:subject';
+const retailQuestions = ['retail:full', 'retail:suggestions'] as const;
+const guestFull = 'guest:full';
+const revokedQuestions = ['revoked:full', 'revoked:suggestions'] as const;
+/** The route a Full Search or suggestions stage asked, as the journey names it in its diagnostics. */
+const routeOf = (stage: string) => stage.slice(stage.indexOf(':') + 1);
+/** Suggestions whose Product group names exactly these items, beside the public Categories and Content. */
+const suggested = (items: readonly Schema.Json[]) => ({
+  groups: [{ group: 'PRODUCTS', items }, ...suggestionsPage(true).groups.slice(1)],
+  state: 'suggestions',
+});
+/** A 200 answer where the edge must refuse. */
+const answered = (body: Reply['body']): Reply => ({
+  body,
+  headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
+  status: 200,
+});
 const lane = randomUUID();
 const guardedIds = [lane, ...Object.values(privateCatalogIds)];
 const revision = `${lane}:1:2:0`;
@@ -92,6 +111,8 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           'retail:title',
           retailExactSku,
           'retail:subject',
+          ...retailQuestions,
+          guestFull,
           'disclosure',
           guestSubject,
           firstRetailPage,
@@ -101,6 +122,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           guestSubject,
           revokedTitle,
           revokedExactSku,
+          ...revokedQuestions,
           ...guestQueries,
         ]);
       }),
@@ -235,6 +257,144 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
           expect(error.message).toMatch(/^D24 (?:subject|title|exactSku): private data in public response$/u);
           expect(error.cause).toBeUndefined();
         }
+      }
+      for (const target of revokedQuestions) {
+        for (const header of [true, false]) {
+          const { events, run } = journey((stage, reply, afterFirst) => {
+            if (!afterFirst || stage !== target) {
+              return reply;
+            }
+            if (!header) {
+              return { ...reply, body: { ...reply.body, debug: retailCursor.toUpperCase() } };
+            }
+            reply.headers.set('x-debug', retailCursor.toUpperCase());
+            return reply;
+          });
+          const error = yield* Effect.flip(run(revision));
+          expect(events.at(-1)).toBe(target);
+          expect(error.message).toBe(`D24 Retail ${routeOf(target)}: private data or caching in the response`);
+          expect(error.cause).toBeUndefined();
+        }
+      }
+    }),
+  );
+
+  it.effect('rejects a Full Search or suggestions answer outside the shopper range, a Guest answer or a price', () =>
+    Effect.gen(function* wrongRange() {
+      const [, excluded] = limitProductIds;
+      const price = {
+        amount: '199.00',
+        currencyCode: 'CZK',
+        outcome: 'PRICED',
+        quantity: '1',
+        variantId: randomUUID(),
+      };
+      const own = fullSearchPage(true);
+      const replaced = (productId: string) =>
+        own.products.items.map((item, index) => (index === 0 ? { ...item, productId } : item));
+      const priced = own.products.items.map((item, index) => (index === 0 ? { ...item, prices: [price] } : item));
+      for (const [target, message, bodies] of [
+        [
+          'retail:full',
+          "D24 Retail full: expected exactly the shopper's own range",
+          [
+            fullSearchPage(false),
+            { ...own, products: { items: replaced(excluded), total: 5 } },
+            { ...own, products: { items: replaced(catalog.hidden), total: 5 } },
+            { ...own, products: { items: own.products.items.slice(1), total: 4 } },
+            { ...own, products: { items: priced, total: 5 } },
+            { ...own, pricing: { state: 'priced' } },
+          ],
+        ],
+        [
+          'retail:suggestions',
+          "D24 Retail suggestions: expected exactly the shopper's own range",
+          [
+            suggestionsPage(false),
+            suggested(replaced(excluded)),
+            suggested(replaced(catalog.hidden)),
+            suggested([]),
+            suggested(priced),
+            { ...suggestionsPage(true), pricing: { state: 'priced' } },
+          ],
+        ],
+        [guestFull, 'D24 Guest full: expected the public corpus', [fullSearchPage(true)]],
+      ] as const) {
+        for (const body of bodies) {
+          const { events, run } = journey((stage, reply) => (stage === target ? { ...reply, body } : reply));
+          const error = yield* Effect.flip(run(revision));
+          expect(error.message).toBe(message);
+          expect(events.at(-1)).toBe(target);
+        }
+      }
+    }),
+  );
+
+  it.effect('requires PROFILE_ACCESS_DENIED on Full Search and suggestions after revocation, never an answer', () =>
+    Effect.gen(function* revokedQuestionRefusal() {
+      for (const target of revokedQuestions) {
+        const route = routeOf(target);
+        const answer = route === 'full' ? fullSearchPage : suggestionsPage;
+        const changes: readonly ((reply: Reply) => Reply)[] = [
+          () => answered(answer(false)),
+          () => answered(answer(true)),
+          (reply) => ({ ...reply, body: { ...reply.body, code: 'STOREFRONT_NOT_PERMITTED' } }),
+          (reply) => ({ ...reply, status: 401 }),
+          (reply) => ({ ...reply, status: 503 }),
+          (reply) => ({ ...reply, body: { ...reply.body, detail: limitProductIds[0] } }),
+          (reply) => ({ ...reply, body: { ...reply.body, items: [] } }),
+          (reply) => {
+            reply.headers.set('content-type', 'application/json');
+            return reply;
+          },
+        ];
+        for (const change of changes) {
+          const { events, run } = journey((stage, reply) => (stage === target ? change(reply) : reply));
+          const error = yield* Effect.flip(run(revision));
+          expect(error.message).toBe(`D24 Retail ${route}: expected 403 PROFILE_ACCESS_DENIED after revocation`);
+          expect(events.at(-1)).toBe(target);
+        }
+      }
+    }),
+  );
+
+  it.effect('keeps Full Search and suggestions uncached and free of private data, and quotes no HTTP failure', () =>
+    Effect.gen(function* questionLeaks() {
+      for (const target of [...retailQuestions, guestFull, ...revokedQuestions]) {
+        const leaked = `D24 Retail ${routeOf(target)}: private data or caching in the response`;
+        const changes: ((reply: Reply) => Reply)[] = [
+          (reply) => {
+            reply.headers.delete('cache-control');
+            return reply;
+          },
+          (reply) => {
+            reply.headers.set('set-cookie', cookie);
+            return reply;
+          },
+          ...[...guardedIds, limitProductIds[0]].map((id) => (reply: Reply) => {
+            reply.headers.set('x-debug', id.toUpperCase());
+            return reply;
+          }),
+        ];
+        if (target !== guestFull) {
+          changes.push(
+            ...[retail.profileId, retail.principalId, cookie].map((value) => (reply: Reply) => ({
+              ...reply,
+              body: { ...reply.body, debug: value.toUpperCase() },
+            })),
+          );
+        }
+        for (const change of changes) {
+          const { events, run } = journey((stage, reply) => (stage === target ? change(reply) : reply));
+          const error = yield* Effect.flip(run(revision));
+          expect(error.message).toBe(leaked);
+          expect(events.at(-1)).toBe(target);
+        }
+        const { events, run } = journey((stage, reply) => (stage === target ? 'offline' : reply));
+        const failure = yield* Effect.flip(run(revision));
+        expect(failure.message).toBe('Discovery Retail questions: transport failure');
+        expect(failure.cause).toBeUndefined();
+        expect(events.at(-1)).toBe(target);
       }
     }),
   );

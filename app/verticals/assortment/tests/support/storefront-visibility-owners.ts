@@ -4,8 +4,8 @@ import { AssortmentProductClassificationBatchV1ResponseSchema } from '@app/catal
 import type { AssortmentProductClassificationBatchV1Request } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import { SelectionStockMeaningResponseSchema } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { SelectionStockMeaningRequest } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
-import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog/api/resolve-commerce-market';
-import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
+import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { CallUnavailableSchema } from '@app/core-runtime/sdk';
 import type { ReadServiceFactory } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
@@ -50,6 +50,8 @@ export interface OwnerWorld {
     'assessedAt' | 'validUntil'
   >;
   readonly products: ReadonlyMap<string, CatalogProductFact>;
+  /** The Channels the application states as open to anyone for publication; it states none by default. */
+  readonly publicChannels?: readonly ('B2B' | 'B2C')[];
   readonly unavailable?: 'application' | 'classification' | 'market' | 'meaning';
 }
 
@@ -106,6 +108,7 @@ const applicationAnswer = (
     observedAt: request.effectiveAt,
     outcome: 'CURRENT',
     ownerRevision,
+    ...(world.publicChannels === undefined ? undefined : { publicPublicationChannels: world.publicChannels }),
     storefrontApplicationId: fixture.storefrontApplicationId,
   });
 };
@@ -133,7 +136,7 @@ const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, reques
   const tuple = (marketId: string) => ({
     associationRef: ref('commerce.market-catalog.storefront-association', marketIds.association),
     associationRevision: 1,
-    channel: 'B2C',
+    channel: request.channel,
     marketDefinitionRevisionRef: ref(
       'commerce.market-catalog.market-definition-revision',
       marketIds.definitionRevision,
@@ -162,7 +165,7 @@ const marketAnswer = (world: OwnerWorld, fixture: GuestVisibilityFixture, reques
   return answered(ResolveCommerceMarketResponseSchema, response);
 };
 
-const classificationAnswer = (
+export const classificationAnswer = (
   world: OwnerWorld,
   tenantId: string,
   { request }: AssortmentProductClassificationBatchV1Request,

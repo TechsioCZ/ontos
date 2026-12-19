@@ -86,6 +86,7 @@ import { grantExternalPriceSourceAuthorityActionApiLive } from './grant-external
 import { manageCommitmentConfirmationActionApiLive } from './manage-commitment-confirmation-action-server.ts';
 import { manageContractualDiscountActionApiLive } from './manage-contractual-discount-action-server.ts';
 import { manageExternalPriceSourcePolicyActionApiLive } from './manage-external-price-source-policy-action-server.ts';
+import { managePriceReductionActionApiLive } from './manage-price-reduction-action-server.ts';
 import { manageProductCommercialFeesBulkActionApiLive } from './manage-product-commercial-fees-bulk-action-server.ts';
 import { manageProductPricesBulkActionApiLive } from './manage-product-prices-bulk-action-server.ts';
 import { manageQuantityTierActionApiLive } from './manage-quantity-tier-action-server.ts';
@@ -97,6 +98,7 @@ import { priceGroupSourcePricesReadApiLive } from './price-group-source-prices-r
 import { priceResultLookupReadApiLive } from './price-result-lookup-read-server.ts';
 import { priceScheduleReadApiLive } from './price-schedule-read-server.ts';
 import { priceSourceResultLookupReadApiLive } from './price-source-result-lookup-read-server.ts';
+import { publicOfferPriceReadApiLive } from './public-offer-price-read-server.ts';
 import { quantityTierResultLookupReadApiLive } from './quantity-tier-result-lookup-read-server.ts';
 import { quotationResultLookupReadApiLive } from './quotation-result-lookup-read-server.ts';
 import { quotationVerificationReadApiLive } from './quotation-verification-read-server.ts';
@@ -290,6 +292,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   manageCommitmentConfirmationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageContractualDiscountActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageExternalPriceSourcePolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  managePriceReductionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageProductCommercialFeesBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageProductPricesBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageQuantityTierActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -301,6 +304,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   priceResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   priceScheduleReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   priceSourceResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  publicOfferPriceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quantityTierResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   quotationVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

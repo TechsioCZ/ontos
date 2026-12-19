@@ -2,6 +2,7 @@ import {
   SignedInDiscoveryDisclosureRequestSchema,
   SignedInDiscoveryDisclosureResponseSchema,
 } from '@app/assortment-contracts/discovery-disclosure';
+import type { discoveryDisclosureOperation } from '@app/assortment-contracts/discovery-disclosure';
 import {
   CatalogRetailSearchPricingRequestSchema,
   CatalogRetailSearchPricingResponseSchema,
@@ -12,25 +13,49 @@ import {
 import type {
   CatalogRetailSearchPricingRequest,
   CatalogRetailSearchPricingResponse,
+  catalogRetailSearchPricingOperation,
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import type { SignedInStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import type {
+  SignedInStorefrontDiscoveryContext,
+  signedInStorefrontDiscoveryContextOperation,
+} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import type { StorefrontRetailSelection } from '@app/commerce-search-contracts/domain/company-selection';
 import { STOREFRONT_SEARCH_PARSE_OPTIONS } from '@app/commerce-search-contracts/domain/storefront-search';
-import type { StorefrontProductSearchRequest } from '@app/commerce-search-contracts/storefront-product-search';
 import { ReadPermissionDenied } from '@app/core-runtime';
 import { readVerifiedStorefrontSearchRead } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CallForbiddenSchema, callAnswer } from '@app/core-runtime/sdk';
-import type { CallOutcome } from '@app/core-runtime/sdk';
+import type { CallOutcome, DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Schema } from 'effect';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../query/outcome.ts';
-import type { retailQueryCalls } from '../requirements/query-calls.ts';
 import { storefrontEdgeRelay } from './guest-admission.ts';
 
-type RetailRunContext = Pick<ReadRunContext<unknown, typeof retailQueryCalls, NoAccessQuestions>, 'call' | 'scope'>;
+/** Every storefront read admits and discloses for a Retail shopper; only the listing also prices. */
+type RetailRunContext = Pick<
+  ReadRunContext<
+    unknown,
+    {
+      disclosure: DeclaredCall<typeof discoveryDisclosureOperation>;
+      signedIn: DeclaredCall<typeof signedInStorefrontDiscoveryContextOperation>;
+    },
+    NoAccessQuestions
+  >,
+  'call' | 'scope'
+>;
+type RetailPricingCall = Pick<
+  ReadRunContext<
+    unknown,
+    { catalogPricing: DeclaredCall<typeof catalogRetailSearchPricingOperation> },
+    NoAccessQuestions
+  >,
+  'call'
+>['call'];
 type RetailFailure = InstanceType<typeof QueryUnavailable> | ReadPermissionDenied;
-type RetailSelection = NonNullable<StorefrontProductSearchRequest['retail']>;
+/** Admission adds the shopper's own refusal to the storefront's: Customer Context denied the selected profile. */
+type AdmissionFailure = RetailFailure | SignedInSelectionDenied;
 
 export interface RetailDisclosure {
   readonly approvedResourceIds: readonly string[];
@@ -41,9 +66,10 @@ export interface RetailDisclosure {
 export interface RetailAdmission {
   readonly context: SignedInStorefrontDiscoveryContext;
   readonly disclose: (productRefs: readonly ProductRef[]) => Effect.Effect<RetailDisclosure, RetailFailure>;
+  /** Catalog's priced roster, or `too_many` when the Products have more selections than one priced batch holds. */
   readonly pricing?: (
     request: CatalogRetailSearchPricingRequest,
-  ) => Effect.Effect<Extract<CatalogRetailSearchPricingResponse, { kind: 'verified' }>, RetailFailure>;
+  ) => Effect.Effect<Exclude<CatalogRetailSearchPricingResponse, { kind: 'unavailable' }>, RetailFailure>;
 }
 
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
@@ -148,7 +174,7 @@ const admissionCurrent = (context: SignedInStorefrontDiscoveryContext, now: Date
 
 const pricingFor = (
   context: SignedInStorefrontDiscoveryContext,
-  call: RetailRunContext['call'],
+  call: RetailPricingCall,
 ): NonNullable<RetailAdmission['pricing']> =>
   Effect.fnUntraced(function* pricing(input) {
     const request = yield* readPricingRequest(input).pipe(
@@ -169,6 +195,9 @@ const pricingFor = (
     const verified = yield* readPricingResponse(answer).pipe(
       Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
     );
+    if (verified.kind === 'too_many') {
+      return verified;
+    }
     if (verified.kind !== 'verified' || !catalogRetailSearchPricingMatchesRequest(request, verified)) {
       return yield* unavailable();
     }
@@ -183,12 +212,17 @@ const pricingFor = (
     return verified;
   });
 
-/** The relay is a storefront client, not the customer. Only CCC can bind the proof to a current public Retail subject. */
+/**
+ * The relay is a storefront client, not the customer. Only CCC can bind the proof to a current public Retail subject.
+ * The admission is fresh on every request of every storefront read, so a revoked profile is refused on the next one.
+ * Only CCC's denial of the profile is the shopper's refusal; a relay Search does not admit and a call CCC refuses the
+ * storefront workload stay the storefront's.
+ */
 export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRetail')(function* admit(
   languageTag: string,
-  { discoveryProof, marketId, pricing }: RetailSelection,
+  { discoveryProof, marketId }: StorefrontRetailSelection,
   { call, scope }: RetailRunContext,
-): Effect.fn.Return<RetailAdmission, RetailFailure> {
+): Effect.fn.Return<RetailAdmission, AdmissionFailure> {
   const relay = storefrontEdgeRelay(scope);
   // A reusable search assertion is Guest-only, even on first use with a matching correlation.
   if (
@@ -212,7 +246,7 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
     tenantId: scope.tenantId,
   }).pipe(Effect.flatMap(ownerAnswer));
   if (answer.outcome !== 'ADMITTED') {
-    return yield* answer.outcome === 'DENIED' ? denied() : unavailable();
+    return yield* answer.outcome === 'DENIED' ? new SignedInSelectionDenied() : unavailable();
   }
   const context = yield* readAdmission(answer.context).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(unavailable())),
@@ -230,6 +264,11 @@ export const admitStorefrontRetail = Effect.fn('CommerceSearch.admitStorefrontRe
   ) {
     return yield* unavailable();
   }
-  const admission = { context, disclose: disclosureFor(context, discoveryProof, call) };
-  return pricing === 'one_unit' ? { ...admission, pricing: pricingFor(context, call) } : admission;
+  return { context, disclose: disclosureFor(context, discoveryProof, call) };
+});
+
+/** A listing that asked for one-unit prices: the admitted shopper's own prices, from Catalog. */
+export const withRetailPricing = (admission: RetailAdmission, call: RetailPricingCall): RetailAdmission => ({
+  ...admission,
+  pricing: pricingFor(admission.context, call),
 });

@@ -13,13 +13,16 @@ import {
   coreSearchStableDigest,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import { FacetMappingOptionsSchema, facetMappingBinding } from '../../facets/evidence.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../configuration/policy/defaults.ts';
 import { resolveEffectivePolicy } from '../../configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
+import { validateMerchandising } from '../../configuration/merchandising/rules.ts';
+import type { MerchandisingRule } from '../../../shared/configuration/merchandising.ts';
+import { MerchandisingSectionSchema } from '../../../shared/configuration/merchandising.ts';
 import { OptionsSectionSchema } from '../../configuration/policy/schema.ts';
 import type { SearchOptions } from '../../configuration/policy/schema.ts';
 import type { ClaimedDiscoveryRun } from '../run/rebuild.ts';
@@ -84,6 +87,7 @@ export const LaneWorkSchema = Schema.Struct({
   configuration: Schema.OptionFromNullOr(
     Schema.Struct({
       businessDefaultsVersion: Schema.String,
+      merchandising: Schema.toEncoded(MerchandisingSectionSchema),
       options: Schema.toEncoded(OptionsSectionSchema),
       revisionId: ConfigurationRevisionIdSchema,
     }),
@@ -198,6 +202,62 @@ export const discoveryLexicalScope = (input: {
     storefrontId: input.storefrontAppId,
     tenantId: input.tenantId,
   });
+
+/** Future schedule edges of rules that can apply to one lane's storefront and exact language. */
+const merchandisingReleaseHorizons = ({
+  languageTag,
+  now,
+  rules,
+}: {
+  readonly languageTag: string;
+  readonly now: number;
+  readonly rules: readonly MerchandisingRule[];
+}): readonly DateTime.Utc[] => {
+  const edges = new Set<number>();
+  for (const rule of rules) {
+    if (rule.condition !== undefined && rule.condition.languageTag !== languageTag) {
+      continue;
+    }
+    for (const edge of [rule.startsAt, rule.endsAt]) {
+      if (edge !== undefined && edge > now) {
+        edges.add(edge);
+      }
+    }
+  }
+  return [...edges].toSorted((left, right) => left - right).map((edge) => DateTime.makeUnsafe(edge));
+};
+
+/**
+ * The release horizons of one active lane configuration: future merchandising schedule edges applicable to the
+ * lane's storefront and language. Absence of an active configuration means no rules; a missing or invalid active
+ * configuration is unavailable, never an empty horizon.
+ */
+export const laneMerchandisingHorizons = Effect.fn('CommerceSearch.laneMerchandisingHorizons')(function* horizons({
+  now,
+  slice,
+  tenantId,
+  work,
+}: {
+  readonly now: number;
+  readonly slice: Pick<DiscoveryCoverageSlice, 'languageTag' | 'storefrontAppId'>;
+  readonly tenantId: string;
+  readonly work: LaneWork;
+}) {
+  if (work.activeGeneration === 0) {
+    return [];
+  }
+  const configuration = Option.getOrUndefined(work.configuration);
+  if (configuration === undefined) {
+    return yield* unavailable('The active search configuration revision is missing');
+  }
+  const rules = configuration.merchandising.layers.flatMap((layer) =>
+    layer.kind === 'TENANT' || layer.storefrontAppId === slice.storefrontAppId ? layer.rules : [],
+  );
+  const validated = yield* validateMerchandising({ rules, tenantId }).pipe(
+    Effect.mapError((cause) => unavailable('The active merchandising configuration is invalid', cause)),
+  );
+  return merchandisingReleaseHorizons({ languageTag: slice.languageTag, now, rules: validated.rules });
+});
 
 /**
  * Derive the index-time descriptor of a slice exactly as the storefront query validates it: the same profile

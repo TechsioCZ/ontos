@@ -21,16 +21,24 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
 
 ## Inputs (read inside the run, never printed)
 
-| Input                         | Default                                             | What                                                                                                        |
-| ----------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                   |
-| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                   |
-| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600).  |
-| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                               |
-| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                               |
-| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                         |
-| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                   |
-| `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound. |
+| Input                         | Default                                             | What                                                                                                                 |
+| ----------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--dev-config`                | `~/.config/ontos-zerops/dev-config.json`            | DEV ids and origins; a config whose `projectId` is STABLE's (`demoProjectId`) is refused.                            |
+| `--accounts`                  | `~/.config/ontos-dev/accounts.json` (mode 600)      | The DEV service accounts and their passwords; a group- or world-readable file is refused.                            |
+| `--storefront-client`         | `~/.config/ontos-dev/storefront-search-client.json` | `{clientId, secret, storefrontAppId, storefrontApplicationId, marketId, sellingLegalEntityId}` (mode 600).           |
+| `--storefront-api`            | `<shell>/commerce-storefront-api-api`               | Base URL of the Commerce Storefront API edge.                                                                        |
+| `--existing-query`            | none                                                | A word that finds a record already in the OntOS Demo tenant; repeat for each.                                        |
+| `--samples`                   | 20                                                  | Sequential requests per timed kind.                                                                                  |
+| `--freshness-timeout-seconds` | 120                                                 | How long the storefront may take to serve the run Product and its rename.                                            |
+| `--seal-age-seconds`          | 0                                                   | How long the served lane is left alone before the rename; 330 makes its seal older than the catch-up bound.          |
+| `--customers`                 | `~/.config/ontos-dev/storefront-customers.json`     | The provisioned Retail shopper and business buyers (mode 600); see 9.                                                |
+| `--company-timeout-seconds`   | 960                                                 | How long company A's Search index may take to serve the run's company Products.                                      |
+| `--wide-query`                | none                                                | A word whose Full Search finds more published Demo Products than the Product suggestion limit.                       |
+| `--projection-key`            | `~/.config/ontos-dev/search-projection-key.json`    | `{apiKey}` (mode 600) of the integration Principal bound to `commerce.search.discovery-projection`.                  |
+| `--article-query`             | none                                                | A word that finds a published Demo article in storefront full search; repeat for each.                               |
+| `--synonym-query`             | none                                                | A word that only a Demo Lexicon synonym makes find Products; repeat for each.                                        |
+| `--drill-timeout-seconds`     | 600                                                 | How long each index drill may take until the storefront serves again.                                                |
+| `--zcli`                      | `~/.config/ontos-zerops/zcli`                       | The zcli wrapper with its own Zerops session; reads DEV's logs (`services` app, storefront, db18 of `--dev-config`). |
 
 ## What one run proves
 
@@ -82,8 +90,10 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      its word must bring no hit and a complete listing whose total is exactly its items; no facet value may count more
      than the visible items; browsing the run Category (its only member) lists and counts nothing; full search shows
      no Product and an empty ready Category and Content group; suggestions name it in no group and bring up no
-     Category or Content. A disabled group or unavailable facets are BLOCKED, never PASS. The same questions find the
-     Product once it is published, in the checks below.
+     Category or Content. Every answer is also checked by the shared leak check (`disclosure.mts`): no internal
+     metadata, no hidden Product ID and no hidden word in its body, decoded body or headers. A disabled group or
+     unavailable facets are BLOCKED, never PASS. The same questions find the Product once it is published, in the
+     checks below.
    - **Answer outcomes** (`outcomes.mts`), on each route: a blank question must answer `empty_query`, a language tag
      the contract refuses must answer a 400 problem, and a word nothing carries (`nula<token>`) a complete HTTP 200
      answer with no hit and an explicit zero total. A declared 503 meanwhile is waited out and counted; a no-results
@@ -96,11 +106,23 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
      explicit zero total. No answer may carry internal metadata (`partial`, `omittedCount`, `degraded`, `indexTotal`,
      `complete`, `hiddenProducts` …), and no problem may carry result members (`items`, `total`, `groups` …)
      (`disclosure.mts`, #1630). A declared 503 meanwhile is waited out and counted like the outcomes.
+   - **Exact codes** (`exact-codes.mts`, #1620, #1637): between activation and publication Catalog gives the run
+     Variant a SKU that is then renamed (the first becomes a Historical SKU), a GTIN of its own, and two package levels
+     (6 and 12 pieces of a run unit) with a GTIN each, none a selectable Package Option; the current SKU is spelled
+     like package B's GTIN. All codes are GS1 restricted-circulation numbers (prefix 20) derived from the run token,
+     granted for guest lookup. Once the Product is served, each code is asked on the listing (to the freshness bound),
+     then once on full search and suggestions. Each answer must hold exactly one hit of the run Product and no other
+     Product claiming the code: the Variant GTIN a current GTIN match, ranked first, with the run Variant as exact
+     target; the Historical SKU only a historical SKU match and no exact target (no successor preselected); package
+     A's GTIN a current GTIN match and no exact target; the shared code both current matches (two Catalog targets of
+     one Product on one hit), ranked first, and no exact target. When the proof's scope closes the GTINs, package
+     levels and unit are retired again (`cleanup` checks); the renamed SKU stays on the run Product.
    - **Result links** (`links.mts`): the run Product's full search and suggestion hits must carry an available https
      link, which is opened anonymously (no token, redirects reported, never followed). The page must head with the
      hit's name and offer the Product's own Variant, with none marked current; an exact-Variant link must open with
      that Variant current. A missing link, an unavailable route or a storefront that does not answer is BLOCKED.
-     Category, article and exact-Variant links are BLOCKED here: this run makes no such hit (`followLink` takes them).
+     The exact-Variant hits of the Variant GTIN are followed too. Category and article links are BLOCKED here: this
+     run makes no such hit (`followLink` takes them).
 
    These suites read with the same release-pinned bearer as the other storefront reads; without one they are BLOCKED.
 
@@ -170,14 +192,137 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    - The cleanup always runs, also on a failure or interruption: Catalog retires the three Products, then `child`,
      `other` and `parent`. Their Assortment rules stay, naming retired Products only.
 
-9. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
-   run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
-   serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
-   second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
-   passes. Three checks: every 5xx is a declared retryable 503/504 problem and every question is answered (a run that
-   saw no 503 reports this BLOCKED: DEV stayed available); no complete answer (no next page, an explicit total) leaves
-   out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
-   metadata or, as a problem, results. Its Guest reads use the release-pinned bearer of the other storefront reads.
-   Without the served Product, its assigned Category or a Guest token: BLOCKED.
+9. **Signed-in customers** (`retail.mts`, `business.mts`, `business-seed.mts`), after the filters and before the
+   outage. Commerce Portal people cannot be created through an owner, so the operator provisions them once and lists
+   them in `--customers` (`customers.mts`: `schemaVersion: 1`, `portal {authBaseUrl, trustedOrigin}`, optional
+   `retail {shopper, retailProfileId, pricedQuery}` and `b2b {client, languageTag, administrator, buyerA, buyerB}`, each
+   person `{email, password, principalId}`); a missing part is `MISSING` with what DEV lacks.
+   - **Retail** (#1626, #1696, #1705), on the Storefront Client's B2C storefront: a Retail listing without the
+     shopper's session must answer 401 `CUSTOMER_SESSION_REQUIRED`; signed in, the `pricing: "one_unit"` listing for
+     `pricedQuery` must give every Product its one-unit prices (an empty list when Pricing holds none) and at least one
+     priced Product, or the check is BLOCKED; the Guest's same listing carries no price; the signed-in listing
+     continues to its next page; no answer names the shopper. After the portal's sign-out the stored next page and a
+     priced listing must answer 401 `CUSTOMER_SESSION_INVALID` or `_EXPIRED`, never a Guest answer. The session is
+     signed out on every path.
+   - **Business buyers** (#1626, #1645, #1691, #1705), on the B2B storefront of `b2b.client`, as demo-owner through the
+     owners' Actions with the check's own run id: companies A and B (a Party, a CUSTOMER Counterparty of the
+     storefront's seller, an ACTIVE purchasing profile, the provisioned administrator as access administrator); a
+     shared Product and a private Product of A, ACTIVE in Catalog and published by Assortment on B2B (SHARED, and A
+     as SUBJECT); the administrator grants buyer A and buyer B on the storefront API; Search is asked to reconcile the
+     B2B slice. Once A's listing serves exactly both Products (polled to `--company-timeout-seconds`): A finds its
+     private Product on the listing, full search and suggestions (a 503 on the last two while the listing serves names
+     the route limits, 3 owner attempts, in `needsOnDev`); B lists exactly the shared Product; B and a Guest asking for
+     the private word get no hit, no word, a complete listing and no facet count above it (a Guest may instead be
+     refused the Channel); A naming B is refused 403 `PROFILE_ACCESS_DENIED` identically to naming an unknown company
+     on every route; after the administrator revokes A's grant, A's next request on every route and its stored cursor
+     answer 403 `PROFILE_ACCESS_DENIED`, never a Guest answer. Cleanup, on every path: the remaining grants are
+     revoked, both Products retired, both purchasing profiles archived and every portal session signed out; the
+     Parties and Counterparties stay as inert records under the run word.
 
-Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted.
+10. **Suggestion groups and their limits** (`suggestion-groups.mts`, #1644), after the configuration lifecycle, on the
+    Storefront Client's storefront: demo-owner's effective autocomplete configuration is read first (limits and order
+    are judged as configured; anything but the default 5/2/2 in the order Products, Categories, Content is reported
+    BLOCKED, never FAIL; autocomplete turned off blocks the rest and seeds nothing). As demo-owner the run creates three
+    Categories (label approved, identity and label granted for guest display and matching) and three published Content
+    pages (each selected for its own run use), all carrying the run word `sada<token>`. Once the suggestions name them
+    (polled to the freshness bound), the suggestions and Full Search for that word must show: the groups in the
+    configured order with a zero-limit group left out; no Product row; and per group exactly the first
+    `min(limit, 3)` Full Search hits, the run's own, each once with its name, never more from room another group left
+    unused (a limit of 3 or more shows no cut and is BLOCKED). With `--wide-query`, the Product suggestions for that word
+    must be exactly the Product limit, each Product once, in its Full Search order; without it, or with too few
+    Products, that check is BLOCKED. Whatever happened, the run then unsets the selections, withdraws the pages and
+    retires the Categories (each a `cleanup` check), and the word must then suggest and find in Full Search none of
+    them, with no hidden value or internal metadata in those answers.
+
+11. **Typo, word form and order** (`text-proof.mts`), after the suggestion groups, as demo-owner on the Storefront
+    Client's storefront: three run Products are created, activated and published (`text-products.mts`):
+    `Dřevěný stůl <word>`, one titled exactly `kod<token>` and one whose Variant carries `KOD<TOKEN>` as its current SKU
+    (with that Variant's guest SKU lookup, match and display grants). Each must be served by the listing first. They
+    stay published until the synonym lifecycle (14) and are then retired in Catalog (`cleanup` phase), whatever
+    happened, before the index drills. A Product whose SKU an owner refused after activation is among them, but no
+    check uses it.
+    - **Typo and word form** (`language.mts`, #1639): `drveny <word>` (one letter dropped from `dřevěný`) must name the
+      Product with a `TYPO` match and `stolem <word>` (a form of the seed lexeme `stůl`) with a `MORPHOLOGY` match, on
+      the listing, the full search and the suggestions. A switch the active configuration turned off makes the check
+      BLOCKED without a question.
+    - **Order** (`order.mts`, #1640): `kod<token>` must answer the SKU Product (current `SKU` code match) before the
+      exact-title Product (`EXACT_TITLE` match) on all three routes, and the same listing asked again the same order.
+
+12. **No search words in DEV's logs** (`query-retention.mts`, `dev-logs.mts`, #1709 H6-F01), after the text checks
+    and before the settings checks: it changes nothing. demo-owner asks staff full search and suggestions, and
+    the Storefront Client asks the listing, full search and suggestions, one sentinel question each (`stopa<token>` and
+    two letters per route): a word no record carries. A question not answered with HTTP 200 is BLOCKED, since it proves
+    nothing about its route. Then the zcli wrapper reads the newest 1000 lines of each DEV log sink: the application
+    logs of app, storefront and db18 and the access (webserver) logs of app and storefront. A sink FAILs when any line
+    holds a sentinel, its prefix down to the marker, or its SHA-256, SHA-1 or base64 form; the line itself is never
+    printed, only how many lines and which forms and routes. A sink PASSes only when its read covers the questions:
+    back past the first one (fewer lines than the limit, or an older line) and forward past the last one (a line logged
+    after it, or 30 s of delivery time since its answer, re-reading every 5 s). A read cut too short, an unreadable sink
+    or no answered sentinel is BLOCKED. The application ships no telemetry exporter or APM, so these Zerops logs are
+    DEV's sinks. The check creates nothing.
+
+13. **Settings checks** (`settings-proof.mts`), after the log check and before the synonym lifecycle, as demo-owner
+    on the storefront of the lifecycle (7). Each change reads its own baseline exactly like the lifecycle
+    (`settings.mts`: storefront layer alone reproduces the fingerprint, no pending draft, otherwise BLOCKED and nothing
+    changes), is saved, validated READY, activated, polled live to the freshness bound, and then always rolled back
+    (save the original, validate, ROLLBACK to the original activation) with the original options, fingerprint, draft
+    head and live answer verified. Step names carry the check's label.
+    - **Preview** (`preview.mts`, read-only, #1772): the capabilities read must state `preview.guest-test-scope`
+      installed and usable for the Demo storefront; otherwise FAIL and `needsOnDev` names the Search host's preview key
+      (`COMMERCE_SEARCH_PREVIEW_KEYS`). Preview as a signed-in Retail or business customer is not built (owner decision
+      DEC-PREVIEW): the read must offer no other preview scope, so it answers unavailable; a customer scope appearing
+      FAILs, because this check would then have to test it.
+    - **Sort and facets** (`sort-facets.mts`, #1768): the default sort turns to a title order the storefront allows,
+      read from the `sort` of a listing no record answers (`nula<token>`); the Brand facet turns off on the first
+      `--existing-query` whose listing offers one. Without such a query, or with Brand already off, the facet part is
+      BLOCKED and only the default sort changes.
+    - **Pin** (`pin.mts`, #1770): on the first `--existing-query` whose relevance listing has at least two Products, a
+      Pin conditioned on exactly that question puts the last of them first; the others must keep their order, and the
+      rollback must bring back the original order. Without such a query it is BLOCKED.
+
+14. **Synonym lifecycle** (`lexicon.mts`, #1766), after the settings checks and before the index drills, as demo-owner
+    on the storefront of the lifecycle (7), on the word Product of step 11: only over an active draft head whose
+    storefront options layer alone reproduces the fingerprint (so no Lexicon rule exists) and with synonyms on, else
+    BLOCKED. The alias `sopka<token>` must find nothing; a ONE_WAY rule `sopka<token>` → `<word>` is saved (a LEXICON
+    revision naming demo-owner), validated READY and activated; the alias must then name the Product with a `SYNONYM`
+    match on every route. The rule is retired (its layer keeps the ADD and adds the RETIRE), validated and activated;
+    the alias must find nothing again. The restore always runs once anything changed: it saves the storefront Lexicon
+    empty, validates it and rolls back to the original activation, then requires the original options, fingerprint,
+    draft head and an alias that finds nothing.
+
+15. **Index drills** (`index-drills.mts`, #1697, #1701, #1702, #1707), after every check that compares live answers
+    and before the outage, because each changes Search's index state on the Demo storefront and seller; each drill
+    ends only once the storefront serves again. Search's projection work (`request-search-projection-work`) is asked
+    for with the projection integration key, the only caller Search admits; its status (`search-projection-status`) is
+    read as demo-owner in the selling company. A slice serves again only when the status shows it ACTIVE and READY,
+    serving the lane that a run begun after the request (a run id the status did not name before) ACTIVATED, with no
+    run open. First the run Category gets its own word (`omega<token>ob`) and the drills wait until full search finds
+    the run Product and the Category as a Category. Every drill asks its probe questions (run Product, run Category,
+    each `--article-query`, for G6 also each `--synonym-query` and the no-results word) before and after, and requires
+    every Product, Category and Content found before, the probe's own record, and no Product a complete answer did not
+    have; a probe that found nothing before is BLOCKED. Meanwhile the three Guest routes are asked for the published
+    Product every second: only the Product, a lane catching up or a declared retryable 503/504 is honest; a complete
+    answer without it, an undeclared 5xx, a lost or malformed answer, a refusal or a problem with results FAILs.
+    - **G1 fill from empty** (`cold-fill.mts`): REBUILD of the storefront tuple, a new generation filled from empty by
+      traversing Catalog from ROOT (RETIRE cannot empty a live eligible slice, so it is not used).
+    - **G5 activation during a rebuild** (`rebuild-activation.mts`): REBUILD, and once its run is seen open, the
+      configuration lifecycle of step 7 on the same storefront (its own idempotency keys; it restores the original
+      activation). The Category group of the answers must follow the activation and its rollback in order; a rebuild
+      that ended first leaves the overlap BLOCKED.
+    - **G6 recovery after a lost index / H4 lost index** (`recovery.mts`): RECOVER fences the Demo seller, closing every
+      serving lane; every slice of the seller must serve again, synonyms must answer as before (Search's own Lexicon,
+      nothing retired revived) and the no-results word must still find nothing. The H4 owner outage is BLOCKED and
+      listed in `needsOnDev`: the proof cannot take an owner out of service through the product's API.
+
+16. **Search unavailable is never an empty answer** (`outage.mts`, #1625, #1630), last of all: demo-owner renames the
+    run Category once more (a shared Catalog change, its own word `omega<token>eb`), which makes Search rebuild the lane
+    serving the run Product. From then on the listing, full search and suggestions are asked for the Product every
+    second until the listing has moved (caught up or unavailable) and serves it complete again, or the freshness bound
+    passes. Three checks: every 5xx is a declared retryable 503/504 problem and every question is answered (a run that
+    saw no 503 reports this BLOCKED: DEV stayed available); no complete answer (no next page, an explicit total) leaves
+    out the still published Product, which would be an outage shown as "no results"; and no answer discloses internal
+    metadata or, as a problem, results. Without the served Product, its assigned Category or a Guest token: BLOCKED.
+
+Records the other checks create stay in the OntOS Demo tenant under their run word; nothing else is deleted. The
+exact-code fixtures (GTINs, package levels and their unit) are retired at the end of the run; the suggestion-group
+Categories and pages are retired and withdrawn again, and the text Products retired, not deleted.

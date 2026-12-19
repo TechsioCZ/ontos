@@ -13,6 +13,7 @@ import { outboxWorkerEntry as paymentOutboxWorkerEntry } from '@app/payment/outb
 import { outboxWorkerEntry as symmyIntegrationOutboxWorkerEntry } from '@app/symmy-integration/outbox-worker-host';
 import { outboxWorkerEntry as communicationsOutboxWorkerEntry } from '@app/communications/outbox-worker-host';
 import { outboxWorkerEntry as commerceSearchOutboxWorkerEntry } from '@app/commerce-search/outbox-worker-host';
+import { outboxWorkerEntry as channelPublicationOutboxWorkerEntry } from '@app/channel-publication/outbox-worker-host';
 
 startOutboxWorkerHost({
   entries: [
@@ -28,6 +29,7 @@ startOutboxWorkerHost({
     symmyIntegrationOutboxWorkerEntry,
     communicationsOutboxWorkerEntry,
     commerceSearchOutboxWorkerEntry,
+    channelPublicationOutboxWorkerEntry,
   ],
   health: true,
   startup: startZeropsOutboxHost,

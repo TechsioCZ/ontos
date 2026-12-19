@@ -119,7 +119,7 @@
     {
       "name": "Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)",
       "node-artifacts": true,
-      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component\n"
+      "commands": "pnpm -r --no-bail --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:unit\npnpm -r --no-sort --if-present --filter ./verticals/pricing --filter ./verticals/commerce-market-catalog --filter ./packages/commerce-market-catalog-contracts --filter ./verticals/channel-publication --filter ./packages/channel-publication-contracts --filter ./packages/tax-contracts --filter ./verticals/privacy --filter ./verticals/symmy-integration --filter ./verticals/communications --filter ./packages/communications-contracts --filter ./packages/privacy-contracts --filter ./packages/portal-auth-contracts run test:component\n"
     }
   ],
   "integration": [
@@ -301,6 +301,7 @@
       "lanes": 2,
       "tasks": [
         "./verticals/content",
+        "./verticals/channel-publication",
         "./verticals/pricing#3/4",
         "whole:customer-roundtrip",
         "./packages/core-runtime#3/8",

@@ -4,6 +4,7 @@ import {
   StorefrontApplicationEffectiveIntervalSchema,
   StorefrontApplicationIdSchema,
   StorefrontChannelSchema,
+  StorefrontPublicPublicationChannelsSchema,
   StorefrontRegistryInstantSchema,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
@@ -31,6 +32,8 @@ export const StorefrontApplicationSummarySchema = Schema.Struct({
   allowedOrigins: StorefrontAllowedOriginsSchema,
   effectiveInterval: StorefrontApplicationEffectiveIntervalSchema,
   lifecycle: StorefrontApplicationLifecycleSchema,
+  /** The allowed channels this revision publishes to anyone; absent when it publishes none. */
+  publicPublicationChannels: Schema.optionalKey(StorefrontPublicPublicationChannelsSchema),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   storefrontAppId: StorefrontApplicationIdSchema,
   storefrontApplicationRef: StorefrontApplicationRefSchema,

@@ -33,6 +33,11 @@
         "SESSION_REFUSED": "Dostupnost nelze zobrazit."
       }
     },
+    "axisValue": {
+      "NONE": "Žádné",
+      "NOT_APPLICABLE": "Neuplatňuje se",
+      "UNKNOWN": "Neznámé"
+    },
     "cannotBeAsked": "Cenu a dostupnost této varianty nelze zobrazit.",
     "choose": "Vyberte variantu, aby se zobrazila její cena a dostupnost.",
     "noVariants": "Tento produkt nemá žádné varianty k výběru.",

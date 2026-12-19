@@ -48,8 +48,8 @@ import { organizationIcoApplicabilityRead } from './src/api/organization-ico-app
 import { OrganizationProfileIcoApplicabilityApi } from './shared/apis/organization-profile-ico-applicability.ts';
 import { organizationProfileIcoApplicabilityRead } from './src/api/organization-profile-ico-applicability.read.ts';
 import { OwnConsentsApi } from './shared/apis/own-consents.ts';
-import { OwnerInventoryApi } from './shared/apis/owner-inventory.ts';
 import { ownConsentsRead } from './src/api/own-consents.read.ts';
+import { OwnerInventoryApi } from './shared/apis/owner-inventory.ts';
 import { ownerInventoryRead } from './src/api/owner-inventory.read.ts';
 import { PreVerificationBindingsApi } from './shared/apis/pre-verification-bindings.ts';
 import { preVerificationBindingsRead } from './src/api/pre-verification-bindings.read.ts';
@@ -80,6 +80,8 @@ import { recordPrivacyRepresentationAction } from './src/actions/record-privacy-
 import { recordProcessingInterventionAction } from './src/actions/record-processing-intervention.action.ts';
 import { recordRetentionExceptionAction } from './src/actions/record-retention-exception.action.ts';
 import { ResponsibilityAssignmentsApi } from './shared/apis/responsibility-assignments.ts';
+import { RetentionClassificationApi } from '@app/privacy-contracts/retention-classification';
+import { retentionClassificationRead } from './src/api/retention-classification.read.ts';
 import { RetentionRulesApi } from './shared/apis/retention-rules.ts';
 import { SourceProcessingEligibilityApi } from '@app/privacy-contracts/source-processing-eligibility';
 import { sourceProcessingEligibilityRead } from './src/api/source-processing-eligibility.read.ts';
@@ -203,6 +205,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'processing-purposes': ProcessingPurposesApi,
       'record-owner-execution-outcome-action': RecordOwnerExecutionOutcomeActionApi,
       'responsibility-assignments': ResponsibilityAssignmentsApi,
+      'retention-classification': RetentionClassificationApi,
       'retention-rules': RetentionRulesApi,
       'source-processing-eligibility': SourceProcessingEligibilityApi,
       'source-processing-eligibility-set': SourceProcessingEligibilitySetApi,
@@ -261,6 +264,11 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'source-processing-eligibility-set',
         operationKey: 'sourceProcessingEligibilitySet.execute',
         registration: sourceProcessingEligibilitySetRead,
+      },
+      {
+        apiKey: 'retention-classification',
+        operationKey: 'retentionClassification.execute',
+        registration: retentionClassificationRead,
       },
       {
         apiKey: 'source-processing-eligibility',
@@ -600,6 +608,7 @@ export const privacyRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     preVerificationBindingsRead,
     preVerificationEligibilityRead,
     privacySubjectsRead,
+    retentionClassificationRead,
     sourceProcessingEligibilityRead,
     sourceProcessingEligibilitySetRead,
     // </generated-module-registration-reads>

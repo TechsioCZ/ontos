@@ -192,7 +192,7 @@ export const ownerStep = <A, R>(
   });
 
 /** Party Registry's command client takes the correlation inside its options; this adapts it to one call shape. */
-const partyCommand =
+export const partyCommand =
   <Payload, Success, Failure, Requirements>(
     command: (
       payload: Payload,

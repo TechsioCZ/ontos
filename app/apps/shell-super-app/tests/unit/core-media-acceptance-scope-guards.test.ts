@@ -123,6 +123,8 @@ const TABLE_CONSTRAINT_WORD = /^(?:constraint|primary|unique|check|foreign|exclu
 const REVISION_LIKE =
   /revision|version|(?:^|_)rev(?:_|$)|current|publi|supersed|replac|previous|predecessor|document/iu;
 
+const isGrantColumn = (column: string) => column.startsWith('media_public_grants.');
+
 /** Every `table.column` a migration gives a media table. */
 const mediaColumnsOf = (sql: string): readonly string[] =>
   sql
@@ -275,20 +277,33 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media scope gu
             columns.add(column);
           }
         }
-        // The only media tables ever created in Core: the asset and the link a business owner writes.
+        // The media tables include D27 public use alongside the asset, link and demo rendition.
         // Demo line: `media_asset_renditions` is demo's image store (20261101172142), the one table beside them.
         expect([...created].filter((name) => /media/iu.test(name)).toSorted()).toEqual([
           'media_asset_renditions',
           'media_assets',
           'media_links',
+          'media_public_grants',
         ]);
         // Both tables' columns were read, and the one revision-like name among them is the provider's technical pin of
         // the stored object: integrity evidence, never a version of the asset.
         expect([...columns]).toEqual(
           expect.arrayContaining(['media_assets.processing_status', 'media_links.link_kind']),
         );
-        expect([...columns].filter((column) => REVISION_LIKE.test(column))).toEqual([
+        // The grant's table is named `public`, which the pattern reads as publication state: its columns are pinned
+        // one by one instead, and none is a revision or a version of the asset.
+        expect([...columns].filter((column) => !isGrantColumn(column) && REVISION_LIKE.test(column))).toEqual([
           'media_assets.storage_object_version_ref',
+        ]);
+        expect([...columns].filter(isGrantColumn).toSorted()).toEqual([
+          'media_public_grants.granted_at',
+          'media_public_grants.granted_by_principal_id',
+          'media_public_grants.media_asset_id',
+          'media_public_grants.public_id',
+          'media_public_grants.revoked_at',
+          'media_public_grants.revoked_by_principal_id',
+          'media_public_grants.storefront_application_id',
+          'media_public_grants.tenant_id',
         ]);
         // Other owners' revision tables (the access role revisions) exist; none belongs to a document or an asset.
         expect(

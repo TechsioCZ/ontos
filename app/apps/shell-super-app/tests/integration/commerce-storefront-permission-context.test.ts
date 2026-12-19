@@ -572,6 +572,12 @@ const keepsEachCompanysProfiles = Effect.fn(function* keepsCompanysProfiles(worl
  * The company's one Catalog-ready Product, shown by an ALLOW rule. RD-01: allowing a combination no Variant records
  * changes nothing a visitor is answered, which names the recorded Variants alone and states no availability.
  */
+interface RecordedVariantRow {
+  readonly package_option_id: string | null;
+  readonly unit_id: string;
+  readonly variant_id: string;
+}
+
 const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded(world: World) {
   const [product] = yield* seedCatalogProducts(world.accessCase, { count: 1, tenantId: world.tenantA });
   if (product === undefined) {
@@ -587,9 +593,10 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
   yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
   const requests = productRequests(world, yield* world.accessToken(world.storefront));
   const recorded = yield* world.accessCase.admin
-    .unsafe<{ readonly unit_id: string; readonly variant_id: string }>(
-      `select v.variant_id, d.unit_id from catalog.product_variants v
+    .unsafe<RecordedVariantRow>(
+      `select v.variant_id, d.unit_id, p.package_definition_id as package_option_id from catalog.product_variants v
        join catalog.variant_unit_divisibility d on d.tenant_id = v.tenant_id and d.variant_id = v.variant_id
+       left join catalog.package_definitions p on p.tenant_id = v.tenant_id and p.variant_id = v.variant_id
        where v.product_id = '${productId}' and v.lifecycle_state = 'ACTIVE' and v.combination_key is not null
        order by v.variant_id`,
     )
@@ -606,11 +613,12 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
       visibility: 'commerce.assortment.api.storefront-product-visibility',
     },
     // Each Variant states the Unit it counts in and that Unit's own label; the fixture records no localized Variant name.
-    variants: recorded.map(({ unit_id: unitId, variant_id: variantId }) => ({
-      unitId,
-      unitLabel: 'Sample piece',
-      variantId,
-    })),
+    variants: recorded.map(({ package_option_id: packageOptionId, unit_id: unitId, variant_id: variantId }) => {
+      const variant = { unitId, unitLabel: 'Sample piece', variantId };
+      return packageOptionId === null
+        ? variant
+        : { ...variant, packageOptions: [{ packageOptionId, unitId, unitLabel: 'Sample piece' }] };
+    }),
     visibilityContext: 'PUBLIC',
   };
   const answered = Effect.fn(function* answeredProduct() {

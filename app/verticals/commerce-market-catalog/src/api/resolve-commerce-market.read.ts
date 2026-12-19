@@ -2,6 +2,10 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadPermissionDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { callAnswer, declaredCall } from '@app/core-runtime/sdk';
+import {
+  readVerifiedGatewayActor,
+  readVerifiedGatewayWorkload,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { marketSubjectRestrictionsCurrentOperation } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
@@ -9,11 +13,11 @@ import { Effect, Option } from 'effect';
 import {
   ResolveCommerceMarketRequestSchema,
   ResolveCommerceMarketResponseSchema,
-} from '../../shared/apis/resolve-commerce-market.ts';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type {
   ResolveCommerceMarketRequest,
   ResolveCommerceMarketResponse,
-} from '../../shared/apis/resolve-commerce-market.ts';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { resolveCommerceMarket } from '../domain/market-resolution.ts';
 import type {
   MarketResolutionPersistence,
@@ -25,6 +29,10 @@ import { currentSubjectRestrictionSnapshot } from '../integrations/market-subjec
 import { narrowStorefrontClientQuestion } from './storefront-client-market-scope.ts';
 
 const commerceMarketCatalogModuleKey = 'commerce.market-catalog';
+
+const channelPublicationAppId = 'channel-publication';
+/** Channel Publication confirms the commercial scope of a feed before it builds or activates it. */
+const channelPublicationOwnerReadsWorkload = 'commerce.channel-publication.owner-reads';
 
 export const resolveCommerceMarketCalls = {
   subjectRestrictions: declaredCall(
@@ -53,12 +61,63 @@ const unavailable = (): ResolveCommerceMarketResponse => ({
   retryable: true,
 });
 
+/**
+ * Channel Publication asks whether one stated Market and seller are eligible for one Storefront and Channel, outside
+ * any Storefront request: as its enrolled builder, or relaying the staff member who declares the feed, whose own right
+ * to resolve Markets is what admits that relay.
+ */
+/**
+ * A publication question comes from Channel Publication or through Availability, both for a person who previews a feed
+ * and for the builder, whose workload the Shell keeps on a relayed call while it names the relaying app as its source.
+ */
+const publicationCallers: ReadonlySet<string> = new Set(['availability', channelPublicationAppId]);
+
+const claimsPublicationConfirmation = (scope: OperationalScope): boolean => {
+  const workload = readVerifiedGatewayWorkload(scope);
+  return workload === undefined
+    ? publicationCallers.has(readVerifiedGatewayActor(scope)?.appId ?? '') && scope.authMethod === 'session'
+    : workload.workloadKey === channelPublicationOwnerReadsWorkload &&
+        publicationCallers.has(workload.sourceAppId) &&
+        workload.sourceMode === 'worker' &&
+        workload.recovery === undefined;
+};
+
+/**
+ * A publication confirmation names its whole question: the Market and seller it declares, restricted to that seller and
+ * without a purchasing subject, so it discovers no other Market and invents no Guest. The builder also carries the
+ * seller it asks for as its signed Legal Entity.
+ */
+const isPublicationQuestion = (input: ResolveCommerceMarketRequest, scope: OperationalScope): boolean => {
+  const seller = input.explicitSelection?.sellingLegalEntityRef.resourceId;
+  return (
+    seller !== undefined &&
+    input.sellingLegalEntityRestriction?.resourceId === seller &&
+    input.subject === undefined &&
+    input.bootstrapDefault === undefined &&
+    (readVerifiedGatewayWorkload(scope) === undefined || scope.legalEntityId === seller)
+  );
+};
+
+/**
+ * A sitemap belongs to a Storefront and Channel rather than to one company, so the builder may also ask which seller and
+ * Market pairs that Storefront and Channel serve to anyone: it names no selection, restriction, subject, default or
+ * company of its own. A relayed person may not.
+ */
+const isPublicationDiscovery = (input: ResolveCommerceMarketRequest, scope: OperationalScope): boolean =>
+  readVerifiedGatewayWorkload(scope) !== undefined &&
+  scope.legalEntityId === undefined &&
+  input.explicitSelection === undefined &&
+  input.sellingLegalEntityRestriction === undefined &&
+  input.subject === undefined &&
+  input.bootstrapDefault === undefined;
+
+const isTrustedStorefrontQuestion = (input: ResolveCommerceMarketRequest, scope: OperationalScope): boolean =>
+  claimsPublicationConfirmation(scope)
+    ? isPublicationQuestion(input, scope) || isPublicationDiscovery(input, scope)
+    : scope.trustedStorefrontId !== undefined && input.storefrontRef.appId === scope.trustedStorefrontId;
+
 const validateTrustedScope = (input: ResolveCommerceMarketRequest, scope: OperationalScope) => {
-  if (
-    input.storefrontRef.tenantId !== scope.tenantId ||
-    scope.trustedStorefrontId === undefined ||
-    input.storefrontRef.appId !== scope.trustedStorefrontId
-  ) {
+  if (input.storefrontRef.tenantId !== scope.tenantId || !isTrustedStorefrontQuestion(input, scope)) {
     return Effect.fail(
       new ReadPermissionDenied({
         code: 'read_permission_denied',
@@ -155,11 +214,11 @@ export const runResolveCommerceMarket = Effect.fn('ResolveCommerceMarketRead.run
 export const resolveCommerceMarketRead = defineRead(
   {
     accessActor: {
-      callers: ['assortment', 'commerce-customer-context'],
+      callers: ['assortment', 'availability', 'commerce-customer-context', channelPublicationAppId],
       reason:
-        "Commerce Customer Context and Assortment resolve the Market for the requester they relay, under that requester's own rights.",
+        "Commerce Customer Context, Assortment and Channel Publication resolve the Market for the requester they relay, under that requester's own rights; Channel Publication's builder confirms a declared feed's Market under its own enrolled workload.",
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', channelPublicationOwnerReadsWorkload],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market.resolve',
@@ -170,6 +229,10 @@ export const resolveCommerceMarketRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'The Channel Publication builder confirms the Market of the feed it builds',
+      workloads: [channelPublicationOwnerReadsWorkload],
+    },
     calls: resolveCommerceMarketCalls,
     entrypoint: resolveCommerceMarketEntrypoint,
     evidencePolicy: {

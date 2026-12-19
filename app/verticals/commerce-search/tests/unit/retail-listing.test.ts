@@ -18,6 +18,7 @@ import {
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   CoreSearchStructuredStore,
+  coreSearchStableDigest,
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '@app/core-runtime/search/structured/contracts';
@@ -25,15 +26,18 @@ import type { CoreSearchStructuredPage } from '@app/core-runtime/search/structur
 import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search/structured/in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { storefrontListingQueryOptions } from '../../api/query-live.ts';
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { CommerceSearchCapabilitiesLive } from '../../src/capabilities/registry.ts';
+import { validateMerchandising } from '../../src/configuration/merchandising/rules.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import type { DiscoveryContext } from '../../src/query/context.ts';
 import { facetMappingBinding } from '../../src/facets/evidence.ts';
 import { facetKeyOf, facetTermOf } from '../../src/facets/model.ts';
 import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
@@ -44,10 +48,12 @@ import {
   discoveryReadRegistration,
 } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration } from '../../src/query/configuration.ts';
 import { CursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { runProductListing } from '../../src/query/listing.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import { unavailableCoreQuery } from '../../src/query/order.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { QueryInvalid } from '../../src/query/request.ts';
@@ -55,6 +61,8 @@ import type { ReleasedPopulationReader } from '../../src/query/released-populati
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import type { RetailAdmission } from '../../src/services/retail-admission.ts';
+import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -170,7 +178,8 @@ const activate = Effect.fnUntraced(function* activate() {
     return {
       archived: false,
       facets: [],
-      metadata: [],
+      // A generation of both classification stamps, as one can be until the reconcile pass rebuilds its lane.
+      metadata: mixedClassificationMetadata(index),
       projectionVersion: '1',
       ref,
       searchableText: [],
@@ -211,8 +220,54 @@ const activate = Effect.fnUntraced(function* activate() {
     nextPage: 1,
     status: 'active',
   });
+  let nextRebuildVersion = 1;
+  const publishDocuments = Effect.fnUntraced(function* publishDocuments(nextDocuments: typeof documents) {
+    const current = yield* readGeneration(unit, scope);
+    const nextTarget = { ...unit, generationKey: crypto.randomUUID() };
+    const expected = {
+      ...nextTarget,
+      expectedActiveRevision: current.activeRevision,
+      expectedInvalidationRevision: current.invalidationRevision,
+    };
+    nextRebuildVersion += 1;
+    yield* rebuildGeneration({ ...expected, kind: 'begin', rebuildVersion: String(nextRebuildVersion) }, worker);
+    const staged = yield* rebuildGeneration(
+      { ...nextTarget, documents: nextDocuments, kind: 'stage', page: 0 },
+      worker,
+    );
+    yield* rebuildGeneration(
+      {
+        ...expected,
+        coverage: { current: true },
+        expectedDigest: staged.digest,
+        expectedDocumentCount: staged.documentCount,
+        kind: 'activate',
+      },
+      worker,
+    );
+    const next = yield* readGeneration(unit, scope);
+    if (next.stage === undefined) {
+      return yield* Effect.die('Expected the restored generation to be active');
+    }
+    const pin = {
+      activeGenerationKey: next.activeGenerationKey,
+      activeRevision: next.activeRevision,
+      digest: next.stage.digest,
+      documentCount: next.stage.documentCount,
+      invalidationRevision: next.invalidationRevision,
+      rebuildVersion: next.rebuildVersion,
+    };
+    return { generation: next, pin };
+  });
   const pin = { activeGenerationKey, activeRevision, digest, documentCount, invalidationRevision, rebuildVersion };
-  return { ...memory, generation, pin, profileFingerprint: coreSearchStructuredProfileFingerprint(profile) };
+  return {
+    ...memory,
+    documents,
+    generation,
+    pin,
+    profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+    publishDocuments,
+  };
 });
 
 interface Scenario {
@@ -234,6 +289,11 @@ interface Scenario {
   readonly pricing?: readonly ProductRef[];
   readonly renewed?: readonly string[];
   readonly sort?: 'TITLE_ASC' | 'TITLE_DESC' | 'PRICE_ASC' | 'PRICE_DESC';
+  /**
+   * Catalog states the priced Products have more selections than one priced batch holds; `late` answers so only once
+   * the pricing deadline has passed, `rolled-back` with the clock stepped back behind the Catalog call.
+   */
+  readonly tooMany?: true | 'late' | 'rolled-back';
 }
 
 const admission = (at: DateTime.Utc, identity: Scenario['identity']) => {
@@ -288,61 +348,96 @@ const pricedCatalog = (pricing: Scenario['pricing'], handoff: Scenario['handoff'
 const fixture = Effect.fnUntraced(function* fixture() {
   yield* TestClock.setTime(DateTime.toEpochMillis(assessedAt));
   const now = yield* DateTime.now;
-  const { generation, pin, profileFingerprint, projectionStore, structuredStore } = yield* activate();
-  const { activeGenerationKey, activeRevision, invalidationRevision } = pin;
-  const lane = {
+  const {
+    documents,
+    generation: initialGeneration,
+    pin: initialPin,
+    profileFingerprint,
+    projectionStore,
+    publishDocuments,
+    structuredStore,
+  } = yield* activate();
+  const baseSeal = {
+    coverageDigest: `v1-${'a'.repeat(64)}`,
+    coverageSetId: id(15),
+    policyEpoch: policyGeneration,
+  };
+  const laneBase = {
     analyzerIdentity: 'none',
     attributeRoleBindings: {},
     catalogBasis,
     classificationBasis: formatDiscoveryClassificationBasis(classification),
-    coreActiveRevision: BigInt(activeRevision),
-    coreInvalidationRevision: BigInt(invalidationRevision),
-    coverageDigest: `v1-${'a'.repeat(64)}`,
-    coverageSetId: id(15),
     laneId,
-    policyEpoch: policyGeneration,
     profileFingerprint,
+    reclaimFailedAttempts: 0,
+    reclaimFailure: null,
+    reclaimRetryAt: null,
+    reclamation: null,
     releaseDeadline: null,
-    sealRevision: 1n,
     sliceBasisKey: `v1:${'a'.repeat(64)}`,
     sliceId: id(16),
     state: 'SERVING',
-    successor: null,
     tenantId,
     validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
     validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
   };
-  const sealed = {
-    analyzerIdentity: lane.analyzerIdentity,
-    catalogBasis,
-    classificationBasis: lane.classificationBasis,
-    coreActiveRevision: activeRevision,
-    coreInvalidationRevision: invalidationRevision,
-    coverageDigest: lane.coverageDigest,
-    coverageSetId: lane.coverageSetId,
-    generationKey: activeGenerationKey,
-    policyEpoch: policyGeneration,
-    releaseDeadline: null,
-    sealRevision: '1',
-    sliceBasisKey: lane.sliceBasisKey,
-    validFrom: lane.validFrom.toISOString(),
-    validUntil: lane.validUntil.toISOString(),
+  const t2Documents = documents.map((document) => ({
+    ...document,
+    structured: {
+      ...document.structured,
+      fields: document.structured.fields.map((field) => ({ ...field, text: `${field.text} (T2)` })),
+    },
+    title: `${document.title} (T2)`,
+  }));
+  const servingOf = (
+    generation: typeof initialGeneration,
+    pin: typeof initialPin,
+    seal: typeof baseSeal,
+    sealRevision: bigint,
+  ) => {
+    const { activeGenerationKey, activeRevision, invalidationRevision } = pin;
+    const lane = {
+      ...laneBase,
+      coreActiveRevision: BigInt(activeRevision),
+      coreInvalidationRevision: BigInt(invalidationRevision),
+      coverageDigest: seal.coverageDigest,
+      coverageSetId: seal.coverageSetId,
+      policyEpoch: seal.policyEpoch,
+      sealRevision,
+    };
+    const sealed = {
+      analyzerIdentity: lane.analyzerIdentity,
+      catalogBasis,
+      classificationBasis: lane.classificationBasis,
+      coreActiveRevision: activeRevision,
+      coreInvalidationRevision: invalidationRevision,
+      coverageDigest: seal.coverageDigest,
+      coverageSetId: seal.coverageSetId,
+      generationKey: activeGenerationKey,
+      policyEpoch: seal.policyEpoch,
+      releaseDeadline: null,
+      sealRevision: sealRevision.toString(),
+      sliceBasisKey: lane.sliceBasisKey,
+      validFrom: lane.validFrom.toISOString(),
+      validUntil: lane.validUntil.toISOString(),
+    };
+    const staged = {
+      ...sealed,
+      coreActiveRevision: String(BigInt(activeRevision) + 1n),
+      coverageDigest: `v1-${'c'.repeat(64)}`,
+      coverageSetId: id(82),
+      generationKey: id(83),
+      sealRevision: String(sealRevision + 1n),
+    };
+    const directoryRow = {
+      configurationGeneration: 0,
+      lane: { ...lane, successor: sealed },
+      marketId: slice.marketId,
+      sliceState: 'ACTIVE',
+    };
+    return { directoryRow, entry: Option.some(directoryRow), generation, lane, pin, sealed, staged };
   };
-  const staged = {
-    ...sealed,
-    coreActiveRevision: String(lane.coreActiveRevision + 1n),
-    coverageDigest: `v1-${'c'.repeat(64)}`,
-    coverageSetId: id(82),
-    generationKey: id(83),
-    sealRevision: '2',
-  };
-  const directoryRow = {
-    configurationGeneration: 0,
-    lane: { ...lane, successor: sealed },
-    marketId: slice.marketId,
-    sliceState: 'ACTIVE',
-  };
-  const entry = Option.some(directoryRow);
+  let serving = servingOf(initialGeneration, initialPin, baseSeal, 1n);
   // Ephemeral test keys, shared by every request of this storefront, including another customer.
   const binding = yield* Effect.promise(() =>
     crypto.subtle.generateKey({ hash: 'SHA-256', name: 'HMAC' }, false, ['sign']),
@@ -363,7 +458,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
   );
   const memo = Context.get(services, StorefrontFastPathMemo);
   const initialMemo = yield* Ref.get(memo);
-  return ({
+  const attempt = ({
     approved = indexedResourceIds,
     evaluatedAt = now,
     catalogAssessedAt = evaluatedAt,
@@ -382,11 +477,13 @@ const fixture = Effect.fnUntraced(function* fixture() {
     pricing,
     renewed = approved,
     sort = listing.sort,
+    tooMany,
   }: Scenario = {}) => {
+    const current = serving;
     const constraint = {
-      activeGenerationKey,
-      activeRevision,
-      invalidationRevision,
+      activeGenerationKey: current.pin.activeGenerationKey,
+      activeRevision: current.pin.activeRevision,
+      invalidationRevision: current.pin.invalidationRevision,
       publishedResourceIds: indexedResourceIds,
       resourceIds: approved,
     };
@@ -396,11 +493,11 @@ const fixture = Effect.fnUntraced(function* fixture() {
     const read: ReleasedPopulationReader['read'] = (input) =>
       Effect.sync(() => {
         events.push('inventory');
-        expect(input.generation).toEqual(generation);
+        expect(input.generation).toEqual(current.generation);
         expect(input.catalogBasis).toEqual(catalogBasis);
         expect(input.lane).toMatchObject({
-          coreActiveRevision: activeRevision,
-          coreInvalidationRevision: invalidationRevision,
+          coreActiveRevision: current.pin.activeRevision,
+          coreInvalidationRevision: current.pin.invalidationRevision,
           laneId,
           state: 'SERVING',
         });
@@ -409,20 +506,20 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }
         const productRefs =
           afterPage() && inventory === 'changed' ? [...products.slice(0, 2), product(wire.id(99))] : observed;
-        return Option.some({ indexedResourceIds, pin, productRefs });
+        return Option.some({ indexedResourceIds, pin: current.pin, productRefs });
       });
     const observedEntry =
       finalEntry === 'missing'
         ? Option.none()
         : Option.some({
-            ...directoryRow,
-            configurationGeneration: finalEntry === 'configuration' ? 1 : directoryRow.configurationGeneration,
+            ...current.directoryRow,
+            configurationGeneration: finalEntry === 'configuration' ? 1 : current.directoryRow.configurationGeneration,
             lane: {
-              ...lane,
-              coverageDigest: finalEntry === 'digest' ? `v1-${'b'.repeat(64)}` : lane.coverageDigest,
+              ...current.lane,
+              coverageDigest: finalEntry === 'digest' ? `v1-${'b'.repeat(64)}` : current.lane.coverageDigest,
               laneId: finalEntry === 'lane' ? id(81) : laneId,
-              sealRevision: finalEntry === 'seal' ? 2n : lane.sealRevision,
-              successor: finalEntry === 'successor' ? staged : { ...sealed },
+              sealRevision: finalEntry === 'seal' ? current.lane.sealRevision + 1n : current.lane.sealRevision,
+              successor: finalEntry === 'successor' ? current.staged : { ...current.sealed },
             },
           });
     const transactionServices: DiscoveryQueryServices = {
@@ -437,7 +534,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         lookup: (key) =>
           Effect.sync(() => {
             expect(key).toMatchObject(slice);
-            return entry;
+            return current.entry;
           }),
       },
       releasedPopulation: { read },
@@ -470,7 +567,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
             }
             return {
               catalog: observedCatalog,
-              entry: afterPage() ? observedEntry : entry,
+              entry: afterPage() ? observedEntry : current.entry,
               generations: Option.none(),
               policyEpoch: Option.some(change === 'policy' ? id(27) : policyGeneration),
             };
@@ -544,14 +641,21 @@ const fixture = Effect.fnUntraced(function* fixture() {
     });
     const catalog = pricedCatalog(pricing, handoff, catalogAssessedAt);
     const price: NonNullable<RetailAdmission['pricing']> = (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* answerCatalog() {
         events.push('catalog');
         expect(standIn.steps.at(-1)?.kind).toBe('end');
         expect(input).toStrictEqual({ amount: '1', expectedBasis: catalogBasis, productRefs: pricing });
         if (!catalog) {
           throw new Error('Unexpected Catalog call for an ineligible page');
         }
-        return catalog;
+        if (tooMany === 'late') {
+          // The Retail context ends here, and with it the page's pricing deadline.
+          yield* TestClock.setTime(DateTime.toEpochMillis(context.nextApplicabilityBoundary));
+        }
+        if (tooMany === 'rolled-back') {
+          yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 1);
+        }
+        return tooMany === undefined ? catalog : ({ kind: 'too_many' } as const);
       });
     const query = { ...listing, filters, pageSize, sort };
     const request = cursor === undefined ? query : { ...query, cursor };
@@ -590,6 +694,29 @@ const fixture = Effect.fnUntraced(function* fixture() {
     );
     return { catalog, context, events, result };
   };
+  return Object.assign(attempt, {
+    publishT2: () =>
+      publishDocuments(t2Documents).pipe(
+        Effect.tap(({ generation, pin }) =>
+          Effect.sync(() => {
+            serving = servingOf(
+              generation,
+              pin,
+              { coverageDigest: `v1-${'d'.repeat(64)}`, coverageSetId: id(17), policyEpoch: policyGeneration },
+              2n,
+            );
+          }),
+        ),
+      ),
+    restoreT1: () =>
+      publishDocuments(documents).pipe(
+        Effect.tap(({ generation, pin }) =>
+          Effect.sync(() => {
+            serving = servingOf(generation, pin, baseSeal, 3n);
+          }),
+        ),
+      ),
+  });
 });
 
 const expectWholePopulation = (events: readonly string[]) => {
@@ -801,6 +928,11 @@ it.effect('prices only approved matches in inventory order before renewing the e
       retailPricing: {
         catalog: priced.catalog,
         context: priced.context,
+        // Named for every priced page, not only for a price order or range: they are what each Product shows.
+        priceCohorts: (priced.catalog?.selections.products ?? []).map(({ productRef }) => ({
+          productRef,
+          selections: [],
+        })),
         publication: expect.stringMatching(/^[a-f0-9]{64}$/u),
         validUntil: priced.context.nextApplicabilityBoundary,
       },
@@ -816,6 +948,26 @@ it.effect('prices only approved matches in inventory order before renewing the e
     ]);
     const narrowed = attempt({ approved: indexedResourceIds.slice(1), pricing: products.slice(1, 2) });
     expect(yield* narrowed.result).toMatchObject({ retailPricing: { catalog: narrowed.catalog } });
+  }),
+);
+
+it.effect('releases a page Catalog states is too many to price without prices, saying so', () =>
+  Effect.gen(function* checkTooMany() {
+    const attempt = yield* fixture();
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'TITLE_DESC' } as const;
+    const ordinary = yield* attempt(query).result;
+    const declined = attempt({ ...query, pricing: products.slice(0, 2), tooMany: true });
+    expect(yield* declined.result).toStrictEqual({ ...ordinary, retailPricingDeclined: 'TOO_MANY_SELECTIONS' });
+    expect(declined.events).toContain('catalog');
+    // A statement that arrives after the page's pricing deadline, or on a clock that stepped back, is held to the same
+    // freshness as prices: the page is not released.
+    const before = yield* Clock.currentTimeMillis;
+    for (const tooMany of ['late', 'rolled-back'] as const) {
+      const stale = attempt({ ...query, pricing: products.slice(0, 2), tooMany });
+      yield* expectUnavailable(stale);
+      expect(stale.events).toContain('catalog');
+      yield* TestClock.setTime(before);
+    }
   }),
 );
 
@@ -916,6 +1068,41 @@ it.effect('discards Catalog results on expiry, revocation or publication change 
   }),
 );
 
+it.effect('serves no late Catalog price change after the customer scope is revoked', () =>
+  Effect.gen(function* latePriceChange() {
+    const attempt = yield* fixture();
+    const query = { hiddenProduct: 'excluded', pageSize: 24, sort: 'TITLE_DESC' } as const;
+    const priced = yield* attempt({ ...query, pricing: products.slice(0, 2) }).result;
+    if (priced.state !== 'results' || !('retailPricing' in priced)) {
+      throw new Error('Expected a priced Retail listing');
+    }
+    // The shopper's scope is revoked, and Catalog then answers a later price assessment for the same priced Products.
+    yield* TestClock.adjust(1000);
+    const later = DateTime.add(assessedAt, { seconds: 1 });
+    const refused = attempt({
+      ...query,
+      catalogAssessedAt: later,
+      disclosure: 'refused',
+      pricing: products.slice(0, 2),
+    });
+    yield* expectUnavailable(refused);
+    expect(refused.events.filter((event) => event !== 'fence')).toEqual(['inventory', 'disclose']);
+    const changed = attempt({
+      ...query,
+      catalogAssessedAt: later,
+      disclosure: 'revoked',
+      pricing: products.slice(0, 2),
+    });
+    yield* expectUnavailable(changed);
+    expect(changed.events.filter((event) => ['disclose', 'page', 'catalog'].includes(event))).toEqual([
+      'disclose',
+      'page',
+      'catalog',
+      'disclose',
+    ]);
+  }),
+);
+
 it.effect('rejects a missing or moved serving entry only observed at the final fence', () =>
   Effect.gen(function* finalFence() {
     const attempt = yield* fixture();
@@ -1002,5 +1189,150 @@ it.effect('requires renewed Retail disclosure after Registry confirmation to cov
         'disclose',
       ]);
     }
+  }),
+);
+it.effect(
+  'G7 #1703: a T1 index copy restored after the price context changed answers with the current Catalog pricing, never the old one',
+  () =>
+    Effect.gen(function* restoredPriceContext() {
+      const attempt = yield* fixture();
+      const query = {
+        approved: indexedResourceIds.slice(1),
+        hiddenProduct: 'excluded',
+        pageSize: 24,
+        sort: 'TITLE_DESC',
+      } as const;
+      const priced = { ...query, handoff: 'current', pricing: products.slice(1, 2) } as const;
+      // T1: the index copy and the Catalog pricing of the first customer context.
+      const t1 = attempt(priced);
+      const pricedPage = (page: Effect.Success<typeof t1.result>) => {
+        if (
+          page.state !== 'results' ||
+          !('retailPricing' in page) ||
+          !Schema.is(RetailListingPricingSchema)(page.retailPricing)
+        ) {
+          throw new Error('Expected a priced Retail page');
+        }
+        return { pricing: page.retailPricing, products: page.products };
+      };
+      const first = pricedPage(yield* t1.result);
+      const firstPricing = first.pricing;
+      expect(first.products.hits.map(({ title }) => title)).toEqual(['Table 1']);
+      expect(firstPricing.catalog).toStrictEqual(t1.catalog);
+      expect(firstPricing.context).toMatchObject({ principalId: id(23), retailProfileId: id(21) });
+      expect(firstPricing.catalog.pricing.handoffs[0]?.evidence.assessedAt).toBe(DateTime.formatIso(assessedAt));
+
+      // T2: the served index moves on, the price context changes to another profile, and Catalog prices it later.
+      const t2Generation = yield* attempt.publishT2();
+      yield* TestClock.adjust(1000);
+      const secondAt = yield* DateTime.now;
+      const t2 = attempt({
+        ...priced,
+        catalogAssessedAt: secondAt,
+        evaluatedAt: secondAt,
+        identity: 'other-profile',
+      });
+      const second = pricedPage(yield* t2.result);
+      const secondPricing = second.pricing;
+      expect(second.products.hits.map(({ title }) => title)).toEqual(['Table 1 (T2)']);
+      expect(secondPricing.catalog).toStrictEqual(t2.catalog);
+      expect(secondPricing.catalog).not.toStrictEqual(firstPricing.catalog);
+      expect(secondPricing.publication).not.toBe(firstPricing.publication);
+      expect(secondPricing.context).toMatchObject({ principalId: id(23), retailProfileId: id(20) });
+      expect(secondPricing.context.subject).toMatchObject({ profileId: id(20) });
+
+      // T3: the T1 index copy is restored (its old documents and old seal), while the price context has changed again.
+      const t3Generation = yield* attempt.restoreT1();
+      expect(t3Generation.generation.activeGenerationKey).not.toBe(t2Generation.generation.activeGenerationKey);
+      yield* TestClock.adjust(1000);
+      const thirdAt = yield* DateTime.now;
+      const t3 = attempt({
+        ...priced,
+        catalogAssessedAt: thirdAt,
+        evaluatedAt: thirdAt,
+        identity: 'new-binding',
+      });
+      const third = pricedPage(yield* t3.result);
+      const thirdPricing = third.pricing;
+      // The restored copy brings the T1 Product documents back, but neither the T1 nor the T2 price context.
+      expect(third.products.hits.map(({ title }) => title)).toEqual(['Table 1']);
+      expect(thirdPricing.catalog).toStrictEqual(t3.catalog);
+      expect(thirdPricing.catalog).not.toStrictEqual(firstPricing.catalog);
+      expect(thirdPricing.catalog).not.toStrictEqual(secondPricing.catalog);
+      expect(thirdPricing.publication).not.toBe(firstPricing.publication);
+      expect(thirdPricing.publication).not.toBe(secondPricing.publication);
+      expect(thirdPricing.context).toMatchObject({ principalId: id(23) });
+      expect(thirdPricing.context.subject).toMatchObject({ bindingId: id(25) });
+      expect(t3.events).toContain('catalog');
+      expect(t3.events.filter((event) => event === 'catalog')).toHaveLength(1);
+    }),
+);
+
+it.effect('refuses listing terms without scope facts and names ScopeFactsMissing on the Guest timing record', () =>
+  Effect.gen(function* missingScopeFacts() {
+    const unsupportedLanguage = 'de';
+    const deScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+      languageTag: unsupportedLanguage,
+      storefrontAppId,
+      tenantId,
+    });
+    const policy = yield* resolveEffectivePolicy({
+      businessDefaults: discoveryDefaultsV1,
+      revisionId: 'options',
+      scope: deScope,
+      section: { layers: [], schemaVersion: 1 },
+    });
+    const merchandising = yield* validateMerchandising({ rules: [], tenantId });
+    const assembled = {
+      ...policy,
+      capabilitiesRevision: 'test',
+      generation: 0,
+      lexicon: [],
+      merchandising,
+    };
+    const configuration: EffectiveSearchConfiguration = {
+      ...assembled,
+      basis: coreSearchStableJson(assembled),
+      lexiconRevision: coreSearchStableDigest(assembled.lexicon),
+    };
+    const now = DateTime.makeUnsafe(1_800_000_000_000);
+    const discovery: DiscoveryContext = {
+      configurationGeneration: 0,
+      guest: { ...slice, channel: 'B2C', languageTag: unsupportedLanguage },
+      lane: {
+        analyzerIdentity: 'none',
+        attributeRoleBindings: {},
+        catalogBasis,
+        classificationBasis: formatDiscoveryClassificationBasis(classification),
+        coreActiveRevision: '0',
+        coreInvalidationRevision: '0',
+        coverageDigest: null,
+        coverageSetId: null,
+        laneId,
+        policyEpoch: '1',
+        profileFingerprint: 'missing-scope-facts',
+        reclaimFailedAttempts: 0,
+        reclaimFailure: null,
+        reclaimRetryAt: null,
+        reclamation: null,
+        releaseDeadline: null,
+        sealRevision: 1n,
+        sliceBasisKey: null,
+        sliceId: id(16),
+        state: 'SERVING',
+        successor: null,
+        tenantId,
+        validFrom: now,
+        validUntil: DateTime.add(now, { minutes: 1 }),
+      },
+    };
+    const observed = yield* observeGuestRefusal(
+      storefrontListingQueryOptions(listing)
+        .resolveTerms(discovery, configuration)
+        .pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    );
+    expect(observed.refusal).toBe('ScopeFactsMissing');
+    expect(Schema.is(QueryUnavailable)(observed.failure)).toBe(true);
+    expect(observed.failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
   }),
 );

@@ -141,6 +141,8 @@ const routeLimitsOf = (deadlineMillis: number, addressAttempts?: number) =>
 interface WireOptions {
   readonly addressAttempts?: number;
   readonly deadlineMillis?: number;
+  /** The Channels the Registry states as published to anyone; it states none by default. */
+  readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
 }
 
 /** The real edge runtime over a signing Shell, the portal session read and the owners the test scripts. */
@@ -252,6 +254,9 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
         observedAt: asked.effectiveAt,
         outcome: 'CURRENT',
         ownerRevision: '1',
+        ...(options.publicPublicationChannels === undefined
+          ? undefined
+          : { publicPublicationChannels: options.publicPublicationChannels }),
       });
     }
     const owner: OwnerRequest = {

@@ -173,6 +173,12 @@ const orderedSources: readonly OwnerStreamSource[] = [
     ['communications'],
     ['verticals/communications/scripts/verify-db-schema.mts'],
   ),
+  primary(
+    'channel-publication',
+    'verticals/channel-publication',
+    ['channel_publication'],
+    ['verticals/channel-publication/scripts/verify-db-schema.mts'],
+  ),
   primary('content', 'verticals/content', ['content'], ['verticals/content/scripts/verify-db-schema.mts']),
   primary(
     'commerce-search',

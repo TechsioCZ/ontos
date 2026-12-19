@@ -46,7 +46,7 @@ import type { OwnerCallContext, StaffSession } from '../search-local/session.mts
 import { activateProduct } from '../search-local/storefront-setup.mts';
 import type { DevProofConfig, StorefrontClient } from './config.mts';
 import { STOREFRONT_CLIENT_NEED } from './config.mts';
-import { matchesExactCode } from './exact-codes.mts';
+import { matchesExactCode, runExactCodeChecks, seedExactCodes } from './exact-codes.mts';
 import {
   SHELL_API,
   consistentFirstPage,
@@ -59,8 +59,17 @@ import {
 import type { Exchange, JsonBody } from './http.mts';
 import { check, needOnDev, record } from './report.mts';
 import type { ProofFields } from './report.mts';
-import { OWNER_ACTOR, STOREFRONT_LOCALE, idempotencyKey, ownerStep, productFacts, reason } from './seed.mts';
+import {
+  OWNER_ACTOR,
+  STOREFRONT_LOCALE,
+  idempotencyKey,
+  ownerStep,
+  productFacts,
+  reason,
+  seedProduct,
+} from './seed.mts';
 import type { SeededProduct } from './seed.mts';
+
 import { runLeakSuite } from './leak.mts';
 import { runLinkChecks } from './links.mts';
 import { runOutcomeChecks } from './outcomes.mts';
@@ -78,6 +87,7 @@ import { typedPrefix } from './staff.mts';
  * must reach the lane that already serves it. A poll is reported with its attempts and elapsed time.
  */
 
+const STOREFRONT_PRODUCT = 'storefront product';
 const SHELL = 'shell-super-app';
 const PHASE = 'storefront';
 const ASSORTMENT = 'assortment';
@@ -375,11 +385,11 @@ export const readyForDetail = (runId: string, session: StaffSession, product: Se
     const { axisRevision, productRevision, variantRevision } = yield* activateProduct(run, {
       productId,
       revision,
-      step: 'storefront product',
+      step: STOREFRONT_PRODUCT,
       variantId,
     });
     if (variantRevision === undefined) {
-      return yield* stepFailed(PHASE, 'storefront product', 'a confirmed Variant revision', 'absent');
+      return yield* stepFailed(PHASE, STOREFRONT_PRODUCT, 'a confirmed Variant revision', 'absent');
     }
     const owner = { audience: CATALOG, phase: PHASE, session } as const;
     const { unit } = yield* governedAction({
@@ -492,7 +502,7 @@ export const publishAssortment = <Rule, E, R, A, E2, R2>(
  * Binding over the storefront's scope from demo-owner's signed-in session in the selling company, as a staff member
  * creates it: Storefront Registry admits a staff Binding proof only relayed from a session.
  */
-const publishOnStorefront = (
+export const publishOnStorefront = (
   runId: string,
   session: StaffSession,
   apiKey: Redacted.Redacted,
@@ -979,27 +989,34 @@ export const awaitServing = <E, R>(
  * A Guest reader for the proof's question suites, on the same release-pinned bearer as every storefront read. A
  * refused renewal answers the read with its refusal, so a suite never mistakes it for an answer. None without a token.
  */
+export const openGuestReader = (config: PinnedConfig, client: StorefrontClient) =>
+  Effect.gen(function* guestReader() {
+    const next = yield* scopedBearer(issueBearer(config, client));
+    if (Result.isFailure(yield* Effect.result(next))) {
+      return Option.none<GuestRead>();
+    }
+    const read: GuestRead = (route, body) =>
+      Effect.gen(function* guestRead() {
+        const bearer = yield* Effect.result(next);
+        if (Result.isFailure(bearer)) {
+          return bearer.failure;
+        }
+        return yield* exchange(yield* HttpClient.HttpClient, edgeRequest(config, route, bearer.success, body));
+      });
+    return Option.some(read);
+  });
+
 export const withGuestReader = <A, E, R>(
   config: PinnedConfig,
   client: StorefrontClient,
   suites: (read: GuestRead) => Effect.Effect<A, E, R>,
 ) =>
   Effect.scoped(
-    Effect.gen(function* guestReader() {
-      const next = yield* scopedBearer(issueBearer(config, client));
-      if (Result.isFailure(yield* Effect.result(next))) {
-        return Option.none<A>();
-      }
-      const read: GuestRead = (route, body) =>
-        Effect.gen(function* guestRead() {
-          const bearer = yield* Effect.result(next);
-          if (Result.isFailure(bearer)) {
-            return bearer.failure;
-          }
-          return yield* exchange(yield* HttpClient.HttpClient, edgeRequest(config, route, bearer.success, body));
-        });
-      return Option.some(yield* suites(read));
-    }),
+    openGuestReader(config, client).pipe(
+      Effect.flatMap((reader) =>
+        Option.isSome(reader) ? suites(reader.value).pipe(Effect.map(Option.some)) : Effect.succeed(Option.none<A>()),
+      ),
+    ),
   );
 
 const guestSuite = <A, E, R>(
@@ -1125,6 +1142,68 @@ export interface StorefrontProofResult {
 }
 
 const edgeUnavailable = (answer: Exchange | undefined) => answer?.status === 404 || answer?.status === 302;
+
+// A current SKU with a unique target and a SKU shared with a package require distinct Products.
+const provePackageCodes = (input: StorefrontProofInput, session: StaffSession, client: StorefrontClient) =>
+  Effect.gen(function* packageCodes() {
+    const runId = `${input.runId}-packages`;
+    const token = `${input.token}pkg`;
+    const seeded = yield* seedProduct({ runId, session, token });
+    if (Option.isNone(seeded)) {
+      return;
+    }
+    const { product } = seeded.value;
+    const activated = yield* ownerStep(
+      PHASE,
+      `activate package Product ${product.productId}`,
+      Effect.gen(function* activate() {
+        const revision = yield* Ref.make(product.revision);
+        yield* activateProduct(
+          { runId, session },
+          { productId: product.productId, revision, step: STOREFRONT_PRODUCT, variantId: product.variantId },
+        );
+        return yield* Ref.get(revision);
+      }),
+      (revision) => ({ revision, variantId: product.variantId }),
+    );
+    if (Option.isNone(activated)) {
+      return;
+    }
+    const codes = yield* seedExactCodes({
+      product,
+      productRevision: activated.value,
+      runId,
+      session,
+      token: input.token,
+    });
+    if (Option.isNone(codes)) {
+      return;
+    }
+    yield* guestSuite(input.config, client, 'hidden package Product', (read) =>
+      runLeakSuite(read, { marker: product.marker, productId: product.productId }, input.freshnessTimeout),
+    );
+    const published = yield* ownerStep(
+      PHASE,
+      `publish package Product ${product.productId}`,
+      withOwnerApiKey(runId, session, (apiKey) =>
+        publishOnStorefront(runId, session, apiKey, client, product.productId),
+      ),
+      () => ({ marketId: client.marketId, storefrontApplicationId: client.storefrontApplicationId }),
+    );
+    if (Option.isNone(published)) {
+      return;
+    }
+    yield* guestSuite(input.config, client, 'package and historical codes', (read) =>
+      Effect.gen(function* packageLinks() {
+        const hits = yield* runExactCodeChecks(read, product, codes.value, input.freshnessTimeout);
+        yield* runLinkChecks(
+          read,
+          { ...product, productName: productFacts(product.marker, product.ordinal).name },
+          hits,
+        );
+      }),
+    );
+  });
 
 export const runStorefrontProof = (input: StorefrontProofInput) =>
   Effect.gen(function* storefrontProof() {
@@ -1274,6 +1353,8 @@ export const runStorefrontProof = (input: StorefrontProofInput) =>
         input.freshnessTimeout,
       );
     }
+
+    yield* provePackageCodes(input, session, client);
 
     // The catch-up window runs from the unapplied change, not from the seal: let the seal age past it first.
     if (Duration.isGreaterThan(input.sealAge, Duration.zero)) {

@@ -274,6 +274,7 @@ const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
   yield* migrate('verticals/communications', 'drizzle.config.ts');
   yield* migrate('verticals/content', 'drizzle.config.ts');
   yield* migrate('verticals/commerce-search', 'drizzle.config.ts');
+  yield* migrate('verticals/channel-publication', 'drizzle.config.ts');
   // </generated-vertical-provider-migrations>
   return yield* Effect.void;
 });

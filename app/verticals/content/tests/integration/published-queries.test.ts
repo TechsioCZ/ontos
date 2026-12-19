@@ -10,6 +10,7 @@ import {
   PublishedPageHitsRowSchema,
   PublishedSearchChangesRowSchema,
   PublishedSearchDocumentRowSchema,
+  publishedSearchDocumentsRoutine,
 } from '@app/content-contracts/published-search-documents';
 import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
@@ -279,6 +280,74 @@ describe('the statements of the published reads', () => {
         expect(yield* search('zidl', false, 24)).toEqual([]);
         // A query with no word token matches nothing.
         expect(yield* search('---', true, 24)).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    'Search Content reads hand over no Collection ProductRef or Media from a published page',
+    () =>
+      Effect.gen(function* refsAndMedia() {
+        const model = yield* newModel();
+        const product = {
+          moduleId: 'commerce.catalog' as const,
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product' as const,
+          tenantId: model.tenantId,
+        };
+        const asset = {
+          moduleId: 'core.media' as const,
+          resourceId: randomUUID(),
+          resourceType: 'core.media.asset' as const,
+          tenantId: model.tenantId,
+        };
+        // A searchable page links a Product and places Media; a Collection states a Product as its pick.
+        const page = yield* model.publishing({
+          blocks: [
+            paragraph('body', words('Péče o stůl'), linkTo({ productRef: product, type: 'product' })),
+            { alt: 'Stůl', assetRef: asset, blockId: 'photo', type: 'mediaPlacement' },
+          ],
+          seo: searchSeo,
+          title: 'Stůl',
+        });
+        const collection = yield* model.publishing(
+          {
+            blocks: [{ blockId: 'pick', target: { productRef: product, type: 'product' }, type: 'collectionItem' }],
+            title: 'Stůl výběr',
+          },
+          { kind: 'COLLECTION' },
+        );
+        yield* model.select({ choice: 'VARIANT', useKey: 'article', variantId: page.variantId });
+        yield* model.select({ choice: 'VARIANT', useKey: 'collection', variantId: collection.variantId });
+
+        const documents = yield* model.inTenant((transaction) =>
+          transaction.invoke(publishedSearchDocumentsRoutine, ['cs', null, null, 100]),
+        );
+        const rows = documents.map((row) => Schema.decodeUnknownSync(PublishedSearchDocumentRowSchema)(row));
+        const hits = yield* model.inTenant((transaction) =>
+          transaction.invoke(
+            publishedContentSearchRoutine,
+            publishedContentSearchArguments({ language: 'cs', limit: 24, query: 'Stůl', wordPrefix: false }),
+          ),
+        );
+
+        // Search gets the public title and seo search text only, from the searchable page; never the Collection.
+        expect(rows).toEqual([
+          {
+            contentId: page.contentId,
+            revisionId: page.revisionId,
+            texts: ['Popis', 'Shrnutí'],
+            title: Option.some('Stůl'),
+            useKey: 'article',
+            variantId: page.variantId,
+          },
+        ]);
+        expect(hits.map(({ title, useKey }) => ({ title, useKey }))).toEqual([{ title: 'Stůl', useKey: 'article' }]);
+        const handedOver = JSON.stringify({ hits, rows });
+        expect(handedOver).not.toContain(product.resourceId);
+        expect(handedOver).not.toContain(asset.resourceId);
+        expect(handedOver).not.toContain('productRef');
+        expect(handedOver).not.toContain('assetRef');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

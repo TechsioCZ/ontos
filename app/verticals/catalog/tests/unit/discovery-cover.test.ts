@@ -51,10 +51,18 @@ interface LedgerRow {
   readonly epoch: number;
   readonly kind: 'PRODUCT' | 'SHARED_FAMILY';
   readonly productId?: string;
+  readonly sharedId?: string;
+  readonly sharedKind?: 'ATTRIBUTE' | 'BRAND' | 'CATEGORY' | 'CLASSIFICATION';
   readonly tenant?: string;
+}
+/** The Category hierarchy and assignments of the scoped Tenant, as the subtree walk reads them. */
+interface Hierarchy {
+  readonly assignments: readonly { readonly categoryId: string; readonly productId: string }[];
+  readonly parents: Readonly<Record<string, string | null>>;
 }
 interface Script {
   readonly fail?: boolean;
+  readonly hierarchy?: Hierarchy;
   readonly inventory?: readonly string[];
   readonly ledger?: readonly LedgerRow[];
   readonly owner?: OwnerRow;
@@ -87,10 +95,14 @@ const existsBehind =
   /exists\( select 1 from "catalog"\."products" p where p\.tenant_id = \$(?<tenant>\d+)::uuid(?: and p\.product_id > \$(?<edge>\d+)::uuid)? \)/u;
 const listingRange =
   /array\( select p\.product_id from "catalog"\."products" p where p\.tenant_id = \$(?<tenant>\d+)::uuid(?: and p\.product_id > \$(?<after>\d+)::uuid)? and p\.product_id <= \$(?<through>\d+)::uuid order by p\.product_id limit \$(?<limit>\d+) \) = \$(?<ids>\d+)::uuid\[\]/u;
+/** The PRODUCT impacts of the range, read behind the subtree assignments, and the bound on the distinct ids kept. */
 const impactRange =
-  /i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'PRODUCT' order by i\.product_id limit \$(?<limit>\d+)/u;
+  /union all select i\.product_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'PRODUCT'\) union select r\.product_id from reached r where false \) select r\.product_id from reached r limit \$(?<limit>\d+) \) bounded order by bounded\.product_id \)::text\[\]/u;
+/** The Category-keyed shared impacts of the range, the subtree walk below them and its assignments. */
+const keyedRange =
+  /array\( select bounded\.product_id from \( with recursive subtree\(category_id\) as \( select i\.shared_id from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' and i\.shared_kind = 'CATEGORY' union select c\.category_id from "catalog"\."product_categories" c join subtree s on c\.tenant_id = \$(?<categories>\d+)::uuid and c\.parent_category_id = s\.category_id \), reached\(product_id\) as \( \(select a\.product_id from "catalog"\."product_category_assignments" a where a\.tenant_id = \$(?<assignments>\d+)::uuid and a\.category_id in \(select s\.category_id from subtree s\) union all select i\.product_id /u;
 const sharedRange =
-  /, exists\( select 1 from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' \) from /u;
+  /, exists\( select 1 from "catalog"\."search_source_impacts" i where i\.tenant_id = \$(?<tenant>\d+)::uuid and i\.epoch > \$(?<low>\d+)::bigint and i\.epoch <= \$(?<high>\d+)::bigint and i\.impact_kind = 'SHARED_FAMILY' and i\.shared_kind is distinct from 'CATEGORY' \) from /u;
 const crossedBoundary =
   /, \$(?<boundary>\d+)::text collate "C" <= to_char\(read_instant\.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS\.US"Z"'\), array\(/u;
 
@@ -113,12 +125,43 @@ const coverVerdict = (sql: string, params: readonly unknown[], inventory: readon
   ];
 };
 
-/** Evaluates the three IMPACTED columns of the rendered statement over an in-memory ledger. */
-const impactedColumns = (sql: string, params: readonly unknown[], ledger: readonly LedgerRow[]) => {
+/** The Products assigned to `roots` or to a Category below one, in the scoped Tenant only. */
+const subtreeProducts = (hierarchy: Hierarchy, roots: readonly string[]): readonly string[] => {
+  const reached = new Set(roots);
+  const grow = (): void => {
+    const next = Object.entries(hierarchy.parents).filter(
+      ([id, parent]) => parent !== null && reached.has(parent) && !reached.has(id),
+    );
+    for (const [id] of next) {
+      reached.add(id);
+    }
+    if (next.length > 0) {
+      grow();
+    }
+  };
+  grow();
+  return hierarchy.assignments.flatMap(({ categoryId, productId }) => (reached.has(categoryId) ? [productId] : []));
+};
+
+const noHierarchy: Hierarchy = { assignments: [], parents: {} };
+
+/** Evaluates the three IMPACTED columns of the rendered statement over an in-memory ledger and hierarchy. */
+const impactedColumns = (
+  sql: string,
+  params: readonly unknown[],
+  ledger: readonly LedgerRow[],
+  hierarchy: Hierarchy = noHierarchy,
+) => {
   const range = impactRange.exec(sql);
+  const keyed = keyedRange.exec(sql);
   const shared = sharedRange.exec(sql);
   expect(range).not.toBeNull();
+  expect(keyed).not.toBeNull();
   expect(shared).not.toBeNull();
+  expect([boundText(params, keyed, 'categories'), boundText(params, keyed, 'assignments')]).toEqual([
+    tenantId,
+    tenantId,
+  ]);
   const inside = (predicate: RegExpExecArray | null) => {
     const tenant = boundText(params, predicate, 'tenant');
     const low = Number(boundText(params, predicate, 'low'));
@@ -130,19 +173,25 @@ const impactedColumns = (sql: string, params: readonly unknown[], ledger: readon
     expect(crossed).not.toBeNull();
   }
   const previousEdge = boundText(params, crossed, 'boundary');
+  const roots = inside(keyed).flatMap(({ kind, sharedId, sharedKind }) =>
+    kind === 'SHARED_FAMILY' && sharedKind === 'CATEGORY' && sharedId !== undefined ? [sharedId] : [],
+  );
+  // Like the statement: the first distinct ids in scan order (subtree assignments, then PRODUCT impacts) up to the
+  // bound, and only those sorted. Past the limit which ids are kept is arbitrary; only their count is read.
   const productIds = [
-    ...new Set(
-      inside(range).flatMap(({ kind, productId }) =>
+    ...new Set([
+      ...subtreeProducts(hierarchy, roots),
+      ...inside(range).flatMap(({ kind, productId }) =>
         kind === 'PRODUCT' && productId !== undefined ? [productId] : [],
       ),
-    ),
+    ]),
   ]
-    .toSorted()
-    .slice(0, boundCount(params, range, 'limit'));
+    .slice(0, boundCount(params, range, 'limit'))
+    .toSorted();
   return [
     previousEdge !== undefined && previousEdge <= readInstant,
     productIds,
-    inside(shared).some(({ kind }) => kind === 'SHARED_FAMILY'),
+    inside(shared).some(({ kind, sharedKind }) => kind === 'SHARED_FAMILY' && sharedKind !== 'CATEGORY'),
   ];
 };
 
@@ -168,7 +217,7 @@ const fixture = (script: Script = {}) => {
     expect(boundText(params, join, 'tenant')).toBe(tenantId);
     expect(statement.match(/clock_timestamp\(\)/gu)).toHaveLength(1);
     const verdict = statement.includes('search_source_impacts')
-      ? impactedColumns(statement, params, script.ledger ?? [])
+      ? impactedColumns(statement, params, script.ledger ?? [], script.hierarchy)
       : coverVerdict(statement, params, script.inventory ?? []);
     return Effect.succeed([
       positional([owner.incarnation, owner.inventoryEpoch, owner.nextBoundary, owner.sourceEpoch, ...verdict]),
@@ -318,7 +367,28 @@ const impacted = (request: Partial<Omit<DiscoveryImpactedRequest, '_tag'>>, scri
   scoped(script, (executor) => readDiscoveryImpacted(executor, { _tag: 'IMPACTED', basis, previousBasis, ...request }));
 const changed = (epoch: number, ...ids: readonly number[]): LedgerRow[] =>
   ids.map((id) => ({ epoch, kind: 'PRODUCT', productId: product(id) }));
-const sharedAt = (epoch: number, tenant = tenantId): LedgerRow => ({ epoch, kind: 'SHARED_FAMILY', tenant });
+const sharedAt = (epoch: number, tenant = tenantId): LedgerRow => ({
+  epoch,
+  kind: 'SHARED_FAMILY',
+  sharedKind: 'CLASSIFICATION',
+  tenant,
+});
+const category = (suffix: number) => uuid('c2222222', suffix);
+const categoryAt = (epoch: number, suffix: number, tenant = tenantId): LedgerRow => ({
+  epoch,
+  kind: 'SHARED_FAMILY',
+  sharedId: category(suffix),
+  sharedKind: 'CATEGORY',
+  tenant,
+});
+/** Category 1 is a root with child 2 and grandchild 4; Category 3 is a separate root. */
+const hierarchyOf = (assigned: readonly (readonly [product: number, category: number])[]): Hierarchy => ({
+  assignments: assigned.map(([productSuffix, categorySuffix]) => ({
+    categoryId: category(categorySuffix),
+    productId: product(productSuffix),
+  })),
+  parents: { [category(1)]: null, [category(2)]: category(1), [category(3)]: null, [category(4)]: category(2) },
+});
 
 describe('Catalog discovery IMPACTED', () => {
   it.effect('returns the distinct changed Products of the epoch range in ascending order', () =>
@@ -336,7 +406,7 @@ describe('Catalog discovery IMPACTED', () => {
       expect([answer]).toEqual([{ _tag: 'IMPACTED', productRefs: [2, 3, 5].map((id) => ref(product(id))) }]);
       expect(script.owned).toHaveLength(1);
       const sql = normalized(script.owned[0]?.sql ?? '');
-      expect(sql).toContain('select distinct i.product_id from "catalog"."search_source_impacts" i');
+      expect(sql).toContain('select i.product_id from "catalog"."search_source_impacts" i');
       expect(script.owned[0]?.params).toEqual(expect.arrayContaining(['38', '41', 1001]));
       expect([yield* impacted({}, fixture({ ledger: [] }))]).toEqual([{ _tag: 'IMPACTED', productRefs: [] }]);
     }),
@@ -372,6 +442,59 @@ describe('Catalog discovery IMPACTED', () => {
       );
       expect([beside]).toEqual([{ _tag: 'IMPACTED', productRefs: [ref(product(2))] }]);
     }),
+  );
+
+  it.effect('names every Product assigned in the subtree of a Category-keyed shared impact of the range', () =>
+    Effect.gen(function* keyedSubtree() {
+      const hierarchy = hierarchyOf([
+        [1, 1],
+        [2, 2],
+        [3, 4],
+        [4, 3],
+        [6, 2],
+        [6, 4],
+      ]);
+      const script = fixture({ hierarchy, ledger: [...changed(40, 5), categoryAt(39, 2)] });
+      const answer = yield* impacted({}, script);
+      // Category 2 reaches its own Products and its child's, never its parent's or a sibling root's.
+      expect([answer]).toEqual([{ _tag: 'IMPACTED', productRefs: [2, 3, 5, 6].map((id) => ref(product(id))) }]);
+      expect(script.owned).toHaveLength(1);
+      const outside = yield* impacted(
+        {},
+        fixture({
+          hierarchy,
+          ledger: [...changed(40, 5), categoryAt(38, 1), categoryAt(42, 1), categoryAt(40, 1, foreignTenantId)],
+        }),
+      );
+      expect([outside]).toEqual([{ _tag: 'IMPACTED', productRefs: [ref(product(5))] }]);
+      const root = yield* impacted({}, fixture({ hierarchy, ledger: [categoryAt(40, 1), categoryAt(41, 3)] }));
+      expect([root]).toEqual([{ _tag: 'IMPACTED', productRefs: [1, 2, 3, 4, 6].map((id) => ref(product(id))) }]);
+      const empty = yield* impacted({}, fixture({ hierarchy: hierarchyOf([]), ledger: [categoryAt(40, 2)] }));
+      expect([empty]).toEqual([{ _tag: 'IMPACTED', productRefs: [] }]);
+    }),
+  );
+
+  it.effect(
+    'rebuilds when a Category subtree takes the changed set past the limit or an unkeyed impact rides along',
+    () =>
+      Effect.gen(function* keyedLimit() {
+        const thousand = Array.from({ length: 1000 }, (_, index) => index + 1);
+        const assigned = thousand.map((id) => [id, 4] as const);
+        const exact = yield* impacted(
+          {},
+          fixture({ hierarchy: hierarchyOf(assigned), ledger: [...changed(40, 1000), categoryAt(41, 1)] }),
+        );
+        expect([exact]).toEqual([{ _tag: 'IMPACTED', productRefs: thousand.map((id) => ref(product(id))) }]);
+        const over = yield* impacted(
+          {},
+          fixture({ hierarchy: hierarchyOf(assigned), ledger: [...changed(40, 1001), categoryAt(41, 1)] }),
+        );
+        const unkeyed = yield* impacted(
+          {},
+          fixture({ hierarchy: hierarchyOf([[1, 2]]), ledger: [categoryAt(40, 2), sharedAt(41)] }),
+        );
+        expect([over, unkeyed]).toEqual([rebuild, rebuild]);
+      }),
   );
 
   it.effect('compares canonical boundary text at full precision after checking target currentness', () =>

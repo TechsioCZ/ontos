@@ -55,6 +55,7 @@ import {
 } from '@app/commerce-search-contracts/domain/identity';
 import type { SearchOptionsPatch } from '../../shared/configuration/policy.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
+import { SUGGESTION_LIMIT_MAXIMA } from '../../src/configuration/policy/effective.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
 import { facetKeyOf } from '../../src/facets/model.ts';
 import {
@@ -69,14 +70,16 @@ import {
 import { registryNetwork } from '../support/fake-network.ts';
 import { LINK_DEADLINES, withRelayedStorefrontLinks } from '../../src/query/storefront-links.ts';
 import { buildDiscoveryDocument } from '../../src/projection/document/build.ts';
+import { withPreviousClassificationLayout } from '../support/classification-layouts.ts';
 import { discoveryTextFactSource } from '../../src/projection/document/evidence.ts';
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
-import type { QueryConfigurationReads } from '../../src/query/configuration.ts';
+import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
 import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
 import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
+import { unavailableCoreQuery } from '../../src/query/order.ts';
 import type { OptionalGroupReaders } from '../../src/query/full-search.ts';
 import { withGuestTiming } from '../../src/query/guest-timing.ts';
 import { storefrontGroupReaders } from '../../src/query/group-readers.ts';
@@ -92,6 +95,7 @@ import {
   runProductListing,
 } from '../../src/query/listing.ts';
 import { readVerifiedDiscoveryPage, runDiscoveryQuery } from '../../src/query/discovery-pipeline.ts';
+import type { DiscoveryQueryBinding } from '../../src/query/discovery-pipeline.ts';
 import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
@@ -99,6 +103,7 @@ import { DiscoveryResponseSchema, QueryUnavailable } from '../../src/query/outco
 import type { SliceDirectory, StorefrontFenceReads } from '../../src/query/slice-directory.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { detectCodes } from '../../src/query/codes.ts';
+import { observeGuestRefusal } from '../support/guest-refusal.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
 const id = (digit: string) =>
@@ -316,6 +321,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   moveCoreAfterPage,
   patch,
   policyEpoch = '1',
+  previousLayoutDocuments,
   releaseDeadlineMs,
   resealDuringCoverage = false,
   sealDurationMs = 60_000,
@@ -344,6 +350,8 @@ const fixture = Effect.fnUntraced(function* fixture({
   readonly patch?: SearchOptionsPatch;
   /** Assortment's live decision-set generation the storefront fence observes (the lane's seal names '1'). */
   readonly policyEpoch?: string;
+  /** Positions of the generation's documents still stamped as the previous release projected them (`v2`). */
+  readonly previousLayoutDocuments?: readonly number[];
   readonly releaseDeadlineMs?: number;
   readonly resealDuringCoverage?: boolean;
   readonly sealDurationMs?: number;
@@ -636,7 +644,6 @@ const fixture = Effect.fnUntraced(function* fixture({
                     ? [{ categoryRef: catalogRef('product-category', '3'), uses: ['FACET'] }]
                     : []),
                 ],
-          revision: { assignments: 1, hierarchy: 1 },
         },
         docDigest: 'b'.repeat(64),
         lifecycle: 'ACTIVE',
@@ -651,7 +658,7 @@ const fixture = Effect.fnUntraced(function* fixture({
         vector: {
           attributes: hasAttributes(variants) ? family : empty,
           brand: family,
-          classification: { assignments: 1, hierarchy: 1 },
+          classification: family,
           codes: variants.length === 0 ? empty : family,
           localized: { revision: 1, state: 'PRESENT' },
           measurementUnits: empty,
@@ -667,6 +674,8 @@ const fixture = Effect.fnUntraced(function* fixture({
     }
     return document;
   });
+  /** The classification stamp key of every document, per published generation. */
+  const classificationStamps: (string | undefined)[][] = [];
   const publish = Effect.fnUntraced(function* publish(
     rebuildVersion: string,
     offset: number,
@@ -676,9 +685,24 @@ const fixture = Effect.fnUntraced(function* fixture({
     const generation = { ...unit, generationKey: id(rebuildVersion) };
     const fence = { expectedActiveRevision: activeRevision, expectedInvalidationRevision: invalidationRevision };
     yield* memory.projectionStore.rebuildGeneration({ ...generation, ...fence, kind: 'begin', rebuildVersion }, worker);
-    const documents = yield* Effect.forEach(facetValues, (facet, position) => buildDocument(facet, position + offset), {
-      concurrency: 1,
-    });
+    const documents = yield* Effect.forEach(
+      facetValues,
+      (facet, position) =>
+        buildDocument(facet, position + offset).pipe(
+          Effect.map((document) =>
+            previousLayoutDocuments?.includes(position) === true
+              ? withPreviousClassificationLayout(document)
+              : document,
+          ),
+        ),
+      { concurrency: 1 },
+    );
+    classificationStamps.push(
+      documents.map(
+        ({ metadata }) =>
+          metadata.find(({ key }) => /^commerce\.classification\.v\d\.(?:basis|digest)$/u.test(key))?.key,
+      ),
+    );
     const staged = yield* memory.projectionStore.rebuildGeneration(
       { ...generation, documents, kind: 'stage', page: 0 },
       worker,
@@ -750,6 +774,10 @@ const fixture = Effect.fnUntraced(function* fixture({
         laneId,
         policyEpoch: '1',
         profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+        reclaimFailedAttempts: 0,
+        reclaimFailure: null,
+        reclaimRetryAt: null,
+        reclamation: null,
         releaseDeadline:
           releaseDeadlineMs === undefined
             ? null
@@ -1044,6 +1072,7 @@ const fixture = Effect.fnUntraced(function* fixture({
     );
   return {
     catalogState,
+    classificationStamps,
     configuration,
     context,
     coverageStatuses,
@@ -1078,6 +1107,28 @@ const fixture = Effect.fnUntraced(function* fixture({
 });
 
 const expectUnavailable = <Failure>(failure: Failure) => expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
+/**
+ * A served configuration always has Products on and every group either on or off by an explicit setting. A test that
+ * exercises a group off with no explicit source, or Products off, supplies those options on a real configuration.
+ */
+const withFullSearchOptions = (
+  configuration: EffectiveSearchConfiguration,
+  {
+    categories,
+    content,
+    products,
+  }: { readonly categories?: boolean; readonly content?: boolean; readonly products?: boolean },
+): EffectiveSearchConfiguration => {
+  const fullSearch = {
+    categories: categories ?? configuration.options.fullSearch.categories,
+    content: content ?? configuration.options.fullSearch.content,
+    products: configuration.options.fullSearch.products,
+  };
+  if (products !== undefined) {
+    Object.assign(fullSearch, { products });
+  }
+  return { ...configuration, options: { ...configuration.options, fullSearch } };
+};
 const corroborateBrandMembers = (
   observation: ReturnType<typeof readVerifiedDiscoveryPage>,
   category?: ReturnType<typeof catalogRef<'product-category'>>,
@@ -1197,6 +1248,12 @@ const claimDefinition = (
   };
 };
 
+/** An answer whose continuations are reduced to their presence: each is sealed afresh, so no two answers share one. */
+const sealedContinuationsAsPresence = <Answer>(answer: Answer): Schema.Json =>
+  Schema.decodeUnknownSync(Schema.Json)(
+    JSON.parse(JSON.stringify(answer, (key: string, field: Schema.Json) => (key === 'next' ? 'sealed' : field))),
+  );
+
 const keyring = cursorKeyringLayer({
   activeKeyId: 'query-groups',
   credentials: [{ credential: Redacted.make('synthetic-query-groups-test-credential-0123456789'), id: 'query-groups' }],
@@ -1207,7 +1264,9 @@ describe('commerce discovery groups', () => {
   it.effect('fails the default broad operations closed but releases the narrower listing and off-page facet', () =>
     Effect.gen(function* checkDefaults() {
       const { context, listingOptions, options, provide, requests, steps } = yield* fixture();
-      expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context))));
+      const fullRefusal = yield* observeGuestRefusal(provide(runFullSearch(query, options, context)));
+      expect(fullRefusal.refusal).toBe('GroupReaderMissing');
+      expect(fullRefusal.failure).toEqual(unavailableCoreQuery());
       expectUnavailable(yield* Effect.flip(provide(runSuggestions(query, options, context))));
       expect(requests).toEqual([]);
       const response = yield* provide(runProductListing(listing, listingOptions, context)).pipe(
@@ -2096,7 +2155,9 @@ describe('commerce discovery groups', () => {
         const { context, options, provide, requests } = yield* fixture({
           states: { ...states, [key]: { kind: 'not_installed' } },
         });
-        expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        expect(observed.refusal).toBe('GroupReaderMissing');
+        expect(observed.failure).toEqual(unavailableCoreQuery());
         expect(requests).toEqual([]);
       });
       yield* Effect.forEach(missing, testMissing, { concurrency: 1 });
@@ -2105,17 +2166,21 @@ describe('commerce discovery groups', () => {
         ...readers,
         content: () => Effect.fail(new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true })),
       };
-      expectUnavailable(
-        yield* Effect.flip(ready.provide(runFullSearch(query, ready.options, ready.context, failingReaders))),
+      const readFailure = yield* observeGuestRefusal(
+        ready.provide(runFullSearch(query, ready.options, ready.context, failingReaders)),
       );
+      expect(readFailure.refusal).toBe('GroupReadFailed');
+      expect(readFailure.failure).toEqual(unavailableCoreQuery());
       const foreign = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
         ...category,
         identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef, tenantId: id('1') } },
       });
       const foreignReaders = { ...readers, categories: () => Effect.succeed([foreign]) };
-      expectUnavailable(
-        yield* Effect.flip(ready.provide(runFullSearch(query, ready.options, ready.context, foreignReaders))),
+      const scopeFailure = yield* observeGuestRefusal(
+        ready.provide(runFullSearch(query, ready.options, ready.context, foreignReaders)),
       );
+      expect(scopeFailure.refusal).toBe('GroupHitOutsideScope');
+      expect(scopeFailure.failure).toEqual(unavailableCoreQuery());
       expectUnavailable(
         yield* Effect.flip(ready.provide(runSuggestions(query, ready.options, ready.context, foreignReaders))),
       );
@@ -2145,7 +2210,9 @@ describe('commerce discovery groups', () => {
               ),
             ),
         };
-        expectUnavailable(yield* Effect.flip(provide(runFullSearch(query, options, context, readers))));
+        const observed = yield* observeGuestRefusal(provide(runFullSearch(query, options, context, readers)));
+        expect(observed.refusal).toBe('GroupReadFailed');
+        expect(observed.failure).toEqual(unavailableCoreQuery());
         // The coverage call admits the Guest before the groups are read. No transaction spans a call.
         // Owner refusal ends the request without another lane lookup or retry.
         expect(events).toEqual(['lane', 'page', 'call:coverage', 'lane', 'category', 'content']);
@@ -2502,6 +2569,55 @@ describe('commerce discovery groups', () => {
     }),
   );
 
+  it.effect(
+    'serves a generation mixing the previous and the current classification stamp like a single-layout one',
+    () =>
+      Effect.gen(function* mixedClassificationLayouts() {
+        // After the per-Product digest release a generation can hold documents of both stamps until the reconcile
+        // pass has rebuilt its lane: the listing with its facets and total, its warm repeat, Full Search and
+        // suggestions answer exactly what they answer on a generation of the current layout alone.
+        const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+        const states = {
+          ...commerceSearchCapabilityStates,
+          'catalog.category-public': installed,
+          'content.publication': installed,
+        };
+        const readers = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
+        const answer = Effect.fnUntraced(function* answer(previousLayoutDocuments: readonly number[]) {
+          const selected = yield* fixture({ previousLayoutDocuments, states });
+          const listed = (pageSize: number) =>
+            selected
+              .provide(runProductListing({ ...listing, pageSize }, selected.listingOptions, selected.context))
+              .pipe(Effect.provide(keyring));
+          const cold = yield* listed(1);
+          const warm = yield* listed(1);
+          const whole = yield* listed(2);
+          const full = yield* selected.provide(runFullSearch(query, selected.options, selected.context, readers));
+          const suggestions = yield* selected.provide(
+            runSuggestions(query, selected.options, selected.context, readers),
+          );
+          return {
+            answers: [cold, warm, whole, full, suggestions].map(sealedContinuationsAsPresence),
+            layouts: selected.classificationStamps,
+          };
+        });
+        const single = yield* answer([]);
+        const mixed = yield* answer([1]);
+        const [v3, v2] = ['commerce.classification.v3.digest', 'commerce.classification.v2.basis'];
+        expect([single.layouts, mixed.layouts]).toEqual([[[v3, v3]], [[v3, v2]]]);
+        expect(mixed.answers).toEqual(single.answers);
+        expect(single.answers[0]).toMatchObject({
+          facets: { state: 'ready' },
+          products: { next: 'sealed', total: { kind: 'exact', value: 2 } },
+          state: 'results',
+        });
+        // Both documents are served: the one stamped either way is listed beside the other.
+        expect(single.answers[2]).toMatchObject({
+          products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }], total: { kind: 'exact', value: 2 } },
+        });
+      }),
+  );
+
   it.effect('suppresses an explicitly disabled autocomplete operation and zero Product quota without Core', () =>
     Effect.gen(function* checkSuppression() {
       const off = yield* fixture({ patch: { autocompleteEnabled: false } });
@@ -2518,6 +2634,44 @@ describe('commerce discovery groups', () => {
         yield* Effect.flip(oversized.provide(runSuggestions(query, oversized.options, oversized.context))),
       );
       expect(oversized.requests).toEqual([]);
+    }),
+  );
+
+  it.effect('refuses an already-active revision above a suggestion limit bound for every group', () =>
+    Effect.gen(function* checkTightenedBounds() {
+      const zeros = { categories: 0, content: 0, products: 0 };
+      const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+      const states = {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      };
+      const readers: OptionalGroupReaders<never, never> = {
+        categories: () => Effect.succeed([]),
+        content: () => Effect.succeed([]),
+      };
+      yield* Effect.forEach(
+        ['categories', 'content', 'products'] as const,
+        (group) =>
+          Effect.gen(function* checkBound() {
+            const over = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] + 1 } },
+              states,
+            });
+            expectUnavailable(
+              yield* Effect.flip(over.provide(runSuggestions(query, over.options, over.context, readers))),
+            );
+            expect(over.requests).toEqual([]);
+            const atBound = yield* fixture({
+              patch: { autocompleteLimits: { ...zeros, [group]: SUGGESTION_LIMIT_MAXIMA[group] } },
+              states,
+            });
+            expect(
+              (yield* atBound.provide(runSuggestions(query, atBound.options, atBound.context, readers))).state,
+            ).toBe('suggestions');
+          }),
+        { discard: true },
+      );
     }),
   );
 
@@ -2799,6 +2953,38 @@ const captureTiming = () => {
   return { entries, record: Effect.provideService(Logger.CurrentLoggers, new Set([logger])) };
 };
 
+interface Tampering {
+  readonly binding: DiscoveryQueryBinding;
+  readonly provenance: readonly (readonly [string, unknown])[];
+  readonly refused: readonly boolean[];
+}
+/** Every write a group reader could try on the configuration it is handed, its provenance included. */
+const configurationWrites = ({ lexicon, options, provenance }: DiscoveryQueryBinding['configuration']) => {
+  const [[key, origin] = ['autocompleteEnabled', null]] = provenance;
+  return [
+    () => Map.prototype.set.call(provenance, 'tampered', origin),
+    () => Map.prototype.delete.call(provenance, key),
+    () => Map.prototype.clear.call(provenance),
+    () => Object.defineProperty(provenance, 'get', { value: () => origin }),
+    () => Object.assign(provenance, { size: 0 }),
+    () => Object.assign(options, { wordPrefixEnabled: !options.wordPrefixEnabled }),
+    () => Object.assign(lexicon, { length: 0 }),
+  ];
+};
+type GroupIntent = Parameters<NonNullable<OptionalGroupReaders<never, never>['categories']>>[0];
+/** A reader that records what it was handed, then tries every write. */
+const tamperingReader = (seen: Tampering[]) => (_intent: GroupIntent, binding: DiscoveryQueryBinding) => {
+  const provenance = [...binding.configuration.provenance];
+  return Effect.forEach(configurationWrites(binding.configuration), (write) =>
+    Effect.exit(Effect.try(write)).pipe(Effect.map(Exit.isFailure)),
+  ).pipe(
+    Effect.map((refused) => {
+      seen.push({ binding, provenance, refused });
+      return [];
+    }),
+  );
+};
+
 describe('storefront fast path', () => {
   const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
   const groupStates = {
@@ -2874,6 +3060,37 @@ describe('storefront fast path', () => {
         ),
       { discard: true },
     ).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('names an implicitly disabled Full Search group and disabled Products on the Guest timing record', () =>
+    Effect.gen(function* implicitGroupRefusals() {
+      const cases = [
+        ['GroupDisabledImplicitly', { categories: false }],
+        ['ProductsDisabled', { products: false }],
+      ] as const;
+      for (const [tag, patch] of cases) {
+        const selected = yield* fixture({ states: groupStates });
+        const memo = yield* makeMemo;
+        const readers = storefrontGroupReaders(selected.context);
+        const read = () =>
+          selected
+            .provide(runFullSearch(query, selected.options, selected.context, readers))
+            .pipe(Effect.provideService(StorefrontFastPathMemo, memo));
+        expect(yield* read()).toMatchObject({ state: 'results' });
+        yield* Ref.update(memo, (memos) => ({
+          ...memos,
+          lanes: new Map(
+            [...memos.lanes].map(
+              ([key, lane]) =>
+                [key, { ...lane, configuration: withFullSearchOptions(lane.configuration, patch) }] as const,
+            ),
+          ),
+        }));
+        const observed = yield* observeGuestRefusal(read());
+        expect(observed.refusal).toBe(tag);
+        expect(observed.failure).toEqual(unavailableCoreQuery());
+      }
+    }).pipe(Effect.provide(keyring)),
   );
 
   it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
@@ -2981,6 +3198,63 @@ describe('storefront fast path', () => {
         continuation: { state: 'restart_required' },
         hasNext: false,
       });
+    }).pipe(Effect.provide(keyring)),
+  );
+
+  it.effect('re-reads Content on a continuation and never releases Content withdrawn after the first page', () =>
+    Effect.gen(function* checkWithdrawnContent() {
+      const selected = yield* fixture({ states: groupStates });
+      const { catalogState, context, options } = selected;
+      const readers = storefrontGroupReaders(context);
+      const contentId = id('3');
+      const content = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+        identity: {
+          contentRef: {
+            moduleId: 'commerce.content',
+            resourceId: contentId,
+            resourceType: 'commerce.content.content',
+            tenantId,
+          },
+          kind: 'content',
+          language: languageTag,
+          pageUse: 'about',
+          publicationRevision: '1',
+          publicationScope: 'TENANT',
+          representationId: 'page',
+        },
+        title: 'Table guide',
+      });
+      catalogState.content = [content];
+      const first = yield* selected.provide(
+        runFullSearch({ ...query, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(first).toMatchObject({
+        content: { hits: [content], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 0' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      if (first.state !== 'results') {
+        yield* Effect.die('Expected a continuable Full Search page');
+        return;
+      }
+      const cursor = first.products.next;
+      if (cursor === undefined) {
+        yield* Effect.die('Expected a Full Search continuation');
+        return;
+      }
+
+      // Content withdraws the page between the two requests; the continuation re-reads its owner, never the cursor.
+      catalogState.content = [];
+      const second = yield* selected.provide(
+        runFullSearch({ ...query, cursor, pageSize: 1 }, { ...options, total: true }, context, readers),
+      );
+      expect(second).toMatchObject({
+        content: { hits: [], state: 'ready' },
+        products: { hits: [expect.objectContaining({ title: 'Table 1' })], total: { kind: 'exact', value: 2 } },
+        state: 'results',
+      });
+      expect(second).not.toHaveProperty('products.next');
+      expect(catalogState.contentReads).toBe(2);
     }).pipe(Effect.provide(keyring)),
   );
 
@@ -3505,6 +3779,47 @@ describe('storefront fast path', () => {
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests).toEqual([]);
     }).pipe(Effect.provide(keyring)),
+  );
+  it.effect('hands group readers one read-only configuration no reader can change for another or a later request', () =>
+    Effect.forEach(
+      ['fast', 'cold'] as const,
+      (path) =>
+        Effect.gen(function* tamperWithConfiguration() {
+          const seen: Tampering[] = [];
+          const reader = tamperingReader(seen);
+          const readers: OptionalGroupReaders<never, never> = { categories: reader, content: reader };
+          const selected = yield* fixture({ states: groupStates });
+          const memo = path === 'fast' ? yield* makeMemo : undefined;
+          const suggest = () => runSuggestions(query, selected.options, selected.context, readers);
+          const first = yield* answer(selected, suggest, memo);
+          // On the fast path the second request is served by the memoized lane and its one configuration.
+          const second = yield* answer(selected, suggest, memo);
+          expect(Exit.isSuccess(first), path).toBe(true);
+          expect(second, path).toEqual(first);
+          expect(seen, path).toHaveLength(4);
+          const [categories, content, laterCategories, laterContent] = seen;
+          // Every write throws.
+          expect(
+            seen.map(({ refused }) => refused),
+            path,
+          ).toEqual(seen.map(() => [true, true, true, true, true, true, true]));
+          // Nothing a reader tried reached the other reader, the next request or the request's own configuration.
+          for (const { binding, provenance } of seen) {
+            expect(provenance, path).toEqual(categories?.provenance);
+            expect([...binding.configuration.provenance], path).toEqual(categories?.provenance);
+            expect(binding.configuration.provenance.has('tampered'), path).toBe(false);
+            expect(binding.configuration.options, path).toEqual(categories?.binding.configuration.options);
+            expect(binding.configuration.lexicon, path).toEqual(categories?.binding.configuration.lexicon);
+          }
+          // Both paths copy the configuration once and hand that one value to every reader of the request...
+          expect(content?.binding.configuration, path).toBe(categories?.binding.configuration);
+          expect(laterContent?.binding.configuration, path).toBe(laterCategories?.binding.configuration);
+          // ...while everything a reader may write stays its own.
+          expect(content?.binding.discovery, path).not.toBe(categories?.binding.discovery);
+          expect(Object.isFrozen(categories?.binding.discovery), path).toBe(false);
+        }).pipe(Effect.provide(keyring)),
+      { discard: true },
+    ),
   );
   it.effect('withholds warm Category-only suggestions when Catalog withdraws the hit during link confirmation', () =>
     Effect.gen(function* withdrawDuringConfirmation() {

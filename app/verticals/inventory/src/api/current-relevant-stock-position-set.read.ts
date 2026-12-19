@@ -21,6 +21,7 @@ import {
   prepareRelevantStockPositionSet,
 } from '../services/current-relevant-stock-position-set.service.ts';
 import type { RelevantStockPositionSetPrepared } from '../services/current-relevant-stock-position-set.service.ts';
+import { onlyThroughAvailability } from './availability-relayed-workload.ts';
 
 /**
  * The read's only transaction work: the owner observation of the requested Position-set scope, skipped when
@@ -79,7 +80,7 @@ export const currentRelevantStockPositionSetRead = defineRead(
       reason:
         'Availability reads the complete candidate Stock Position set for the subject it decides availability for',
       subject: 'rights',
-      subjectWorkloads: ['commerce.storefront-client'],
+      subjectWorkloads: ['commerce.storefront-client', 'commerce.channel-publication.owner-reads'],
     },
     accessDeclaration: {
       key: 'commerce.inventory.stock-position.list-relevant',
@@ -90,6 +91,10 @@ export const currentRelevantStockPositionSetRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Availability relays the publication builder to state the availability of the offers in a feed',
+      workloads: ['commerce.channel-publication.owner-reads'],
+    },
     entrypoint: currentRelevantStockPositionSetEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
@@ -105,7 +110,9 @@ export const currentRelevantStockPositionSetRead = defineRead(
   },
   {
     prepare: (input: RelevantStockPositionSetRequest, context) =>
-      prepareRelevantStockPositionSet(input, context.scope).pipe(Effect.mapError(mapPositionSetReadFailure)),
+      onlyThroughAvailability(context.scope, () =>
+        prepareRelevantStockPositionSet(input, context.scope).pipe(Effect.mapError(mapPositionSetReadFailure)),
+      ),
     load: (input, context: ReadLoadContext<PositionSetServices, RelevantStockPositionSetPrepared>) =>
       context.services.observe(input.scope, context.prepared).pipe(Effect.mapError(mapPositionSetReadFailure)),
     finish: Effect.fn('CurrentRelevantStockPositionSetRead.finish')(

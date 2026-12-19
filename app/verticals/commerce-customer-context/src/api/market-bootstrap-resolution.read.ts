@@ -6,11 +6,11 @@ import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/eligible-market-tuples';
 import type { EligibleMarketTuplesResponse } from '@app/commerce-market-catalog/api/eligible-market-tuples';
-import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
+import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type {
   ResolveCommerceMarketRequest,
   ResolveCommerceMarketResponse,
-} from '@app/commerce-market-catalog/api/resolve-commerce-market';
+} from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { DateTime, Effect, Option, Result } from 'effect';
 
 import {

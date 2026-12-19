@@ -20,6 +20,8 @@ import { storefrontAddressesRead } from './src/api/storefront-addresses.read.ts'
 import { storefrontApplicationHostsRead } from './src/api/storefront-application-hosts.read.ts';
 import { storefrontApplicationsRead } from './src/api/storefront-applications.read.ts';
 import { transferStorefrontHostAction } from './src/actions/transfer-storefront-host.action.ts';
+import { setStorefrontDispatchTimeAction } from './src/actions/set-storefront-dispatch-time.action.ts';
+import { storefrontDispatchTimeRead } from './src/api/storefront-dispatch-time.read.ts';
 // </generated-module-registration-imports>
 
 export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration({
@@ -35,6 +37,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
     reviseStorefrontApplicationAction,
     revokeStorefrontClientBindingAction,
     transferStorefrontHostAction,
+    setStorefrontDispatchTimeAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {
@@ -50,6 +53,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
       'storefront-application-hosts': () =>
         import('@app/storefront-registry-contracts/storefront-application-hosts/client'),
       'storefront-applications': () => import('./src/api/storefront-applications-client.ts'),
+      'storefront-dispatch-time': () => import('@app/storefront-registry-contracts/storefront-dispatch-time/client'),
       'verify-current-storefront-application-v1': () =>
         import('@app/storefront-registry-contracts/verify-current-storefront-application-v1/client'),
       // </generated-module-registration-apis>
@@ -84,6 +88,7 @@ export const storefrontRegistryRegistration = defineVerticalRuntimeRegistration(
     storefrontAddressesRead,
     storefrontApplicationHostsRead,
     storefrontApplicationsRead,
+    storefrontDispatchTimeRead,
     // </generated-module-registration-reads>
   ],
 });

@@ -2493,8 +2493,10 @@ it.live(
 it.live(
   'two generated MicroVertical root contracts execute invariant readiness endpoints',
   Effect.fn(function* governanceScenario12() {
+    const proofDirectory = path.join(workspaceRoot, '.codex/reports');
+    yield* Effect.promise(() => mkdir(proofDirectory, { recursive: true }));
     const proofRoot = yield* Effect.acquireRelease(
-      Effect.promise(() => mkdtemp(path.join(workspaceRoot, `verticals/${partyId}/.generated-api-baseline-`))),
+      Effect.promise(() => mkdtemp(path.join(proofDirectory, 'generated-api-baseline-'))),
       (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
     );
 

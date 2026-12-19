@@ -49,7 +49,7 @@ describe('the route table the edge reads from the definition', () => {
   });
   it('holds exactly the operations of the definition, each fully stated', () => {
     expect(gaps).toStrictEqual([]);
-    expect(endpoints).toHaveLength(72);
+    expect(endpoints).toHaveLength(75);
     expect([...routeKeys].toSorted()).toStrictEqual(endpoints.map(({ operationId }) => operationId).toSorted());
   });
 
@@ -79,6 +79,9 @@ describe('the route table the edge reads from the definition', () => {
       'portal-account.profile',
       'portal-account.session',
       'products.availability',
+      'products.b2b-availability',
+      'products.b2b-detail',
+      'products.b2b-price',
       'products.detail',
       'products.list',
       'products.price',

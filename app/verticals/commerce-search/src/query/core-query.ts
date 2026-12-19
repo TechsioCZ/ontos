@@ -38,7 +38,7 @@ import { lexicalTokensFitCore } from './lexical-plan.ts';
 import type { LexicalPlan } from './lexical-plan.ts';
 import { rankAdjustments } from './merchandising.ts';
 import type { MerchandisingSelectorTerms } from './merchandising.ts';
-import { RELEVANCE, invalidCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
+import { RELEVANCE, invalidCoreQuery, refuseCoreQuery, resolveDiscoveryOrder, unavailableCoreQuery } from './order.ts';
 import type { DiscoveryMetricBindings } from './order.ts';
 import { QUERY_PARSE_OPTIONS } from './request.ts';
 import type { DiscoveryIntent, ListingIntent } from './request.ts';
@@ -109,7 +109,6 @@ type Mutable<A> = { -readonly [Key in keyof A]: A[Key] };
 type RankInput = Mutable<Parameters<typeof rankAdjustments>[0]>;
 type SortInput = Mutable<Parameters<typeof resolveDiscoveryOrder>[0]>;
 type PageInput = Mutable<CoreSearchStructuredPageRequestInput>;
-type CoreSearchStructuredOrderAdjustments = Extract<PageInput['order'], { readonly kind: 'relevance' }>['adjustments'];
 
 const priceFacet = 'PRICE';
 const availabilityFacet = 'AVAILABILITY';
@@ -293,7 +292,9 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
 ) {
   const enabled = (key: FacetSelectionKey) => facetEnabled(policy.options.facetSelections, key);
   if (terms.metricFilters.some(({ metric }) => metric === metrics.availability)) {
-    return yield* enabled({ kind: availabilityFacet }) ? unavailableCoreQuery() : invalidCoreQuery();
+    return yield* enabled({ kind: availabilityFacet })
+      ? refuseCoreQuery('AvailabilityFilterUnsupported')
+      : invalidCoreQuery();
   }
   // The public listing has no metric-range selection; owner evidence may not introduce one.
   if (terms.metricFilters.length > 0) {
@@ -316,24 +317,25 @@ const compileListingTerms = Effect.fn('CommerceSearch.compileListingTerms')(func
         return Effect.succeed(key !== undefined && enabled(selectionKey(key)) ? [count] : []);
       }
       if (count.metric === metrics.availability) {
-        return enabled({ kind: availabilityFacet }) ? Effect.fail(unavailableCoreQuery()) : Effect.succeed([]);
+        return enabled({ kind: availabilityFacet })
+          ? refuseCoreQuery('AvailabilityCountUnsupported')
+          : Effect.succeed([]);
       }
       if (count.metric === metrics.price) {
         return Effect.succeed(enabled({ kind: priceFacet }) ? [{ ...count, members }] : []);
       }
-      return Effect.fail(unavailableCoreQuery());
+      return refuseCoreQuery('MetricCountUnsupported');
     },
     { concurrency: 1 },
   );
   return { counts: counts.flat(), filters };
 });
 
-const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
-  { group, merchandising, now, policy }: BuildCoreQueryInput,
+/** The merchandising of a relevance order: its adjustments and, by index, the rule each was compiled from. */
+const rankedMerchandising = Effect.fnUntraced(function* rankedMerchandising(
+  { group, merchandising, now, policy: { scope } }: BuildCoreQueryInput,
   query: string | undefined,
 ) {
-  const { options, scope } = policy;
-  let adjustments: CoreSearchStructuredOrderAdjustments = [];
   if (group === 'PRODUCTS' && merchandising !== undefined) {
     const rankInput: RankInput = {
       languageTag: scope.languageTag,
@@ -346,8 +348,22 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     if (query !== undefined) {
       rankInput.query = query;
     }
-    adjustments = (yield* rankAdjustments(rankInput).pipe(Effect.mapError(unavailableCoreQuery))) ?? [];
+    const ranked = yield* rankAdjustments(rankInput).pipe(
+      Effect.catchTag('MerchandisingRejected', () => refuseCoreQuery('MerchandisingUnavailable')),
+    );
+    if (ranked !== undefined) {
+      return ranked;
+    }
   }
+  return { adjustments: [], ruleIds: [] };
+});
+
+const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* relevanceOrder(
+  input: BuildCoreQueryInput,
+  query: string | undefined,
+) {
+  const { options } = input.policy;
+  const { adjustments } = yield* rankedMerchandising(input, query);
   return {
     adjustments,
     classWeights: options.classWeights,
@@ -355,6 +371,34 @@ const relevanceOrder = Effect.fn('CommerceSearch.relevanceOrder')(function* rele
     priorities: lexicalTierOrder(options.tierOrder),
   } satisfies CoreSearchStructuredPageRequestInput['order'];
 });
+
+/**
+ * Each adjustment of the order `buildCoreQuery` built `request` with from `input`, by index, with the merchandising
+ * rule it was compiled from: the rule ids of the same compilation, from the same rules, instant, language and query.
+ * An order without adjustments names none; a rule id missing for an index is refused, never skipped.
+ */
+export const coreQueryAdjustmentRules = Effect.fn('CommerceSearch.coreQueryAdjustmentRules')(
+  function* coreQueryAdjustmentRules(input: BuildCoreQueryInput, request: CoreSearchStructuredPageRequest) {
+    const { intent } = input;
+    const { order } = request;
+    if (order.kind !== 'relevance' || order.adjustments.length === 0) {
+      return [];
+    }
+    const { ruleIds } = yield* rankedMerchandising(input, intent.purpose === 'text' ? intent.query : undefined);
+    if (ruleIds.length !== order.adjustments.length) {
+      return yield* unavailableCoreQuery();
+    }
+    const named: { readonly adjustment: (typeof order.adjustments)[number]; readonly ruleId: string }[] = [];
+    for (const [index, adjustment] of order.adjustments.entries()) {
+      const ruleId = ruleIds[index];
+      if (ruleId === undefined) {
+        return yield* unavailableCoreQuery();
+      }
+      named.push({ adjustment, ruleId });
+    }
+    return named;
+  },
+);
 
 const textEvidence = Effect.fn('CommerceSearch.coreTextEvidence')(function* textEvidence(input: BuildCoreQueryInput) {
   const { group, intent, lexicalPlan, policy } = input;
@@ -422,7 +466,7 @@ const queryOrder = Effect.fn('CommerceSearch.queryOrder')(function* queryOrder(
     resolvedOrder?.sort === RELEVANCE &&
     (yield* relevanceOrder(input, query)).adjustments.length > 0
   ) {
-    return yield* unavailableCoreQuery();
+    return yield* refuseCoreQuery('RelevanceBrowseAdjusted');
   }
   return resolvedOrder !== undefined && 'order' in resolvedOrder
     ? resolvedOrder.order

@@ -221,7 +221,7 @@ it.effect('reports a no-results question that stays unavailable to its bound as 
 it.effect('finds a hidden Product in hits, totals, facet and filter counts, Category, Content and suggestions', () =>
   Effect.sync(() => {
     expect(listedVerdicts(listing([], { facets: categoryCount(0), total: 0 }))).toEqual(['PASS', 'PASS']);
-    expect(listedVerdicts(listing([hit(productId)], { facets: categoryCount(1), total: 1 }))).toEqual(['FAIL', 'PASS']);
+    expect(listedVerdicts(listing([hit(productId)], { facets: categoryCount(1), total: 1 }))).toEqual(['FAIL', 'FAIL']);
     // A total or a facet count above the visible items reveals the hidden Product.
     expect(listedVerdicts(listing([], { facets: categoryCount(0), total: 1 }))).toEqual(['FAIL', 'FAIL']);
     expect(listedVerdicts(listing([], { facets: categoryCount(1), total: 0 }))).toEqual(['PASS', 'FAIL']);
@@ -240,7 +240,7 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     expect(filteredVerdict(unavailable)).toBe('FAIL');
 
     expect(fullVerdicts(full([], { total: 0 }))).toEqual(['PASS', 'PASS', 'PASS']);
-    expect(fullVerdicts(full([hit(productId)]))).toEqual(['FAIL', 'PASS', 'PASS']);
+    expect(fullVerdicts(full([hit(productId)]))).toEqual(['FAIL', 'FAIL', 'FAIL']);
     expect(fullVerdicts(full([], { total: 1 }))).toEqual(['FAIL', 'PASS', 'PASS']);
     expect(
       fullVerdicts(
@@ -261,6 +261,19 @@ it.effect('finds a hidden Product in hits, totals, facet and filter counts, Cate
     ).toBe('FAIL');
     expect(suggestedVerdict(ok(disabled))).toBe('BLOCKED');
     expect(suggestedVerdict(ok({ state: 'empty_query' }))).toBe('BLOCKED');
+
+    // Internal metadata or the hidden Product's word in any part of an answer fails the leak check.
+    expect(
+      listedVerdicts(ok({ items: [], meta: { partial: true }, sort: 'RELEVANCE', state: 'results', total: 0 })),
+    ).toEqual(['FAIL', 'FAIL']);
+    expect(listedVerdicts(listing([hit(otherId, marker)], { facets: categoryCount(0), total: 1 }))).toEqual([
+      'FAIL',
+      'FAIL',
+    ]);
+    expect(filteredVerdict(listing([], { facets: categoryCount(0), leaked: hidden.productId, total: 0 }))).toBe('FAIL');
+    expect(fullVerdicts(full([hit(otherId, marker)]))).toEqual(['FAIL', 'FAIL', 'FAIL']);
+    expect(suggestedVerdict(suggestions([{ group: 'PRODUCTS', items: [hit(otherId, marker)] }]))).toBe('FAIL');
+    expect(suggestedVerdict(ok({ groups: [], meta: { partial: true }, state: 'suggestions' }))).toBe('FAIL');
   }),
 );
 
@@ -269,8 +282,13 @@ it.effect('tells the run Category from an unknown one only by a byte difference,
     const empty = listing([], { facets: categoryCount(0, otherId), total: 0 });
     const counted = listing([], { facets: categoryCount(1, otherId), total: 0 });
     expect(indistinguishable([empty, empty])).toEqual({
-      fields: { firstAgreed: true, hiddenStatus: 200, sameBody: true, unknownStatus: 200 },
+      fields: { disclosed: 'none', firstAgreed: true, hiddenStatus: 200, sameBody: true, unknownStatus: 200 },
       verdict: 'PASS',
+    });
+    const disclosed = ok({ items: [], meta: { partial: true }, sort: 'RELEVANCE', state: 'results', total: 0 });
+    expect(indistinguishable([disclosed, disclosed])).toMatchObject({
+      fields: { disclosed: 'partial' },
+      verdict: 'FAIL',
     });
     // A lane moving between the two questions: the second pair decides, the first disagreement stays reported.
     expect(indistinguishable([empty, counted], [counted, counted])).toMatchObject({

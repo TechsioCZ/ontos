@@ -62,7 +62,7 @@ export const admitChannelRequestHeaders = Effect.fn('ChannelAdmission.headers')(
   if (!channels.includes(channel)) {
     return yield* reject('STOREFRONT_CHANNEL_FORBIDDEN');
   }
-  if (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls)) {
+  if (route.form === 'publicRead' && storefrontAcceptsGuestSession(route.ownerCalls, channels)) {
     const guestSessionRef = yield* admitGuestSession(headers[storefrontHeaderNames.guestSession]);
     return guestSessionRef === undefined ? { channel } : { channel, guestSessionRef };
   }

@@ -18,6 +18,7 @@ import type {
 import type { ZeroFloorAuthorizationScheduleSnapshot } from '../../shared/actions/manage-zero-floor-authorization.ts';
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -56,6 +57,7 @@ export const PRICING_TABLE_INVENTORY = [
   'external_price_source_authority_grants',
   'external_price_source_policies',
   'external_price_source_policy_ends',
+  'price_reduction_declarations',
   'fee_action_invocation_receipts',
   'fee_set_heads',
   'fee_set_revisions',
@@ -1116,6 +1118,63 @@ export const priceRevisions = pricingSchema.table.withRLS(
       sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
     ),
     ...appendOnlyTenantLegalEntityRlsPolicies('pricing_price_revisions_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * The merchant's statements that one Price Revision is a reduced price (#1731). A lower revision alone is never one: a
+ * correction is not a discount. Append-only; the latest statement of a revision decides, and a withdrawal is one too.
+ */
+export const priceReductionDeclarations = pricingSchema.table.withRLS(
+  'price_reduction_declarations',
+  {
+    priceReductionDeclarationId: uuid('price_reduction_declaration_id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    priceId: uuid('price_id').notNull(),
+    priceRevisionId: uuid('price_revision_id').notNull(),
+    declarationNumber: integer('declaration_number').notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    withdrawn: boolean('withdrawn').notNull(),
+    actionInvocationId: uuid('action_invocation_id').notNull(),
+    actingPrincipalId: uuid('acting_principal_id').notNull(),
+    reason: text('reason').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('pricing_price_reduction_declarations_number_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.priceId,
+      table.priceRevisionId,
+      table.declarationNumber,
+    ),
+    unique('pricing_price_reduction_declarations_invocation_uk').on(table.tenantId, table.actionInvocationId),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.priceId, table.priceRevisionId],
+      foreignColumns: [
+        priceRevisions.tenantId,
+        priceRevisions.legalEntityId,
+        priceRevisions.priceId,
+        priceRevisions.priceRevisionId,
+      ],
+      name: 'pricing_price_reduction_declarations_revision_fk',
+    }).onDelete('restrict'),
+    check('pricing_price_reduction_declarations_number_ck', sql`${table.declarationNumber} > 0`),
+    check(
+      'pricing_price_reduction_declarations_period_ck',
+      sql`${table.endsAt} is null or ${table.endsAt} > ${table.startsAt}`,
+    ),
+    check(
+      'pricing_price_reduction_declarations_reason_ck',
+      sql`${table.reason} = btrim(${table.reason}) and length(${table.reason}) between 1 and 1000`,
+    ),
+    ...appendOnlyTenantLegalEntityRlsPolicies(
+      'pricing_price_reduction_declarations_scope',
+      table.tenantId,
+      table.legalEntityId,
+    ),
   ],
 );
 
@@ -3565,6 +3624,7 @@ export const PRICING_TABLES = [
   externalPriceSourceAuthorityGrants,
   externalPriceSourcePolicies,
   externalPriceSourcePolicyEnds,
+  priceReductionDeclarations,
   feeActionInvocationReceipts,
   feeSetHeads,
   feeSetRevisions,

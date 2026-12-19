@@ -42,6 +42,8 @@ export interface StorefrontContext {
 export type StorefrontConfirmation =
   | {
       readonly nextApplicabilityBoundary?: string;
+      /** The channels the confirmed registration publishes to anyone, when it states them. */
+      readonly publicPublicationChannels?: readonly StorefrontChannel[];
       readonly storefrontApplicationId: string;
       readonly verification: 'ELIGIBLE';
     }
@@ -108,12 +110,21 @@ const judged = (
   return Match.value(answer).pipe(
     Match.discriminatorsExhaustive('outcome')({
       CHANNEL_NOT_ALLOWED: () => NOT_ELIGIBLE,
-      CURRENT: ({ nextApplicabilityBoundary, storefrontApplicationId }): StorefrontConfirmation => {
+      CURRENT: ({
+        nextApplicabilityBoundary,
+        publicPublicationChannels,
+        storefrontApplicationId,
+      }): StorefrontConfirmation => {
         if (storefrontApplicationId === undefined) {
           return OWNER_UNAVAILABLE;
         }
-        const confirmed = { storefrontApplicationId, verification: 'ELIGIBLE' as const };
-        return nextApplicabilityBoundary === undefined ? confirmed : { ...confirmed, nextApplicabilityBoundary };
+        const confirmed: Extract<StorefrontConfirmation, { readonly verification: 'ELIGIBLE' }> = {
+          storefrontApplicationId,
+          verification: 'ELIGIBLE',
+        };
+        const withBoundary =
+          nextApplicabilityBoundary === undefined ? confirmed : { ...confirmed, nextApplicabilityBoundary };
+        return publicPublicationChannels === undefined ? withBoundary : { ...withBoundary, publicPublicationChannels };
       },
       NOT_CURRENT: () => NOT_ELIGIBLE,
       NOT_FOUND: () => NOT_ELIGIBLE,

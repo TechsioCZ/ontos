@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Result, Schema, Struct } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -900,6 +900,51 @@ describe('numeric ranges', () => {
       },
     ]);
   });
+
+  it('counts a bucket whose own selection passes a matching price minimum that the lifted selection fails', () => {
+    const rods = snapshotOf({
+      id: 'rod',
+      members: [
+        { key: 'short', numbers: [['length', 'cm', '10']], price: '50' },
+        { key: 'long', numbers: [['length', 'cm', '20']], price: '500' },
+      ],
+      title: 'Tyc',
+    });
+    const page = run(
+      rods,
+      compiledOf({
+        counts: [
+          {
+            buckets: ['15'],
+            facet: 'length',
+            facetUnit: structuredFacetUnitKey('length', 'cm'),
+            filterIndex: 0,
+            kind: 'range',
+            unit: 'cm',
+          },
+        ],
+        filters: [
+          rangeFilter('length', 'cm', { max: inclusive('12') }),
+          priceFilter('matching', { min: inclusive('100') }),
+        ],
+      }),
+    );
+    expect(page.hits).toEqual([]);
+    // Without the length filter both members are selected and their minimum price, 50, fails the
+    // minimum, so no length is counted. The upper bucket alone selects only the long member at 500,
+    // which passes: the bucket counts the product although the lifted selection does not.
+    expect(page.counts).toEqual([
+      {
+        buckets: [
+          { count: 0, to: '15' },
+          { count: 1, from: '15' },
+        ],
+        facet: 'length',
+        kind: 'range',
+        unit: 'cm',
+      },
+    ]);
+  });
 });
 
 /*
@@ -1236,6 +1281,12 @@ describe('relevance order', () => {
   });
 });
 
+const trikoQuery = (filters: readonly ResolvedFilter[], adjustments: readonly ResolvedRankAdjustment[]) =>
+  compiledOf({ ...textQuery({ token: 'triko' }), filters, order: relevance(adjustments) });
+/** The boosts and buries each hit ranked with, in page order. */
+const attributed = (page: CoreSearchStructuredPage) =>
+  page.hits.map(({ adjustments, document }) => [document.ref.resourceId, adjustments] as const);
+
 describe('rank adjustments', () => {
   it('lets a pin cross an ordinary tier but not the current exact code', () => {
     const page = run(stands, standQuery(relevance([{ kind: 'pin', order: 0, resourceId: 'r4' }])));
@@ -1286,6 +1337,84 @@ describe('rank adjustments', () => {
     // r3 crosses exact title and historical code; r1 is buried below the typo hit.
     expect(ids(page)).toEqual(['r5', 'r3', 'r6', 'r2', 'r4', 'r1']);
     expect(page.hits.some(({ pinned }) => pinned)).toBe(false);
+  });
+
+  it('names the boosts and buries each hit ranked with, only when asked, and none for the protected hit', () => {
+    const adjustments: readonly ResolvedRankAdjustment[] = [
+      { kind: 'pin', order: 0, resourceId: 'r4' },
+      { amount: 1_000_000, kind: 'boost', selector: { kind: 'term', valueKey: structuredValueKey('brand', 'acme') } },
+      { amount: 1_000_000, kind: 'boost', selector: { kind: 'resources', resourceIds: ['r3', 'r5'] } },
+      { amount: 1_000_000, kind: 'bury', selector: { kind: 'resources', resourceIds: ['r5', 'r1'] } },
+      { amount: 10, kind: 'bury', selector: { kind: 'resources', resourceIds: ['r3'] } },
+    ];
+    const compiled = standQuery(relevance(adjustments));
+    const shopper = run(stands, compiled);
+    const explained = run(stands, compiled, { include: { adjustments: true, matchedMembers: 10, total: true } });
+    // Asking for the attribution changes nothing else, and a read that does not ask carries none.
+    expect(explained.hits.map((hit) => Struct.omit(hit, ['adjustments']))).toEqual(shopper.hits);
+    expect(shopper.hits.some((hit) => 'adjustments' in hit)).toBe(false);
+    expect(
+      explained.hits.map(({ adjustments: applied, document }) => [document.ref.resourceId, applied] as const),
+    ).toEqual([
+      // Protected: its rank ignores both the boost and the bury its selectors name.
+      ['r5', []],
+      // Pinned only: the pin is `pinned`, never an attributed adjustment.
+      ['r4', []],
+      // Brand boost, resource boost and a bury at once.
+      ['r3', [1, 2, 4]],
+      ['r6', []],
+      ['r2', []],
+      ['r1', [3]],
+    ]);
+    expect(explained.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
+  });
+
+  it('names a boost applied to a pinned hit and to a historical code hit, though only the latter moves', () => {
+    const include = { adjustments: true, matchedMembers: 10, total: true } as const;
+    const pin: ResolvedRankAdjustment = { kind: 'pin', order: 0, resourceId: 'r4' };
+    const boost: ResolvedRankAdjustment = {
+      amount: 1_000_000,
+      kind: 'boost',
+      selector: { kind: 'resources', resourceIds: ['r4', 'r6'] },
+    };
+    const pinnedOnly = run(stands, standQuery(relevance([pin])), { include });
+    const boosted = run(stands, standQuery(relevance([pin, boost])), { include });
+    // The pinned typo hit keeps the position of its pin; the historical code hit crosses the exact title.
+    expect(ids(pinnedOnly)).toEqual(['r5', 'r4', 'r1', 'r6', 'r2', 'r3']);
+    expect(ids(boosted)).toEqual(['r5', 'r4', 'r6', 'r1', 'r2', 'r3']);
+    expect(attributed(boosted)).toEqual([
+      ['r5', []],
+      ['r4', [1]],
+      ['r6', [1]],
+      ['r1', []],
+      ['r2', []],
+      ['r3', []],
+    ]);
+    expect(boosted.hits.map(({ pinned }) => pinned)).toEqual([false, true, false, false, false, false]);
+  });
+
+  it('attributes a value boost only where a matched Variant carries the value, as the rank applies it', () => {
+    const red: ResolvedRankAdjustment = {
+      amount: 1_000_000,
+      kind: 'boost',
+      selector: { kind: 'term', valueKey: structuredValueKey('color', 'red') },
+    };
+    const include = { adjustments: true, matchedMembers: 10, total: true } as const;
+    // Size L leaves Alfa its blue L and Gama its blue L only: their red Variants do not match, Beta's red L does.
+    const large = [termsFilter('size', 'l')];
+    expect(ids(run(shirts, trikoQuery(large, [])))).toEqual(['p1', 'p2', 'p3']);
+    const boosted = run(shirts, trikoQuery(large, [red]), { include });
+    expect(attributed(boosted)).toEqual([
+      ['p2', [0]],
+      ['p1', []],
+      ['p3', []],
+    ]);
+    // Unfiltered, every Triko has a matched red Variant: each is attributed and the order is unchanged.
+    expect(attributed(run(shirts, trikoQuery([], [red]), { include }))).toEqual([
+      ['p1', [0]],
+      ['p2', [0]],
+      ['p3', [0]],
+    ]);
   });
 
   it('clamps the summed adjustment of a hit to one million', () => {

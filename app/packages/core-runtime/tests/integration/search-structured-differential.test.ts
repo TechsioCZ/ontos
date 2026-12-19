@@ -1,4 +1,7 @@
 import type { StructuredFixture } from '../support/structured-fixtures.ts';
+import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -10,11 +13,19 @@ import {
 } from '../../src/search/projection.ts';
 import { makeInMemoryCoreSearchStructuredSearch } from '../../src/search/structured/in-memory.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
+import { structuredFacetUnitKey } from '../../src/search/structured/model.ts';
+import type { CompiledStructuredQuery, ResolvedFilter, TsQueryNode } from '../../src/search/structured/model.ts';
+import { STRUCTURED_KEY_KIND_NUMBER, structuredSqlList } from '../../src/search/structured/sql/candidates.ts';
+import type { StructuredSqlPlan } from '../../src/search/structured/sql/candidates.ts';
+import { structuredCountExpressions } from '../../src/search/structured/sql/counts.ts';
+import { structuredPageRelations } from '../../src/search/structured/sql/order.ts';
 import { makeTestDatabaseFromClient } from '../support/database.ts';
-import { coreSearchStructuredCursorAfter } from '../../src/search/structured/contracts.ts';
+import { CORE_SEARCH_TIER_MECHANISMS, coreSearchStructuredCursorAfter } from '../../src/search/structured/contracts.ts';
 import type {
+  CoreSearchStructuredDocumentInput,
   CoreSearchStructuredPage,
   CoreSearchStructuredPageRequestInput,
+  CoreSearchTierMechanism,
 } from '../../src/search/structured/contracts.ts';
 import { installSearchTestAuthority } from '../support/search-authority.ts';
 import {
@@ -36,6 +47,7 @@ import {
   red,
   seededCorpus,
   seededRequests,
+  segmentedCorpus,
   size,
   stock,
   structuredFixture,
@@ -53,6 +65,14 @@ const comparable = ({ basis, hits, next, ...page }: CoreSearchStructuredPage) =>
   hits: hits.map((hit) => Struct.omit(hit, ['key'])),
   next: next === undefined ? undefined : { ...Struct.omit(next, ['key']), scopeId: 'local' },
 });
+
+/** A boost of the named Products. */
+const lift = (amount: number, resourceIds: readonly [string, ...string[]]) =>
+  ({ amount, kind: 'boost', selector: { kind: 'resources', resourceIds } }) as const;
+
+/** The boosts and buries applied to each hit of a page, by resource id. */
+const attributed = ({ hits }: CoreSearchStructuredPage) =>
+  Object.fromEntries(hits.map(({ adjustments, document }) => [document.ref.resourceId, adjustments]));
 
 const seedStores = (fixture: StructuredFixture, documents: ReturnType<typeof behaviorCorpus>) =>
   Effect.forEach([fixture.postgres, fixture.memory], ({ projectionStore }) =>
@@ -116,6 +136,51 @@ const checkUnknownLast = ({ postgres, requestOf, scope }: StructuredFixture, dir
     expect(ids(page).at(-1)).toBe(unknownId);
   });
 
+/** A Variant whose label is one sourced value, as Commerce indexes it. */
+const sourcedVariant = (key: string, text: string) => ({
+  facets: [],
+  fields: [
+    { role: 'variant-label', source: { fact: key, grants: { display: true, match: true }, revision: '1' }, text },
+  ],
+  key,
+  metrics: [],
+});
+const statedVariantsId = 'stated-variants';
+const statedVariantsHit = ({ hits }: CoreSearchStructuredPage) =>
+  hits.find(({ document }) => document.ref.resourceId === statedVariantsId);
+/**
+ * Tier orders a shop may set other than the Core order, over queries of every lexical mechanism,
+ * an exact title, a word start that is also an inflection, a historical code, and a Product whose
+ * Variants hold an inflection (a) and the word itself (b). Both stores must rank them alike and
+ * state the same reasons.
+ */
+const reorderedCorpus = ({ product }: StructuredFixture) => [
+  product('stated-exact', 'Stěna'),
+  product('stated-start', 'Stěnami'),
+  product(statedVariantsId, 'Polička', {
+    members: [sourcedVariant('stated-variant-a', 'stěnu'), sourcedVariant('stated-variant-b', 'stěna')],
+  }),
+];
+const reorderedPriorities: readonly (readonly CoreSearchTierMechanism[])[] = [
+  ['direct', 'synonym', 'exact_title', 'historical_code', 'morphology', 'typo'],
+  ['typo', 'morphology', 'synonym', 'historical_code', 'direct', 'exact_title'],
+];
+const reorderedRequests = ({ lexicalOf, relevance, requestOf }: StructuredFixture) =>
+  reorderedPriorities.flatMap((priorities) => [
+    ...[
+      lexicalOf('sten drzak', { morphology: true }),
+      lexicalOf('stěna', { morphology: true }),
+      lexicalOf('phnoe', { prefix: false, typo: true }),
+      lexicalOf('sofa', { synonym: true }),
+    ].map((lexical) => requestOf({ lexical, order: { ...relevance, priorities }, pageSize: 3 })),
+    requestOf({
+      codes: { compatibility: 'strict', prefix: false, probes: ['OLD-4', 'NEW-5'] },
+      lexical: lexicalOf('stěna', { morphology: true }),
+      order: { ...relevance, priorities },
+      pageSize: 3,
+    }),
+  ]);
+
 const entry = (term: string) => ({ facet: color, payload: `catalog:${term}`, term });
 const fixtureEffect = (
   facetDictionaryBinding?: string,
@@ -150,6 +215,56 @@ const colorMember = (key: string) =>
     key,
     metrics: [],
   }) as const;
+
+const dialect = new PgDialect();
+const BufferRowsSchema = Schema.Array(
+  Schema.Struct({
+    'QUERY PLAN': Schema.Tuple([
+      Schema.Struct({
+        Plan: Schema.Struct({
+          'Shared Hit Blocks': Schema.Number,
+          'Shared Read Blocks': Schema.Number,
+          'Temp Read Blocks': Schema.Number,
+          'Temp Written Blocks': Schema.Number,
+        }),
+      }),
+    ]),
+  }),
+);
+
+const numberValue = (unitKey: string, value: string) => ({ kind: 'number', unit: unitKey, value }) as const;
+const rangeOf = (facet: string, unitKey: string) => ({ facet, kind: 'range', unit: unitKey }) as const;
+const atLeastOf = (facet: string, unitKey: string, value: string) =>
+  ({ facet, kind: 'range', min: { inclusive: true, value }, unit: unitKey }) as const;
+const rangeFilterOf = (facet: string, unitKey: string, value: string): ResolvedFilter => ({
+  facet,
+  facetUnit: structuredFacetUnitKey(facet, unitKey),
+  kind: 'range',
+  min: { inclusive: true, value },
+  unit: unitKey,
+});
+const rangeCountOf = (facet: string, unitKey: string, filterIndex: number | null) =>
+  ({ facet, facetUnit: structuredFacetUnitKey(facet, unitKey), filterIndex, kind: 'range', unit: unitKey }) as const;
+/** A compiled browse in name order: no text, no codes, no candidate query. */
+const browseOf = (
+  counts: CompiledStructuredQuery['counts'],
+  filters: readonly ResolvedFilter[],
+  prefilter?: TsQueryNode,
+): CompiledStructuredQuery => ({
+  counts,
+  edges: [],
+  filters,
+  fingerprint: 'f'.repeat(64),
+  leaves: [],
+  order: { direction: 'asc', kind: 'name' },
+  prefilter,
+  queryKey: null,
+  scoreQueries: [],
+  tierFormulas: [],
+});
+/** The counts of a page read alone over its relations, rendered with their parameters. */
+const countsStatement = (relations: readonly SQL[], expressions: readonly SQL[]) =>
+  dialect.sqlToQuery(sql`with ${structuredSqlList(relations)} select ${structuredSqlList(expressions)}`);
 
 it.layer(structuredTestLayer, { excludeTestServices: true })('structured PostgreSQL differential', (suite) => {
   suite.effect('matches every word of a connector-joined title the same way in both stores', () =>
@@ -278,6 +393,106 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           expect(actual.hits[0]?.matchedMembers).toEqual([red]);
           expect(actual.hits[0]?.hasCompetingMemberText).toBe(filtered ? undefined : true);
         }
+      }
+    }),
+  );
+
+  suite.effect('attributes the boosts and buries of each hit the same way in both stores, only when asked', () =>
+    Effect.gen(function* rankAttribution() {
+      const fixture = yield* fixtureEffect();
+      const { lexicalOf, memory, postgres, product, relevance, requestOf, scope } = fixture;
+      yield* seedStores(fixture, [
+        product('two-variants', 'Shirt one', { members: [colorMember(red), colorMember(blue)] }),
+        product('blue-only', 'Shirt two', { members: [colorMember(blue)] }),
+        product('boosted-buried', 'Shirt three', { members: [colorMember(red)] }),
+        product('coded', 'Lamp', { codes: [{ kind: 'sku', state: 'current', target: 'coded', value: 'SHIRT' }] }),
+        product('retired', 'Desk', {
+          codes: [{ kind: 'sku', state: 'historical', target: 'retired', value: 'SHIRT' }],
+        }),
+        product('prefixed', 'Chair', {
+          codes: [{ kind: 'sku', state: 'current', target: 'prefixed', value: 'SHIRT9' }],
+        }),
+      ]);
+      const exact = { compatibility: 'strict', prefix: false, probes: ['SHIRT'] } as const;
+      const adjusted = [
+        { amount: 500, kind: 'boost', selector: { facet: color, kind: 'term', value: red } },
+        lift(300, ['coded', 'boosted-buried', 'retired']),
+        { amount: 100, kind: 'bury', selector: { kind: 'resources', resourceIds: ['boosted-buried', 'blue-only'] } },
+      ] as const;
+      const cases = [
+        // The protected code hit ranks without adjustments, the historical code hit with them; one hit has a boost
+        // and a bury at once.
+        {
+          adjustments: adjusted,
+          codes: exact,
+          expected: { 'blue-only': [2], 'boosted-buried': [0, 1, 2], coded: [], retired: [1], 'two-variants': [0] },
+          filters: [],
+          pinned: [],
+        },
+        // Blue leaves the two-Variant shirt only its blue Variant: the red boost no longer applies to it.
+        {
+          adjustments: adjusted,
+          codes: exact,
+          expected: { 'blue-only': [2], 'two-variants': [] },
+          filters: [filterTerm(color, blue)],
+          pinned: [],
+        },
+        // A boost applies to a pinned hit, which its pin still orders; two full boosts clamp away a small bury.
+        {
+          adjustments: [
+            { kind: 'pin', order: 0, resourceId: 'blue-only' },
+            lift(1_000_000, ['blue-only', 'boosted-buried']),
+            { amount: 1_000_000, kind: 'boost', selector: { facet: color, kind: 'term', value: red } },
+            { amount: 10, kind: 'bury', selector: { kind: 'resources', resourceIds: ['boosted-buried'] } },
+          ],
+          codes: exact,
+          expected: {
+            'blue-only': [1],
+            'boosted-buried': [1, 2, 3],
+            coded: [],
+            retired: [],
+            'two-variants': [2],
+          },
+          filters: [],
+          pinned: ['blue-only'],
+        },
+        // A code the query only starts is an ordinary hit: its boost applies, the exact code's does not.
+        {
+          adjustments: [lift(200, ['prefixed', 'coded'])],
+          codes: { ...exact, prefix: true },
+          expected: {
+            'blue-only': [],
+            'boosted-buried': [],
+            coded: [],
+            prefixed: [0],
+            retired: [],
+            'two-variants': [],
+          },
+          filters: [],
+          pinned: [],
+        },
+      ] as const;
+      for (const { adjustments, codes, expected, filters, pinned } of cases) {
+        const shopper = requestOf({
+          codes,
+          filters,
+          lexical: lexicalOf('shirt'),
+          order: { ...relevance, adjustments },
+        });
+        const explanation = { ...shopper, include: { ...shopper.include, adjustments: true } } as const;
+        const actual = yield* postgres.structuredStore.queryPage(explanation, scope);
+        const oracle = yield* memory.structuredStore.queryPage(explanation, scope);
+        expect(comparable(actual)).toEqual(comparable(oracle));
+        expect(attributed(actual)).toEqual(expected);
+        expect(
+          actual.hits.flatMap(({ document, pinned: isPinned }) => (isPinned ? [document.ref.resourceId] : [])),
+        ).toEqual(pinned);
+        // A read that does not ask is the same page without any attribution.
+        const plain = yield* postgres.structuredStore.queryPage(shopper, scope);
+        expect(plain.hits.some((hit) => 'adjustments' in hit)).toBe(false);
+        expect(comparable(plain)).toEqual(
+          comparable({ ...actual, hits: actual.hits.map((hit) => Struct.omit(hit, ['adjustments'])) }),
+        );
       }
     }),
   );
@@ -484,6 +699,277 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     }),
   );
 
+  suite.effect('reads range counts that share an own filter bit the same way in both stores', () =>
+    Effect.gen(function* groupedRangeCounts() {
+      const fixture = yield* fixtureEffect();
+      const { memory, postgres, product, requestOf, scope } = fixture;
+      const length = 'length';
+      const weight = 'weight';
+      type FacetInput = CoreSearchStructuredDocumentInput['facets'][number];
+      /** One facet in two units: [value in the first unit, value in the second]. */
+      const inUnits = (facet: string, [first, second]: readonly [string, string], values: readonly [string, string]) =>
+        ({
+          facet,
+          values: [numberValue(first, values[0]), numberValue(second, values[1])],
+        }) as const satisfies FacetInput;
+      const measured = (
+        key: string,
+        values: { readonly length?: readonly [string, string]; readonly weight?: readonly [string, string] },
+        priceValue: string | null,
+      ): CoreSearchStructuredDocumentInput['members'][number] => {
+        const facets: FacetInput[] = [
+          { facet: color, values: [{ kind: 'term', value: key.endsWith('r') ? red : blue }] },
+        ];
+        if (values.length !== undefined) {
+          facets.push(inUnits(length, ['cm', 'mm'], values.length));
+        }
+        if (values.weight !== undefined) {
+          facets.push(inUnits(weight, ['kg', 'g'], values.weight));
+        }
+        return {
+          facets,
+          fields: [],
+          key,
+          metrics: [
+            { key: price, value: priceValue === null ? { kind: 'unknown' } : { kind: 'known', value: priceValue } },
+          ],
+        };
+      };
+      yield* seedStores(fixture, [
+        product('a', 'Alfa', {
+          members: [
+            measured('a1r', { length: ['10', '100'], weight: ['2', '2000'] }, '50'),
+            measured('a2b', { length: ['20', '200'], weight: ['4', '4000'] }, '500'),
+          ],
+        }),
+        // Only one Variant carries a weight.
+        product('b', 'Beta', {
+          members: [
+            measured('b1r', { length: ['5', '50'] }, '120'),
+            measured('b2b', { length: ['30', '300'], weight: ['8', '8000'] }, null),
+          ],
+        }),
+        // A product-level length on every path and Variant weights.
+        product('c', 'Gama', {
+          facets: [inUnits(length, ['cm', 'mm'], ['15', '150'])],
+          members: [measured('c1r', { weight: ['1', '1000'] }, '80'), measured('c2b', { weight: ['6', '6000'] }, '90')],
+        }),
+        product('d', 'Delta'),
+      ]);
+      const allUnits = [rangeOf(length, 'cm'), rangeOf(length, 'mm'), rangeOf(weight, 'kg'), rangeOf(weight, 'g')];
+      const matching = {
+        kind: 'metric-range',
+        max: { inclusive: true, value: '200' },
+        members: 'matching',
+        metric: price,
+      } as const;
+      const fixed = {
+        kind: 'metric-range',
+        members: 'all',
+        metric: price,
+        min: { inclusive: true, value: '60' },
+      } as const;
+      const requests: readonly CoreSearchStructuredPageRequestInput[] = [
+        // No range facet filtered: every count shares one pass.
+        requestOf({ counts: allUnits }),
+        requestOf({ counts: allUnits, filters: [filterTerm(color, red)] }),
+        // One filtered, the other not.
+        requestOf({ counts: [rangeOf(length, 'cm'), rangeOf(weight, 'kg')], filters: [atLeastOf(length, 'cm', '12')] }),
+        // Both filtered, in one unit and in two units each.
+        requestOf({
+          counts: [rangeOf(length, 'cm'), rangeOf(weight, 'kg')],
+          filters: [atLeastOf(length, 'cm', '12'), atLeastOf(weight, 'kg', '3')],
+        }),
+        requestOf({ counts: allUnits, filters: [atLeastOf(length, 'cm', '12'), atLeastOf(weight, 'kg', '3')] }),
+        // One attribute in two units, unfiltered and filtered in one of them.
+        requestOf({ counts: [rangeOf(length, 'cm'), rangeOf(length, 'mm')] }),
+        requestOf({
+          counts: [rangeOf(length, 'cm'), rangeOf(length, 'mm')],
+          filters: [atLeastOf(length, 'mm', '150')],
+        }),
+        // Metric filters beside the shared counts: a matching one folds over the lifted paths.
+        requestOf({ counts: allUnits, filters: [matching] }),
+        requestOf({ counts: allUnits, filters: [fixed, filterTerm(color, blue)] }),
+        // A bucketed count beside two shared ones, and an empty population.
+        requestOf({
+          counts: [rangeOf(length, 'mm'), { ...rangeOf(length, 'cm'), buckets: ['12'] }, rangeOf(weight, 'g')],
+        }),
+        requestOf({ counts: allUnits, filters: [atLeastOf(length, 'cm', '1000')] }),
+      ];
+      yield* Effect.forEach(requests, (request, index) => comparePages(fixture, request, request, 2, index), {
+        concurrency: 1,
+      });
+      // Without any filter every product with a value counts: lengths 5 to 30 cm, weights 1 to 8 kg.
+      const [first] = requests;
+      if (first !== undefined) {
+        const { counts } = yield* postgres.structuredStore.queryPage(first, scope);
+        expect(counts).toEqual((yield* memory.structuredStore.queryPage(first, scope)).counts);
+        expect(counts).toEqual([
+          { facet: length, kind: 'range', max: '30', min: '5', unit: 'cm' },
+          { facet: length, kind: 'range', max: '300', min: '50', unit: 'mm' },
+          { facet: weight, kind: 'range', max: '8', min: '1', unit: 'kg' },
+          { facet: weight, kind: 'range', max: '8000', min: '1000', unit: 'g' },
+        ]);
+      }
+    }),
+  );
+
+  suite.effect('reads no more buffers for a listing with two filtered range facets than one pass per count', () =>
+    Effect.gen(function* rangeCountBuffers() {
+      const fixture = yield* fixtureEffect();
+      const { admin, postgres, product, unit } = fixture;
+      const length = 'length';
+      const weight = 'weight';
+      const variant = (key: string, centimetres: number, kilograms: number) =>
+        ({
+          facets: [
+            {
+              facet: length,
+              values: [
+                { kind: 'number', unit: 'cm', value: String(centimetres) },
+                { kind: 'number', unit: 'mm', value: String(centimetres * 10) },
+              ],
+            },
+            {
+              facet: weight,
+              values: [
+                { kind: 'number', unit: 'kg', value: String(kilograms) },
+                { kind: 'number', unit: 'g', value: String(kilograms * 1000) },
+              ],
+            },
+          ],
+          fields: [],
+          key,
+          metrics: [{ key: price, value: { kind: 'known', value: String(100 + kilograms) } }],
+        }) as const;
+      const ops = generationOps(fixture, postgres.projectionStore, generationOne);
+      yield* ops.begin('1');
+      yield* ops.activate(
+        yield* ops.stage(
+          Array.from({ length: 300 }, (_, index) =>
+            product(`p${String(index)}`, `Product ${String(index)}`, {
+              members: [0, 1, 2].map((offset) =>
+                variant(
+                  `p${String(index)}-${String(offset)}`,
+                  1 + ((index * 7 + offset * 13) % 97),
+                  1 + ((index + offset) % 23),
+                ),
+              ),
+            }),
+          ),
+        ),
+      );
+      const [scopeRow] = yield* admin.unsafe<{ scope_id: string }>(
+        'select scope_id::text as scope_id from core.search_structured_scopes where tenant_id = $1::uuid',
+        [unit.tenantId],
+      );
+      const scopeId = scopeRow?.scope_id ?? (yield* Effect.die('the generation has a structured scope'));
+      const keyRows = yield* admin.unsafe<{ facet_key: string; key_id: number; unit_key: string }>(
+        'select facet_key, unit_key, key_id from core.search_structured_keys where tenant_id = $1::uuid and scope_id = $2::bigint and kind = $3::smallint',
+        [unit.tenantId, scopeId, STRUCTURED_KEY_KIND_NUMBER],
+      );
+      const numberKeyIds = new Map(
+        keyRows.map((row) => [structuredFacetUnitKey(row.facet_key, row.unit_key), row.key_id]),
+      );
+      // The listing: length and weight filtered in cm and kg, each counted in both of its units.
+      const filters = [rangeFilterOf(length, 'cm', '20'), rangeFilterOf(weight, 'kg', '5')];
+      const counts = [
+        rangeCountOf(length, 'cm', 0),
+        rangeCountOf(length, 'mm', 0),
+        rangeCountOf(weight, 'kg', 1),
+        rangeCountOf(weight, 'g', 1),
+      ];
+      const planOf = (planCounts: CompiledStructuredQuery['counts']): StructuredSqlPlan => {
+        const compiled = browseOf(planCounts, filters);
+        return {
+          compiled,
+          exactTitle: true,
+          numberKeyIds,
+          prefilter: compiled.prefilter,
+          scope: { scopeId, tenantId: unit.tenantId },
+          termKeyIds: new Map(),
+          window: { include: { matchedMembers: 0, total: false }, pageSize: 24 },
+        };
+      };
+      // Before: the same page relations (the same doc, paths and summary lookups), every range count in a pass of its own as each count alone does; the unread rv relations are never executed.
+      const full = planOf(counts);
+      const beforeExpressions = counts.map((count) => structuredCountExpressions(planOf([count]))[0] ?? sql`null`);
+      const before = countsStatement(structuredPageRelations(full), beforeExpressions);
+      // After: each facet's two units share their filter's lifted pass, cm and mm in rv0 and kg and g in rv1.
+      const after = countsStatement(structuredPageRelations(full), structuredCountExpressions(full));
+      expect(after.sql).toContain('rv0 as (');
+      expect(after.sql).toContain('rv1 as (');
+      expect(dialect.sqlToQuery(sql`select ${structuredSqlList(beforeExpressions)}`).sql).not.toContain('rv0');
+      // The same answers, column by column.
+      const [beforeRow] = yield* admin.unsafe(before.sql, before.params);
+      const [afterRow] = yield* admin.unsafe(after.sql, after.params);
+      expect(afterRow).toEqual(beforeRow);
+      const buffersOf = (statement: { readonly params: readonly unknown[]; readonly sql: string }) =>
+        Effect.gen(function* explainCounts() {
+          const rows = yield* admin.unsafe(
+            `explain (analyze, buffers, format json) ${statement.sql}`,
+            statement.params,
+          );
+          const [row] = yield* Schema.decodeUnknownEffect(BufferRowsSchema)(rows);
+          const plan = row?.['QUERY PLAN'][0].Plan ?? (yield* Effect.die('EXPLAIN answered no plan'));
+          return {
+            blocks:
+              plan['Shared Hit Blocks'] +
+              plan['Shared Read Blocks'] +
+              plan['Temp Read Blocks'] +
+              plan['Temp Written Blocks'],
+            rows,
+          };
+        });
+      const beforeBuffers = yield* buffersOf(before);
+      const afterBuffers = yield* buffersOf(after);
+      const planText = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+      yield* Effect.logInfo('range counts, one pass per count (before)', yield* planText(beforeBuffers.rows));
+      yield* Effect.logInfo('range counts, one pass per own bit (after)', yield* planText(afterBuffers.rows));
+      expect(afterBuffers.blocks).toBeLessThanOrEqual(beforeBuffers.blocks);
+    }),
+  );
+
+  suite.effect('counts a range bucket whose own members pass a matching price minimum in both stores', () =>
+    Effect.gen(function* matchingMinimumBucket() {
+      const fixture = yield* fixtureEffect();
+      const { postgres, product, requestOf, scope } = fixture;
+      const length = 'length';
+      const cm = 'cm';
+      const rodMember = (key: string, lengthValue: string, priceValue: string) =>
+        ({
+          facets: [{ facet: length, values: [{ kind: 'number', unit: cm, value: lengthValue }] }],
+          fields: [],
+          key,
+          metrics: [{ key: price, value: { kind: 'known', value: priceValue } }],
+        }) as const;
+      yield* seedStores(fixture, [
+        product('rod', 'Rod', { members: [rodMember('short', '10', '50'), rodMember('long', '20', '500')] }),
+      ]);
+      const request = requestOf({
+        counts: [{ buckets: ['15'], facet: length, kind: 'range', unit: cm }],
+        filters: [
+          { facet: length, kind: 'range', max: { inclusive: true, value: '12' }, unit: cm },
+          { kind: 'metric-range', members: 'matching', metric: price, min: { inclusive: true, value: '100' } },
+        ],
+      });
+      yield* comparePages(fixture, request, request, 1, 0);
+      // Both members together have a matching minimum of 50, so no length is counted; the upper
+      // bucket alone selects the long member at 500, which passes the minimum.
+      expect((yield* postgres.structuredStore.queryPage(request, scope)).counts).toEqual([
+        {
+          buckets: [
+            { count: 0, to: '15' },
+            { count: 1, from: '15' },
+          ],
+          facet: length,
+          kind: 'range',
+          unit: cm,
+        },
+      ]);
+    }),
+  );
+
   suite.effect('pages by matching price instead of exact SKU relevance, excluding sold-out members', () =>
     Effect.gen(function* matchingPrice() {
       const fixture = yield* fixtureEffect();
@@ -528,7 +1014,12 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
     Effect.gen(function* differential() {
       const fixture = yield* fixtureEffect();
       const { postgres, requestOf, scope } = fixture;
-      const documents = [...behaviorCorpus(fixture), ...seededCorpus(fixture, 1599)];
+      const documents = [
+        ...behaviorCorpus(fixture),
+        ...seededCorpus(fixture, 1599),
+        ...segmentedCorpus(fixture),
+        ...reorderedCorpus(fixture),
+      ];
       yield* seedStores(fixture, documents);
       const query = (request: CoreSearchStructuredPageRequestInput) =>
         postgres.structuredStore.queryPage(request, scope);
@@ -545,11 +1036,37 @@ it.layer(structuredTestLayer, { excludeTestServices: true })('structured Postgre
           requestOf({ order: priceOrder(direction, 'all'), pageSize: 5 }),
         ),
         ...seededRequests(fixture, 261_599),
+        ...reorderedRequests(fixture),
       ];
       yield* Effect.all(
         firstPages.map((request, index) => comparePages(fixture, request, request, documents.length + 1, index)),
       );
       expect(ids(yield* query(expected.crossMember))).not.toContain('coherent-two');
+      // Variant a's inflection ranks the Product first where morphology outranks direct; the
+      // whole word on Variant b is its reason under every order, as under the Core order.
+      const statedVariants = (priorities: readonly CoreSearchTierMechanism[]) =>
+        query(
+          fixture.requestOf({
+            lexical: fixture.lexicalOf('stěna', { morphology: true }),
+            order: { ...fixture.relevance, priorities },
+          }),
+        ).pipe(Effect.map(statedVariantsHit));
+      const core = yield* statedVariants(CORE_SEARCH_TIER_MECHANISMS);
+      expect(core?.tier).toBe('direct');
+      expect(core?.slots).toMatchObject([{ mechanism: 'direct', roles: ['variant-label'] }]);
+      for (const priorities of reorderedPriorities) {
+        const reordered = yield* statedVariants(priorities);
+        expect(reordered?.tier).toBe(
+          priorities.indexOf('morphology') < priorities.indexOf('direct') ? 'morphology' : 'direct',
+        );
+        expect(reordered?.slots, priorities.join(' > ')).toEqual(core?.slots);
+      }
+      // The segmented product is stored as segments and found through them.
+      const [segments] = yield* fixture.admin.unsafe<{ count: number }>(
+        'select count(*)::integer as count from core.search_structured_text_segments where tenant_id = $1::uuid',
+        [fixture.unit.tenantId],
+      );
+      expect(segments?.count).toBeGreaterThan(2);
     }),
   );
   suite.effect('proves prospective counts and metric policies on isolation fixtures', () =>

@@ -26,6 +26,9 @@
   "references": [
     { "path": "../../packages/merchandise-storefront-contracts" },
     {
+      "path": "../../packages/commerce-market-catalog-contracts"
+    },
+    {
       "path": "../../packages/shared-contracts"
     },
     {

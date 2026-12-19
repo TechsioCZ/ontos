@@ -61,7 +61,7 @@ const workload = 'commerce.storefront-registry.address-reader';
 const reader: ReadServiceFactory<AddressReader> = Effect.fn('StorefrontAddresses.reader')(
   function* makeReader(transaction, scope) {
     const admitted =
-      scope.authMethod === 'api_key' &&
+      (scope.authMethod === 'api_key' || scope.authMethod === 'system') &&
       (yield* readScopedAdmittedWorkload(transaction, scope, workload).pipe(
         Effect.mapError((cause) =>
           Object.defineProperty(
@@ -123,6 +123,13 @@ export const handleStorefrontAddresses = Effect.fn('StorefrontAddresses.load')(f
 
 export const storefrontAddressesRead = defineRead(
   {
+    accessActor: {
+      callers: ['channel-publication'],
+      reason:
+        'Channel Publication relays the operator under their own rights and the builder under its scoped address-reader workload.',
+      subject: 'rights',
+      subjectWorkloads: [workload],
+    },
     accessDeclaration: {
       key: 'commerce.storefront-registry.storefront-addresses.read',
       kind: 'read',

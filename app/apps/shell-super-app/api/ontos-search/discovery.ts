@@ -3,10 +3,11 @@ import type { LegalEntityScope, OperationalScope, TenantModuleStateServiceContra
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { isPendingFieldGroup } from '@app/core-runtime/access/enforcement';
 import type {
-  ReleasedSearchPathsService,
   AccessDecisionService,
   ListAccessDimension,
   ListManyInput,
+  ReleasedSearchPathsService,
+  ReleasedSearchUnit,
   UnitListAccess,
 } from '@app/core-runtime/access/enforcement';
 import type {
@@ -498,6 +499,13 @@ const callerReportOf = ({ report }: VisibleReport): OntosSearchUnitReportInput =
   return shown;
 };
 
+/** One active unit that asks the release history, with its list read and the question it asks. */
+interface AskedRelease {
+  readonly indexed: OntosSearchReleaseUnit;
+  readonly listRead: NonNullable<OntosSearchReleaseUnit['registration']['listRead']>;
+  readonly released: ReleasedSearchUnit;
+}
+
 /** One indexed unit under the released field history: searchable with its gates, or withheld and reported. */
 interface GovernedUnit {
   readonly units: readonly OntosSearchReleaseUnit[];
@@ -762,36 +770,42 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
     return none;
   }
   // Publication can advance independently of the cached composition. Rebind the
-  // field gates in this admission's transaction, keeping the owner's fingerprint.
+  // field gates in this admission's transaction, keeping the owner's fingerprint: ONE
+  // read of the release history answers every unit exactly as its own `governed` and
+  // `otherReadGates` reads would, refusals included.
+  const asks = active.flatMap((indexed): readonly AskedRelease[] => {
+    const { listRead } = indexed.registration;
+    return listRead === undefined
+      ? []
+      : [
+          {
+            indexed,
+            listRead,
+            released: {
+              groups: listRead.accessFieldGroups,
+              unit: {
+                lineage: listRead.accessDeclaration.lineage,
+                moduleId: indexed.unit.moduleId,
+                parentKey: listRead.accessDeclaration.key,
+                resourceType: indexed.unit.resourceType,
+              },
+            },
+          },
+        ];
+  });
+  const gatesOf = yield* dependencies.releasedFieldPaths.gatesOf(asks.map(({ released }) => released)).pipe(
+    Effect.withSpan('OntosSearch.releasedPaths'),
+    Effect.mapError((error) => unavailable(error._tag)),
+  );
   const governed = yield* Effect.forEach(
-    active,
-    (indexed): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> => {
-      const { listRead } = indexed.registration;
-      if (listRead === undefined) {
-        return Effect.succeed({ units: [], withheld: [] });
-      }
-      const { releasedFieldPaths } = dependencies;
-      const { key } = listRead.accessDeclaration;
-      const { moduleId, resourceType } = indexed.unit;
-      return Effect.all(
-        [
-          releasedFieldPaths.governed(key, listRead.accessFieldGroups),
-          releasedFieldPaths.otherReadGates({
-            lineage: listRead.accessDeclaration.lineage,
-            moduleId,
-            parentKey: key,
-            resourceType,
-          }),
-        ],
-        // Both read through the admission's one transaction.
-        { concurrency: 1 },
-      ).pipe(
-        Effect.withSpan('OntosSearch.releasedPaths'),
-        Effect.map(([groups, others]): GovernedUnit => {
+    asks,
+    ({ indexed, listRead, released }): Effect.Effect<GovernedUnit, ShellProviderUnavailableError> =>
+      gatesOf(released).pipe(
+        Effect.map(({ governed: groups, otherReads }): GovernedUnit => {
           if (!aliasContinuityProven(listRead, groups)) {
             return withheldUnit(indexed, UNRECORDED_SEARCH_ALIASES);
           }
-          if (!listReadContinuityProven(listRead, groups, others)) {
+          if (!listReadContinuityProven(listRead, groups, otherReads)) {
             return withheldUnit(indexed, UNKNOWN_LIST_READ);
           }
           const fieldGates = releasedSearchGates(indexed.registration, listRead, groups);
@@ -804,8 +818,7 @@ const admitCaller = Effect.fn('OntosSearch.admitCaller')(function* admitCaller(
             ? Effect.succeed(withheldUnit(indexed, UNKNOWN_FIELD_PATHS))
             : Effect.fail(unavailable(error._tag)),
         ),
-      );
-    },
+      ),
     { concurrency: 1 },
   );
   const { authorized, reports } = yield* decideUnits(

@@ -28,10 +28,17 @@ import type { CoreSearchProjectionRegistration, ScopedRoutineInvoker } from '@ap
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { TransactionCapability } from '@app/core-runtime/sdk';
-import { CzechMorphologyDictionaryLive } from '@app/core-runtime/search/lexical/morphology/live';
+import type { MorphologyIdentity } from '@app/core-runtime/search/lexical/contracts';
 import {
+  CS_LEXICON_DATA_VERSIONS,
+  CzechMorphologyDictionaryLive,
+  loadCsMorphologyLexicons,
+} from '@app/core-runtime/search/lexical/morphology/live';
+import {
+  coreSearchStableDigest,
   coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
+  CoreSearchStructuredProfileSchema,
 } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -53,7 +60,9 @@ import {
 import type { DiscoveryQueryServices } from '../../api/query-live.ts';
 import { LexiconChangesSchema } from '../../shared/configuration/lexicon.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
+import type { OptionsLayer } from '../../shared/configuration/policy.ts';
 import { CommerceSearchCapabilitiesLive, commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import type { ConfigurationAssessmentInputs } from '../../src/configuration/lifecycle/operations.ts';
 import { makeConfigurationCommands } from '../../src/configuration/lifecycle/operations.ts';
 import { discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
@@ -83,7 +92,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 
-const languageTag = 'en';
+const encodeGroupProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
 const marketId = 'online';
 const runnerId = 'recovery-runner';
 const leaseDurationMs = 600_000;
@@ -149,7 +158,13 @@ const installCoreAuthority = Effect.fn('CommerceSearchTest.installRecoveryCoreAu
   },
 );
 
-const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture() {
+interface StorefrontRecoveryFacts {
+  readonly analyzer: { readonly kind: 'none' } | { readonly identity: MorphologyIdentity; readonly kind: 'morphology' };
+  readonly languageTag: 'cs' | 'en';
+}
+
+const buildStorefrontRecoveryFixture = function* buildStorefrontRecoveryFixture(fixtureFacts: StorefrontRecoveryFacts) {
+  const { analyzer, languageTag } = fixtureFacts;
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* connect(connections.admin.connectionString);
   // The database clock is the one every owner interval and transaction instant of these proofs is read against.
@@ -178,7 +193,7 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
 
   const { options } = discoveryDefaultsV1;
   const profile = yield* discoveryStructuredProfile({
-    analyzer: { kind: 'none' },
+    analyzer,
     group: 'PRODUCTS',
     language: languageTag,
     metrics: [],
@@ -240,7 +255,10 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     };
     const store = Context.get(
       yield* Layer.build(
-        makeCoreSearchProjectionStoreLive([registration]).pipe(Layer.provide(Layer.succeed(CoreDatabase, writerDb))),
+        makeCoreSearchProjectionStoreLive([registration]).pipe(
+          Layer.provide(Layer.succeed(CoreDatabase, writerDb)),
+          Layer.provide(CzechMorphologyDictionaryLive),
+        ),
       ),
       CoreSearchProjectionStore,
     );
@@ -341,7 +359,7 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     expect(
       yield* state((run) =>
         run.sealLane({
-          analyzerIdentity: 'none',
+          analyzerIdentity: analyzer.kind === 'morphology' ? coreSearchStableDigest(analyzer.identity) : analyzer.kind,
           attributeRoleBindings: {},
           catalogBasis,
           classificationBasis: 'classification-1',
@@ -389,6 +407,7 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
           attributeRoleBindings: {},
           expectedConfigurationGeneration: configurationGeneration,
           expectedProfileFingerprint: profileFingerprint,
+          groupUnits: [],
           laneId,
         }),
       ),
@@ -405,6 +424,29 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     yield* admin`insert into commerce_search.slice_lanes
       (tenant_id, slice_id, lane_id, profile_fingerprint, state, attribute_role_bindings)
       values (${tenantId}, ${sliceId}, ${laneId}, ${profileFingerprint}, 'REQUESTED', '{}'::jsonb)`;
+    // The seller's runner serves the storefront's Category and Content units of the shipped defaults (D26).
+    const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+    const groupUnits = yield* groupUnitsOfOptions({
+      analyzer,
+      installed: {
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      },
+      options,
+      scope: { languageTag, storefrontAppId },
+    });
+    yield* Effect.forEach(
+      groupUnits,
+      (unit) => admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefrontAppId}, ${languageTag}, ${unit.group},
+         ${unit.profileFingerprint}, ${encodeGroupProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING',
+         1, 0, 0, clock_timestamp())
+        on conflict do nothing`,
+      { concurrency: 1, discard: true },
+    );
     return { laneId, sliceId };
   });
 
@@ -463,9 +505,17 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     scopeFacts: (target) =>
       target.storefrontAppId === storefrontAppId
         ? Option.some({
-            analyzer: { id: 'core.fold-only', version: 'v1' },
+            analyzer:
+              analyzer.kind === 'morphology'
+                ? { id: 'core.cs-conservative' as const, version: analyzer.identity.analyzerVersion }
+                : { id: 'core.fold-only' as const, version: 'v1' },
             catalog: { grants: catalogUses, protectedIdentityTerms: [], revision: 'recovery' },
-            profileAnalyzer: { kind: 'none' },
+            ...(analyzer.kind === 'morphology'
+              ? {
+                  morphologyIdentity: analyzer.identity,
+                  profileAnalyzer: { identity: analyzer.identity, kind: 'morphology' as const },
+                }
+              : { profileAnalyzer: { kind: 'none' as const } }),
             sliceLayout: () => ({ metricBindings: {}, metrics: [] }),
           })
         : Option.none(),
@@ -489,6 +539,41 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
       commands.saveSectionDraft({
         actionInvocationId: crypto.randomUUID(),
         edit: { changes, section: 'LEXICON' },
+        expectedDraftVersion: expectedGeneration,
+        target,
+      }),
+    );
+    const { outcome, validationId } = yield* configurationCommand((commands) =>
+      commands.validateRevision(
+        { actionInvocationId: crypto.randomUUID(), expectedGeneration, revisionId, target },
+        assessmentInputs,
+      ),
+    );
+    expect(outcome).toBe('READY');
+    const activation = yield* configurationCommand((commands) =>
+      commands.activateConfiguration(
+        {
+          actionInvocationId: crypto.randomUUID(),
+          expectedGeneration,
+          operation: { kind: 'ACTIVATE', revisionId, validationId },
+          target,
+        },
+        assessmentInputs,
+      ),
+    );
+    expect(activation).toMatchObject({ generation: expectedGeneration + 1, revisionId });
+    return activation.generation;
+  });
+  /** Save the Tenant Options layer as the next draft, validate it READY and activate it. */
+  const activateOptions = Effect.fn('CommerceSearchTest.activateOptions')(function* activateOptions(
+    expectedGeneration: number,
+    layers: readonly OptionsLayer[],
+  ) {
+    const target = { kind: 'TENANT' } as const;
+    const { revisionId } = yield* configurationCommand((commands) =>
+      commands.saveSectionDraft({
+        actionInvocationId: crypto.randomUUID(),
+        edit: { options: layers, section: 'OPTIONS' },
         expectedDraftVersion: expectedGeneration,
         target,
       }),
@@ -618,12 +703,14 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
 
   return {
     activateLexicon,
+    activateOptions,
     admin,
     asOwners,
     category,
     context,
     enrollSlice,
     governed,
+    languageTag,
     product,
     profileFingerprint,
     publishGeneration,
@@ -635,7 +722,12 @@ const storefrontRecoveryFixture = Effect.gen(function* storefrontRecoveryFixture
     storefrontAppId,
     tenantId,
   };
-});
+};
+
+const storefrontRecoveryFixtureFor = (facts: StorefrontRecoveryFacts) =>
+  Effect.gen(() => buildStorefrontRecoveryFixture(facts));
+
+const storefrontRecoveryFixture = storefrontRecoveryFixtureFor({ analyzer: { kind: 'none' }, languageTag: 'en' });
 
 /** Category and Content are owner reads outside these proofs: both answer an empty group. */
 const emptyOptionalGroups = { categories: () => Effect.succeed([]), content: () => Effect.succeed([]) };
@@ -653,7 +745,7 @@ type Fixture = Effect.Success<typeof storefrontRecoveryFixture>;
 
 /** The storefront reads a shopper makes: Full Search (hits and exact total), suggestions and a faceted listing. */
 const reads = (fixture: Fixture) => {
-  const { context, queryServices } = fixture;
+  const { context, languageTag, queryServices } = fixture;
   return {
     listing: (query: string) => {
       const request = { facets: 'include', languageTag, query } as const;
@@ -672,14 +764,39 @@ const reads = (fixture: Fixture) => {
   };
 };
 
+const foundProductIds =
+  ({ search, suggest }: Pick<ReturnType<typeof reads>, 'search' | 'suggest'>, ids: readonly string[]) =>
+  (query: string) =>
+    Effect.all([search(query), suggest(query)], { concurrency: 1 }).pipe(
+      Effect.map((answers) => answers.map((answer) => exposedIds(answer, ids))),
+    );
+
 const isUnavailable = Schema.is(QueryUnavailable);
+
+const csMorphologyIdentity = Effect.gen(function* loadCsMorphologyIdentity() {
+  const lexicons = yield* loadCsMorphologyLexicons(CS_LEXICON_DATA_VERSIONS);
+  if (lexicons.current.kind !== 'loaded') {
+    return yield* Effect.die(new Error('The Czech morphology lexicon did not load'));
+  }
+  return lexicons.current.lexicon.identity;
+});
 
 it.live(
   'G6 #1702: a Core generation lost and rebuilt through RECOVER answers with the Current Lexicon, never a synonym retired before the loss',
   () =>
     Effect.gen(function* lostIndexRecovery() {
       const fixture = yield* storefrontRecoveryFixture;
-      const { activateLexicon, admin, asOwners, enrollSlice, governed, product, profileFingerprint, seller } = fixture;
+      const {
+        activateLexicon,
+        admin,
+        asOwners,
+        enrollSlice,
+        governed,
+        languageTag,
+        product,
+        profileFingerprint,
+        seller,
+      } = fixture;
       const { serveLane, state, tenantId } = fixture;
       const { search, suggest } = reads(fixture);
       const sweatshirt = yield* product('Grey sweatshirt');
@@ -688,10 +805,7 @@ it.live(
       const catalog = [sweatshirt, pullover, shirt];
       const ids = catalog.map(({ ref }) => ref.resourceId);
       const [sweatshirtId = '', pulloverId = ''] = ids;
-      const found = (query: string) =>
-        Effect.all([search(query), suggest(query)], { concurrency: 1 }).pipe(
-          Effect.map((answers) => answers.map((answer) => exposedIds(answer, ids))),
-        );
+      const found = foundProductIds({ search, suggest }, ids);
       const lexicon = Schema.decodeUnknownSync(LexiconChangesSchema);
       const current = lexicon([
         {
@@ -777,6 +891,124 @@ it.live(
       expect(yield* found('hoodie')).toEqual([[sweatshirtId], [sweatshirtId]]);
       expect(yield* found('jumper')).toEqual([[], []]);
       expect(yield* found('pullover')).toEqual([[pulloverId], [pulloverId]]);
+    }).pipe(
+      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
+      Effect.provide(Reactivity.layer),
+    ),
+  240_000,
+);
+
+it.live(
+  'G6 #1702: a lost Core generation rebuilt through RECOVER keeps CS-MORPH and the Current Lexicon from Search persistence, never reviving a retired rule',
+  () =>
+    Effect.gen(function* czechMorphologyRecovery() {
+      const identity = yield* csMorphologyIdentity;
+      const fixture = yield* storefrontRecoveryFixtureFor({
+        analyzer: { identity, kind: 'morphology' },
+        languageTag: 'cs',
+      });
+      const {
+        activateLexicon,
+        activateOptions,
+        admin,
+        asOwners,
+        enrollSlice,
+        governed,
+        languageTag,
+        product,
+        profileFingerprint,
+        seller,
+      } = fixture;
+      const { serveLane, state, tenantId } = fixture;
+      const read = reads(fixture);
+      const { search } = read;
+      const chair = yield* product('Jídelní židle');
+      const table = yield* product('Dětský stůl');
+      const catalog = [chair, table];
+      const ids = catalog.map(({ ref }) => ref.resourceId);
+      const [chairId = '', tableId = ''] = ids;
+      const found = foundProductIds(read, ids);
+      const lexicon = Schema.decodeUnknownSync(LexiconChangesSchema);
+      const current = lexicon([
+        {
+          kind: 'ADD',
+          rule: { from: 'křeslo', kind: 'ONE_WAY', languageTag, revision: '1', ruleId: 'kreslo', to: ['židle'] },
+        },
+        {
+          kind: 'ADD',
+          rule: { from: 'lavice', kind: 'ONE_WAY', languageTag, revision: '1', ruleId: 'lavice', to: ['stůl'] },
+        },
+      ]);
+      const seal = newSeal();
+      yield* asOwners({ current: seal, movedSeal: 'STALE', notAdmitted: new Set() });
+
+      const { laneId, sliceId } = yield* enrollSlice();
+      yield* serveLane(laneId, catalog, seal, 0);
+      // The persisted options keep typo and prefix off, so only Czech morphology can match an inflected form.
+      const options = yield* activateOptions(0, [
+        { kind: 'TENANT', options: { typoEnabled: false, wordPrefixEnabled: false } },
+      ]);
+      expect(yield* found('židlemi')).toEqual([[chairId], [chairId]]);
+      expect(yield* found('dětského')).toEqual([[tableId], [tableId]]);
+      const withLexicon = yield* activateLexicon(options, current);
+      expect(yield* found('křeslo')).toEqual([[chairId], [chairId]]);
+      expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
+      // Retire one synonym before the loss; Search records the retirement in its own ledger.
+      const retired = yield* activateLexicon(withLexicon, lexicon([...current, { kind: 'RETIRE', ruleId: 'kreslo' }]));
+      expect(yield* found('křeslo')).toEqual([[], []]);
+      expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
+
+      // The physical index is lost: every Core generation, structured index and fence of the Tenant.
+      yield* admin`delete from core.search_projection_invalidations where tenant_id = ${tenantId}`;
+      yield* admin`delete from core.search_projection_rebuilds where tenant_id = ${tenantId}`;
+      yield* admin`delete from core.search_index_entries where tenant_id = ${tenantId}`;
+      yield* admin`delete from core.search_structured_scopes where tenant_id = ${tenantId}`;
+      expect(isUnavailable(yield* Effect.flip(search('dětského')))).toBe(true);
+
+      const unusedStore: RunnerStore = {
+        acknowledge: () => Effect.die('unused'),
+        claimLease: () => Effect.die('unused'),
+        readRequests: () => Effect.die('unused'),
+        release: () => Effect.die('unused'),
+        rotateEnrollment: () => Effect.die('unused'),
+      };
+      const recovered = yield* recoverStep({ forScope: makeRunState })({
+        completeEnrollment: () => Effect.die('unused'),
+        completeRebuild: () => Effect.die('unused'),
+        deadlineMs: Number.MAX_SAFE_INTEGER,
+        requests: [
+          { request: { kind: 'RECOVER', languageTag, marketId, storefrontAppId }, requestId: crypto.randomUUID() },
+        ],
+        runnerId,
+        withLease: (work) =>
+          governed((routineInvoker) =>
+            Effect.exit(work({ legalEntityId: seller, routineInvoker, tenantId }, unusedStore)),
+          ).pipe(
+            Effect.orDie,
+            Effect.flatMap((exit) => exit),
+          ),
+      });
+      expect(recovered).toEqual({ pending: false, recoveryFenceCommitted: true });
+      const [closed] = yield* admin<{ laneState: string; serving: string | null; sliceState: string }>`
+        select l.state as "laneState", s.state as "sliceState", s.serving_lane_id as serving
+        from commerce_search.slice_lanes l join commerce_search.discovery_slices s using (tenant_id, slice_id)
+        where l.tenant_id = ${tenantId} and l.lane_id = ${laneId}`;
+      expect(closed).toMatchObject({ serving: null, sliceState: 'PLANNED' });
+      expect(closed?.laneState).not.toBe('SERVING');
+
+      const rebuilt = crypto.randomUUID();
+      expect(
+        yield* state((run) =>
+          run.requestLane({ attributeRoleBindings: {}, laneId: rebuilt, profileFingerprint, sliceId }),
+        ),
+      ).toHaveLength(1);
+      yield* serveLane(rebuilt, catalog, seal, retired);
+
+      // The answer uses Search's persisted Current options, Lexicon and CS-MORPH; the retired rule stays retired.
+      expect(yield* found('židlemi')).toEqual([[chairId], [chairId]]);
+      expect(yield* found('dětského')).toEqual([[tableId], [tableId]]);
+      expect(yield* found('křeslo')).toEqual([[], []]);
+      expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
       Effect.provide(Reactivity.layer),

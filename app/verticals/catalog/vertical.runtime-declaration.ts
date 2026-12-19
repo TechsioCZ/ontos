@@ -58,6 +58,8 @@ import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.r
 import { CatalogMediaCurrentApi } from './shared/apis/catalog-media-current.ts';
 import { CatalogProductInventoryApi } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { catalogProductInventoryRead } from './src/api/catalog-product-inventory.read.ts';
+import { CatalogPublicationSourceApi } from '@app/catalog-selection-contracts/catalog-publication-source';
+import { catalogPublicationSourceRead } from './src/api/catalog-publication-source.read.ts';
 import { CatalogSearchCurrentnessApi } from '@app/catalog-selection-contracts/catalog-search-currentness';
 import { catalogSearchCurrentnessRead } from './src/api/catalog-search-currentness.read.ts';
 import { CatalogRetailSearchPricingApi } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
@@ -73,6 +75,8 @@ import { catalogSourceProductPageRead } from './src/api/catalog-source-product-p
 import { CatalogSourceProductsApi } from './shared/apis/catalog-source-products.ts';
 import { catalogSourceProductsRead } from './src/api/catalog-source-products.read.ts';
 import { CatalogSourceResolutionApi } from './shared/apis/catalog-source-resolution.ts';
+import { CatalogTaxCategoryApi } from '@app/catalog-selection-contracts/catalog-tax-category';
+import { catalogTaxCategoryRead } from './src/api/catalog-tax-category.read.ts';
 import { changeLocalOverrideAction } from './src/actions/change-local-override.action.ts';
 import { ChangeLocalOverrideRecoveryApi } from './shared/apis/change-local-override-recovery.ts';
 import { changeProductManufacturerAction } from './src/actions/change-product-manufacturer.action.ts';
@@ -281,6 +285,12 @@ import { SelectionStockMeaningApi } from '@app/catalog-customer-product-contract
 import { selectionStockMeaningRead } from './src/api/selection-stock-meaning.read.ts';
 import { SetCompositionCurrentApi } from './shared/apis/set-composition-current.ts';
 import { SetCompositionHistoryApi } from './shared/apis/set-composition-history.ts';
+import { setPackageOptionTaxCategoryAction } from './src/actions/set-package-option-tax-category.action.ts';
+import { SetPackageOptionTaxCategoryRecoveryApi } from './shared/apis/set-package-option-tax-category-recovery.ts';
+import { setPackageOptionTaxCategoryRecoveryRead } from './src/api/set-package-option-tax-category-recovery.read.ts';
+import { setPackageOptionNameAction } from './src/actions/set-package-option-name.action.ts';
+import { SetPackageOptionNameRecoveryApi } from './shared/apis/set-package-option-name-recovery.ts';
+import { setPackageOptionNameRecoveryRead } from './src/api/set-package-option-name-recovery.read.ts';
 import { setProductAttributeValuesAction } from './src/actions/set-product-attribute-values.action.ts';
 import { SetProductAttributeValuesRecoveryApi } from './shared/apis/set-product-attribute-values-recovery.ts';
 import { setProductBrandAction } from './src/actions/set-product-brand.action.ts';
@@ -294,6 +304,8 @@ import { SetProductManufacturerRecoveryApi } from './shared/apis/set-product-man
 import { setProductTypeAction } from './src/actions/set-product-type.action.ts';
 import { SetProductTypeRecoveryApi } from './shared/apis/set-product-type-recovery.ts';
 import { setProductUnitTargetDivisibilityAction } from './src/actions/set-product-unit-target-divisibility.action.ts';
+import { SetPackageOptionTaxCategoryActionApi } from './shared/apis/set-package-option-tax-category-action.ts';
+import { SetPackageOptionNameActionApi } from './shared/apis/set-package-option-name-action.ts';
 import { SetProductUnitTargetDivisibilityActionApi } from './shared/apis/set-product-unit-target-divisibility-action.ts';
 import { SetProductUnitTargetDivisibilityRecoveryApi } from './shared/apis/set-product-unit-target-divisibility-recovery.ts';
 import { setProductUnitTargetDivisibilityRecoveryRead } from './src/api/set-product-unit-target-divisibility-recovery.read.ts';
@@ -336,6 +348,7 @@ const partyDetailProviderEntrypoint = 'party.registry.api.party-detail';
 const manufacturerPartyCurrentEvidence = 'commerce.catalog.evidence.manufacturer-target.party-current';
 const manufacturerExactRevisionEvidence = 'commerce.catalog.evidence.manufacturer-target.exact-revision';
 const coreMediaCurrentEvidence = 'commerce.catalog.evidence.core-media.asset-current';
+const coreMediaPublicUseEvidence = 'commerce.catalog.evidence.core-media.asset-public-use';
 const manufacturerLegalEntityCurrentEvidence = 'commerce.catalog.evidence.manufacturer-target.legal-entity-current';
 const catalogModuleKey = 'commerce.catalog';
 const productsPageKey = 'commerce.catalog.page.products';
@@ -425,6 +438,8 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       reviseProductTypeAction,
       reviseProductUnitAction,
       reviseSetCompositionAction,
+      setPackageOptionTaxCategoryAction,
+      setPackageOptionNameAction,
       setProductAttributeValuesAction,
       setProductBrandAction,
       setProductLocalizedFactsAction,
@@ -461,6 +476,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'catalog-media-content': CatalogMediaContentApi,
       'catalog-media-current': CatalogMediaCurrentApi,
       'catalog-product-inventory': CatalogProductInventoryApi,
+      'catalog-publication-source': CatalogPublicationSourceApi,
       'catalog-retail-search-pricing': CatalogRetailSearchPricingApi,
       'catalog-search-currentness': CatalogSearchCurrentnessApi,
       'catalog-search-pricing': CatalogSearchPricingApi,
@@ -469,6 +485,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'catalog-source-product-page': CatalogSourceProductPageApi,
       'catalog-source-products': CatalogSourceProductsApi,
       'catalog-source-resolution': CatalogSourceResolutionApi,
+      'catalog-tax-category': CatalogTaxCategoryApi,
       'change-local-override-recovery': ChangeLocalOverrideRecoveryApi,
       'change-product-manufacturer-recovery': ChangeProductManufacturerRecoveryApi,
       'change-product-relationship-recovery': ChangeProductRelationshipRecoveryApi,
@@ -584,6 +601,10 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'selection-stock-meaning': SelectionStockMeaningApi,
       'set-composition-current': SetCompositionCurrentApi,
       'set-composition-history': SetCompositionHistoryApi,
+      'set-package-option-name-action': SetPackageOptionNameActionApi,
+      'set-package-option-name-recovery': SetPackageOptionNameRecoveryApi,
+      'set-package-option-tax-category-action': SetPackageOptionTaxCategoryActionApi,
+      'set-package-option-tax-category-recovery': SetPackageOptionTaxCategoryRecoveryApi,
       'set-product-attribute-values-recovery': SetProductAttributeValuesRecoveryApi,
       'set-product-brand-recovery': SetProductBrandRecoveryApi,
       'set-product-localized-facts-action': SetProductLocalizedFactsActionApi,
@@ -650,6 +671,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: catalogProductInventoryRead,
       },
       {
+        apiKey: 'catalog-publication-source',
+        operationKey: 'catalogPublicationSource.execute',
+        registration: catalogPublicationSourceRead,
+      },
+      {
         apiKey: 'catalog-search-currentness',
         operationKey: 'catalogSearchCurrentness.execute',
         registration: catalogSearchCurrentnessRead,
@@ -695,6 +721,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'catalog-media-content',
         operationKey: 'catalogMediaContent.execute',
         registration: catalogMediaContentRead,
+      },
+      {
+        apiKey: 'catalog-tax-category',
+        operationKey: 'catalogTaxCategory.execute',
+        registration: catalogTaxCategoryRead,
       },
       { apiKey: 'confirm-gtin-action', operationKey: 'confirmGtinAction.execute', registration: confirmGtinAction },
       {
@@ -839,6 +870,16 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: selectionStockMeaningRead,
       },
       {
+        apiKey: 'set-package-option-name-recovery',
+        operationKey: 'setPackageOptionNameRecovery.execute',
+        registration: setPackageOptionNameRecoveryRead,
+      },
+      {
+        apiKey: 'set-package-option-tax-category-recovery',
+        operationKey: 'setPackageOptionTaxCategoryRecovery.execute',
+        registration: setPackageOptionTaxCategoryRecoveryRead,
+      },
+      {
         apiKey: 'set-product-localized-facts-action',
         operationKey: 'setProductLocalizedFactsAction.execute',
         registration: setProductLocalizedFactsAction,
@@ -847,6 +888,16 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'set-product-localized-facts-recovery',
         operationKey: 'setProductLocalizedFactsRecovery.execute',
         registration: setProductLocalizedFactsRecoveryRead,
+      },
+      {
+        apiKey: 'set-package-option-tax-category-action',
+        operationKey: 'setPackageOptionTaxCategoryAction.execute',
+        registration: setPackageOptionTaxCategoryAction,
+      },
+      {
+        apiKey: 'set-package-option-name-action',
+        operationKey: 'setPackageOptionNameAction.execute',
+        registration: setPackageOptionNameAction,
       },
       {
         apiKey: 'set-product-unit-target-divisibility-action',
@@ -1036,6 +1087,14 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         key: 'commerce.catalog.requirement.core-media-current',
         provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
       },
+      {
+        // Which assigned media the Tenant has published for anyone; run in-process, Core Media reads no byte (no callers).
+        condition: 'commerce.catalog.condition.core-media-public-use',
+        entrypointKey: catalogPublicationSourceRead.descriptor.entrypoint.entrypointKey,
+        evidence: [coreMediaPublicUseEvidence],
+        key: 'commerce.catalog.requirement.core-media-public-use',
+        provider: { entrypointKey: 'core.media.api.asset-public-use', moduleId: 'core.media', schemaVersion: '1' },
+      },
     ],
     schemaVersion: '1',
   },
@@ -1057,6 +1116,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     bindInitialVariantSourceRecoveryRead,
     catalogDocumentCurrentRead,
     catalogProductInventoryRead,
+    catalogPublicationSourceRead,
     catalogSearchCurrentnessRead,
     catalogRetailSearchPricingRead,
     catalogSearchPricingRead,
@@ -1064,6 +1124,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     catalogSearchSourceRead,
     catalogSourceProductPageRead,
     catalogSourceProductsRead,
+    catalogTaxCategoryRead,
     confirmGtinRecoveryRead,
     confirmVariantCombinationRecoveryRead,
     controlledAttributeValueDetailRead,
@@ -1092,6 +1153,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     quantityPreparationRead,
     selectionEvidenceRead,
     selectionStockMeaningRead,
+    setPackageOptionNameRecoveryRead,
+    setPackageOptionTaxCategoryRecoveryRead,
     setProductLocalizedFactsRecoveryRead,
     setProductUnitTargetDivisibilityRecoveryRead,
     setVariantLocalizedFactsRecoveryRead,

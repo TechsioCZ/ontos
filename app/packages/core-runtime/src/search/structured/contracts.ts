@@ -352,8 +352,10 @@ export type CoreSearchWeightClass = (typeof CORE_SEARCH_WEIGHT_CLASSES)[number];
 /**
  * Index-time profile. Any change needs a new generation; a read or a change whose fingerprint
  * differs from the active scope is refused. `roles` order is the position-budget order; `metrics`
- * order is the positional layout of every metric array. A morphology analyzer needs language `cs`.
- * A profile is trusted only after it decodes against this schema.
+ * order is the positional layout of every metric array. An empty `roles` list is legal: the
+ * documents of that profile index no text and are found only by their exact codes, facets and
+ * other fields outside the profile. A morphology analyzer needs language `cs`. A profile is
+ * trusted only after it decodes against this schema.
  */
 const STRUCTURED_LANGUAGES = ['cs', 'en'] as const;
 /** Only Czech has an attested inflection lexicon; every other language indexes without morphology. */
@@ -381,7 +383,7 @@ export const CoreSearchStructuredProfileSchema = Schema.Struct({
    */
   leadingTitle: Schema.optionalKey(Schema.Literal(true)),
   metrics: Schema.Array(metricKey).check(Schema.isMaxLength(16), Schema.makeFilter(hasUniqueTexts)),
-  roles: Schema.NonEmptyArray(
+  roles: Schema.Array(
     Schema.Struct({
       /**
        * Each word of a connector-joined token of this role (`Mikiny/svetry`, `Hi-Fi`, `A4/A5`) is
@@ -832,17 +834,27 @@ export const coreSearchStructuredCursorAfter = (
   key: CoreSearchStructuredCursorKeyInput,
 ): CoreSearchStructuredCursorInput => ({ ...basis, key, version: CURSOR_VERSION });
 
-const filterTarget = (filter: CoreSearchStructuredFilter | CoreSearchStructuredCountRequest): string => {
+/** A range filter is unique per facet; a range count is unique per (facet, unit), as a count reads one unit. */
+const filterTarget = (filter: CoreSearchStructuredFilter): string => {
   if (filter.kind === TERMS) {
     return coreSearchStableJson([filter.kind, filter.facet]);
   }
   return filter.kind === RANGE
-    ? coreSearchStableJson([filter.kind, filter.facet, filter.unit])
+    ? coreSearchStableJson([filter.kind, filter.facet])
     : coreSearchStableJson([filter.kind, filter.metric]);
 };
-const hasDistinctTargets = (
-  values: readonly (CoreSearchStructuredFilter | CoreSearchStructuredCountRequest)[],
-): boolean => hasUniqueTexts(values.map(filterTarget));
+const countTarget = (count: CoreSearchStructuredCountRequest): string => {
+  if (count.kind === TERMS) {
+    return coreSearchStableJson([count.kind, count.facet]);
+  }
+  return count.kind === RANGE
+    ? coreSearchStableJson([count.kind, count.facet, count.unit])
+    : coreSearchStableJson([count.kind, count.metric]);
+};
+const hasDistinctFilterTargets = (filters: readonly CoreSearchStructuredFilter[]): boolean =>
+  hasUniqueTexts(filters.map(filterTarget));
+const hasDistinctCountTargets = (counts: readonly CoreSearchStructuredCountRequest[]): boolean =>
+  hasUniqueTexts(counts.map(countTarget));
 
 /** Every use of one metric in a request (filter, count, order) names the same member policy. */
 const metricPoliciesAgree = (
@@ -858,8 +870,8 @@ const metricPoliciesAgree = (
 
 /**
  * One page of a structured read. Browse = neither `lexical` nor `codes`; a relevance order needs
- * `lexical` or `codes`. At most one filter and one count request per facet, per (facet, unit) and
- * per metric; the filter, the count request and the order of one metric share one `members`
+ * `lexical` or `codes`. At most one filter per facet and per metric; one count request per facet,
+ * per (facet, unit) and per metric; the filter, the count request and the order of one metric share one `members`
  * policy; code probes are distinct. The request carries no row-visibility input: the slice is
  * the visibility partition (see `validateCoreSearchStructuredDocument`). `binding` is an opaque consumer string (configuration, lexicon and disclosure
  * revisions) bound into the cursor fingerprint. `lexical.query` is the raw query used for the
@@ -878,13 +890,18 @@ export const CoreSearchStructuredPageRequestSchema = Schema.Struct({
   ),
   counts: Schema.Array(CoreSearchStructuredCountRequestSchema).check(
     Schema.isMaxLength(CORE_SEARCH_MAX_COUNT_TARGETS),
-    Schema.makeFilter(hasDistinctTargets),
+    Schema.makeFilter(hasDistinctCountTargets),
   ),
   filters: Schema.Array(CoreSearchStructuredFilterSchema).check(
     Schema.isMaxLength(20),
-    Schema.makeFilter(hasDistinctTargets),
+    Schema.makeFilter(hasDistinctFilterTargets),
   ),
   include: Schema.Struct({
+    /**
+     * Attribute the boosts and buries of the order to each hit (`CoreSearchStructuredHit.adjustments`). Only a staff
+     * explanation asks for it; without it the read runs exactly the statements it runs otherwise.
+     */
+    adjustments: Schema.optionalKey(Schema.Literal(true)),
     matchedMembers: Schema.Int.check(Schema.isBetween({ maximum: 50, minimum: 0 })),
     total: Schema.Boolean,
   }),
@@ -1050,6 +1067,14 @@ export interface CoreSearchStructuredSlotEvidence {
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
 export interface CoreSearchStructuredHit {
+  /**
+   * Present exactly when the request includes `adjustments`: the indexes in `order.adjustments`, ascending, of the
+   * boosts and buries applied to the hit, whose selector holds on the same matched paths as the rank decides it. They
+   * are the terms of the hit's adjustment sum before its clamp to plus or minus `STRUCTURED_MAX_ADJUSTMENT`, so a
+   * clamped sum leaves some of them without effect, and a pinned hit is ordered by its pin whatever they sum to. Empty
+   * for a protected hit, whose rank ignores adjustments, and under an order without them. A pin is `pinned`.
+   */
+  readonly adjustments?: readonly number[];
   readonly codeMatches: readonly CoreSearchStructuredCodeMatch[];
   /**
    * Occurrence evidence of the code matches over the code occurrences behind `codeMatches`;
@@ -1063,6 +1088,12 @@ export interface CoreSearchStructuredHit {
    */
   readonly codePrefix?: true;
   readonly document: CoreSearchProjectionHit;
+  /**
+   * Present when the visible title equals the query (`profile.exactTitle`) but the order ranks the
+   * hit by a tier it ranks above the exact title (`structuredExactTitleBelow`). A `tier` of
+   * `exact_title` implies it; `coreSearchStructuredExactTitle` reads both.
+   */
+  readonly exactTitle?: true;
   /** A different matched member contributes its own text to a complete lexical match, before member capping. */
   readonly hasCompetingMemberText?: boolean;
   /**
@@ -1088,14 +1119,24 @@ export interface CoreSearchStructuredHit {
   /**
    * Text evidence, present exactly when the hit satisfies a lexical tier formula: one entry per
    * `lexical.request.slots` entry, in slot order, for the edges of one coherent path through the
-   * query (a multi-slot synonym edge repeats on each slot it covers). It is taken on the first
-   * matched member that reaches the hit's best lexical level. Weight classes are scoring data and
-   * are not evidence.
+   * query (a multi-slot synonym edge repeats on each slot it covers). Under the Core tier order it
+   * is taken on the first matched member that reaches the hit's best lexical level. Under any other
+   * order it states what the Core order would: the most specific mechanism that holds on the
+   * visible text of a matched member, the evidence member or one a caller-visible field occurrence
+   * is recorded on, whichever member the order ranked the hit by. Weight classes are scoring data
+   * and are not evidence.
    */
   readonly slots?: readonly CoreSearchStructuredSlotEvidence[];
   /** Best ordinary tier of the hit; absent in browse. */
   readonly tier?: CoreSearchTierMechanism;
 }
+/**
+ * The visible title of the hit equals the query, whatever tier order ranked it: the title's match
+ * reason is the exact title.
+ */
+export const coreSearchStructuredExactTitle = (hit: Pick<CoreSearchStructuredHit, 'exactTitle' | 'tier'>): boolean =>
+  hit.tier === 'exact_title' || hit.exactTitle === true;
+
 export interface CoreSearchStructuredCountBucket {
   readonly count: number;
   /** Inclusive lower boundary; absent = unbounded. */

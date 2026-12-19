@@ -23,6 +23,7 @@ import type {
 import { taxSellerVatRegimeDeclarations } from '../database/schema.ts';
 import {
   evaluateSellerVatRegimeDeclaration,
+  nextSellerVatRegimeChange,
   sellerVatRegimeAt,
   sellerVatRegimeHead,
 } from '../domain/seller-vat-regime-timeline.ts';
@@ -79,6 +80,13 @@ export interface SellerVatRegimeDeclarations {
   readonly atInstant: (
     request: SellerVatRegimeAtInstantRequestContract,
   ) => Effect.Effect<Option.Option<SellerVatRegimeAtInstantResponseContract>, PersistenceUnavailable>;
+  /** The same answer with the instant until which the declarations read for it keep answering it. */
+  readonly atInstantUntilNextChange: (
+    request: SellerVatRegimeAtInstantRequestContract,
+  ) => Effect.Effect<
+    Option.Option<SellerVatRegimeAtInstantResponseContract & { readonly nextChangeAt: Option.Option<DateTime.Utc> }>,
+    PersistenceUnavailable
+  >;
   readonly declare: (
     input: Invocation<DeclareSellerVatRegimePayload>,
   ) => Effect.Effect<SellerVatRegimeDeclarationOutcome | GovernanceConflict | GovernanceStale, PersistenceUnavailable>;
@@ -86,6 +94,8 @@ export interface SellerVatRegimeDeclarations {
   readonly importDeclarations: (
     input: Invocation<ImportSellerVatRegimeDeclarationsPayload>,
   ) => Effect.Effect<SellerVatRegimeImportOutcome | GovernanceConflict, PersistenceUnavailable>;
+  /** Whether every declaration that answers for an instant had been recorded by then. */
+  readonly knownAt: (instant: DateTime.Utc) => Effect.Effect<boolean, PersistenceUnavailable>;
 }
 
 const decodeRegime = Schema.decodeUnknownEffect(SellerVatRegimeSchema);
@@ -549,43 +559,64 @@ export const sellerVatRegimeDeclarationsForScope = (
     return Option.some({ completeness: setCompleteness(rows), revisions: revisionRows });
   });
 
-  const atInstant: SellerVatRegimeDeclarations['atInstant'] = Effect.fn('sellerVatRegimeDeclaration.atInstant')(
-    function* atInstantEffect(request) {
+  const atInstantUntilNextChange: SellerVatRegimeDeclarations['atInstantUntilNextChange'] = Effect.fn(
+    'sellerVatRegimeDeclaration.atInstantUntilNextChange',
+  )(function* atInstantUntilNextChangeEffect(request) {
+    if (scope.legalEntityId === undefined) {
+      return Option.none();
+    }
+    const rows = yield* allRevisions();
+    const revisions = yield* toRevisions(rows);
+    const selection = sellerVatRegimeAt(revisions, request.instant);
+    const atInstantSelection = yield* Match.value(selection).pipe(
+      Match.tag('DECLARED', (declaredSelection) => {
+        const selectionRow = rows.find((row) => row.revision === declaredSelection.declarationRevisionRef.revision);
+        // The evaluation that selected this revision derived it from this same `rows` set, so a missing match
+        // means the two have drifted; this must fail closed (never silently report NOT_DECLARED for a seller
+        // that does, in truth, have a declared regime).
+        return selectionRow === undefined
+          ? Effect.fail(unavailable())
+          : originOf(selectionRow).pipe(
+              Effect.map((origin) => ({
+                _tag: 'DECLARED' as const,
+                declarationRevisionRef: declaredSelection.declarationRevisionRef,
+                effectiveFrom: DateTime.makeUnsafe(selectionRow.effectiveFrom),
+                ...origin,
+                regime: declaredSelection.regime,
+              })),
+            );
+      }),
+      Match.tag('NOT_DECLARED', () => Effect.succeed({ _tag: 'NOT_DECLARED' as const })),
+      Match.exhaustive,
+    );
+    return Option.some({
+      completeness: setCompleteness(rows),
+      headRevision: sellerVatRegimeHead(revisions),
+      instant: request.instant,
+      nextChangeAt: nextSellerVatRegimeChange(revisions, request.instant),
+      selection: atInstantSelection,
+    });
+  });
+
+  const knownAt: SellerVatRegimeDeclarations['knownAt'] = Effect.fn('sellerVatRegimeDeclaration.knownAt')(
+    function* knownAtEffect(instant) {
       if (scope.legalEntityId === undefined) {
-        return Option.none();
+        return false;
       }
       const rows = yield* allRevisions();
-      const revisions = yield* toRevisions(rows);
-      const selection = sellerVatRegimeAt(revisions, request.instant);
-      const atInstantSelection = yield* Match.value(selection).pipe(
-        Match.tag('DECLARED', (declaredSelection) => {
-          const selectionRow = rows.find((row) => row.revision === declaredSelection.declarationRevisionRef.revision);
-          // The evaluation that selected this revision derived it from this same `rows` set, so a missing match
-          // means the two have drifted; this must fail closed (never silently report NOT_DECLARED for a seller
-          // that does, in truth, have a declared regime).
-          return selectionRow === undefined
-            ? Effect.fail(unavailable())
-            : originOf(selectionRow).pipe(
-                Effect.map((origin) => ({
-                  _tag: 'DECLARED' as const,
-                  declarationRevisionRef: declaredSelection.declarationRevisionRef,
-                  effectiveFrom: DateTime.makeUnsafe(selectionRow.effectiveFrom),
-                  ...origin,
-                  regime: declaredSelection.regime,
-                })),
-              );
-        }),
-        Match.tag('NOT_DECLARED', () => Effect.succeed({ _tag: 'NOT_DECLARED' as const })),
-        Match.exhaustive,
+      const at = DateTime.toEpochMillis(instant);
+      return !rows.some(
+        (row) =>
+          DateTime.toEpochMillis(DateTime.makeUnsafe(row.effectiveFrom)) <= at &&
+          DateTime.toEpochMillis(DateTime.makeUnsafe(row.recordedAt)) > at,
       );
-      return Option.some({
-        completeness: setCompleteness(rows),
-        headRevision: sellerVatRegimeHead(revisions),
-        instant: request.instant,
-        selection: atInstantSelection,
-      });
     },
   );
+
+  const atInstant: SellerVatRegimeDeclarations['atInstant'] = (request) =>
+    atInstantUntilNextChange(request).pipe(
+      Effect.map(Option.map(({ nextChangeAt: _nextChangeAt, ...answer }) => answer)),
+    );
 
   /** Stores, replays or rejects one planned import under the same exclusive seller lock as declare (907-Q08). */
   const importPlanned = Effect.fn('sellerVatRegimeDeclaration.importPlanned')(function* importPlannedEffect(
@@ -631,7 +662,7 @@ export const sellerVatRegimeDeclarationsForScope = (
     );
   });
 
-  return Object.freeze({ atInstant, declare, history, importDeclarations });
+  return Object.freeze({ atInstant, atInstantUntilNextChange, declare, history, importDeclarations, knownAt });
 };
 
 export const sellerVatRegimeDeclarationServiceFactory = (transaction: ScopedTransaction, scope: OperationalScope) =>

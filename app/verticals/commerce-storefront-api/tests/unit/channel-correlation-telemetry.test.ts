@@ -405,7 +405,7 @@ const countOf = (
   )?.count;
 
 describe('Commerce Storefront edge metrics', () => {
-  it.effect('counts requests per route, errors by outcome class, and limit reaches', () =>
+  it.effect('counts requests per route, errors by outcome class, limit reaches and partial answers', () =>
     Effect.gen(function* counted() {
       const metrics = yield* observe([
         'SUCCESS',
@@ -422,10 +422,34 @@ describe('Commerce Storefront edge metrics', () => {
         1,
       );
       expect(countOf(metrics, 'ontos_storefront_limit_reached_total', route)).toBe(1);
-      // A success and a partial answer are no error, and a limit is counted as its own rate.
+      expect(countOf(metrics, 'ontos_storefront_partial_total', route)).toBe(1);
+      // A success and a partial answer are no error, and a limit and a partial answer are counted as their own rates.
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'success' })).toBeUndefined();
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'partial' })).toBeUndefined();
       expect(countOf(metrics, 'ontos_storefront_errors_total', { ...route, outcomeClass: 'limit' })).toBeUndefined();
+    }),
+  );
+
+  it.effect('counts a partial answer by the closed reason the edge chose for it, and records it', () =>
+    Effect.gen(function* partialReasons() {
+      const logs = captureLogs();
+      const route = { routeKey: 'search.list' } as const;
+      const metrics = yield* Effect.gen(function* recorded() {
+        for (const partialReason of ['pricing_denied', 'pricing_unavailable', 'pricing_unavailable'] as const) {
+          yield* recordChannelRequest({ ...record, ...route, outcomeCode: 'PARTIAL', partialReason }).pipe(
+            Effect.provide(logs.layer),
+          );
+        }
+        return yield* metricSurface;
+      }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
+      const partial = 'ontos_storefront_partial_total';
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_denied' })).toBe(1);
+      expect(countOf(metrics, partial, { ...route, partialReason: 'pricing_unavailable' })).toBe(2);
+      expect(logs.entries.map(({ annotations }) => annotations['partialReason'])).toEqual([
+        'pricing_denied',
+        'pricing_unavailable',
+        'pricing_unavailable',
+      ]);
     }),
   );
 

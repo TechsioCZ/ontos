@@ -22,7 +22,7 @@ export const commerceMarketCatalogRegistration = defineVerticalRuntimeRegistrati
       'market-retirement-effect-recovery': () => import('./src/api/market-retirement-effect-recovery-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'pricing-current-market-evidence': () => import('./src/api/pricing-current-market-evidence-client.ts'),
-      'resolve-commerce-market': () => import('./src/api/resolve-commerce-market-client.ts'),
+      'resolve-commerce-market': () => import('@app/commerce-market-catalog-contracts/resolve-commerce-market/client'),
       'verify-market-eligibility-v1': () => import('./src/api/verify-market-eligibility-v1-client.ts'),
       // </generated-module-registration-apis>
     },

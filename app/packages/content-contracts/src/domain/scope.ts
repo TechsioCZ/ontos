@@ -1,6 +1,7 @@
 import {
   StorefrontApplicationIdSchema,
   StorefrontChannelSchema,
+  StorefrontRegistryResourceIdSchema,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Schema } from 'effect';
 
@@ -40,3 +41,15 @@ export const targetOfContext = ({ channel, storefrontAppId }: RequestContext): C
     ? { channel, kind: 'CHANNEL' }
     : { channel, kind: 'STOREFRONT', storefrontAppId };
 };
+
+/**
+ * The publication a feed or sitemap builder reads for (D27, #2230): the channel and application it publishes on.
+ * Channel Publication's workload states it on every read and is answered only while Storefront Registry confirms that
+ * exact application and publishes the channel to anyone. It is read for no other caller.
+ */
+export const ContentPublicationSchema = Schema.Struct({
+  channel: StorefrontChannelSchema,
+  storefrontAppId: StorefrontApplicationIdSchema,
+  storefrontApplicationId: StorefrontRegistryResourceIdSchema,
+});
+export type ContentPublication = typeof ContentPublicationSchema.Type;

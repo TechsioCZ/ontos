@@ -70,22 +70,21 @@ export const CatalogSearchFamilyDigestSchema = Schema.Struct({
 });
 export type CatalogSearchFamilyDigest = typeof CatalogSearchFamilyDigestSchema.Type;
 
-const revisionOrZero = Schema.Finite.check(Schema.isInt(), Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 }));
-
-/** Paired tenant-wide classification fence; zero is the owner's initial revision, not absence. */
-const ClassificationRevisionSchema = Schema.Struct({ assignments: revisionOrZero, hierarchy: revisionOrZero });
-
 /** Head revision of the exact-locale facts, or the owner's established absence of that entry. */
 const LocalizedHeadSchema = Schema.Union([
   Schema.Struct({ revision: CatalogRevisionNumberSchema, state: Schema.Literal(presentState) }),
   Schema.Struct({ state: Schema.Literal('ESTABLISHED_ABSENT') }),
 ]);
 
-/** Source revisions and family digests the document was assembled from. */
+/**
+ * Source revisions and family digests the document was assembled from. `classification` digests the
+ * Product's own public classification and nothing else: it changes exactly when that classification
+ * changes, never with an edit to a Category the Product does not reach.
+ */
 export const CatalogSearchSourceVectorSchema = Schema.Struct({
   attributes: CatalogSearchFamilyDigestSchema,
   brand: CatalogSearchFamilyDigestSchema,
-  classification: ClassificationRevisionSchema,
+  classification: CatalogSearchFamilyDigestSchema,
   codes: CatalogSearchFamilyDigestSchema,
   localized: LocalizedHeadSchema,
   measurementUnits: CatalogSearchFamilyDigestSchema,
@@ -123,7 +122,8 @@ const ancestryIsAcyclic = (reached: ReadonlyMap<string, readonly string[]>): boo
  * an ancestor reached through paths with different effective uses or label grants appears once per
  * (use set, label grant), with the disjoint via paths granting exactly those uses and that label. A
  * label is present only when Catalog approved one and carries the uses of its own grant. Neither the
- * depth nor the number of paths is a logical bound.
+ * depth nor the number of paths is a logical bound. It carries no tenant-wide revision: two Products
+ * with equal classifications are described by equal values, whatever else changed in the hierarchy.
  */
 export const CatalogSearchPublicClassificationSchema = Schema.Struct({
   ancestors: Schema.Array(
@@ -141,9 +141,8 @@ export const CatalogSearchPublicClassificationSchema = Schema.Struct({
       uses: CatalogSearchPublicUsesSchema,
     }),
   ),
-  revision: ClassificationRevisionSchema,
 }).check(
-  Schema.makeFilter(({ ancestors, direct, revision }) => {
+  Schema.makeFilter(({ ancestors, direct }) => {
     const tenantId = direct[0]?.categoryRef.tenantId;
     if (
       !direct.every(({ categoryRef }) => categoryRef.tenantId === tenantId) ||
@@ -153,9 +152,6 @@ export const CatalogSearchPublicClassificationSchema = Schema.Struct({
       )
     ) {
       return 'Classification refs belong to one Tenant';
-    }
-    if (direct.length > 0 && revision.assignments === 0) {
-      return 'Direct categories require a positive assignment revision';
     }
     const directKeys = direct.map(({ categoryRef }) => catalogSearchRefKey(categoryRef));
     const directSet = new Set(directKeys);
@@ -272,13 +268,11 @@ const packagesBelongToOneMember = (row: CandidateFacts): boolean =>
   );
 
 const vectorMatchesFacts = (row: CandidateFacts): boolean => {
-  const { categories, description, title, vector } = row;
+  const { description, title, vector } = row;
   return (
     vector.localized.state === presentState &&
     vector.localized.revision === title.revision &&
-    (description === undefined || description.revision === title.revision) &&
-    vector.classification.assignments === categories.revision.assignments &&
-    vector.classification.hierarchy === categories.revision.hierarchy
+    (description === undefined || description.revision === title.revision)
   );
 };
 
@@ -296,7 +290,7 @@ const carriesAuthoredFacts = (row: CandidateFacts): boolean =>
   row.variants.length > 0;
 
 const emptyFamiliesCarryNoFacts = (row: CandidateFacts): boolean => {
-  const { productValues, variants, vector } = row;
+  const { categories, productValues, variants, vector } = row;
   const values = [...productValues.map(({ value }) => value), ...variants.flatMap(catalogSearchMemberValues)];
   const populated: readonly (readonly [CatalogSearchFamilyDigest, boolean])[] = [
     [vector.members, variants.length > 0],
@@ -306,6 +300,7 @@ const emptyFamiliesCarryNoFacts = (row: CandidateFacts): boolean => {
     [vector.measurementUnits, values.some(catalogSearchValueIsMeasured)],
     [vector.brand, row.brand.kind !== unknownBrand],
     [vector.publicFields, carriesAuthoredFacts(row)],
+    [vector.classification, categories.direct.length > 0 || categories.ancestors.length > 0],
   ];
   return populated.every(([family, hasFacts]) => family.state !== establishedEmpty || !hasFacts);
 };
@@ -352,7 +347,7 @@ const candidateProblem = (row: CandidateFacts): string | undefined => {
     return 'Visible values from the same source must agree on any special state';
   }
   if (!vectorMatchesFacts(row)) {
-    return 'The source vector names the revisions of the localized facts and classification it carries';
+    return 'The source vector names the revision of the localized facts it carries';
   }
   if (!emptyFamiliesCarryNoFacts(row)) {
     return 'An established-empty family carries no facts';

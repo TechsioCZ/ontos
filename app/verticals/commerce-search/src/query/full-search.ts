@@ -9,6 +9,7 @@ import type {
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../capabilities/registry.ts';
 import {
+  copyConfiguration,
   readVerifiedDiscoveryPage,
   resolveServingDiscoveryBinding,
   runBoundDiscoveryQuery,
@@ -17,6 +18,7 @@ import {
 } from './discovery-pipeline.ts';
 import { withDeferredAdmission } from './context.ts';
 import { withStorefrontFastPath } from './fast-path.ts';
+import { noteGuestRefusal } from './guest-timing.ts';
 import type { DiscoveryQueryBinding } from './discovery-pipeline.ts';
 import { assembleProducts, ensureGroupRelease, productQueryInput, publicProductPage } from './listing.ts';
 import type {
@@ -27,7 +29,7 @@ import type {
   GroupResponse,
   PagedProductOptions,
 } from './listing.ts';
-import { unavailableCoreQuery } from './order.ts';
+import { refuseCoreQuery, unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
 import { decodeFullSearch } from './request.ts';
 
@@ -70,12 +72,16 @@ const copyAdapterValue = <A>(value: A): A => {
     : value;
 };
 
-export const copyAdapterBinding = ({
-  configuration: { provenance, ...configuration },
-  ...binding
-}: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
+/**
+ * The binding one adapter receives: its own copy of the admitted lane and the question, so a mutating adapter cannot
+ * reach another adapter's objects, and the operation's own configuration. A served binding's configuration is copied
+ * once when it is bound (per request, or per lane on the fast path) and is read-only all the way down, its provenance
+ * included (`copyConfiguration`), so it is handed out as it is: no adapter can change what another adapter or a later
+ * request reads, and copying it again per adapter would repeat that work for a value that cannot differ.
+ */
+export const copyAdapterBinding = ({ configuration, ...binding }: DiscoveryQueryBinding): DiscoveryQueryBinding => ({
   ...copyAdapterValue(binding),
-  configuration: { ...copyAdapterValue(configuration), provenance: new Map(copyAdapterValue([...provenance])) },
+  configuration: copyConfiguration(configuration),
 });
 
 const capability = { categories: 'catalog.category-public', content: 'content.publication' } as const;
@@ -95,9 +101,10 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
   const { languageTag, tenantId } = binding.discovery.guest;
   const reader: GroupRead<OptionalHit[Group], E, R> | undefined = readers[group];
   return reader === undefined || states[capability[group]].kind !== 'installed'
-    ? Effect.fail(unavailableCoreQuery())
+    ? refuseCoreQuery('GroupReaderMissing')
     : Effect.succeed(
         Effect.suspend(() => reader(copyAdapterValue(intent), copyAdapterBinding(binding), limit)).pipe(
+          Effect.tapError(() => noteGuestRefusal('GroupReadFailed')),
           Effect.mapError(unavailableCoreQuery),
           Effect.flatMap((returned) => {
             const hits = copyAdapterValue(returned);
@@ -107,7 +114,7 @@ export const prepareOptionalGroup = <Group extends OptionalGroup, E, R>(
                 : group === content && identity.contentRef.tenantId === tenantId && identity.language === languageTag,
             )
               ? Effect.succeed(hits)
-              : Effect.fail(unavailableCoreQuery());
+              : refuseCoreQuery('GroupHitOutsideScope');
           }),
         ),
       );
@@ -129,7 +136,7 @@ const prepareFullGroup = <Group extends OptionalGroup, E, R>(
   if (!binding.configuration.options.fullSearch[group]) {
     const setting = explicitSetting(binding, `fullSearch.${group}`);
     return setting === undefined
-      ? Effect.fail(unavailableCoreQuery())
+      ? refuseCoreQuery('GroupDisabledImplicitly')
       : Effect.succeed(Effect.succeed({ setting, state: 'disabled' } as const));
   }
   return prepareOptionalGroup(group, intent, binding, intent.pageSize ?? 24, states, readers).pipe(
@@ -174,7 +181,7 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
         return yield* mapDiscoveryOutcome(intent, binding);
       }
       if (!binding.configuration.options.fullSearch.products) {
-        return yield* unavailableCoreQuery();
+        return yield* refuseCoreQuery('ProductsDisabled');
       }
       const registry = yield* CommerceSearchCapabilities;
       const states = yield* registry.read;
@@ -214,6 +221,10 @@ export const runFullSearch: <E, R, GroupError = never, GroupEnv = never>(
       yield* ensureGroupRelease(observation);
       return response;
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* search(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

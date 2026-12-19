@@ -80,6 +80,8 @@ import { storefrontAddressesReadApiLive } from './storefront-addresses-read-serv
 import { storefrontApplicationHostsReadApiLive } from './storefront-application-hosts-read-server.ts';
 import { storefrontApplicationsReadApiLive } from './storefront-applications-read-server.ts';
 import { transferStorefrontHostActionApiLive } from './transfer-storefront-host-action-server.ts';
+import { setStorefrontDispatchTimeActionApiLive } from './set-storefront-dispatch-time-action-server.ts';
+import { storefrontDispatchTimeReadApiLive } from './storefront-dispatch-time-read-server.ts';
 import { verifyCurrentStorefrontApplicationV1ReadApiLive } from './verify-current-storefront-application-v1-read-server.ts';
 // </generated-governed-http-handler-imports>
 import {
@@ -293,6 +295,8 @@ export const makeStorefrontRegistryApiRuntime = (
     storefrontApplicationHostsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     storefrontApplicationsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     transferStorefrontHostActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setStorefrontDispatchTimeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    storefrontDispatchTimeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     verifyCurrentStorefrontApplicationV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(

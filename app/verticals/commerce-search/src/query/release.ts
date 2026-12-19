@@ -1,6 +1,6 @@
 import { CounterpartyCoverageCounterpartyIdSchema } from '@app/assortment-contracts/counterparty-discovery-coverage';
 import { catalogRetailSearchPricingCurrent } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
-import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailPublishedPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
   CatalogSearchBasisSchema,
@@ -68,7 +68,7 @@ export const StorefrontReleaseGuard = Context.Reference<
   (afterLookup: ReleaseGuard, local: ReleaseGuard) => Effect.Effect<void>
 >('@app/commerce-search/query/release/StorefrontReleaseGuard', { defaultValue: () => () => Effect.void });
 
-export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailListingPricing) =>
+export const releaseCurrent = (proof: VerifiedDiscoveryRelease, at: DateTime.Utc, pricing?: RetailPublishedPricing) =>
   proof.allowsReleaseAt(at) &&
   (pricing === undefined ||
     (DateTime.isLessThan(at, pricing.validUntil) && catalogRetailSearchPricingCurrent(pricing.catalog, at)));

@@ -3,7 +3,11 @@ import { Effect, Option } from 'effect';
 import type { CommerceSearchCapabilitiesService } from '../../capabilities/registry.ts';
 import { ConfigurationPersistenceUnavailable } from './errors.ts';
 import type { ConfigurationLaneSlice } from './lane-routines.ts';
-import type { ConfigurationAssessmentInputs, ConfigurationScopeFacts } from './operations.ts';
+import type {
+  ConfigurationAssessmentFacts,
+  ConfigurationAssessmentInputs,
+  ConfigurationScopeFacts,
+} from './operations.ts';
 
 const scopeKey = ({
   languageTag,
@@ -13,12 +17,14 @@ const scopeKey = ({
   readonly storefrontAppId: string;
 }) => `${storefrontAppId} ${languageTag}`;
 
-export const collectConfigurationAssessmentInputs = Effect.fn('CommerceSearch.collectConfigurationAssessmentInputs')(
-  function* collectConfigurationAssessmentInputs(
+type FactsSource = Pick<CommerceSearchCapabilitiesService, 'lexiconBounds' | 'read' | 'scopeEvidence'>;
+
+/** The owner facts of every live scope of the inventory, as the local capability registry states them. */
+export const collectConfigurationAssessmentFacts = Effect.fn('CommerceSearch.collectConfigurationAssessmentFacts')(
+  function* collectConfigurationAssessmentFacts(
     tenantId: string,
     inventory: readonly ConfigurationLaneSlice[],
-    factsSource: Pick<CommerceSearchCapabilitiesService, 'lexiconBounds' | 'read' | 'scopeEvidence'>,
-    allocateLaneId: Effect.Effect<string>,
+    factsSource: FactsSource,
   ) {
     const facts = yield* Effect.forEach(
       [...new Set(inventory.map(scopeKey))],
@@ -50,10 +56,20 @@ export const collectConfigurationAssessmentInputs = Effect.fn('CommerceSearch.co
     );
     const byScope = new Map<string, ConfigurationScopeFacts>(facts);
     return {
-      allocateLaneId,
       capabilities: yield* factsSource.read,
       lexiconBounds: factsSource.lexiconBounds,
       scopeFacts: (scope) => Option.fromNullishOr(byScope.get(scopeKey(scope))),
-    } satisfies ConfigurationAssessmentInputs;
+    } satisfies ConfigurationAssessmentFacts;
   },
 );
+
+/** The facts plus the lane id allocator a validation uses for the lanes it requests. */
+export const collectConfigurationAssessmentInputs = (
+  tenantId: string,
+  inventory: readonly ConfigurationLaneSlice[],
+  factsSource: FactsSource,
+  allocateLaneId: Effect.Effect<string>,
+) =>
+  collectConfigurationAssessmentFacts(tenantId, inventory, factsSource).pipe(
+    Effect.map((facts): ConfigurationAssessmentInputs => ({ ...facts, allocateLaneId })),
+  );

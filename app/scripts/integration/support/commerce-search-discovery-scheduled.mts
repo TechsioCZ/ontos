@@ -28,6 +28,11 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
  * change now, but until that instant the Product stays exactly where it was. Once the instant passes, the very next
  * storefront search no longer shows it, and every other hit keeps its place, with nothing in between: no message is
  * consumed and Search neither reseals nor rebuilds the serving lane. Time alone ends the positive use.
+ *
+ * Recording the change moves Assortment's policy generation past the lane's seal, so until a reseal Search decides
+ * each page live and withholds what the page alone cannot attest: the total, counts and continuation (`fast-path.ts`
+ * `release`, `filterReleasedPage`; #1700 G4-F05). The hits are what #1700 holds to the instant; a total, when one is
+ * stated, must be the exact one.
  */
 const locale = 'cs-CZ';
 const productName = 'Potah desky';
@@ -87,6 +92,9 @@ const exchange = Effect.fnUntraced(function* exchange(input: Input, route: (type
   }
   return text;
 });
+
+/** A stated total is exact for the one complete page; a withheld one states nothing. */
+const statesExactly = (total: number | undefined, count: number) => total === undefined || total === count;
 
 /** The Product hits in order, on one page that holds every match, with the count when one is stated. */
 const listing = Effect.fnUntraced(function* listing(input: Input) {
@@ -277,7 +285,7 @@ export const runDiscoveryScheduledChange = Effect.fnUntraced(function* runDiscov
   if (!DateTime.isLessThan(observedAt, at)) {
     return yield* Effect.fail(failure('the instant passed before the pending answer was observed; widen the lead'));
   }
-  if (pending.ids.join('\n') !== before.ids.join('\n') || pending.total !== before.total) {
+  if (pending.ids.join('\n') !== before.ids.join('\n') || !statesExactly(pending.total, before.ids.length)) {
     return yield* Effect.fail(failure('the scheduled change took effect before its instant'));
   }
 
@@ -290,7 +298,7 @@ export const runDiscoveryScheduledChange = Effect.fnUntraced(function* runDiscov
       failure('the next search after the instant still shows the Product or moved another hit'),
     );
   }
-  if (before.total !== undefined && after.total !== before.total - 1) {
+  if (!statesExactly(after.total, expected.length)) {
     return yield* Effect.fail(failure('the next search after the instant still counts the Product'));
   }
   for (const route of [fullRoute, suggestionRoute]) {

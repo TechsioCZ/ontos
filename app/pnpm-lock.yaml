@@ -301,6 +301,9 @@ importers:
 
   .:
     dependencies:
+      '@app/channel-publication':
+        specifier: workspace:*
+        version: link:verticals/channel-publication
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:verticals/commerce-customer-context
@@ -1276,6 +1279,22 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
 
+  packages/channel-publication-contracts:
+    dependencies:
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
+
   packages/commerce-cart-contracts:
     dependencies:
       '@app/catalog-selection-contracts':
@@ -1324,6 +1343,28 @@ importers:
       '@effect/opentelemetry':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
+
+  packages/commerce-market-catalog-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
       '@rstest/core':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
@@ -2013,6 +2054,22 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
 
+  packages/tax-contracts:
+    dependencies:
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+
   verticals/assortment:
     dependencies:
       '@app/assortment-contracts':
@@ -2039,6 +2096,9 @@ importers:
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../commerce-market-catalog
+      '@app/commerce-market-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-market-catalog-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -2175,6 +2235,9 @@ importers:
 
   verticals/availability:
     dependencies:
+      '@app/assortment-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-contracts
       '@app/assortment-storefront-contracts':
         specifier: workspace:*
         version: link:../../packages/assortment-storefront-contracts
@@ -2190,6 +2253,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-market-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-market-catalog-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -2202,6 +2268,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-registry-contracts
       '@effect/opentelemetry':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
@@ -2424,6 +2493,127 @@ importers:
         specifier: 1.2.4
         version: 1.2.4(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.3))(svgo@4.1.0))
 
+  verticals/channel-publication:
+    dependencies:
+      '@app/assortment-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-contracts
+      '@app/availability-contracts':
+        specifier: workspace:*
+        version: link:../../packages/availability-contracts
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-selection-contracts
+      '@app/channel-publication-contracts':
+        specifier: workspace:*
+        version: link:../../packages/channel-publication-contracts
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
+      '@app/commerce-market-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-market-catalog-contracts
+      '@app/content-contracts':
+        specifier: workspace:*
+        version: link:../../packages/content-contracts
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../../packages/core-runtime
+      '@app/gateway-principal-verifier':
+        specifier: workspace:*
+        version: link:../../packages/gateway-principal-verifier
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../../packages/pricing-contracts
+      '@app/privacy-contracts':
+        specifier: workspace:*
+        version: link:../../packages/privacy-contracts
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../../packages/shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-registry-contracts
+      '@app/storefront-url-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-url-contracts
+      '@app/tax-contracts':
+        specifier: workspace:*
+        version: link:../../packages/tax-contracts
+      '@effect/opentelemetry':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
+      '@effect/platform-node':
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)(redis@6.3.0(@opentelemetry/api@1.10.0))
+      '@effect/sql-pg':
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)
+      '@modern-js/backend-federation-contracts':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
+      '@modern-js/bff-effect':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.18(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+      '@modern-js/plugin-bff':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(894571bc7ca528d71df4d50d9a6d9e16)'
+      '@modern-js/plugin-bff-extensions':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-plugin-bff-extensions@3.11.3-ultramodern.18(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+      '@module-federation/runtime':
+        specifier: npm:@bleedingdev/mf-runtime@2.9.5
+        version: '@bleedingdev/mf-runtime@2.9.5'
+      drizzle-orm:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@effect/tsgo':
+        specifier: 0.73.2
+        version: 0.73.2
+      '@modern-js/app-tools':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
+      '@modern-js/app-tools-extensions':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
+      '@modern-js/plugin-bff-build-extensions':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(99d63304b7d2e6df464275167d444408)'
+      '@modern-js/ultramodern-app-tools':
+        specifier: catalog:ultramodern
+        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(317e9e0e992702376cc66cde0776dfe5)'
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      drizzle-kit:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0)))(effect@4.1.4)
+      pg:
+        specifier: 8.22.0
+        version: 8.22.0
+      rsbuild-plugin-dts:
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.2(core-js@3.51.0))(typescript@7.0.2)
+      tsrs:
+        specifier: 7.1.0-beta.tsrs3
+        version: 7.1.0-beta.tsrs3
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      wrangler:
+        specifier: 4.137.0
+        version: 4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.6)
+
   verticals/commerce-cart:
     dependencies:
       '@app/catalog':
@@ -2541,6 +2731,9 @@ importers:
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../commerce-market-catalog
+      '@app/commerce-market-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-market-catalog-contracts
       '@app/commerce-order-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-order-contracts
@@ -2695,6 +2888,9 @@ importers:
       '@app/admin-ui':
         specifier: workspace:*
         version: link:../../packages/admin-ui
+      '@app/commerce-market-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-market-catalog-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -3091,6 +3287,9 @@ importers:
       '@app/storefront-url-contracts':
         specifier: workspace:*
         version: link:../../packages/storefront-url-contracts
+      '@app/tax-contracts':
+        specifier: workspace:*
+        version: link:../../packages/tax-contracts
       '@effect/opentelemetry':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
@@ -3278,10 +3477,10 @@ importers:
         version: '@bleedingdev/modern-js-federation-runtime@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(react@19.3.1)'
       '@modern-js/i18n-integration':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
+        version: '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-bff':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(8b7a6a191337a48750a79805fedc3558)'
+        version: '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(894571bc7ca528d71df4d50d9a6d9e16)'
       '@modern-js/plugin-bff-extensions':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-plugin-bff-extensions@3.11.3-ultramodern.18(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
@@ -3290,7 +3489,7 @@ importers:
         version: '@bleedingdev/modern-js-plugin-i18n@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-tanstack':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(0829dd091bac9be3915725542e9bd4c5)'
+        version: '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(f19e438492e7509c5cc477bea12a68b4)'
       '@modern-js/runtime':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
@@ -3336,16 +3535,16 @@ importers:
         version: 0.73.2
       '@modern-js/app-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
+        version: '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(5cdc948f6e4a4cf59edeb69ace0b972e)'
+        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(99d63304b7d2e6df464275167d444408)'
       '@modern-js/ultramodern-app-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(70c6610b13922163705014ec6a678ead)'
+        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(a8dea28bba6d4f09cc8965185f7f3d72)'
       '@rstest/core':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(patch_hash=93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527)(core-js@3.51.0)(happy-dom@21.0.4)(jsdom@30.1.1(@noble/hashes@2.2.0))
@@ -6365,6 +6564,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/tax-contracts':
+        specifier: workspace:*
+        version: link:../../packages/tax-contracts
       '@effect/platform-node':
         specifier: 4.1.4
         version: 4.1.4(effect@4.1.4)(redis@6.3.0(@opentelemetry/api@1.10.0))
@@ -7608,10 +7810,35 @@ packages:
     resolution: {integrity: sha512-dlT1m5e/0yUL0kRNcQn7yGLVThkgbB0Ga/1AmfDDC/8ik6AIiSf2QLQO2zPYvefsHP0aFgxO93cVLCCfDp7kzQ==}
     engines: {node: '>= 20.12.0'}
 
+  '@cloudflare/kv-asset-handler@0.5.0':
+    resolution: {integrity: sha512-jxQYkj8dSIzc0cD6cMMNdOc1UVjqSqu8BZdor5s8cGjW2I8BjODt/kWPVdY+u9zj3ms75Q5qaZgnxUad83+eAg==}
+    engines: {node: '>=22.0.0'}
+
+  '@cloudflare/unenv-preset@2.16.2':
+    resolution: {integrity: sha512-JBP1+Z7ZSNG/d4mRP+y8VC5dka3tZVMLEZRvS+rzQ4DGV1EoxRFQckcJTTkXbHSQiTj0DtNI01Zwb/V2fX0mvQ==}
+    peerDependencies:
+      unenv: 2.0.0-rc.24
+      workerd: '>1.20260305.0 <2.0.0-0'
+    peerDependenciesMeta:
+      workerd:
+        optional: true
+
+  '@cloudflare/workerd-darwin-64@1.20260921.1':
+    resolution: {integrity: sha512-3iB2WnYOlZ29T+1zhCwbHFExCBp6E9bgmDUMryATYwrIGEQ1YbvR78m4ydm56XKN/d/yF3803ivMGfZMYDtiMg==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [darwin]
+
   '@cloudflare/workerd-darwin-64@1.20261113.1':
     resolution: {integrity: sha512-UcShHyWJVZNbuI8jL3F5QZXMrJm7oScge33D5p3hAyhIIkoVj72+bior+VcUcr1SBWkh5w3Umnrx179WE7Wvpw==}
     engines: {node: '>=16'}
     cpu: [x64]
+    os: [darwin]
+
+  '@cloudflare/workerd-darwin-arm64@1.20260921.1':
+    resolution: {integrity: sha512-FpqVR7IQXVBmGtajyonEmhmb5UAsmV7dTaIkpemmHZXHEw7uYpkhkzKPjc4BOPhNQy8iwt2p+RZBPMY3Y7/bvQ==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
     os: [darwin]
 
   '@cloudflare/workerd-darwin-arm64@1.20261113.1':
@@ -7620,10 +7847,22 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@cloudflare/workerd-linux-64@1.20260921.1':
+    resolution: {integrity: sha512-riAJIohaVp5A8Sqy4yKlzHOaLPOICMf5oey+jC2rm45RVT+wK8+7UU0d31Dy/02Nc8YUkobAFwNVjX06P8WQ5g==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [linux]
+
   '@cloudflare/workerd-linux-64@1.20261113.1':
     resolution: {integrity: sha512-3VCnXzi7apwPSMwkiTIeEc5z/UWWGQXBZZNHCBBCXPlavWCR06SQ77tO0rEoKonfjBGW0MQaHNZ7U1pCPe4v3g==}
     engines: {node: '>=16'}
     cpu: [x64]
+    os: [linux]
+
+  '@cloudflare/workerd-linux-arm64@1.20260921.1':
+    resolution: {integrity: sha512-tnJu08tT7s0XWDqp3O0H/vCp0voy9OqVAzspb89biMo1dh8IiEpnyXnoPmdJ7H4qBnXCmXgy0kuEphuvpDPj9w==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
     os: [linux]
 
   '@cloudflare/workerd-linux-arm64@1.20261113.1':
@@ -7631,6 +7870,12 @@ packages:
     engines: {node: '>=16'}
     cpu: [arm64]
     os: [linux]
+
+  '@cloudflare/workerd-windows-64@1.20260921.1':
+    resolution: {integrity: sha512-VgNcRPstoZMb1G94JTrx+jU24GtkkazNfox0gnF/2fkuXpcfW/M0e0xvdMovYfwt8ZxG5AB2ZNvanD6ufBwiuQ==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [win32]
 
   '@cloudflare/workerd-windows-64@1.20261113.1':
     resolution: {integrity: sha512-WtQakCAIzUQJ6dQDPn7kIGlFJ9yjB0ooNx2WFqEHLYNAT7TLCNyaORem2WVM38TceVR8flCP5UWgYm6ht3dlIw==}
@@ -7879,6 +8124,12 @@ packages:
     cpu: [ppc64]
     os: [aix]
 
+  '@esbuild/aix-ppc64@0.28.1':
+    resolution: {integrity: sha512-Svl7tq8k/08+p6CXPpRjQ1fKX+1odH/BQbb48fV6fj3CWHhsoIOoY87w1oHXm0qEpkIK3ZfVgp0hed3XBXzXMQ==}
+    engines: {node: '>=18'}
+    cpu: [ppc64]
+    os: [aix]
+
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
     engines: {node: '>=18'}
@@ -7887,6 +8138,12 @@ packages:
 
   '@esbuild/android-arm64@0.25.12':
     resolution: {integrity: sha512-6AAmLG7zwD1Z159jCKPvAxZd4y/VTO0VkprYy+3N2FtJ8+BQWFXU+OxARIwA46c5tdD9SsKGZ/1ocqBS/gAKHg==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [android]
+
+  '@esbuild/android-arm64@0.28.1':
+    resolution: {integrity: sha512-34EGEbCIAgosYz6goLcopX6Mo7NyGv9tfwEM2/7Ce2VcVRk568iSvniGWcUXIy7wEDR1wzolcxcriFVrWYcwBg==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [android]
@@ -7903,6 +8160,12 @@ packages:
     cpu: [arm]
     os: [android]
 
+  '@esbuild/android-arm@0.28.1':
+    resolution: {integrity: sha512-0k2F129Xdio1TdJfzJ8sy1Q47vUD2NnwdhiAf7drUN1EBTfPf4hsFCtmMgu/6m8JSzsBrlmVjudMBQqOfG8usQ==}
+    engines: {node: '>=18'}
+    cpu: [arm]
+    os: [android]
+
   '@esbuild/android-arm@0.28.2':
     resolution: {integrity: sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==}
     engines: {node: '>=18'}
@@ -7911,6 +8174,12 @@ packages:
 
   '@esbuild/android-x64@0.25.12':
     resolution: {integrity: sha512-5jbb+2hhDHx5phYR2By8GTWEzn6I9UqR11Kwf22iKbNpYrsmRB18aX/9ivc5cabcUiAT/wM+YIZ6SG9QO6a8kg==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [android]
+
+  '@esbuild/android-x64@0.28.1':
+    resolution: {integrity: sha512-dbwY7ltSMDWsRatcRpCnES4F+im88OCUgGZjy52shC7GqHRE/cYlxNbB4Z4UpJswpcc4Qxd2oE/ufM0p61IKng==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [android]
@@ -7927,6 +8196,12 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@esbuild/darwin-arm64@0.28.1':
+    resolution: {integrity: sha512-TZbWkQY7kvTAXbXUT7uVACR5cMHsDiSz9z7ZKAX/RTq/WJEk3QyRr0wZpNhBDX+/0CtdqUIJlOiodQcta6tY3Q==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [darwin]
+
   '@esbuild/darwin-arm64@0.28.2':
     resolution: {integrity: sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==}
     engines: {node: '>=18'}
@@ -7935,6 +8210,12 @@ packages:
 
   '@esbuild/darwin-x64@0.25.12':
     resolution: {integrity: sha512-HQ9ka4Kx21qHXwtlTUVbKJOAnmG1ipXhdWTmNXiPzPfWKpXqASVcWdnf2bnL73wgjNrFXAa3yYvBSd9pzfEIpA==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@esbuild/darwin-x64@0.28.1':
+    resolution: {integrity: sha512-zfdzgK9ACBNZLI/CyHTOx81SyNbM6YXn7rxSgX97VjyiPl9W1i4Ka4fgKECEoFCKGpvBj5qArWIGgQjOwkgskQ==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [darwin]
@@ -7951,6 +8232,12 @@ packages:
     cpu: [arm64]
     os: [freebsd]
 
+  '@esbuild/freebsd-arm64@0.28.1':
+    resolution: {integrity: sha512-wG2EA8ENdEI0qhkSZMjfqrdY+ziCYCPMmtZjjIwOmXFjmyzEHn+UUxk5of+SYsjtfs3VpnlC7QLzSI5hY/rOAw==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [freebsd]
+
   '@esbuild/freebsd-arm64@0.28.2':
     resolution: {integrity: sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==}
     engines: {node: '>=18'}
@@ -7959,6 +8246,12 @@ packages:
 
   '@esbuild/freebsd-x64@0.25.12':
     resolution: {integrity: sha512-TGbO26Yw2xsHzxtbVFGEXBFH0FRAP7gtcPE7P5yP7wGy7cXK2oO7RyOhL5NLiqTlBh47XhmIUXuGciXEqYFfBQ==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@esbuild/freebsd-x64@0.28.1':
+    resolution: {integrity: sha512-i7dZ9vQgnvSCzi/rYCXNgtF/U+eKZNJBzu3eTQbRgHnM7tNSizLOkRFAl3qzVc/Op/u5YkHHa4pf/3DOYHthLQ==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [freebsd]
@@ -7975,6 +8268,12 @@ packages:
     cpu: [arm64]
     os: [linux]
 
+  '@esbuild/linux-arm64@0.28.1':
+    resolution: {integrity: sha512-yHs+0uc8+nvEAfAfxrWQKK5peSNzBc4PegcMO0EJ2hT71uA7vB8Ihg2e77R2P7SG5uYjPbHlLLmve4LLLRCf0g==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [linux]
+
   '@esbuild/linux-arm64@0.28.2':
     resolution: {integrity: sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==}
     engines: {node: '>=18'}
@@ -7983,6 +8282,12 @@ packages:
 
   '@esbuild/linux-arm@0.25.12':
     resolution: {integrity: sha512-lPDGyC1JPDou8kGcywY0YILzWlhhnRjdof3UlcoqYmS9El818LLfJJc3PXXgZHrHCAKs/Z2SeZtDJr5MrkxtOw==}
+    engines: {node: '>=18'}
+    cpu: [arm]
+    os: [linux]
+
+  '@esbuild/linux-arm@0.28.1':
+    resolution: {integrity: sha512-qVXBOHQS+d5Y722GwJzJUtOLlX7km3CraOaGormF1pDtPd2C/l1SHRPgjLunLGe51Sh5YYWKMFDyV4SxgMQYTQ==}
     engines: {node: '>=18'}
     cpu: [arm]
     os: [linux]
@@ -7999,6 +8304,12 @@ packages:
     cpu: [ia32]
     os: [linux]
 
+  '@esbuild/linux-ia32@0.28.1':
+    resolution: {integrity: sha512-d1z4ZuP0ajrfz/FhGT4vv278rX8KnPPJx8i5+AtK7TYbx9Le9F1hyzurZpkEyjkGa9dUGhQow4C1NmeGvqxN2w==}
+    engines: {node: '>=18'}
+    cpu: [ia32]
+    os: [linux]
+
   '@esbuild/linux-ia32@0.28.2':
     resolution: {integrity: sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==}
     engines: {node: '>=18'}
@@ -8007,6 +8318,12 @@ packages:
 
   '@esbuild/linux-loong64@0.25.12':
     resolution: {integrity: sha512-h///Lr5a9rib/v1GGqXVGzjL4TMvVTv+s1DPoxQdz7l/AYv6LDSxdIwzxkrPW438oUXiDtwM10o9PmwS/6Z0Ng==}
+    engines: {node: '>=18'}
+    cpu: [loong64]
+    os: [linux]
+
+  '@esbuild/linux-loong64@0.28.1':
+    resolution: {integrity: sha512-M5sRjUVZrkm1OAPR3dlOYzNmN+loZKGVi1VUQGrwuqLcbR6qeAz+famMhjASeH3YVKvZz+zT1jlh/keC3Rj/lg==}
     engines: {node: '>=18'}
     cpu: [loong64]
     os: [linux]
@@ -8023,6 +8340,12 @@ packages:
     cpu: [mips64el]
     os: [linux]
 
+  '@esbuild/linux-mips64el@0.28.1':
+    resolution: {integrity: sha512-mRObBZeHh2OxcBFPWE/FjylkRgZdYuiTR3vaTozquCGOH14iP9oN4x4Ge81CoIDYQrXmIxpFumJBu5MtZpnQJQ==}
+    engines: {node: '>=18'}
+    cpu: [mips64el]
+    os: [linux]
+
   '@esbuild/linux-mips64el@0.28.2':
     resolution: {integrity: sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==}
     engines: {node: '>=18'}
@@ -8031,6 +8354,12 @@ packages:
 
   '@esbuild/linux-ppc64@0.25.12':
     resolution: {integrity: sha512-9meM/lRXxMi5PSUqEXRCtVjEZBGwB7P/D4yT8UG/mwIdze2aV4Vo6U5gD3+RsoHXKkHCfSxZKzmDssVlRj1QQA==}
+    engines: {node: '>=18'}
+    cpu: [ppc64]
+    os: [linux]
+
+  '@esbuild/linux-ppc64@0.28.1':
+    resolution: {integrity: sha512-slScBsMAb3GFDcdrCgLwZtPYRoH2H/youv10QiZyRjmsP48fznoveWytSgCI/R0ZcUgpc0ZhIUEx6LHts8yrfQ==}
     engines: {node: '>=18'}
     cpu: [ppc64]
     os: [linux]
@@ -8047,6 +8376,12 @@ packages:
     cpu: [riscv64]
     os: [linux]
 
+  '@esbuild/linux-riscv64@0.28.1':
+    resolution: {integrity: sha512-kw0owk1o0GFETUJyW0jc0G4Yzs0BHZn0JDZ8JRT088vjJYX777BAs1fDGxAC+q831qOs2DTC96mNsG2opdfyyQ==}
+    engines: {node: '>=18'}
+    cpu: [riscv64]
+    os: [linux]
+
   '@esbuild/linux-riscv64@0.28.2':
     resolution: {integrity: sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==}
     engines: {node: '>=18'}
@@ -8055,6 +8390,12 @@ packages:
 
   '@esbuild/linux-s390x@0.25.12':
     resolution: {integrity: sha512-MsKncOcgTNvdtiISc/jZs/Zf8d0cl/t3gYWX8J9ubBnVOwlk65UIEEvgBORTiljloIWnBzLs4qhzPkJcitIzIg==}
+    engines: {node: '>=18'}
+    cpu: [s390x]
+    os: [linux]
+
+  '@esbuild/linux-s390x@0.28.1':
+    resolution: {integrity: sha512-/lAIjX8aYFRByhh6L5rYtPEDRqa9de/4V/juOXcta5frjvzXO4/sqEtyytse0g3zZFuWu5cDN0MkLz2qRDD2Ag==}
     engines: {node: '>=18'}
     cpu: [s390x]
     os: [linux]
@@ -8071,6 +8412,12 @@ packages:
     cpu: [x64]
     os: [linux]
 
+  '@esbuild/linux-x64@0.28.1':
+    resolution: {integrity: sha512-u/anNYF2mmVOEDwLtnQ1wOr3EZ9sTNGLWrsYGYwHWzGA3Si84IOkHXlbWTD1NB+9/1lcnweYKO54uhxZydNzfA==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [linux]
+
   '@esbuild/linux-x64@0.28.2':
     resolution: {integrity: sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==}
     engines: {node: '>=18'}
@@ -8079,6 +8426,12 @@ packages:
 
   '@esbuild/netbsd-arm64@0.25.12':
     resolution: {integrity: sha512-xXwcTq4GhRM7J9A8Gv5boanHhRa/Q9KLVmcyXHCTaM4wKfIpWkdXiMog/KsnxzJ0A1+nD+zoecuzqPmCRyBGjg==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [netbsd]
+
+  '@esbuild/netbsd-arm64@0.28.1':
+    resolution: {integrity: sha512-oks0DYbLwWMmaakTsCb+zL4E+aHRVLom9IJZOAthMQEPiQmydXHkziYEsGYRx0uNV/IjEKGAV941JzH02pflqw==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [netbsd]
@@ -8095,6 +8448,12 @@ packages:
     cpu: [x64]
     os: [netbsd]
 
+  '@esbuild/netbsd-x64@0.28.1':
+    resolution: {integrity: sha512-aeL6lAnN89Hz43Mlh1G8ARasbuoYvSITDEx0tHh5b7jJnHcssqgjy9Yx430GDpmCa6OyrKoS0aNRjKundRizGg==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [netbsd]
+
   '@esbuild/netbsd-x64@0.28.2':
     resolution: {integrity: sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==}
     engines: {node: '>=18'}
@@ -8103,6 +8462,12 @@ packages:
 
   '@esbuild/openbsd-arm64@0.25.12':
     resolution: {integrity: sha512-fF96T6KsBo/pkQI950FARU9apGNTSlZGsv1jZBAlcLL1MLjLNIWPBkj5NlSz8aAzYKg+eNqknrUJ24QBybeR5A==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [openbsd]
+
+  '@esbuild/openbsd-arm64@0.28.1':
+    resolution: {integrity: sha512-MEFJe5C3R8pwXdZ5Y21oo6m7ePiS0d9pWucn99O/wvyJZChoIQKrQDxKrGeW8F5+T0okTHesAmDeiHDTIq0V/Q==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [openbsd]
@@ -8119,6 +8484,12 @@ packages:
     cpu: [x64]
     os: [openbsd]
 
+  '@esbuild/openbsd-x64@0.28.1':
+    resolution: {integrity: sha512-i/ZLIOafE0Z8cI/XANJAixoJL/uRAoS2xOA3rb0xN+KK0K177cMAsQYkzHtBrtMXAKuAc7HGgcWiZ/sRC1Nxgw==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [openbsd]
+
   '@esbuild/openbsd-x64@0.28.2':
     resolution: {integrity: sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==}
     engines: {node: '>=18'}
@@ -8127,6 +8498,12 @@ packages:
 
   '@esbuild/openharmony-arm64@0.25.12':
     resolution: {integrity: sha512-rm0YWsqUSRrjncSXGA7Zv78Nbnw4XL6/dzr20cyrQf7ZmRcsovpcRBdhD43Nuk3y7XIoW2OxMVvwuRvk9XdASg==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [openharmony]
+
+  '@esbuild/openharmony-arm64@0.28.1':
+    resolution: {integrity: sha512-ge+Z7EXFNt2BO1oAMsVpiQ8EwndV9i1xXerAeTIK7AtPs3bKFXQM7nlRxDSIUIMeueR1CNXxqztLzdNeReKBJg==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [openharmony]
@@ -8143,6 +8520,12 @@ packages:
     cpu: [x64]
     os: [sunos]
 
+  '@esbuild/sunos-x64@0.28.1':
+    resolution: {integrity: sha512-BEjgtECkL3vY+SaSQ6nzVfiALUeFxpawyp8Jmf5PtYhf1Ug40N1h/hxlhts+f1FvSvarEigdxS3BlSMI2PJLcQ==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [sunos]
+
   '@esbuild/sunos-x64@0.28.2':
     resolution: {integrity: sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==}
     engines: {node: '>=18'}
@@ -8151,6 +8534,12 @@ packages:
 
   '@esbuild/win32-arm64@0.25.12':
     resolution: {integrity: sha512-rMmLrur64A7+DKlnSuwqUdRKyd3UE7oPJZmnljqEptesKM8wx9J8gx5u0+9Pq0fQQW8vqeKebwNXdfOyP+8Bsg==}
+    engines: {node: '>=18'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@esbuild/win32-arm64@0.28.1':
+    resolution: {integrity: sha512-lCv9eK/H6ZJWbE7bh2nw54CZ9M2nupBxJcTsdk/QQnWkdSjKGuxmmH8/GWrlT1eMmZfn4dGcCjRte397WqfQXA==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [win32]
@@ -8167,6 +8556,12 @@ packages:
     cpu: [ia32]
     os: [win32]
 
+  '@esbuild/win32-ia32@0.28.1':
+    resolution: {integrity: sha512-zvb/mB2bSCoJOpoCBgYKKpX6YM6mJBlBUVUtVj41DlZJVEB6/0CKlRYxP5wWl1C1ILiCoAU5wZZ4q1P3qeS6Eg==}
+    engines: {node: '>=18'}
+    cpu: [ia32]
+    os: [win32]
+
   '@esbuild/win32-ia32@0.28.2':
     resolution: {integrity: sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==}
     engines: {node: '>=18'}
@@ -8175,6 +8570,12 @@ packages:
 
   '@esbuild/win32-x64@0.25.12':
     resolution: {integrity: sha512-alJC0uCZpTFrSL0CCDjcgleBXPnCrEAhTBILpeAp7M/OFgoqtAetfBzX0xM00MUsVVPpVjlPuMbREqnZCXaTnA==}
+    engines: {node: '>=18'}
+    cpu: [x64]
+    os: [win32]
+
+  '@esbuild/win32-x64@0.28.1':
+    resolution: {integrity: sha512-bm4Mowrv+GXMlpWX++EcXw/iLyd1o3+bJkC2DkWXYVvgZCqD/bSj9ctZeAMC3cIxgjRVR2Dufaiu4YPxr5gW1A==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
@@ -11501,6 +11902,9 @@ packages:
   bl@4.1.0:
     resolution: {integrity: sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==}
 
+  blake3-wasm@2.1.5:
+    resolution: {integrity: sha512-F1+K8EbfOZE49dtoPtmxUQrpXaBIl3ICvasLh+nJta0xkz+9kF/7uet9fLnwKqhDrmj6g+6K3Tw9yQPUg2ka5g==}
+
   boolbase@1.0.0:
     resolution: {integrity: sha512-JZOSA7Mo9sNGB8+UjSgzdLtokWAky1zbztM3WRLCbZ70/3cTANmQmOdR7y2g+J0e2WXywy1yS468tY+IruqEww==}
 
@@ -12403,6 +12807,11 @@ packages:
 
   esbuild@0.25.12:
     resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
+    engines: {node: '>=18'}
+    hasBin: true
+
+  esbuild@0.28.1:
+    resolution: {integrity: sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -13839,6 +14248,10 @@ packages:
     resolution: {integrity: sha512-VP79XUPxV2CigYP3jWwAUFSku2aKqBH7uTAapFWCBqutsbmDo96KY5o8uh6U+/YSIn5OxJnXp73beVkpqMIGhA==}
     engines: {node: '>=18'}
 
+  miniflare@5.20260921.0-alpha:
+    resolution: {integrity: sha512-vHH/unOYvV2jA1Q9SdkmzrQhhMoksdwg5jegu6ZeKaaRzgxZhVbt1NdTpQjHF2VTgiBjgP8SiUlUMfruB3N3SQ==}
+    engines: {node: '>=22.0.0'}
+
   miniflare@5.20261113.0-beta:
     resolution: {integrity: sha512-Kg+SarKNSn0lkhR88OHI29rIXJvmKs/c9hmxFXvEqK1J9aHu+AFl6CdaBq/k3iOTyMbm2p4h1HGLs7vXaLYMWA==}
     engines: {node: '>=22.12.0'}
@@ -14258,6 +14671,9 @@ packages:
   path-scurry@3.0.3:
     resolution: {integrity: sha512-Ie3c3F+7WJOUCr0r8V8uEunY5Sj4PGFDoBZvFw7JmHJs/+H5GZK+GsIM8tHMcZy7c27Zj+U1NOcVzqlC7tBJpg==}
     engines: {node: 18 || 20 || >=22}
+
+  path-to-regexp@6.3.0:
+    resolution: {integrity: sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ==}
 
   path-to-regexp@9.0.1:
     resolution: {integrity: sha512-chr6hUVY0v3a2i2VfLvSNuMYXG31fKOc/eTay7y1JqemLvtnHhCY7l6VoF83Q6OZOHajiEOD+P68nn5myU0R7g==}
@@ -15546,6 +15962,9 @@ packages:
     resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
+  unenv@2.0.0-rc.24:
+    resolution: {integrity: sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==}
+
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
     engines: {node: '>=18'}
@@ -15766,10 +16185,25 @@ packages:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
 
+  workerd@1.20260921.1:
+    resolution: {integrity: sha512-4HyG7G1W4ksa6tUZ8bV2jxDRWuL5PXnHm9+Z1sjFPb9OZNoYtXz4y7QQRh4ibi0BF/lOmlAVjbhkUqsAVZuUKA==}
+    engines: {node: '>=16'}
+    hasBin: true
+
   workerd@1.20261113.1:
     resolution: {integrity: sha512-FJP8Bm1jiiJTE2xpSIhT9JkMaKzU54y9Jk0q7n3BLWyWdUNsn35QGCqARcqXGwO3FGkvahhYqUEG2bJzlgcfhw==}
     engines: {node: '>=16'}
     hasBin: true
+
+  wrangler@4.137.0:
+    resolution: {integrity: sha512-vq2JmxkvwOjnsMUejQwd89/EK6u1d20OMlGUVVmb55gVi2zSBKp2rvmxUiPqrSEntK8NwzpTF3DQ/S2I9/TLsg==}
+    engines: {node: '>=22.0.0'}
+    hasBin: true
+    peerDependencies:
+      '@cloudflare/workers-types': ^5.20260921.1
+    peerDependenciesMeta:
+      '@cloudflare/workers-types':
+        optional: true
 
   wrap-ansi@10.0.2:
     resolution: {integrity: sha512-6OLRNZqRntVGBm26ghZ5eZhCuWWyOkRCSn8XsOIuq5stpCE/tjLbdozd93naILZig0lmD8ANfRwnhn0DLeXGlg==}
@@ -16753,6 +17187,67 @@ snapshots:
       - webpack-cli
       - zod
 
+  '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)':
+    dependencies:
+      '@babel/parser': 8.1.5
+      '@babel/traverse': 8.1.5
+      '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/prod-server': '@bleedingdev/modern-js-prod-server@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+      '@modern-js/surface-resolution': '@bleedingdev/modern-js-surface-resolution@3.11.3-ultramodern.18'
+      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
+      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@rsbuild/core': 2.3.2(core-js@3.51.0)
+      '@rslib/core': 1.0.7(core-js@3.51.0)(rsbuild-plugin-dts@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.2(core-js@3.51.0))(typescript@7.0.2))(typescript@7.0.2)
+      '@swc/helpers': 0.5.24
+      '@vercel/nft': 1.11.22(supports-color@10.2.2)
+      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.6))(svgo@4.1.0))
+      esbuild: 0.28.2
+      jsonc-parser: 3.3.1
+      rsbuild-plugin-dts: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.2(core-js@3.51.0))(typescript@7.0.2)
+      std-env: 4.3.0
+      typescript: 7.0.2
+    optionalDependencies:
+      '@effect/tsgo': 0.73.2
+      '@loadable/component': 5.16.7(react@19.3.1)
+      '@modern-js/runtime-renderer-extensions': '@bleedingdev/modern-js-runtime-renderer-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      react: 19.3.1
+      tsrs: 7.1.0-beta.tsrs3
+    transitivePeerDependencies:
+      - '@microsoft/api-extractor'
+      - '@minify-html/node'
+      - '@module-federation/runtime-tools'
+      - '@napi-rs/image'
+      - '@parcel/css'
+      - '@rsbuild/plugin-react'
+      - '@rsbuild/plugin-svgr'
+      - '@rspack/core'
+      - '@swc/css'
+      - '@swc/html'
+      - '@types/react'
+      - clean-css
+      - core-js
+      - csso
+      - imagemin
+      - lightningcss
+      - react-dom
+      - react-helmet-async
+      - react-router
+      - react-server-dom-rspack
+      - rollup
+      - rsbuild-plugin-rsc
+      - sharp
+      - supports-color
+      - svgo
+      - uglify-js
+      - webpack
+      - webpack-cli
+      - zod
+
   '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(56ae6e5d6b404ebc641987c0c1d3e4f0)':
     dependencies:
       '@babel/parser': 8.1.5
@@ -16875,88 +17370,27 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)':
-    dependencies:
-      '@babel/parser': 8.1.5
-      '@babel/traverse': 8.1.5
-      '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
-      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
-      '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/prod-server': '@bleedingdev/modern-js-prod-server@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/surface-resolution': '@bleedingdev/modern-js-surface-resolution@3.11.3-ultramodern.18'
-      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
-      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
-      '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@rslib/core': 1.0.7(core-js@3.51.0)(rsbuild-plugin-dts@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.2(core-js@3.51.0))(typescript@7.0.2))(typescript@7.0.2)
-      '@swc/helpers': 0.5.24
-      '@vercel/nft': 1.11.22(supports-color@10.2.2)
-      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.6))(svgo@4.1.0))
-      esbuild: 0.28.2
-      jsonc-parser: 3.3.1
-      rsbuild-plugin-dts: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz(@rsbuild/core@2.3.2(core-js@3.51.0))(typescript@7.0.2)
-      std-env: 4.3.0
-      typescript: 7.0.2
-    optionalDependencies:
-      '@effect/tsgo': 0.73.2
-      '@loadable/component': 5.16.7(react@19.3.1)
-      '@modern-js/runtime-renderer-extensions': '@bleedingdev/modern-js-runtime-renderer-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      react: 19.3.1
-      tsrs: 7.1.0-beta.tsrs3
-    transitivePeerDependencies:
-      - '@microsoft/api-extractor'
-      - '@minify-html/node'
-      - '@module-federation/runtime-tools'
-      - '@napi-rs/image'
-      - '@parcel/css'
-      - '@rsbuild/plugin-react'
-      - '@rsbuild/plugin-svgr'
-      - '@rspack/core'
-      - '@swc/css'
-      - '@swc/html'
-      - '@types/react'
-      - clean-css
-      - core-js
-      - csso
-      - imagemin
-      - lightningcss
-      - react-dom
-      - react-helmet-async
-      - react-router
-      - react-server-dom-rspack
-      - rollup
-      - rsbuild-plugin-rsc
-      - sharp
-      - supports-color
-      - svgo
-      - uglify-js
-      - webpack
-      - webpack-cli
-      - zod
-
-  '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)':
+  '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643)':
     dependencies:
       '@babel/parser': 8.1.5
       '@babel/traverse': 8.1.5
       '@babel/types': 8.1.2
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
-      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.4))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/i18n-utils': '@bleedingdev/modern-js-i18n-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-data-loader': '@bleedingdev/modern-js-plugin-data-loader@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/prod-server': '@bleedingdev/modern-js-prod-server@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+      '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
       '@swc/core': 1.16.22(@swc/helpers@0.5.24)
       '@swc/helpers': 0.5.24
-      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.6))(svgo@4.1.0))
+      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.4))(svgo@4.1.0))
       es-module-lexer: 3.0.5
       esbuild: 0.28.2
       flatted: 3.4.4
@@ -17007,27 +17441,27 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643)':
+  '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)':
     dependencies:
       '@babel/parser': 8.1.5
       '@babel/traverse': 8.1.5
       '@babel/types': 8.1.2
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
-      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.4))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/i18n-utils': '@bleedingdev/modern-js-i18n-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-data-loader': '@bleedingdev/modern-js-plugin-data-loader@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/prod-server': '@bleedingdev/modern-js-prod-server@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
+      '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
       '@swc/core': 1.16.22(@swc/helpers@0.5.24)
       '@swc/helpers': 0.5.24
-      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.4))(svgo@4.1.0))
+      compression-webpack-plugin: 12.0.0(webpack@5.112.2(@swc/core@1.16.22(@swc/helpers@0.5.24))(clean-css@5.3.3)(cssnano@9.9.0(postcss@8.5.34))(csso@5.0.5)(esbuild@0.28.2)(html-minifier-terser@7.2.0)(lightningcss@1.33.0)(postcss@8.5.34)(sharp@0.35.5(@types/node@26.6.6))(svgo@4.1.0))
       es-module-lexer: 3.0.5
       esbuild: 0.28.2
       flatted: 3.4.4
@@ -17546,9 +17980,9 @@ snapshots:
       '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
       react: 19.3.1
 
-  '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)':
+  '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643)'
       '@modern-js/i18n-runtime-extensions': '@bleedingdev/modern-js-i18n-runtime-extensions@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-i18n': '@bleedingdev/modern-js-plugin-i18n@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -17566,9 +18000,9 @@ snapshots:
       - react-i18next
       - react-router
 
-  '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)':
+  '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
       '@modern-js/i18n-runtime-extensions': '@bleedingdev/modern-js-i18n-runtime-extensions@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin-i18n': '@bleedingdev/modern-js-plugin-i18n@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -17794,12 +18228,12 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(5cdc948f6e4a4cf59edeb69ace0b972e)':
+  '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(99d63304b7d2e6df464275167d444408)':
     dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/plugin-bff': '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(8b7a6a191337a48750a79805fedc3558)'
+      '@modern-js/plugin-bff': '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(894571bc7ca528d71df4d50d9a6d9e16)'
       '@modern-js/plugin-bff-extensions': '@bleedingdev/modern-js-plugin-bff-extensions@3.11.3-ultramodern.18(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
@@ -18029,18 +18463,18 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(8b7a6a191337a48750a79805fedc3558)':
+  '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.18(894571bc7ca528d71df4d50d9a6d9e16)':
     dependencies:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.22(@swc/helpers@0.5.24)
       qs: 6.17.1
       type-is: 3.0.0
     optionalDependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
     transitivePeerDependencies:
       - '@effect/tsgo'
       - '@loadable/component'
@@ -18200,30 +18634,6 @@ snapshots:
       - react-helmet-async
       - react-router
 
-  '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(0829dd091bac9be3915725542e9bd4c5)':
-    dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
-      '@modern-js/i18n-runtime-extensions': '@bleedingdev/modern-js-i18n-runtime-extensions@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
-      '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
-      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
-      '@swc/helpers': 0.5.24
-      '@tanstack/react-router': https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@tanstack/router-core': https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-    transitivePeerDependencies:
-      - '@module-federation/runtime-tools'
-      - '@rsbuild/core'
-      - '@types/react'
-      - core-js
-      - i18next
-      - react-helmet-async
-      - react-router
-
   '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(4139ca8271e47be6597ac753632401cc)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(e1e33fa96c3adc3e4ca8bd2adf07fb6c)'
@@ -18275,6 +18685,30 @@ snapshots:
   '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(5a3f046b9a04aa55646a8868d4d5d526)':
     dependencies:
       '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(3402de8e644c786e79c9504a696d7643)'
+      '@modern-js/i18n-runtime-extensions': '@bleedingdev/modern-js-i18n-runtime-extensions@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
+      '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
+      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@swc/helpers': 0.5.24
+      '@tanstack/react-router': https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/tanstack-react-router-1.170.46.tgz(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@tanstack/router-core': https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - '@module-federation/runtime-tools'
+      - '@rsbuild/core'
+      - '@types/react'
+      - core-js
+      - i18next
+      - react-helmet-async
+      - react-router
+
+  '@bleedingdev/modern-js-plugin-tanstack@3.11.3-ultramodern.18(f19e438492e7509c5cc477bea12a68b4)':
+    dependencies:
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
       '@modern-js/i18n-runtime-extensions': '@bleedingdev/modern-js-i18n-runtime-extensions@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
@@ -18612,6 +19046,49 @@ snapshots:
       - webpack-cli
       - zod
 
+  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)':
+    dependencies:
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
+      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@swc/helpers': 0.5.24
+    transitivePeerDependencies:
+      - '@effect/tsgo'
+      - '@loadable/component'
+      - '@microsoft/api-extractor'
+      - '@minify-html/node'
+      - '@modern-js/runtime-renderer-extensions'
+      - '@module-federation/runtime-tools'
+      - '@napi-rs/image'
+      - '@parcel/css'
+      - '@rsbuild/core'
+      - '@rsbuild/plugin-react'
+      - '@rsbuild/plugin-svgr'
+      - '@rspack/core'
+      - '@swc/css'
+      - '@swc/html'
+      - '@types/react'
+      - clean-css
+      - core-js
+      - csso
+      - imagemin
+      - lightningcss
+      - react
+      - react-dom
+      - react-helmet-async
+      - react-router
+      - react-server-dom-rspack
+      - rollup
+      - rsbuild-plugin-dts
+      - rsbuild-plugin-rsc
+      - sharp
+      - supports-color
+      - svgo
+      - tsrs
+      - uglify-js
+      - webpack
+      - webpack-cli
+      - zod
+
   '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(56ae6e5d6b404ebc641987c0c1d3e4f0)':
     dependencies:
       '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(56ae6e5d6b404ebc641987c0c1d3e4f0)'
@@ -18698,11 +19175,19 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)':
+  '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)':
     dependencies:
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
+      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/helpers': 0.5.24
+      connect-history-api-fallback: 2.0.0
+      http-compression: 1.2.0
+      minimatch: 11.0.11
+      path-to-regexp: 9.0.1
+      ws: 8.23.1
     transitivePeerDependencies:
       - '@effect/tsgo'
       - '@loadable/component'
@@ -18719,6 +19204,7 @@ snapshots:
       - '@swc/css'
       - '@swc/html'
       - '@types/react'
+      - bufferutil
       - clean-css
       - core-js
       - csso
@@ -18737,15 +19223,16 @@ snapshots:
       - svgo
       - tsrs
       - uglify-js
+      - utf-8-validate
       - webpack
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)':
+  '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)':
     dependencies:
       '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(209bd7c347529cebb618ab5ce4b8a6ff)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/helpers': 0.5.24
@@ -18900,59 +19387,6 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-server@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)':
-    dependencies:
-      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
-      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
-      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
-      '@swc/helpers': 0.5.24
-      connect-history-api-fallback: 2.0.0
-      http-compression: 1.2.0
-      minimatch: 11.0.11
-      path-to-regexp: 9.0.1
-      ws: 8.23.1
-    transitivePeerDependencies:
-      - '@effect/tsgo'
-      - '@loadable/component'
-      - '@microsoft/api-extractor'
-      - '@minify-html/node'
-      - '@modern-js/runtime-renderer-extensions'
-      - '@module-federation/runtime-tools'
-      - '@napi-rs/image'
-      - '@parcel/css'
-      - '@rsbuild/core'
-      - '@rsbuild/plugin-react'
-      - '@rsbuild/plugin-svgr'
-      - '@rspack/core'
-      - '@swc/css'
-      - '@swc/html'
-      - '@types/react'
-      - bufferutil
-      - clean-css
-      - core-js
-      - csso
-      - imagemin
-      - lightningcss
-      - react
-      - react-dom
-      - react-helmet-async
-      - react-router
-      - react-server-dom-rspack
-      - rollup
-      - rsbuild-plugin-dts
-      - rsbuild-plugin-rsc
-      - sharp
-      - supports-color
-      - svgo
-      - tsrs
-      - uglify-js
-      - utf-8-validate
-      - webpack
-      - webpack-cli
-      - zod
-
   '@bleedingdev/modern-js-surface-resolution@3.11.3-ultramodern.18':
     dependencies:
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
@@ -19037,15 +19471,15 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(4c72fb266c3ce4a5106ba3ef17397c97)':
+  '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(317e9e0e992702376cc66cde0776dfe5)':
     dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(9cc8a418087f84ba531b34724104a057)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(c3442cadbfaae7dcbd38625df8058115)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
-      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.11))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/plugin-bff-build-extensions': '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(4e3b3de19a57364ef332fa95aa779ee4)'
+      '@modern-js/plugin-bff-build-extensions': '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(99d63304b7d2e6df464275167d444408)'
       '@modern-js/renderer-core': '@bleedingdev/modern-js-renderer-core@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))'
       '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -19055,7 +19489,7 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
@@ -19111,15 +19545,15 @@ snapshots:
       - webpack-cli
       - zod
 
-  '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(70c6610b13922163705014ec6a678ead)':
+  '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(4c72fb266c3ce4a5106ba3ef17397c97)':
     dependencies:
-      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e)'
-      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(e0f88b3b75c778d3ce5a68d847e02b47)'
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(9cc8a418087f84ba531b34724104a057)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(c3442cadbfaae7dcbd38625df8058115)'
       '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
-      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.11))(supports-color@10.2.2)(svgo@4.1.0)'
       '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(react@19.3.1)'
       '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/plugin-bff-build-extensions': '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(5cdc948f6e4a4cf59edeb69ace0b972e)'
+      '@modern-js/plugin-bff-build-extensions': '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(4e3b3de19a57364ef332fa95aa779ee4)'
       '@modern-js/renderer-core': '@bleedingdev/modern-js-renderer-core@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))'
       '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
@@ -19129,11 +19563,11 @@ snapshots:
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(core-js@3.51.0)
-      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
       react: 19.3.1
       typescript: 7.0.2
     optionalDependencies:
-      '@modern-js/i18n-integration': '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(13a77c7f9fba3b70101ad6cf3676347e))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
+      '@modern-js/i18n-integration': '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(e1e33fa96c3adc3e4ca8bd2adf07fb6c))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@27.1.5(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
       '@modern-js/renderer-octane': '@bleedingdev/modern-js-renderer-octane@3.11.3-ultramodern.18(d26ba1b5d1671aaff05a11558878b5b2)'
       '@modern-js/renderer-solid': '@bleedingdev/modern-js-renderer-solid@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(i18next@27.1.5(typescript@7.0.2))(solid-js@2.0.1)'
       '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
@@ -19282,6 +19716,80 @@ snapshots:
       typescript: 7.0.2
     optionalDependencies:
       '@modern-js/i18n-integration': '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(e1e33fa96c3adc3e4ca8bd2adf07fb6c))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
+      '@modern-js/renderer-octane': '@bleedingdev/modern-js-renderer-octane@3.11.3-ultramodern.18(d26ba1b5d1671aaff05a11558878b5b2)'
+      '@modern-js/renderer-solid': '@bleedingdev/modern-js-renderer-solid@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(i18next@27.1.5(typescript@7.0.2))(solid-js@2.0.1)'
+      '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
+      '@modern-js/runtime-renderer-extensions': '@bleedingdev/modern-js-runtime-renderer-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@rsbuild/plugin-svgr': 2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2)
+    transitivePeerDependencies:
+      - '@cloudflare/vite-plugin'
+      - '@effect/opentelemetry'
+      - '@effect/tsgo'
+      - '@loadable/component'
+      - '@microsoft/api-extractor'
+      - '@minify-html/node'
+      - '@module-federation/runtime-tools'
+      - '@napi-rs/image'
+      - '@parcel/css'
+      - '@rsbuild/plugin-react'
+      - '@rspack/core'
+      - '@swc/css'
+      - '@swc/helpers'
+      - '@swc/html'
+      - '@types/react'
+      - bufferutil
+      - clean-css
+      - core-js
+      - csso
+      - devcert
+      - effect
+      - esbuild
+      - imagemin
+      - lightningcss
+      - next
+      - react-dom
+      - react-helmet-async
+      - react-router
+      - react-server-dom-rspack
+      - rollup
+      - rsbuild-plugin-dts
+      - rsbuild-plugin-rsc
+      - sharp
+      - supports-color
+      - svgo
+      - tsconfig-paths
+      - tsrs
+      - uglify-js
+      - utf-8-validate
+      - vinext
+      - vite
+      - webpack
+      - webpack-cli
+      - zod
+
+  '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.18(a8dea28bba6d4f09cc8965185f7f3d72)':
+    dependencies:
+      '@modern-js/app-tools': '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829)'
+      '@modern-js/app-tools-extensions': '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.18(484880ab92772f15b1fa927cec4371fa)'
+      '@modern-js/backend-federation-contracts': '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.18'
+      '@modern-js/builder': '@bleedingdev/modern-js-builder@3.11.3-ultramodern.18(@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24)))(@rsbuild/plugin-svgr@2.0.5(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(supports-color@10.2.2)(typescript@7.0.2))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(clean-css@5.3.3)(csso@5.0.5)(esbuild@0.28.2)(lightningcss@1.33.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.5(@types/node@26.6.6))(supports-color@10.2.2)(svgo@4.1.0)'
+      '@modern-js/federation-runtime': '@bleedingdev/modern-js-federation-runtime@3.11.3-ultramodern.18(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(react@19.3.1)'
+      '@modern-js/plugin': '@bleedingdev/modern-js-plugin@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/plugin-bff-build-extensions': '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.18(99d63304b7d2e6df464275167d444408)'
+      '@modern-js/renderer-core': '@bleedingdev/modern-js-renderer-core@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))'
+      '@modern-js/runtime-extensions': '@bleedingdev/modern-js-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.18(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.18(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+      '@modern-js/surface-resolution': '@bleedingdev/modern-js-surface-resolution@3.11.3-ultramodern.18'
+      '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.18(@types/react@19.3.0)'
+      '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.18(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@rsbuild/core': 2.3.2(core-js@3.51.0)
+      '@tanstack/redact': '@bleedingdev/tanstack-redact@0.3.2(next@16.4.6(@babel/core@8.1.2)(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.108.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(less@4.9.1(supports-color@10.2.2))(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))'
+      react: 19.3.1
+      typescript: 7.0.2
+    optionalDependencies:
+      '@modern-js/i18n-integration': '@bleedingdev/modern-js-i18n-integration@3.11.3-ultramodern.18(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.18(5339d8a2fdd5de9122dacc404bf9c829))(@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2))(@rsbuild/core@2.3.2(core-js@3.51.0))(@types/react@19.3.0)(core-js@3.51.0)(i18next@26.4.2(typescript@7.0.2))(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react@19.3.1)'
       '@modern-js/renderer-octane': '@bleedingdev/modern-js-renderer-octane@3.11.3-ultramodern.18(d26ba1b5d1671aaff05a11558878b5b2)'
       '@modern-js/renderer-solid': '@bleedingdev/modern-js-renderer-solid@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@tanstack/router-core@https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz)(i18next@27.1.5(typescript@7.0.2))(solid-js@2.0.1)'
       '@modern-js/runtime': '@bleedingdev/modern-js-runtime@3.11.3-ultramodern.18(@rsbuild/core@2.3.2(core-js@3.51.0))(@rspack/core@2.3.6(@swc/helpers@0.5.24))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(core-js@3.51.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(typescript@7.0.2)'
@@ -19814,16 +20322,39 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
+  '@cloudflare/kv-asset-handler@0.5.0': {}
+
+  '@cloudflare/unenv-preset@2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260921.1)':
+    dependencies:
+      unenv: 2.0.0-rc.24
+    optionalDependencies:
+      workerd: 1.20260921.1
+
+  '@cloudflare/workerd-darwin-64@1.20260921.1':
+    optional: true
+
   '@cloudflare/workerd-darwin-64@1.20261113.1':
+    optional: true
+
+  '@cloudflare/workerd-darwin-arm64@1.20260921.1':
     optional: true
 
   '@cloudflare/workerd-darwin-arm64@1.20261113.1':
     optional: true
 
+  '@cloudflare/workerd-linux-64@1.20260921.1':
+    optional: true
+
   '@cloudflare/workerd-linux-64@1.20261113.1':
     optional: true
 
+  '@cloudflare/workerd-linux-arm64@1.20260921.1':
+    optional: true
+
   '@cloudflare/workerd-linux-arm64@1.20261113.1':
+    optional: true
+
+  '@cloudflare/workerd-windows-64@1.20260921.1':
     optional: true
 
   '@cloudflare/workerd-windows-64@1.20261113.1':
@@ -20061,10 +20592,16 @@ snapshots:
   '@esbuild/aix-ppc64@0.25.12':
     optional: true
 
+  '@esbuild/aix-ppc64@0.28.1':
+    optional: true
+
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
 
   '@esbuild/android-arm64@0.25.12':
+    optional: true
+
+  '@esbuild/android-arm64@0.28.1':
     optional: true
 
   '@esbuild/android-arm64@0.28.2':
@@ -20073,10 +20610,16 @@ snapshots:
   '@esbuild/android-arm@0.25.12':
     optional: true
 
+  '@esbuild/android-arm@0.28.1':
+    optional: true
+
   '@esbuild/android-arm@0.28.2':
     optional: true
 
   '@esbuild/android-x64@0.25.12':
+    optional: true
+
+  '@esbuild/android-x64@0.28.1':
     optional: true
 
   '@esbuild/android-x64@0.28.2':
@@ -20085,10 +20628,16 @@ snapshots:
   '@esbuild/darwin-arm64@0.25.12':
     optional: true
 
+  '@esbuild/darwin-arm64@0.28.1':
+    optional: true
+
   '@esbuild/darwin-arm64@0.28.2':
     optional: true
 
   '@esbuild/darwin-x64@0.25.12':
+    optional: true
+
+  '@esbuild/darwin-x64@0.28.1':
     optional: true
 
   '@esbuild/darwin-x64@0.28.2':
@@ -20097,10 +20646,16 @@ snapshots:
   '@esbuild/freebsd-arm64@0.25.12':
     optional: true
 
+  '@esbuild/freebsd-arm64@0.28.1':
+    optional: true
+
   '@esbuild/freebsd-arm64@0.28.2':
     optional: true
 
   '@esbuild/freebsd-x64@0.25.12':
+    optional: true
+
+  '@esbuild/freebsd-x64@0.28.1':
     optional: true
 
   '@esbuild/freebsd-x64@0.28.2':
@@ -20109,10 +20664,16 @@ snapshots:
   '@esbuild/linux-arm64@0.25.12':
     optional: true
 
+  '@esbuild/linux-arm64@0.28.1':
+    optional: true
+
   '@esbuild/linux-arm64@0.28.2':
     optional: true
 
   '@esbuild/linux-arm@0.25.12':
+    optional: true
+
+  '@esbuild/linux-arm@0.28.1':
     optional: true
 
   '@esbuild/linux-arm@0.28.2':
@@ -20121,10 +20682,16 @@ snapshots:
   '@esbuild/linux-ia32@0.25.12':
     optional: true
 
+  '@esbuild/linux-ia32@0.28.1':
+    optional: true
+
   '@esbuild/linux-ia32@0.28.2':
     optional: true
 
   '@esbuild/linux-loong64@0.25.12':
+    optional: true
+
+  '@esbuild/linux-loong64@0.28.1':
     optional: true
 
   '@esbuild/linux-loong64@0.28.2':
@@ -20133,10 +20700,16 @@ snapshots:
   '@esbuild/linux-mips64el@0.25.12':
     optional: true
 
+  '@esbuild/linux-mips64el@0.28.1':
+    optional: true
+
   '@esbuild/linux-mips64el@0.28.2':
     optional: true
 
   '@esbuild/linux-ppc64@0.25.12':
+    optional: true
+
+  '@esbuild/linux-ppc64@0.28.1':
     optional: true
 
   '@esbuild/linux-ppc64@0.28.2':
@@ -20145,10 +20718,16 @@ snapshots:
   '@esbuild/linux-riscv64@0.25.12':
     optional: true
 
+  '@esbuild/linux-riscv64@0.28.1':
+    optional: true
+
   '@esbuild/linux-riscv64@0.28.2':
     optional: true
 
   '@esbuild/linux-s390x@0.25.12':
+    optional: true
+
+  '@esbuild/linux-s390x@0.28.1':
     optional: true
 
   '@esbuild/linux-s390x@0.28.2':
@@ -20157,10 +20736,16 @@ snapshots:
   '@esbuild/linux-x64@0.25.12':
     optional: true
 
+  '@esbuild/linux-x64@0.28.1':
+    optional: true
+
   '@esbuild/linux-x64@0.28.2':
     optional: true
 
   '@esbuild/netbsd-arm64@0.25.12':
+    optional: true
+
+  '@esbuild/netbsd-arm64@0.28.1':
     optional: true
 
   '@esbuild/netbsd-arm64@0.28.2':
@@ -20169,10 +20754,16 @@ snapshots:
   '@esbuild/netbsd-x64@0.25.12':
     optional: true
 
+  '@esbuild/netbsd-x64@0.28.1':
+    optional: true
+
   '@esbuild/netbsd-x64@0.28.2':
     optional: true
 
   '@esbuild/openbsd-arm64@0.25.12':
+    optional: true
+
+  '@esbuild/openbsd-arm64@0.28.1':
     optional: true
 
   '@esbuild/openbsd-arm64@0.28.2':
@@ -20181,10 +20772,16 @@ snapshots:
   '@esbuild/openbsd-x64@0.25.12':
     optional: true
 
+  '@esbuild/openbsd-x64@0.28.1':
+    optional: true
+
   '@esbuild/openbsd-x64@0.28.2':
     optional: true
 
   '@esbuild/openharmony-arm64@0.25.12':
+    optional: true
+
+  '@esbuild/openharmony-arm64@0.28.1':
     optional: true
 
   '@esbuild/openharmony-arm64@0.28.2':
@@ -20193,10 +20790,16 @@ snapshots:
   '@esbuild/sunos-x64@0.25.12':
     optional: true
 
+  '@esbuild/sunos-x64@0.28.1':
+    optional: true
+
   '@esbuild/sunos-x64@0.28.2':
     optional: true
 
   '@esbuild/win32-arm64@0.25.12':
+    optional: true
+
+  '@esbuild/win32-arm64@0.28.1':
     optional: true
 
   '@esbuild/win32-arm64@0.28.2':
@@ -20205,10 +20808,16 @@ snapshots:
   '@esbuild/win32-ia32@0.25.12':
     optional: true
 
+  '@esbuild/win32-ia32@0.28.1':
+    optional: true
+
   '@esbuild/win32-ia32@0.28.2':
     optional: true
 
   '@esbuild/win32-x64@0.25.12':
+    optional: true
+
+  '@esbuild/win32-x64@0.28.1':
     optional: true
 
   '@esbuild/win32-x64@0.28.2':
@@ -23430,6 +24039,8 @@ snapshots:
       inherits: 2.0.4
       readable-stream: 3.6.2
 
+  blake3-wasm@2.1.5: {}
+
   boolbase@1.0.0: {}
 
   brace-expansion@1.1.21:
@@ -24336,6 +24947,35 @@ snapshots:
       '@esbuild/win32-arm64': 0.25.12
       '@esbuild/win32-ia32': 0.25.12
       '@esbuild/win32-x64': 0.25.12
+
+  esbuild@0.28.1:
+    optionalDependencies:
+      '@esbuild/aix-ppc64': 0.28.1
+      '@esbuild/android-arm': 0.28.1
+      '@esbuild/android-arm64': 0.28.1
+      '@esbuild/android-x64': 0.28.1
+      '@esbuild/darwin-arm64': 0.28.1
+      '@esbuild/darwin-x64': 0.28.1
+      '@esbuild/freebsd-arm64': 0.28.1
+      '@esbuild/freebsd-x64': 0.28.1
+      '@esbuild/linux-arm': 0.28.1
+      '@esbuild/linux-arm64': 0.28.1
+      '@esbuild/linux-ia32': 0.28.1
+      '@esbuild/linux-loong64': 0.28.1
+      '@esbuild/linux-mips64el': 0.28.1
+      '@esbuild/linux-ppc64': 0.28.1
+      '@esbuild/linux-riscv64': 0.28.1
+      '@esbuild/linux-s390x': 0.28.1
+      '@esbuild/linux-x64': 0.28.1
+      '@esbuild/netbsd-arm64': 0.28.1
+      '@esbuild/netbsd-x64': 0.28.1
+      '@esbuild/openbsd-arm64': 0.28.1
+      '@esbuild/openbsd-x64': 0.28.1
+      '@esbuild/openharmony-arm64': 0.28.1
+      '@esbuild/sunos-x64': 0.28.1
+      '@esbuild/win32-arm64': 0.28.1
+      '@esbuild/win32-ia32': 0.28.1
+      '@esbuild/win32-x64': 0.28.1
 
   esbuild@0.28.2:
     optionalDependencies:
@@ -25828,6 +26468,19 @@ snapshots:
 
   mimic-function@5.0.1: {}
 
+  miniflare@5.20260921.0-alpha(@types/node@26.6.6):
+    dependencies:
+      '@cspotcode/source-map-support': 0.8.1
+      sharp: 0.35.5(@types/node@26.6.6)
+      undici: 7.30.1
+      workerd: 1.20260921.1
+      ws: 8.23.0
+      youch: 4.1.0-beta.10
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - utf-8-validate
+
   miniflare@5.20261113.0-beta(@types/node@26.6.3):
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
@@ -26541,6 +27194,8 @@ snapshots:
     dependencies:
       lru-cache: 11.5.3
       minipass: 7.1.3
+
+  path-to-regexp@6.3.0: {}
 
   path-to-regexp@9.0.1: {}
 
@@ -27523,7 +28178,6 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 26.6.6
-    optional: true
 
   shebang-command@2.0.0:
     dependencies:
@@ -28002,6 +28656,10 @@ snapshots:
 
   undici@8.14.1: {}
 
+  unenv@2.0.0-rc.24:
+    dependencies:
+      pathe: 2.0.3
+
   unicorn-magic@0.3.0: {}
 
   universalify@2.0.1: {}
@@ -28435,6 +29093,14 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
+  workerd@1.20260921.1:
+    optionalDependencies:
+      '@cloudflare/workerd-darwin-64': 1.20260921.1
+      '@cloudflare/workerd-darwin-arm64': 1.20260921.1
+      '@cloudflare/workerd-linux-64': 1.20260921.1
+      '@cloudflare/workerd-linux-arm64': 1.20260921.1
+      '@cloudflare/workerd-windows-64': 1.20260921.1
+
   workerd@1.20261113.1:
     optionalDependencies:
       '@cloudflare/workerd-darwin-64': 1.20261113.1
@@ -28442,6 +29108,24 @@ snapshots:
       '@cloudflare/workerd-linux-64': 1.20261113.1
       '@cloudflare/workerd-linux-arm64': 1.20261113.1
       '@cloudflare/workerd-windows-64': 1.20261113.1
+
+  wrangler@4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.6):
+    dependencies:
+      '@cloudflare/kv-asset-handler': 0.5.0
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260921.1)
+      blake3-wasm: 2.1.5
+      esbuild: 0.28.1
+      miniflare: 5.20260921.0-alpha(@types/node@26.6.6)
+      path-to-regexp: 6.3.0
+      unenv: 2.0.0-rc.24
+      workerd: 1.20260921.1
+    optionalDependencies:
+      '@cloudflare/workers-types': 5.20260923.1
+      fsevents: 2.3.3
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - utf-8-validate
 
   wrap-ansi@10.0.2:
     dependencies:

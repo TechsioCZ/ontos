@@ -163,6 +163,24 @@
       }
     },
     {
+      "id": "commerce-market-catalog-contracts",
+      "package": "@app/commerce-market-catalog-contracts",
+      "path": "packages/commerce-market-catalog-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-market-catalog.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-market-catalog",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-market-catalog"
+          ]
+        }
+      }
+    },
+    {
       "id": "email-delivery",
       "package": "@app/email-delivery",
       "path": "packages/email-delivery",
@@ -212,6 +230,24 @@
           "tier": "tier-2-vertical",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#communications"
+          ]
+        }
+      }
+    },
+    {
+      "id": "tax-contracts",
+      "package": "@app/tax-contracts",
+      "path": "packages/tax-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/tax.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#tax",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#tax"
           ]
         }
       }
@@ -1274,6 +1310,42 @@
           "tier": "tier-2-vertical",
           "references": [
             "docs/super-app-rfc-adr/blast-radius.md#commerce-search"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel-publication-contracts",
+      "package": "@app/channel-publication-contracts",
+      "path": "packages/channel-publication-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/channel-publication.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#channel-publication",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#channel-publication"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel-publication",
+      "package": "@app/channel-publication",
+      "path": "verticals/channel-publication",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/channel-publication.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#channel-publication",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#channel-publication"
           ]
         }
       }

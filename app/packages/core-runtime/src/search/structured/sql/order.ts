@@ -68,7 +68,15 @@ import type {
   StructuredTextProbes,
 } from './candidates.ts';
 import type { StructuredCountColumn, StructuredCountRow } from './counts.ts';
-import { structuredCountColumn, structuredCountExpressions, structuredTermsCountRelations } from './counts.ts';
+import {
+  STRUCTURED_RESULT_SIZE,
+  structuredCountColumn,
+  structuredCountExpressions,
+  structuredRangeCountRelations,
+  structuredReadsResultSize,
+  structuredResultSizeSql,
+  structuredTermsCountRelations,
+} from './counts.ts';
 import {
   STRUCTURED_MATCHED_PATH,
   structuredAggSql,
@@ -98,8 +106,9 @@ import {
  * the client restarts. The total and the counts are taken over the complete visible population in
  * the same snapshot, never over the seek. The details statement then reads, for the
  * rows of the page only, their member paths: matched members, the evidence path with its leaf
- * bits and vectors, the probed codes of the matched paths and the occurrence rows. Nothing of a
- * member or an occurrence is read for an entry outside the page.
+ * bits and vectors, the probed codes of the matched paths and the occurrence rows, and, only when
+ * the request includes them, the boosts and buries that apply to each row. Nothing of a member or
+ * an occurrence is read for an entry outside the page.
  */
 
 const RELEVANCE = 'relevance';
@@ -432,12 +441,12 @@ const fieldScoreSql = ({ compiled }: StructuredSqlPlan, text: ScoreText): SQL =>
   return sql`(case ${sql.join(clauses, SQL_SPACE)} else 0 end)`;
 };
 
-const selectorApplies = (
-  plan: StructuredSqlPlan,
-  selector: Exclude<ResolvedRankAdjustment, { readonly kind: 'pin' }>['selector'],
-): SQL =>
+type RankSelector = Exclude<ResolvedRankAdjustment, { readonly kind: 'pin' }>['selector'];
+
+/** A term selector holds on a matched path (`termHolds`); a resource selector on the entry `d` itself. */
+const selectorApplies = (selector: RankSelector, termHolds: (valueKey: string) => SQL): SQL =>
   selector.kind === TERM
-    ? structuredSelectorColumn(plan, RESULT, selector.valueKey)
+    ? termHolds(selector.valueKey)
     : sql`d.resource_id = any(${structuredTextArray(selector.resourceIds)})`;
 
 /** Boosts minus buries of the adjustments that apply, clamped. Pins are not part of the sum. */
@@ -447,7 +456,10 @@ const adjustmentSql = (plan: StructuredSqlPlan, order: RelevanceOrder): SQL => {
       return [];
     }
     const amount = adjustment.kind === BOOST ? adjustment.amount : -adjustment.amount;
-    return [sql`(case when ${selectorApplies(plan, adjustment.selector)} then ${amount}::integer else 0 end)`];
+    const applies = selectorApplies(adjustment.selector, (valueKey) =>
+      structuredSelectorColumn(plan, RESULT, valueKey),
+    );
+    return [sql`(case when ${applies} then ${amount}::integer else 0 end)`];
   });
   const limit = structuredSqlInteger(STRUCTURED_MAX_ADJUSTMENT);
   return terms.length === 0 ? SQL_ZERO : sql`greatest(-${limit}, least(${limit}, ${sql.join(terms, SQL_PLUS)}))`;
@@ -715,7 +727,11 @@ export const structuredPageRelations = (plan: StructuredSqlPlan): readonly SQL[]
     relation('paths', structuredPathsSql(plan, { details: false })),
     relation('agg', structuredAggSql(plan)),
     relation('result', structuredResultSql(plan)),
+    ...(structuredReadsResultSize(plan.compiled, plan.window.include.total)
+      ? [relation(STRUCTURED_RESULT_SIZE, structuredResultSizeSql())]
+      : []),
     ...structuredTermsCountRelations(plan).map(({ body, name }) => relation(name, body)),
+    ...structuredRangeCountRelations(plan).map(({ body, name }) => relation(name, body)),
     relation('ranked', structuredRankedSql(plan)),
     ...(after === undefined ? [] : [relation('anchor', anchorSql(after.key.rowId))]),
     relation('page', structuredPageSql(plan)),
@@ -729,7 +745,7 @@ export const structuredPageRelations = (plan: StructuredSqlPlan): readonly SQL[]
  */
 export const structuredPageStatement = (plan: StructuredSqlPlan): SQL => {
   const { compiled, visibility, window } = plan;
-  const total = window.include.total ? sql`(select count(*) from result)::integer` : SQL_NULL_INTEGER;
+  const total = window.include.total ? sql`(select n from ${sql.raw(STRUCTURED_RESULT_SIZE)})` : SQL_NULL_INTEGER;
   const counts = structuredCountExpressions(plan).map(
     (expression, index) => sql`${expression} as ${sql.raw(structuredCountColumn(index))}`,
   );
@@ -926,6 +942,32 @@ const detailMembersSql = (
   return sql`(select coalesce(jsonb_agg(${member} order by p.ordinal), ${SQL_EMPTY_JSON}) from paths p cross join lateral (select m.* from ${searchStructuredMembers} m where m.entry_id = p.entry_id and m.ordinal = p.ordinal offset 0) m where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and (p.ordinal = ev.ordinal or ${withOccurrences} or ${competing}))`;
 };
 
+/**
+ * The indexes in `order.adjustments` of the boosts and buries whose selector holds for the page row, ascending, by the
+ * predicates `adjustmentSql` ranks with: a term selector on a matched path of the row (the `agg` reading of `s<n>`), a
+ * resource selector on the row. Only a request that includes adjustments reads them.
+ */
+const detailAdjustmentsSql = (plan: StructuredSqlPlan): SQL => {
+  const { order } = plan.compiled;
+  const applied =
+    order.kind === RELEVANCE
+      ? order.adjustments.flatMap((adjustment, index) => {
+          if (adjustment.kind === PIN) {
+            return [];
+          }
+          const applies = selectorApplies(
+            adjustment.selector,
+            (valueKey) =>
+              sql`exists (select 1 from paths p where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and ${structuredSelectorColumn(plan, 'p', valueKey)})`,
+          );
+          return [sql`case when ${applies} then ${structuredSqlInteger(index)} end`];
+        })
+      : [];
+  return applied.length === 0
+    ? SQL_EMPTY_JSON
+    : sql`to_jsonb(array_remove(array[${structuredSqlList(applied)}]::integer[], null))`;
+};
+
 const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
   const { compiled, scope, window } = plan;
   const caller = structuredCallerColumns(plan, 'd');
@@ -938,14 +980,16 @@ const detailObjectSql = (plan: StructuredSqlPlan): SQL => {
   const document = lexical
     ? vectorsSql(caller, operands, {
         entry: sql`d.entry_id`,
-        inline: sql`e.lex_full`,
+        inline: sql`d.lex_full`,
         kind: STRUCTURED_VECTOR_FULL,
         member: SQL_ZERO,
         prefixLength: structuredScopePrefix(scope.scopeId).length,
-        segmented: sql`e.segmented`,
+        segmented: sql`d.segmented`,
       })
     : SQL_EMPTY_JSON;
-  return sql`jsonb_build_object('codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(e.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
+  const adjustments =
+    window.include.adjustments === true ? sql`'adjustments', ${detailAdjustmentsSql(plan)}, ` : sql.empty();
+  return sql`jsonb_build_object(${adjustments}'codePrefix', ${prefixHitSql(plan)}, 'codeOccurrences', exists (select 1 from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'code' offset 0), 'codes', ${detailCodesSql(plan)}, 'document', ${document}, 'documentSpans', to_jsonb(d.role_spans), 'entryId', d.entry_id, 'evidence', case when ev.ordinal is null then null else jsonb_build_object('bits', to_jsonb(ev.bits), 'ordinal', ev.ordinal) end, 'matchedMembers', ${matchedMembers}, 'members', ${detailMembersSql(plan, caller, operands)}, 'occurrenceRoles', (select coalesce(jsonb_agg(distinct o.field_role), ${SQL_EMPTY_JSON}) from ${searchStructuredOccurrences} o where o.entry_id = d.entry_id and o.target_kind = 'field'), 'occurrences', ${detailOccurrencesSql(plan)})`;
 };
 
 /**
@@ -961,12 +1005,13 @@ export const structuredPageDetailsStatement = (plan: StructuredSqlPlan, entryIds
   const prefixCodes = codes !== undefined && codes.prefixes.length > 0 ? codes : undefined;
   const relations = [
     ...(codes === undefined ? [] : [relation('code', structuredCodeProbesSql(scope, codes, entryIds))]),
-    relation('doc', structuredDocSql(plan, sql`true`, entryIds)),
+    relation('doc', structuredDocSql(plan, sql`true`, entryIds, true)),
     relation('paths', structuredPathsSql(plan, { details: true })),
     ...(prefixCodes === undefined ? [] : [relation('page_entry', pageEntryCodeSql(plan, prefixCodes), true)]),
   ];
-  // Fetch vectors and spans by page entry, not by scanning and joining the staff corpus.
+  // The entry's text vector and spans come from `doc`, which already reads the page entries: one
+  // entry read per page row, not two.
   const evidence = sql`left join lateral (select p.ordinal, p.bits from paths p where p.entry_id = d.entry_id and ${STRUCTURED_MATCHED_PATH} and p.text_tier is not null order by p.text_tier, p.ordinal limit 1) ev on true`;
   const source = prefixCodes === undefined ? sql`doc d` : sql`page_entry d`;
-  return sql`with ${structuredSqlList(relations)} select coalesce(jsonb_agg(${detailObjectSql(plan)}), ${SQL_EMPTY_JSON}) as details from ${source} cross join lateral (select e.lex_full, e.segmented, e.role_spans from ${searchStructuredEntries} e where e.entry_id = d.entry_id and ${structuredScopePredicate(scope, 'e')} offset 0) e ${evidence}`;
+  return sql`with ${structuredSqlList(relations)} select coalesce(jsonb_agg(${detailObjectSql(plan)}), ${SQL_EMPTY_JSON}) as details from ${source} ${evidence}`;
 };

@@ -13,7 +13,7 @@ import {
   PricingPurchasingContextSchema,
   PricingUnitBasisSchema,
 } from '@app/pricing-contracts/pricing-decision';
-import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
+import type { PricingLine, PricingNoApplicablePrice } from '@app/pricing-contracts/pricing-decision';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import { pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead } from '../integrations/current-pricing-decision-owner-final-fence.ts';
@@ -22,6 +22,7 @@ import { currentPricingDecisionCustomerContextSubjectAuthorityForIssuer } from '
 import { currentPricingAlternativesRequirements } from '../integrations/pricing-operation-requirements.ts';
 import type {
   CurrentPricingDecisionEvaluationFactoryService,
+  CurrentPricingDecisionEvaluationResult,
   CurrentPricingDecisionResolvedEvaluation,
 } from './current-pricing-decision-evaluation.service.ts';
 import { CurrentPricingDecisionEvaluationFactory } from './current-pricing-decision-evaluation.service.ts';
@@ -53,6 +54,51 @@ const catalogBoundary = ({ catalog }: PricingLine) =>
   catalog.evidence.validUntil === undefined
     ? undefined
     : DateTime.formatIso(DateTime.makeUnsafe(catalog.evidence.validUntil));
+
+/** One canonical text form of an owner's instant, so instants of different owners compare as text. */
+const canonicalInstant = (instant: string) =>
+  Option.getOrUndefined(Option.map(DateTime.make(instant), DateTime.formatIso));
+
+/** When the evaluation proved the absence: the instant its owner proofs were verified together. */
+const provenAt = ({ proof }: PricingNoApplicablePrice) => canonicalInstant(proof.currentness.verifiedAt);
+
+/** The owner material an absence rests on, by identity and revision only: equal when nothing of it changed. */
+const absenceMaterial = ({ proof }: PricingNoApplicablePrice) =>
+  proof.currentness.materialBindings
+    .map(({ exactPredicateRef, identityRef, kind, revisionRef }) =>
+      [kind, identityRef, exactPredicateRef, revisionRef].join('\u0000'),
+    )
+    .toSorted()
+    .join('\u0001');
+
+/**
+ * Every instant at which an absence may end: a price of its exact key starting, or any other material of its proof
+ * (Catalog handoff, currency support) changing.
+ */
+const absenceBoundaries = ({ lookups, proof }: PricingNoApplicablePrice) => [
+  ...proof.currentness.materialBindings.map(
+    ({ completenessEvidence }) => completenessEvidence.nextApplicabilityBoundary,
+  ),
+  ...lookups.flatMap(({ lookup, status }) => {
+    if (status !== 'ABSENT') {
+      return [];
+    }
+    return lookup.kind === 'NO_GROUP_ABSENT'
+      ? [lookup.absenceEvidence.nextApplicabilityBoundary]
+      : [
+          lookup.assignedGroupAttempt.absenceEvidence.nextApplicabilityBoundary,
+          lookup.noGroupAttempt.absenceEvidence.nextApplicabilityBoundary,
+        ];
+  }),
+];
+
+/** When an evaluation proved its price or absence; any other outcome proves nothing and is decided later. */
+const provenWithin = (result: CurrentPricingDecisionEvaluationResult, dispatchedAt: string) => {
+  if (result.kind === 'PRICE_RESOLVED') {
+    return result.materialEvidence.validatedAt;
+  }
+  return result.outcome.outcome === 'NO_APPLICABLE_PRICE' ? provenAt(result.outcome) : dispatchedAt;
+};
 
 const comparableLine = (basis: PricingLine, line: PricingLine, now: string) => {
   const { catalog, pricingBasis } = line;
@@ -241,6 +287,13 @@ export const prepareCurrentPricingAlternatives = Effect.fn('Pricing.prepareCurre
 export type PreparedPricingAlternatives = Effect.Success<ReturnType<typeof prepareCurrentPricingAlternatives>>;
 
 /** Each choice gets its own whole evaluation. Only short Pricing reads hold a connection. */
+/**
+ * A list is not a purchase. Keep the entire ordinary evaluation (including retries, discounts and
+ * promotions) inside each alternative. The transaction and its scoped owner fence are shared,
+ * never the material of two candidates. No partial amount escapes if a proof cannot be replayed. A purchase the
+ * ordinary evaluation proves has no applicable price is answered as such, beside the others' prices; it is a fact
+ * about that purchase, not a gap in the set, and is never a zero.
+ */
 export const makeCurrentPricingAlternativesEvaluator = (
   wholeEvaluationPerRead: typeof currentPricingDecisionWholeEvaluationPerRead,
   pricingOwnerFinalFencePerRead: typeof pricingCurrentDecisionPricingOwnerFinalFenceGatewayPerRead,
@@ -307,46 +360,101 @@ export const makeCurrentPricingAlternativesEvaluator = (
           ],
           { concurrency: 1 },
         );
-        if (result.kind === 'PRICE_RESOLVED') {
-          const { validatedAt } = result.materialEvidence;
-          if (validatedAt < dispatchedAt || validatedAt > returnedAt) {
-            return yield* Effect.fail(unavailable);
-          }
+        // A price or an absence is proven by this evaluation only.
+        const proven = provenWithin(result, dispatchedAt);
+        if (proven === undefined || proven < dispatchedAt || proven > returnedAt) {
+          return yield* Effect.fail(unavailable);
         }
         return result;
       });
       const results = yield* Effect.forEach(purchases, (purchase) => evaluatePurchase(purchase), { concurrency: 1 });
-      if (
-        results.some((result) => result.kind === 'NON_RESOLVED' && result.outcome.outcome !== 'NO_APPLICABLE_PRICE')
-      ) {
-        return unavailable;
-      }
-      const resolved = results.filter((result) => result.kind === 'PRICE_RESOLVED');
-      if (resolved.length !== purchases.length) {
-        return incomplete;
+      // A proven absence answers its own purchase and no other; every other non-resolved outcome withholds the set.
+      const resolved: [CurrentPricingDecisionResolvedEvaluation, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
+      const absences: [PricingNoApplicablePrice, CurrentPricingDecisionSubjectAuthorityVerified][] = [];
+      for (const [index, result] of results.entries()) {
+        const purchase = purchases[index];
+        if (purchase === undefined) {
+          return unavailable;
+        }
+        if (result.kind === 'PRICE_RESOLVED') {
+          resolved.push([result, purchase]);
+        } else if (
+          result.outcome.outcome === 'NO_APPLICABLE_PRICE' &&
+          sameDecision(purchase.input.request.decision, result.outcome.decision)
+        ) {
+          absences.push([result.outcome, purchase]);
+        } else {
+          return unavailable;
+        }
       }
 
-      // A successful first read may already have changed while the last was evaluated. Every original
-      // generation must survive at least through the last validation, not just its own earlier fence.
-      const cut = resolved
-        .map(({ materialEvidence }) => materialEvidence.validatedAt)
-        .toSorted()
-        .at(-1);
+      // A successful first read may already have changed while the last was evaluated. Every original generation, and
+      // every absence, must survive at least through the last proof, not just its own earlier fence: one answer is one
+      // instant.
+      const proofs = [
+        ...resolved.map(([{ materialEvidence }]) => canonicalInstant(materialEvidence.validatedAt)),
+        ...absences.map(([outcome]) => provenAt(outcome)),
+      ];
+      if (!proofs.every((instant) => instant !== undefined)) {
+        return unavailable;
+      }
+      const cut = proofs.toSorted().at(-1);
       if (cut === undefined) {
-        return incomplete;
+        return unavailable;
       }
       const prices = yield* Effect.forEach(
         resolved,
-        (result, index) => confirmAtCut(result, purchases[index], confirmThrough, cut, readClock),
+        ([result, purchase]) => confirmAtCut(result, purchase, confirmThrough, cut, readClock),
         { concurrency: 1 },
       );
-      if (!prices.every((price) => price !== null)) {
+      // An absence proven before the cut is proven again after it, on unchanged material: a price that started, or any
+      // changed material, leaves no answer rather than a stale absence.
+      const confirmAbsence = Effect.fnUntraced(function* confirmAbsence([
+        outcome,
+        purchase,
+      ]: (typeof absences)[number]) {
+        const [choice] = purchase.input.request.decision.lines;
+        let confirmed = outcome;
+        if ((provenAt(outcome) ?? '') < cut) {
+          const again = yield* evaluatePurchase(purchase);
+          if (
+            again.kind === 'PRICE_RESOLVED' ||
+            again.outcome.outcome !== 'NO_APPLICABLE_PRICE' ||
+            !sameDecision(purchase.input.request.decision, again.outcome.decision) ||
+            absenceMaterial(again.outcome) !== absenceMaterial(outcome)
+          ) {
+            return null;
+          }
+          confirmed = again.outcome;
+        }
+        const observedAt = provenAt(confirmed);
+        if (choice === undefined || observedAt === undefined || observedAt < cut) {
+          return null;
+        }
+        const boundaries = [
+          purchase.evidence.currentness.validTo,
+          catalogBoundary(choice),
+          ...absenceBoundaries(outcome),
+          ...absenceBoundaries(confirmed),
+        ].flatMap((instant) => (instant === null || instant === undefined ? [] : [canonicalInstant(instant)]));
+        if (!boundaries.every((instant) => instant !== undefined)) {
+          return null;
+        }
+        const [nextApplicabilityBoundary] = boundaries.toSorted();
+        const absent = { observedAt, occurrenceId: choice.occurrenceId };
+        return nextApplicabilityBoundary === undefined ? absent : { ...absent, nextApplicabilityBoundary };
+      });
+      const noApplicablePrice = yield* Effect.forEach(absences, confirmAbsence, { concurrency: 1 });
+      if (!prices.every((price) => price !== null) || !noApplicablePrice.every((absent) => absent !== null)) {
         return unavailable;
       }
       const now = yield* readClock();
-      return prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary)
-        ? unavailable
-        : { kind: 'verified' as const, prices };
+      const ended =
+        prices.some((price) => 'nextApplicabilityBoundary' in price && now >= price.nextApplicabilityBoundary) ||
+        noApplicablePrice.some(
+          (absent) => 'nextApplicabilityBoundary' in absent && now >= absent.nextApplicabilityBoundary,
+        );
+      return ended ? unavailable : { kind: 'verified' as const, noApplicablePrice, prices };
     },
     Effect.orElseSucceed(() => unavailable),
   );

@@ -80,11 +80,22 @@ describe('Storefront Product listing selection', () => {
     ).toBe(true);
   });
 
-  it('keeps Retail to the listing, lets every question select one company, and declares the listing identities', () => {
+  it('lets every question select a Retail profile or one company, never both, keeps prices to the listing, and declares the listing identities', () => {
     const b2b = { counterpartyId: '80000000-0000-4000-8000-0000000000b2', marketId: retail.marketId };
     for (const schema of [StorefrontSearchRequestSchema, StorefrontSearchSuggestionsRequestSchema]) {
-      expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
+      expect(Option.isSome(Schema.decodeUnknownOption(schema, strict)({ ...question, retail }))).toBe(true);
       expect(Option.isSome(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b }))).toBe(true);
+      expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, b2b, retail }))).toBe(true);
+      // Only the listing asks for the customer's prices; the storefront names a profile, never a proof.
+      for (const selection of [
+        { ...retail, pricing: 'one_unit' },
+        { ...retail, discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567' },
+        { marketId: retail.marketId },
+      ]) {
+        expect(Option.isNone(Schema.decodeUnknownOption(schema, strict)({ ...question, retail: selection }))).toBe(
+          true,
+        );
+      }
       // The storefront names a company, never a proof: only Customer Context issues one, under the buyer's session.
       for (const selection of [
         { ...b2b, discoveryProof: 'ccc:discovery:v1:0123456789abcdef.0123456789abcdef01234567' },
@@ -98,7 +109,7 @@ describe('Storefront Product listing selection', () => {
     const { endpoints } = readStorefrontEndpoints(SearchChannelApi);
     expect(
       endpoints.filter(({ annotations }) => annotations.audience.actors.includes('retail')).map(({ name }) => name),
-    ).toEqual(['list']);
+    ).toEqual(['full', 'list', 'suggestions']);
     expect(endpoints.find(({ name }) => name === 'list')?.annotations).toMatchObject({
       audience: { actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] },
       errorCodes: expect.arrayContaining([
@@ -133,8 +144,14 @@ describe('Storefront Product listing selection', () => {
       'limit',
       'locale',
       'query',
+      'retail',
     ]);
-    expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual(['b2b', 'locale', 'query']);
+    expect(Object.keys(StorefrontSearchSuggestionsRequestSchema.fields)).toStrictEqual([
+      'b2b',
+      'locale',
+      'query',
+      'retail',
+    ]);
     for (const ask of productAsks) {
       // The listing takes each of these Product asks with the same question.
       expect(Option.isSome(decodeListing({ ...question, ...ask })), JSON.stringify(ask)).toBe(true);
@@ -150,6 +167,10 @@ describe('Storefront Product listing selection', () => {
 });
 
 const listing = <Item>(item: Item) => ({ items: [item], sort: 'RELEVANCE', state: 'results', total: 1 });
+const answer = <Item>(item: Item, ...groups: readonly unknown[]) => ({
+  ...listing(item),
+  facets: { items: groups, state: 'ready' },
+});
 
 describe('Product listing display prices', () => {
   // ADR-0041: every hit states its verified link or why there is none.
@@ -205,6 +226,24 @@ describe('Product listing display prices', () => {
     }
   });
 
+  it('states prices unavailable only on Products without any price, never beside one', () => {
+    const unavailable = { pricing: { state: 'unavailable' } };
+    const unpriced = { ...listing(product), ...unavailable };
+    expect(Option.getOrThrow(decode(unpriced))).toStrictEqual(unpriced);
+    for (const invalid of [
+      { ...listing({ ...product, prices: [] }), ...unavailable },
+      { ...listing({ ...product, prices: [price] }), ...unavailable },
+      { ...listing(product), pricing: { state: 'ready' } },
+      { ...listing(product), pricing: {} },
+      // Only the complete, nonempty page a priced question answers can state it: never a page of another question.
+      { ...listing(product), ...unavailable, nextCursor: 'more' },
+      { ...listing(product), ...unavailable, total: 2 },
+      { items: [], sort: 'RELEVANCE', state: 'results', total: 0, ...unavailable },
+    ]) {
+      expect(Option.isNone(decode(invalid))).toBe(true);
+    }
+  });
+
   it('counts the 30-price limit across products', () => {
     const prices = Array.from({ length: 31 }, (_, index) => ({
       ...price,
@@ -220,7 +259,7 @@ describe('Product listing display prices', () => {
     expect(Option.isNone(decode(page(31)))).toBe(true);
   });
 
-  it('requires exactly one matching price for a priced exact variant or package', () => {
+  it('requires exactly the matching price, or none Pricing proved, for a priced exact variant or package', () => {
     const variant = { kind: 'variant', variantId: price.variantId };
     const packaged = { ...price, packageId: '80000000-0000-4000-8000-000000000006' };
     const target = { ...variant, kind: 'package', packageId: packaged.packageId };
@@ -229,11 +268,13 @@ describe('Product listing display prices', () => {
       { ...product, exactTarget: variant },
       { ...product, exactTarget: variant, prices: [price] },
       { ...product, exactTarget: target, prices: [packaged] },
+      // Pricing proved the exact choice has no applicable price for this customer: no price, never zero.
+      { ...product, exactTarget: variant, prices: [] },
+      { ...product, exactTarget: target, prices: [] },
     ]) {
       expect(Option.getOrThrow(decode(listing(item)))).toStrictEqual(listing(item));
     }
     for (const selection of [
-      { exactTarget: variant, prices: [] },
       { exactTarget: variant, prices: [packaged] },
       { exactTarget: variant, prices: [{ ...price, variantId: otherId }] },
       { exactTarget: target, prices: [price] },
@@ -257,6 +298,31 @@ describe('Product listing display prices', () => {
       { packageId: 'unknown' },
     ]) {
       expect(Option.isNone(decode(listing({ ...product, prices: [{ ...price, ...change }] })))).toBe(true);
+    }
+  });
+
+  it('states one Price facet range only on a complete priced answer, never inverted or signed', () => {
+    const range = {
+      currencyCode: 'CZK',
+      key: { kind: 'price' },
+      kind: 'range',
+      max: '900',
+      min: '100',
+      unitId: price.unitId,
+    };
+    const priced = { ...product, prices: [price] };
+    for (const accepted of [answer(priced, range), answer(priced, { ...range, max: '100.0' })]) {
+      expect(Option.isSome(decode(accepted))).toBe(true);
+    }
+    for (const refused of [
+      answer(product, range),
+      answer(priced, range, range),
+      answer(priced, { ...range, max: '99.9' }),
+      answer(priced, { ...range, min: '-1' }),
+      answer(priced, { ...range, currencyCode: 'czk' }),
+      answer(priced, { ...range, key: { kind: 'brand' } }),
+    ]) {
+      expect(Option.isNone(decode(refused))).toBe(true);
     }
   });
 

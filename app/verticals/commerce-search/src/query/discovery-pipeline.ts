@@ -1,4 +1,5 @@
-import type { RetailListingPricing } from '@app/commerce-search-contracts/storefront-product-search';
+import { RETAIL_PRICING_TOO_MANY } from '@app/commerce-search-contracts/storefront-product-search';
+import type { RetailPublishedPricing } from '@app/commerce-search-contracts/storefront-product-search';
 import { GuestCoverageSealSchema } from '@app/assortment-contracts/guest-discovery-coverage';
 import type { VerifyGuestDiscoveryCoverageRequest } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import {
@@ -37,7 +38,7 @@ import type { FacetGroup, FacetKey } from '@app/commerce-search-contracts/domain
 import type { StorefrontListingFacets } from '@app/commerce-search-contracts/domain/storefront-search';
 import { CommerceSearchCapabilities } from '../capabilities/registry.ts';
 import { discoveryFieldRole, discoveryStructuredProfile } from '../configuration/policy/profile.ts';
-import { facetKeyOf, facetTermOf, facetUnitOf } from '../facets/model.ts';
+import { facetTermOf, facetUnitOf, groupFacetDictionary } from '../facets/model.ts';
 import type { DiscoveryFacetKey, DiscoveryFacetValue } from '../facets/model.ts';
 import { discoveryLexicalScope, laneStructured } from '../projection/lane-build/descriptor.ts';
 import { discoveryProjectionUnit } from '../projection/run/registration.ts';
@@ -45,7 +46,7 @@ import { readEffectiveConfiguration } from './configuration.ts';
 import type { ConfigurationSelector, EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
 import { withDiscoveryContext } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices, DiscoveryRunContext } from './context.ts';
-import { buildCoreQuery, unavailableCounts } from './core-query.ts';
+import { buildCoreQuery, coreQueryAdjustmentRules, unavailableCounts } from './core-query.ts';
 import type { BuildCoreQueryInput } from './core-query.ts';
 import { CursorKeyring } from './cursor-keyring.ts';
 import { DiscoveryReadStores } from './lane-store.ts';
@@ -58,9 +59,9 @@ import { planLexical } from './lexical-plan.ts';
 import type { LexicalAnalyzer } from './lexical-plan.ts';
 import { inGroupTransaction } from './group-readers.ts';
 import type { GroupRoutineReads } from './group-readers.ts';
-import { timeGuestPhase } from './guest-timing.ts';
+import { noteGuestRefusal, timeGuestPhase } from './guest-timing.ts';
 import { invalidCoreQuery } from './order.ts';
-import { authorizeRetailPublication, readRetailInventory } from './retail-publication.ts';
+import { authorizeRetailPublication, readRetailInventory, retailReleaseWithoutProducts } from './retail-publication.ts';
 import { releaseCurrent, sameIdentity, StorefrontReleaseGuard, verifyDiscoveryRelease } from './release.ts';
 import type {
   DiscoveryReleaseContext,
@@ -141,7 +142,7 @@ interface ResolvedFacet {
 
 const resolveCount = Effect.fn('CommerceSearch.resolveReleaseCount')(function* resolveCount(
   aggregate: CoreSearchStructuredCount,
-  dictionary: FacetDictionary,
+  entriesOf: (facet: string) => FacetDictionary,
   scope: QueryContext['scope'],
 ) {
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
@@ -149,7 +150,7 @@ const resolveCount = Effect.fn('CommerceSearch.resolveReleaseCount')(function* r
   if (aggregate.kind === metricRange) {
     return [];
   }
-  const candidates = dictionary.filter(({ key }) => facetKeyOf(key) === aggregate.facet);
+  const candidates = entriesOf(aggregate.facet);
   if (aggregate.kind === 'terms') {
     if (aggregate.values.length === 0) {
       return [];
@@ -261,7 +262,8 @@ const resolveReleaseFacets = Effect.fnUntraced(function* resolveReleaseFacets(
   scope: QueryContext['scope'],
 ) {
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
-  const resolved = yield* Effect.forEach(counts, (aggregate) => resolveCount(aggregate, dictionary, scope), {
+  const entriesOf = groupFacetDictionary(dictionary);
+  const resolved = yield* Effect.forEach(counts, (aggregate) => resolveCount(aggregate, entriesOf, scope), {
     concurrency: 1,
   });
   const facets = normalizeFacets(resolved.flat());
@@ -374,8 +376,32 @@ export const copyObservation = <A>(value: A): A => {
 };
 
 /**
- * The configuration copied once: a copy is marked as shared and handed out as it is, so the memoized lane's
- * configuration (copied when the fast path keeps it) is not copied again on every request.
+ * A provenance nobody can change: a read-only view whose entries no holder can reach, so a shared configuration's
+ * provenance stays what it was built with (a frozen `Map` still accepts `set`).
+ */
+const readonlyProvenance = <Key, Value>(source: Iterable<readonly [Key, Value]>): ReadonlyMap<Key, Value> => {
+  const entries = new Map(source);
+  const view: ReadonlyMap<Key, Value> = {
+    entries: () => entries.entries(),
+    forEach: (visit) => {
+      for (const [key, value] of entries) {
+        visit(value, key, view);
+      }
+    },
+    get: (key) => entries.get(key),
+    has: (key) => entries.has(key),
+    keys: () => entries.keys(),
+    size: entries.size,
+    [Symbol.iterator]: () => entries[Symbol.iterator](),
+    values: () => entries.values(),
+  };
+  return Object.freeze(view);
+};
+
+/**
+ * The configuration copied once, read-only all the way down (its provenance too): a copy is marked as shared and
+ * handed out as it is, so the binding's configuration (copied once per request when it is bound, or once per lane when
+ * the fast path keeps it) is never copied again and no holder can change what another holder or a later request reads.
  */
 export const copyConfiguration = (configuration: EffectiveSearchConfiguration): EffectiveSearchConfiguration => {
   if (Object.hasOwn(configuration, sharedCopy)) {
@@ -384,7 +410,7 @@ export const copyConfiguration = (configuration: EffectiveSearchConfiguration): 
   const { provenance, ...rest } = configuration;
   const copy: EffectiveSearchConfiguration = {
     ...copyObservation(rest),
-    provenance: new Map(copyObservation([...provenance])),
+    provenance: readonlyProvenance(copyObservation([...provenance])),
   };
   Object.defineProperty(copy, sharedCopy, { value: true });
   return Object.freeze(copy);
@@ -394,6 +420,11 @@ const hasAttributeFilters = (intent: BuildCoreQueryInput['intent']) =>
   intent.kind === 'listing' && (intent.filters?.attributes?.length ?? 0) > 0;
 
 interface VerifiedPageObservation {
+  /**
+   * Some exactly when the read included adjustments: by index, the kind and merchandising rule id of each adjustment
+   * of the order the page was ranked with, which `CoreSearchStructuredHit.adjustments` names by that index.
+   */
+  readonly adjustmentRules: Option.Option<Effect.Success<ReturnType<typeof coreQueryAdjustmentRules>>>;
   readonly completeInput?: CompleteInput;
   readonly continuation: boolean;
   readonly evidence: DiscoveryReleaseEvidence;
@@ -403,7 +434,9 @@ interface VerifiedPageObservation {
   readonly page: CoreSearchStructuredPage;
   readonly proof: VerifiedDiscoveryRelease;
   readonly rereadIdentity: () => Effect.Effect<DiscoveryReleaseIdentity, InstanceType<typeof QueryUnavailable>>;
-  readonly retailPricing?: RetailListingPricing;
+  readonly retailPricing?: RetailPublishedPricing;
+  /** Catalog verified more selections than one priced batch holds, so this complete answer has no Retail pricing. */
+  readonly retailPricingDeclined?: typeof RETAIL_PRICING_TOO_MANY;
   readonly slots: readonly Extract<
     Effect.Success<ReturnType<typeof planLexical>>,
     { kind: 'lexical' }
@@ -467,7 +500,7 @@ const groupsForRelease = (
 // A lookup can outlast the first proof. Recheck the same attempt, not a newer page or a more generous deadline.
 const afterRegistry = Effect.fnUntraced(function* afterRegistry(
   proof: VerifiedDiscoveryRelease,
-  pricing: RetailListingPricing | undefined,
+  pricing: RetailPublishedPricing | undefined,
   groups: ReturnType<typeof groupsForRelease>,
   check: (
     reads?: DiscoveryReleaseContext['groupReads'],
@@ -551,7 +584,10 @@ export const resolveServingDiscoveryBinding = Effect.fnUntraced(function* resolv
               if (context.servedMarket !== undefined) {
                 yield* Ref.set(context.servedMarket, Option.some(initial.guest.marketId));
               }
-              const configuration = yield* readEffectiveConfiguration(initial, services.configuration, context.scope);
+              // Copied once for the request, as the fast path copies its memoized one: every holder shares it read-only.
+              const configuration = copyConfiguration(
+                yield* readEffectiveConfiguration(initial, services.configuration, context.scope),
+              );
               // Coverage does not return the current Catalog epoch. Bracket it and the subsequent
               // title read in the two transactions already needed to bind and recheck the lane.
               const discovery =
@@ -731,9 +767,11 @@ const resolveFreshSelector = Effect.fnUntraced(function* resolveFreshSelector(
   return { kind: 'revision' as const, revisionId: active.revisionId };
 });
 
+/** `products` is whether the question asks for a Product group, so whether a Retail shopper's Products are disclosed. */
 const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublication(
   bound: DiscoveryQueryBinding,
   context: QueryContext,
+  products: boolean,
 ) {
   const { configuration, discovery: original, expectedState, requestedMarketId } = bound;
   const configurationSelector = copyObservation(bound.configurationSelector);
@@ -765,7 +803,8 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
   }).pipe(Effect.catch(unavailable));
   const unit = yield* discoveryProjectionUnit(lane).pipe(Effect.catch(unavailable));
   const admission = context.retail;
-  const retail = yield* admission === undefined
+  // Assortment decides Products only: a question that asks for none discloses none of the lane.
+  const retail = yield* admission === undefined || !products
     ? Effect.void
     : Effect.gen(function* admitPublication() {
         const projection = yield* CoreSearchProjectionStore;
@@ -788,6 +827,11 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         }
         return yield* authorizeRetailPublication(admission, copyObservation(inventory));
       });
+  /**
+   * A shopper's release is its own, never the Guest's coverage: with Products, Assortment discloses the whole lane again
+   * and must approve exactly what the page was read under; without, Customer Context's admission of this request.
+   */
+  const renewRetail = retail?.renew ?? (admission === undefined ? undefined : retailReleaseWithoutProducts(admission));
   const configurationBasis = configuration.basis;
   const attributeBindings = coreSearchStableJson(lane.attributeRoleBindings);
   /** The same publication as bound: every identity stamp, the seal and the lane's bindings. */
@@ -911,10 +955,10 @@ const prepareBoundPublication = Effect.fnUntraced(function* prepareBoundPublicat
         },
         () => Effect.provideContext(reread(reads), environment),
         fenceRecheckIdentity,
-        retail?.renew,
+        renewRetail,
       );
     const proof = yield* check(groupReads).pipe(timeGuestPhase('release'));
-    const guard = Effect.fnUntraced(function* guard(pricing?: RetailListingPricing) {
+    const guard = Effect.fnUntraced(function* guard(pricing?: RetailPublishedPricing) {
       const capture = yield* StorefrontReleaseGuard;
       const local = DateTime.now.pipe(
         Effect.flatMap((now) => (releaseCurrent(proof, now, pricing) ? Effect.void : queryUnavailable(scope, stages))),
@@ -967,7 +1011,11 @@ export const withBoundOptionalGroupRelease = Effect.fnUntraced(function* withBou
   readGroups: () => Effect.Effect<A, E, R>,
 ) {
   const configuration = copyConfiguration(binding.configuration);
-  const { discovery, identity, unit, verify } = yield* prepareBoundPublication({ ...binding, configuration }, context);
+  const { discovery, identity, unit, verify } = yield* prepareBoundPublication(
+    { ...binding, configuration },
+    context,
+    false,
+  );
   const { scope } = context;
   yield* validateBoundProfile(discovery, configuration, binding.profileMetrics, scope);
   const unavailable = (cause?: unknown) => queryUnavailable(scope, stages, cause);
@@ -1037,12 +1085,17 @@ const resolveBoundTerms = Effect.fnUntraced(function* resolveBoundTerms(
       constraint,
     ).pipe(
       Effect.catchTags({
-        CoreSearchProjectionInvalid: (failure) => queryUnavailable(scope, stages, failure),
-        CoreSearchProjectionUnavailable: (failure) => queryUnavailable(scope, stages, failure),
+        CoreSearchProjectionInvalid: (failure) =>
+          noteGuestRefusal('FacetDictionaryReadFailed').pipe(Effect.andThen(queryUnavailable(scope, stages, failure))),
+        CoreSearchProjectionUnavailable: (failure) =>
+          noteGuestRefusal('FacetDictionaryReadFailed').pipe(Effect.andThen(queryUnavailable(scope, stages, failure))),
       }),
     );
     if (!matchesPublication(dictionary.basis, identity)) {
-      return yield* fast?.laneMoved ?? queryUnavailable(scope, stages);
+      return yield* (
+        fast?.laneMoved ??
+        noteGuestRefusal('FacetDictionaryPublicationMoved').pipe(Effect.andThen(queryUnavailable(scope, stages)))
+      );
     }
     return dictionary;
   });
@@ -1160,7 +1213,7 @@ const matchesBoundTarget = (
   context: QueryContext,
 ) =>
   group === productGroup &&
-  (context.retail === undefined || intent.kind === 'listing') &&
+  (context.retail?.pricing === undefined || intent.kind === 'listing') &&
   bound.discovery.guest.languageTag === intent.languageTag;
 
 /** Only a complete, nonempty first listing page can ask Catalog about all matched Products. */
@@ -1177,10 +1230,33 @@ const pricingForPage = (
   productRefs.length > 0 &&
   productRefs.length <= 24
     ? retail.price(productRefs, discovery, identity, readAt)
-    : Effect.void;
+    : Effect.undefined;
+
+/** Released prices, Catalog's statement that the page has too many selections to price, or neither. */
+const retailFields = (
+  pricing: Effect.Success<ReturnType<typeof pricingForPage>>,
+  validUntil: DateTime.Utc,
+): Pick<VerifiedPageObservation, 'retailPricing' | 'retailPricingDeclined'> => {
+  if (pricing === undefined) {
+    return {};
+  }
+  return pricing === RETAIL_PRICING_TOO_MANY
+    ? { retailPricingDeclined: RETAIL_PRICING_TOO_MANY }
+    : { retailPricing: pricing(validUntil) };
+};
 
 /** Only an admitted Retail question that asked for one-unit prices releases the customer's own prices. */
 const releasesRetailPrices = (context: QueryContext) => context.retail?.pricing !== undefined;
+
+/** Only a staff explanation asks Core which adjustments each hit ranked with; no other read names their rules. */
+const explainedAdjustmentRules = (
+  include: DiscoveryQueryInput<never, never>['include'],
+  plan: BuildCoreQueryInput,
+  request: Effect.Success<ReturnType<typeof buildCoreQuery>>,
+) =>
+  include.adjustments === true
+    ? coreQueryAdjustmentRules(plan, request).pipe(Effect.map(Option.some))
+    : Effect.succeedNone;
 
 export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscoveryQuery<E, R>(
   input: DiscoveryQueryInput<E, R>,
@@ -1195,7 +1271,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     return yield* unavailable();
   }
   const emitContinuation = bound.emitContinuation && intent.kind !== 'suggestions';
-  const publication = yield* prepareBoundPublication({ ...bound, configuration }, context);
+  const publication = yield* prepareBoundPublication({ ...bound, configuration }, context, true);
   const { discovery, identity, readAt, rereadIdentity, retail, unit, verify } = publication;
   const initialTerms = yield* input.resolveTerms(copyObservation(discovery), copyConfiguration(configuration));
   const structured = yield* validateBoundProfile(
@@ -1246,6 +1322,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
   if (request.pageSize > 24) {
     return yield* invalidCoreQuery();
   }
+  const adjustmentRules = yield* explainedAdjustmentRules(include, plan, request);
   const requestDigest = coreSearchStableDigest(request);
   const pageRequest = open === undefined ? request : { ...request, after: yield* open(requestDigest) };
   const completeInput =
@@ -1308,6 +1385,7 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     return yield* unavailable();
   }
   const baseObservation = {
+    adjustmentRules,
     continuation,
     evidence,
     hasAttributeFilters: hasAttributeFilters(intent),
@@ -1318,9 +1396,9 @@ export const runBoundDiscoveryQuery = Effect.fnUntraced(function* runBoundDiscov
     rereadIdentity,
     slots,
   };
-  const retailPricing = pricing?.(proof.validUntil);
-  const observation = retailPricing === undefined ? baseObservation : { ...baseObservation, retailPricing };
-  yield* guard(retailPricing);
+  const priceFields = retailFields(pricing, proof.validUntil);
+  const observation = { ...baseObservation, ...priceFields };
+  yield* guard(priceFields.retailPricing);
   const verifiedPage = new VerifiedPage(
     verifiedPageMint,
     Option.match(completeInput, {

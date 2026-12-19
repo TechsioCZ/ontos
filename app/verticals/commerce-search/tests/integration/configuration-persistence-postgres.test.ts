@@ -6,6 +6,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { CoreSearchStructuredProfileSchema } from '@app/core-runtime/search/structured/contracts';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
@@ -29,7 +30,9 @@ import type {
 import { StaleDraft, StaleGeneration, StaleValidation } from '../../src/configuration/lifecycle/errors.ts';
 import type { SliceMetricLayout } from '../../src/configuration/lifecycle/lane-routines.ts';
 import {
+  pointConfigurationGroupUnits,
   readConfigurationLaneInventory,
+  requestConfigurationGroupUnit,
   SliceMetricLayoutSchema,
 } from '../../src/configuration/lifecycle/lane-routines.ts';
 import { commerceSearchCapabilityStates } from '../../src/capabilities/registry.ts';
@@ -41,6 +44,7 @@ import type {
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
 
@@ -136,6 +140,20 @@ const backend = (client: PgClient.PgClient) =>
 const databaseFor = (session: PgClient.PgClient) =>
   makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, session));
 const connect = (url: string) => PgClient.make({ maxConnections: 1, url: Redacted.make(url) });
+/** One Tenant-wide configuration transaction (no seller) of `scope` over the runtime `client`. */
+const tenantWideSession =
+  (
+    db: Effect.Success<ReturnType<typeof databaseFor>>,
+    client: PgClient.PgClient,
+    scope: ReturnType<typeof makeScope>,
+  ) =>
+  <A, E, R>(use: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E, R>) =>
+    db.transaction((transaction) =>
+      boundedSession(client).pipe(
+        Effect.andThen(installOperationalScope(transaction, scope, fixtureEnrollment)),
+        Effect.flatMap(use),
+      ),
+    );
 const ready = { basis: { owner: { revision: 1 }, scopes: [] }, outcome: 'READY', problems: [], warnings: [] } as const;
 const repository = (executor: Parameters<typeof makeConfigurationRepository>[0]) =>
   makeConfigurationRepository(executor, { codecs, principalId });
@@ -285,6 +303,7 @@ const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =
       admin`delete from commerce_search.slice_lanes where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.projection_runners where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.discovery_slices where tenant_id = ${tenantId}`,
+      admin`delete from commerce_search.discovery_group_units where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_heads where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
       admin`delete from commerce_search.configuration_validations where tenant_id = ${tenantId}`,
@@ -293,6 +312,40 @@ const clearConfigurationFixture = (admin: PgClient.PgClient, tenantId: string) =
     ],
     { concurrency: 1, discard: true },
   ).pipe(Effect.orDie);
+const encodeProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
+/**
+ * The seller's runner serves the Category and Content units of the shipped defaults for the storefront (D26): a
+ * configuration answering those groups is ready only where they serve.
+ */
+const seedServingGroupUnits = Effect.fn('CommerceSearch.seedServingGroupUnits')(function* seedServingGroupUnits(
+  admin: PgClient.PgClient,
+  tenantId: string,
+  seller: string,
+  storefront: string,
+) {
+  const installed = { adapterRevision: 'v1', kind: 'installed' } as const;
+  const units = yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: {
+      ...commerceSearchCapabilityStates,
+      'catalog.category-public': installed,
+      'content.publication': installed,
+    },
+    options: discoveryDefaultsV1.options,
+    scope: { languageTag, storefrontAppId: storefront },
+  });
+  yield* Effect.forEach(
+    units,
+    (unit) => admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${crypto.randomUUID()}, ${storefront}, ${languageTag}, ${unit.group},
+         ${unit.profileFingerprint}, ${encodeProfile(unit.profile)}::jsonb, ${unit.analyzerIdentity}, 'SERVING', 1, 0, 0,
+         clock_timestamp())
+        on conflict do nothing`,
+    { concurrency: 1, discard: true },
+  );
+});
 const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(function* seedConfigurationLane(
   admin: PgClient.PgClient,
   tenantId: string,
@@ -319,6 +372,7 @@ const seedConfigurationLane = Effect.fn('CommerceSearch.seedConfigurationLane')(
     yield* admin`update commerce_search.discovery_slices set serving_lane_id = ${lane}, state = 'ACTIVE'
           where tenant_id = ${tenantId} and slice_id = ${slice}`;
   }
+  yield* seedServingGroupUnits(admin, tenantId, seller, storefront);
   return { lane, slice };
 });
 const assessmentInputs = Effect.fn('CommerceSearch.postgresAssessmentInputs')(function* postgresAssessmentInputs(
@@ -525,6 +579,160 @@ it.live('reads each persisted metric layout through tenant-wide lane inventory',
   }).pipe(Effect.provide(Reactivity.layer)),
 );
 
+/*
+ * C12 review point 6, the configuration's group unit routines against PostgreSQL: a validation requests or holds the
+ * unit its candidate needs, an activation points a slice only at serving units of the slice's own seller, storefront,
+ * language and group, and a hold and the runner's retirement of the same unit are ordered by the unit row: the hold
+ * committed first keeps the unit, a retirement committed first leaves the activation nothing to point at.
+ */
+it.live('requests, holds and points configuration group units and orders a hold against a retirement', () =>
+  Effect.gen(function* configurationGroupUnits() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* connect(connections.admin.connectionString);
+    const observer = yield* connect(connections.admin.connectionString);
+    const client = yield* connect(connections.runtime.connectionString);
+    const runnerClient = yield* connect(connections.runtime.connectionString);
+    const db = yield* databaseFor(client);
+    const tenantId = crypto.randomUUID();
+    const seller = crypto.randomUUID();
+    const scope = makeScope(tenantId);
+    yield* Effect.addFinalizer(() => clearConfigurationFixture(admin, tenantId));
+    const storefront = 'group-store';
+    const { slice } = yield* seedConfigurationLane(admin, tenantId, seller, storefront, yield* defaultProfile, true);
+    const tenantWide = tenantWideSession(db, client, scope);
+    const profile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
+      analyzer: { kind: 'none' },
+      exactTitle: true,
+      formatVersion: 2,
+      language: 'en',
+      metrics: [],
+      roles: [{ key: 'c', typo: true, weightClass: 'B' }],
+    });
+    const candidate = (unitId: string, profileFingerprint: string, sliceId = slice) =>
+      tenantWide((executor) =>
+        requestConfigurationGroupUnit(executor, {
+          analyzerIdentity: 'none',
+          group: 'CATEGORIES',
+          profile,
+          profileFingerprint,
+          sliceId,
+          unitId,
+        }),
+      );
+    const point = (categoryUnitId: string | null, contentUnitId: string | null = null) =>
+      tenantWide((executor) =>
+        pointConfigurationGroupUnits(executor, { categoryUnitId, contentUnitId, sliceId: slice }),
+      );
+    const unitRow = (unitId: string) =>
+      admin<{ held: boolean; state: string }>`select state, held_until > clock_timestamp() + interval '23 hours' as held
+        from commerce_search.discovery_group_units where tenant_id = ${tenantId} and unit_id = ${unitId}`;
+    const pointers = () =>
+      admin<{ category: string | null; content: string | null }>`select category_unit_id::text as category,
+        content_unit_id::text as content from commerce_search.discovery_slices
+        where tenant_id = ${tenantId} and slice_id = ${slice}`;
+    const serveUnit = (unitId: string) =>
+      admin`update commerce_search.discovery_group_units set state = 'SERVING', build = null, core_active_revision = 1,
+        core_invalidation_revision = 0, covered_position = 0, covered_at = clock_timestamp()
+        where tenant_id = ${tenantId} and unit_id = ${unitId}`;
+    const insertServing = (unitId: string, storefrontAppId: string, profileFingerprint: string) =>
+      admin`insert into commerce_search.discovery_group_units
+        (tenant_id, selling_legal_entity_id, unit_id, storefront_app_id, language_tag, group_kind, profile_fingerprint,
+         profile, analyzer_identity, state, core_active_revision, core_invalidation_revision, covered_position, covered_at)
+        values (${tenantId}, ${seller}, ${unitId}, ${storefrontAppId}, ${languageTag}, 'CATEGORIES',
+         ${profileFingerprint}, ${encodeProfile(profile)}::jsonb, 'none', 'SERVING', 1, 0, 0, clock_timestamp())`;
+
+    // The candidate's unit does not live yet: it is requested for the slice's seller, storefront and language, and held.
+    const requested = crypto.randomUUID();
+    expect(yield* candidate(requested, 'candidate-profile')).toEqual([{ unitId: requested }]);
+    expect(yield* unitRow(requested)).toEqual([{ held: true, state: 'REQUESTED' }]);
+    expect(
+      yield* admin`select selling_legal_entity_id::text as seller, storefront_app_id as storefront, language_tag as language
+        from commerce_search.discovery_group_units where tenant_id = ${tenantId} and unit_id = ${requested}`,
+    ).toEqual([{ language: languageTag, seller, storefront }]);
+    // A second validation holds the same live unit; no other is requested. An unknown slice requests nothing.
+    expect(yield* candidate(crypto.randomUUID(), 'candidate-profile')).toEqual([{ unitId: requested }]);
+    expect(yield* candidate(crypto.randomUUID(), 'candidate-profile', crypto.randomUUID())).toEqual([]);
+    expect(
+      yield* admin`select count(*)::int as units from commerce_search.discovery_group_units
+        where tenant_id = ${tenantId} and profile_fingerprint = 'candidate-profile'`,
+    ).toEqual([{ units: 1 }]);
+
+    // An activation points only at a serving unit of the slice's own storefront and group.
+    expect(yield* point(requested)).toEqual([]);
+    expect(yield* pointers()).toEqual([{ category: null, content: null }]);
+    const foreign = crypto.randomUUID();
+    yield* insertServing(foreign, 'other-store', 'candidate-profile');
+    expect(yield* point(foreign)).toEqual([]);
+    yield* serveUnit(requested);
+    // A Category unit is never a Content pointer.
+    expect(yield* point(null, requested)).toEqual([]);
+    expect(yield* point(requested)).toEqual([{ applied: true }]);
+    expect(yield* pointers()).toEqual([{ category: requested, content: null }]);
+    expect(yield* unitRow(requested)).toEqual([{ held: true, state: 'SERVING' }]);
+    expect(yield* point(null)).toEqual([{ applied: true }]);
+    expect(yield* pointers()).toEqual([{ category: null, content: null }]);
+
+    // The hold and the runner's retirement of one unit, ordered by its row.
+    const runner = 'group-hold-runner';
+    const inSellerSession = <A, E, R>(statement: Effect.Effect<A, E, R>) =>
+      runnerClient.withTransaction(
+        runnerClient`select set_config('ontos.tenant_id', ${tenantId}, true),
+        set_config('ontos.legal_entity_id', ${seller}, true)`.pipe(
+          Effect.andThen(boundedSession(runnerClient)),
+          Effect.andThen(statement),
+        ),
+      );
+    expect(
+      yield* inSellerSession(
+        runnerClient`select * from commerce_search.commerce_search_claim_runner_lease(
+        ${tenantId}, ${seller}, ${runner}, 60000)`,
+      ),
+    ).toEqual([{ applied: true }]);
+    const retire = inSellerSession(
+      runnerClient<{ unitId: string }>`select * from commerce_search.commerce_search_retire_group_units(
+        ${tenantId}, ${seller}, ${runner}, '[]'::jsonb)`,
+    );
+    yield* admin`update commerce_search.discovery_group_units set held_until = null
+      where tenant_id = ${tenantId} and unit_id = ${requested}`;
+    const configurationPid = yield* backend(client);
+    const runnerPid = yield* backend(runnerClient);
+    const holding = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const validation = yield* Effect.forkScoped(
+      tenantWide((executor) =>
+        requestConfigurationGroupUnit(executor, {
+          analyzerIdentity: 'none',
+          group: 'CATEGORIES',
+          profile,
+          profileFingerprint: 'candidate-profile',
+          sliceId: slice,
+          unitId: crypto.randomUUID(),
+        }).pipe(
+          Effect.tap(() => Deferred.succeed(holding, true)),
+          Effect.tap(() => Deferred.await(release)),
+        ),
+      ),
+    );
+    yield* Deferred.await(holding);
+    const retirement = yield* Effect.forkScoped(retire);
+    // The retirement waits for the held row, then rechecks it and keeps the unit.
+    yield* waitForBlock(observer, runnerPid, configurationPid);
+    yield* Deferred.succeed(release, true);
+    expect(yield* Fiber.join(validation)).toEqual([{ unitId: requested }]);
+    expect((yield* Fiber.join(retirement)).map(({ unitId }) => unitId)).not.toContain(requested);
+    expect(yield* unitRow(requested)).toEqual([{ held: true, state: 'SERVING' }]);
+
+    // A retirement committed first: the activation then has nothing to point at, and a validation requests afresh.
+    const retiredFirst = crypto.randomUUID();
+    yield* insertServing(retiredFirst, storefront, 'retired-profile');
+    expect((yield* retire).map(({ unitId }) => unitId)).toContain(retiredFirst);
+    expect(yield* point(retiredFirst)).toEqual([]);
+    const fresh = crypto.randomUUID();
+    expect(yield* candidate(fresh, 'retired-profile')).toEqual([{ unitId: fresh }]);
+    expect(yield* unitRow(fresh)).toEqual([{ held: true, state: 'REQUESTED' }]);
+  }).pipe(Effect.provide(Reactivity.layer)),
+);
+
 it.live('requires current seals, rechecks a blocked promotion and lets the runner refresh each lane once', () =>
   Effect.gen(function* configurationFreshness() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -669,13 +877,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
     const first = yield* seedConfigurationLane(admin, tenantId, sellers[0], storeOne, p1, true);
     const second = yield* seedConfigurationLane(admin, tenantId, sellers[1], storeOne, p1, true);
     const other = yield* seedConfigurationLane(admin, tenantId, sellers[0], storeTwo, p1, false);
-    const tenantWide = <A, E, R>(use: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E, R>) =>
-      db.transaction((transaction) =>
-        boundedSession(client).pipe(
-          Effect.andThen(installOperationalScope(transaction, scope, fixtureEnrollment)),
-          Effect.flatMap(use),
-        ),
-      );
+    const tenantWide = tenantWideSession(db, client, scope);
     const state = Effect.gen(function* readState() {
       const slices = yield* admin<{ lane: string | null; slice: string; state: string }>`select slice_id as slice,
         serving_lane_id as lane, state from commerce_search.discovery_slices where tenant_id = ${tenantId}`;
@@ -845,7 +1047,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       inSellerSession(
         seller,
         sellerClient`select * from commerce_search.commerce_search_promote_lane(
-        ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${generation}, ${fingerprint})`,
+        ${tenantId}, ${seller}, ${lane}, '{}'::jsonb, ${generation}, ${fingerprint}, '[]'::jsonb)`,
       );
     const staleLane = yield* verifyForNewSlice(p1);
     expect(yield* publish(staleLane, 0, p1)).toEqual([]);

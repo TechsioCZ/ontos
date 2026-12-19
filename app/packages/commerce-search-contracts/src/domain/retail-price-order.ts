@@ -61,7 +61,9 @@ const cohortKey = ({ packageOption, productRef, variantRef }: Selection) =>
 
 interface Known {
   readonly basis: string;
+  readonly currencyCode: string;
   readonly kind: 'known';
+  readonly unitId: string;
   readonly value: string;
 }
 type Metric = Known | { readonly kind: 'unknown' };
@@ -92,7 +94,7 @@ const productMinimum = (
       return unknown;
     }
     if (best === undefined || compareFacetDecimals(price.amount, best.value) < 0) {
-      best = { basis, kind: 'known', value: price.amount };
+      best = { basis, currencyCode: price.currencyCode, kind: 'known', unitId: price.unitId, value: price.amount };
     }
   }
   return best ?? unknown;
@@ -103,6 +105,36 @@ const inRange = (metric: Metric, range: StorefrontPriceRange | undefined) =>
   (metric.kind === 'known' &&
     (range.min === undefined || compareFacetDecimals(metric.value, range.min) >= 0) &&
     (range.max === undefined || compareFacetDecimals(metric.value, range.max) <= 0));
+
+/**
+ * Each Product's metric, keyed by Product id in cohort order. `undefined` for a malformed input (a Product twice, a
+ * selection priced twice) rather than one resolved by position.
+ */
+const productMetrics = (
+  cohorts: readonly RetailPriceCohort[],
+  prices: readonly RetailSelectionPrice[],
+): ReadonlyMap<string, Metric> | undefined => {
+  const indexed = new Map<string, RetailSelectionPrice>();
+  for (const price of prices) {
+    const key = selectionKey(price.productId, price.variantId, price.packageId);
+    if (indexed.has(key)) {
+      return undefined;
+    }
+    indexed.set(key, price);
+  }
+  const metrics = new Map<string, Metric>();
+  for (const cohort of cohorts) {
+    const { resourceId } = cohort.productRef;
+    if (metrics.has(resourceId)) {
+      return undefined;
+    }
+    metrics.set(resourceId, productMinimum(cohort, indexed));
+  }
+  return metrics;
+};
+
+const knownMetrics = (metrics: ReadonlyMap<string, Metric>) =>
+  [...metrics.values()].flatMap((metric) => (metric.kind === 'known' ? [metric] : []));
 
 /**
  * Range and both price orders over one complete priced answer, before any page is cut. The same minimum serves
@@ -117,23 +149,11 @@ export const orderRetailListingByPrice = ({
   sort,
 }: RetailPriceOrderInput): RetailPriceOrder => {
   const incomparable = { kind: 'incomparable' } as const;
-  const indexed = new Map<string, RetailSelectionPrice>();
-  for (const price of prices) {
-    const key = selectionKey(price.productId, price.variantId, price.packageId);
-    if (indexed.has(key)) {
-      return incomparable;
-    }
-    indexed.set(key, price);
+  const metrics = productMetrics(cohorts, prices);
+  if (metrics === undefined) {
+    return incomparable;
   }
-  const metrics = new Map<string, Metric>();
-  for (const cohort of cohorts) {
-    const { resourceId } = cohort.productRef;
-    if (metrics.has(resourceId)) {
-      return incomparable;
-    }
-    metrics.set(resourceId, productMinimum(cohort, indexed));
-  }
-  const bases = new Set([...metrics.values()].flatMap((metric) => (metric.kind === 'known' ? [metric.basis] : [])));
+  const bases = new Set(knownMetrics(metrics).map(({ basis }) => basis));
   if (bases.size > 1) {
     return incomparable;
   }
@@ -157,4 +177,54 @@ export const orderRetailListingByPrice = ({
     return Order.String(leftId, rightId);
   });
   return { kind: 'ordered', productIds: ordered.map(([productId]) => productId) };
+};
+
+/**
+ * `bounds`: the lowest and highest Product minimum of the answer, in the one currency and Unit they share.
+ * `none`: no single range can be stated, because no Product has a provable minimum or the minima share no basis.
+ * `malformed`: a Product or a selection price stated twice.
+ */
+export type RetailPriceBounds =
+  | {
+      readonly currencyCode: string;
+      readonly kind: 'bounds';
+      readonly max: string;
+      readonly min: string;
+      readonly unitId: string;
+    }
+  | { readonly kind: 'malformed' }
+  | { readonly kind: 'none' };
+
+/**
+ * The price range a range control may offer over one complete priced answer, before any price range narrows it: the
+ * lowest and highest of the same Product minimum a range and both price orders compare, over the cohorts given. The
+ * storefront edge gives each item's price domain without the selections Pricing proved have no price, so the bounds are
+ * over exactly the prices each item shows. It is exactly the domain a range filters, so `min` to `max` as a range keeps
+ * every Product that has a price for this customer. A Product without one is left out, as no range can match it; it
+ * never counts as zero.
+ */
+export const retailPriceBounds = ({
+  cohorts,
+  prices,
+}: Pick<RetailPriceOrderInput, 'cohorts' | 'prices'>): RetailPriceBounds => {
+  const metrics = productMetrics(cohorts, prices);
+  if (metrics === undefined) {
+    return { kind: 'malformed' };
+  }
+  const known = knownMetrics(metrics);
+  const [first] = known;
+  if (first === undefined || known.some(({ basis }) => basis !== first.basis)) {
+    return { kind: 'none' };
+  }
+  let { value: min } = first;
+  let max = min;
+  for (const { value } of known) {
+    if (compareFacetDecimals(value, min) < 0) {
+      min = value;
+    }
+    if (compareFacetDecimals(value, max) > 0) {
+      max = value;
+    }
+  }
+  return { currencyCode: first.currencyCode, kind: 'bounds', max, min, unitId: first.unitId };
 };

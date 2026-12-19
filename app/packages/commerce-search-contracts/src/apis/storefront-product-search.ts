@@ -5,17 +5,19 @@ import {
 } from '@app/catalog-selection-contracts/catalog-retail-search-pricing';
 import { catalogSearchRefKey } from '@app/catalog-selection-contracts/catalog-search-member';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
-import {
-  SignedInStorefrontDiscoveryContextRequestSchema,
-  SignedInStorefrontDiscoveryContextSchema,
-} from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
+import { SignedInStorefrontDiscoveryContextSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { DateTime, Schema, SchemaParser } from 'effect';
 import { constTrue, constUndefined } from 'effect/Function';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { StorefrontCompanySelectionSchema } from '../domain/company-selection.ts';
+import {
+  StorefrontCompanySelectionSchema,
+  StorefrontRetailSelectionSchema,
+  oneSignedInAudience,
+} from '../domain/company-selection.ts';
+import { StorefrontProductSearchDomainPolicyProblemSchema } from './storefront-product-search-domain-policy-problem.ts';
 import { RetailPriceCohortSchema } from '../domain/retail-price-order.ts';
 import {
   STOREFRONT_SEARCH_PARSE_OPTIONS,
@@ -27,13 +29,15 @@ import {
 } from '../domain/storefront-search.ts';
 
 // Only the internal listing hop carries a proof. Adding it leaves the query-or-filter refinement intact.
-const { discoveryProof, marketId } = SignedInStorefrontDiscoveryContextRequestSchema.fields;
 const listing = StorefrontListingRequestSchema.mapFields(
   (fields) => ({
     ...fields,
     b2b: Schema.optionalKey(StorefrontCompanySelectionSchema),
     retail: Schema.optionalKey(
-      Schema.Struct({ discoveryProof, marketId, pricing: Schema.optionalKey(Schema.Literal('one_unit')) }),
+      StorefrontRetailSelectionSchema.mapFields((selection) => ({
+        ...selection,
+        pricing: Schema.optionalKey(Schema.Literal('one_unit')),
+      })),
     ),
   }),
   { unsafePreserveChecks: true },
@@ -42,8 +46,7 @@ const listing = StorefrontListingRequestSchema.mapFields(
     ({ cursor, retail }) =>
       retail?.pricing === undefined || cursor === undefined || 'Retail pricing requires a first page',
   ),
-  // One audience per request: a Retail shopper or a buyer acting for one company, never both.
-  Schema.makeFilter(({ b2b, retail }) => b2b === undefined || retail === undefined || 'A listing names one audience'),
+  oneSignedInAudience,
   // Only the customer's own released prices can witness the price metric; a Guest or unpriced listing has none.
   Schema.makeFilter(
     (request) =>
@@ -94,17 +97,22 @@ export const RetailListingPricingSchema = Schema.Struct({
   catalog: CatalogRetailSearchPricingResponseSchema.members[0],
   context: SignedInStorefrontDiscoveryContextSchema,
   /**
-   * Present exactly when the listing asked for a price range or price order: per roster Product, in roster order, the
-   * selections whose prices make its metric under the effective policies. The edge orders only after Pricing answers.
+   * Per roster Product, in roster order, the selections relevant under the effective policies. They are the one price
+   * domain of the Product: the prices the edge shows for it, and the prices its price order, range and Price facet
+   * bounds compare. The edge shows, orders and bounds only after Pricing answers.
    */
-  priceCohorts: Schema.optionalKey(Schema.Array(RetailPriceCohortSchema)),
+  priceCohorts: Schema.Array(RetailPriceCohortSchema),
+  /**
+   * `true` exactly when the listing asked for facets and this storefront offers the Price facet. Only then does the
+   * edge state the Price facet range of the answer; absent, it states none, whatever the price question.
+   */
+  priceFacet: Schema.optionalKey(Schema.Literal(true)),
   publication: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
   validUntil: Schema.DateTimeUtcFromString,
 })
   .check(
     Schema.makeFilter(
       ({ catalog, priceCohorts }) =>
-        priceCohorts === undefined ||
         cohortsMatchRoster(priceCohorts, catalog.selections.products) ||
         'Expected one price cohort per roster Product, naming only its own Catalog selections',
     ),
@@ -134,14 +142,41 @@ export const RetailListingPricingSchema = Schema.Struct({
     }),
   );
 export type RetailListingPricing = typeof RetailListingPricingSchema.Type;
+/**
+ * What Search's Retail publication releases for a page, before the listing names each Product's price domain and
+ * whether it offers the Price facet.
+ */
+export type RetailPublishedPricing = Omit<RetailListingPricing, 'priceCohorts' | 'priceFacet'>;
+
+/**
+ * A priced question whose complete answer Catalog verified has more selections than one priced batch holds
+ * (`CATALOG_SEARCH_PRICING_TARGET_LIMIT`). The Products are released without `retailPricing`; no retry can price them,
+ * so the question must be narrowed, just as for more matches than one priced page holds.
+ */
+export const RETAIL_PRICING_TOO_MANY = 'TOO_MANY_SELECTIONS' as const;
+export const RetailPricingDeclinedSchema = Schema.Literal(RETAIL_PRICING_TOO_MANY);
 
 const results = StorefrontListingResultsSchema.mapFields((fields) => ({
   ...fields,
   retailPricing: Schema.optionalKey(RetailListingPricingSchema),
+  retailPricingDeclined: Schema.optionalKey(RetailPricingDeclinedSchema),
 })).check(
-  Schema.makeFilter(({ products: { hits, next, total }, retailPricing }) => {
+  Schema.makeFilter(({ facets, products: { hits, next, total }, retailPricing, retailPricingDeclined }) => {
+    if (retailPricingDeclined !== undefined) {
+      return (
+        (retailPricing === undefined &&
+          next === undefined &&
+          total?.value === hits.length &&
+          hits.length > 0 &&
+          hits.length <= 24) ||
+        'Expected a complete page without Retail pricing when Catalog declines to price it'
+      );
+    }
     if (retailPricing === undefined) {
       return true;
+    }
+    if (retailPricing.priceFacet === true && facets === undefined) {
+      return 'Expected facets where the Price facet is offered';
     }
     const roster = retailPricing.catalog.selections.products;
     const ids = new Set(roster.map(({ productRef }) => productRef.resourceId));
@@ -164,6 +199,9 @@ export const StorefrontProductSearchResponseSchema = Schema.Union([
   StorefrontSearchRestartSchema,
   results,
 ]);
+
+export type { StorefrontProductSearchDomainPolicyProblem } from './storefront-product-search-domain-policy-problem.ts';
+export { StorefrontProductSearchDomainPolicyProblemSchema } from './storefront-product-search-domain-policy-problem.ts';
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */
 export const storefrontProductSearchOperation = moduleOperation({
@@ -222,6 +260,7 @@ export const StorefrontProductSearchApi = HttpApi.make('StorefrontProductSearchA
           StorefrontProductSearchNotFoundProblemSchema,
           StorefrontProductSearchPolicyConflictProblemSchema,
           StorefrontProductSearchPolicyProblemSchema,
+          StorefrontProductSearchDomainPolicyProblemSchema,
           StorefrontProductSearchUnavailableProblemSchema,
           StorefrontProductSearchInternalProblemSchema,
         ],

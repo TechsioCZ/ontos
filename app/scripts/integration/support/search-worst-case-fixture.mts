@@ -240,7 +240,6 @@ const categoriesOf = (
       label: label(id),
       uses: [...FILTERABLE],
     })),
-    revision: { assignments: direct.size > 0 ? REVISION : 0, hierarchy: REVISION },
   };
 };
 
@@ -335,7 +334,10 @@ export const searchWorstCaseCatalogDigested = (row: UndigestedRow): CandidateInp
       brandFacts.length === 0
         ? { digest: factsDigest('brand', brandFacts), state: 'ESTABLISHED_EMPTY' }
         : familyDigest('brand', brandFacts),
-    classification: row.categories.revision,
+    classification:
+      row.categories.direct.length + row.categories.ancestors.length === 0
+        ? { digest: factsDigest('classification', row.categories), state: 'ESTABLISHED_EMPTY' }
+        : familyDigest('classification', row.categories),
     codes: familyDigest(
       'codes',
       row.variants.flatMap(({ codes }) => codes),

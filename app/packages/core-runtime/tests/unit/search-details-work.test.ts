@@ -4,7 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import type { CompiledStructuredQuery, TsQueryNode } from '../../src/search/structured/model.ts';
 import type { StructuredSqlPlan, StructuredSqlVisibility } from '../../src/search/structured/sql/candidates.ts';
-import { structuredPageDetailsStatement } from '../../src/search/structured/sql/order.ts';
+import { structuredPageDetailsStatement, structuredPageStatement } from '../../src/search/structured/sql/order.ts';
 
 const dialect = new PgDialect();
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -69,6 +69,20 @@ const valueDecision =
   /case when d\.exact_hit_code then k\.code_value = any\(\$\d+::text\[\]\) else k\.code_ordinal = d\.least_prefix_code end/gu;
 
 describe('search details work', () => {
+  it('reads every page entry once, taking its text vector and spans from the doc row', () => {
+    for (const compiled of [lexical, { ...lexical, codes: strictPrefix }]) {
+      const details = render(structuredPageDetailsStatement(planOf(compiled), [entryId]));
+      // One read of the page entries: `doc` already carries `lex_full`, `segmented` and `role_spans`.
+      expect(count(details.sql, /"core"\."search_structured_entries"/gu)).toBe(1);
+      expect(details.sql).toContain('x.lex_full, x.segmented, x.role_spans');
+      expect(details.sql).not.toContain('select e.lex_full, e.segmented, e.role_spans');
+      expect(details.sql).toContain('to_jsonb(d.role_spans)');
+      // A page statement still carries none of the entry text.
+      const page = render(structuredPageStatement(planOf(compiled)));
+      expect(page.sql).not.toContain('lex_full, x.segmented');
+    }
+  });
+
   it('restricts unrestricted public code probes to the actual detail page', () => {
     for (const codes of [exactOnly, strictPrefix, broadPrefix]) {
       const details = render(structuredPageDetailsStatement(planOf(withCodes(codes)), [entryId]));
@@ -131,7 +145,7 @@ describe('search details work', () => {
     expect(details.params.filter((value) => value === `{"${entryId}"}`)).toHaveLength(2);
     expect(details.sql).toContain('page_entry as materialized (select d.*,');
     expect(details.sql).toContain('then 20 else 0 end');
-    expect(details.sql).toContain('d.hidden & 15 = 0 then e.lex_full else ts_filter(e.lex_full, array_remove(');
+    expect(details.sql).toContain('d.hidden & 15 = 0 then d.lex_full else ts_filter(d.lex_full, array_remove(');
     expect(details.sql).toContain('d.hidden & 15 = 0 then m.lexemes else ts_filter(m.lexemes, array_remove(');
     expect(details.sql).toContain('d.hidden & 15 = 0 then s.lexemes else ts_filter(s.lexemes, array_remove(');
     expect(details.sql).toContain(

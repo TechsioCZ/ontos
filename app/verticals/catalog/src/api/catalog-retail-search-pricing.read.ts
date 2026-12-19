@@ -93,6 +93,9 @@ export const runCatalogRetailSearchPricing = Effect.fn('CatalogRetailSearchPrici
           return yield* relayRefused();
         }
         const answer = yield* services.verify(input);
+        if (answer.kind === 'too_many') {
+          return answer;
+        }
         if (answer.kind === 'unavailable' || !catalogRetailSearchPricingMatchesRequest(input, answer)) {
           return yield* new OwnerUnavailable();
         }
@@ -100,6 +103,9 @@ export const runCatalogRetailSearchPricing = Effect.fn('CatalogRetailSearchPrici
       }),
     )
     .pipe(Effect.catchTag('OwnerUnavailable', () => Effect.succeed(unavailable)));
+  if (result.kind === 'too_many') {
+    return readAnswer(result, { resultCount: 0 });
+  }
   if (result.kind !== 'verified' || !catalogRetailSearchPricingCurrent(result, yield* DateTime.now)) {
     return readAnswer(unavailable, { resultCount: 0 });
   }

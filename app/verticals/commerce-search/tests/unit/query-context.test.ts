@@ -116,6 +116,10 @@ const laneAt = (now: DateTime.Utc) => ({
   laneId: '22222222-2222-4222-8222-222222222222',
   policyEpoch: '1',
   profileFingerprint: digest,
+  reclaimFailedAttempts: 0,
+  reclaimFailure: null,
+  reclaimRetryAt: null,
+  reclamation: null,
   releaseDeadline: null,
   sealRevision: 1n,
   sliceBasisKey: digest,
@@ -906,6 +910,74 @@ describe('guest discovery context', () => {
     }).pipe(Effect.provide(configurationLayers)),
   );
 
+  it.effect('reloads the policy after a material variant or price policy activation instead of the cached one', () => {
+    const policies = [
+      {
+        expected: { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'BROAD_PRODUCT' },
+      },
+      {
+        expected: { priceAvailabilityPolicy: 'PRODUCT_LEVEL', variantPolicy: 'STRICT_COMPATIBILITY' },
+      },
+    ] as const;
+    return Effect.forEach(
+      policies,
+      ({ expected }) =>
+        Effect.gen(function* policyActivation() {
+          const now = yield* testNow;
+          const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+          const discovery = yield* establishDiscoveryContext('cs', context);
+          let generation: 1 | 2 = 1;
+          let sectionLoads = 0;
+          const repository: QueryConfigurationReads = {
+            loadActive: () => Effect.sync(() => Option.some({ generation, revisionId: `revision-${generation}` })),
+            loadHead: () => Effect.sync(() => ({ activeGeneration: generation })),
+            loadRetirements: () => Effect.succeed([]),
+            loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+            loadSections: () =>
+              Effect.sync(() => {
+                sectionLoads += 1;
+                return {
+                  lexicon: empty,
+                  merchandising: empty,
+                  options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+                    layers: [
+                      {
+                        kind: 'TENANT',
+                        options:
+                          generation === 1
+                            ? { priceAvailabilityPolicy: 'MATCHING_SELECTIONS', variantPolicy: 'STRICT_COMPATIBILITY' }
+                            : expected,
+                      },
+                    ],
+                    schemaVersion: 1,
+                  }),
+                };
+              }),
+          };
+          const before = yield* readEffectiveConfiguration(discovery, repository, scope);
+          expect(before.options.priceAvailabilityPolicy).toBe('MATCHING_SELECTIONS');
+          expect(before.options.variantPolicy).toBe('STRICT_COMPATIBILITY');
+          expect(yield* readEffectiveConfiguration(discovery, repository, scope)).toBe(before);
+          expect(sectionLoads).toBe(1);
+
+          generation = 2;
+          // A read admitted under the earlier policy activation never answers from the cached policy.
+          expectRetryableUnavailable(yield* Effect.flip(readEffectiveConfiguration(discovery, repository, scope)));
+          const next = fixture(now, () => Effect.succeed(Option.some(readyEntry(now, 2))));
+          const after = yield* readEffectiveConfiguration(
+            yield* establishDiscoveryContext('cs', next.context),
+            repository,
+            scope,
+          );
+          expect(after.generation).toBe(2);
+          expect(after.options.priceAvailabilityPolicy).toBe(expected.priceAvailabilityPolicy);
+          expect(after.options.variantPolicy).toBe(expected.variantPolicy);
+          expect(sectionLoads).toBe(2);
+        }).pipe(Effect.provide(configurationLayers)),
+      { concurrency: 1, discard: true },
+    );
+  });
+
   it.effect('materializes separate immutable revisions under the same head without poisoning the active cache', () =>
     Effect.gen(function* checkNamedConfiguration() {
       const now = yield* testNow;
@@ -997,6 +1069,40 @@ describe('guest discovery context', () => {
       expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults')));
     }).pipe(Effect.provide(configurationLayers)),
   );
+
+  it.effect('applies the current serving safety invariant to an old defaults pin too', () =>
+    Effect.gen(function* checkOldPinSafety() {
+      const now = yield* testNow;
+      const currentVersion = 'test-defaults-newer';
+      const readWith = (options: typeof discoveryDefaultsV1) =>
+        Effect.gen(function* readPinned() {
+          const defaults = {
+            currentVersion,
+            documents: new Map([
+              [BUSINESS_DEFAULTS_VERSION, options],
+              [currentVersion, { ...discoveryDefaultsV1, version: currentVersion }],
+            ]),
+          };
+          const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
+          const discovery = yield* establishDiscoveryContext('cs', context);
+          const repository: QueryConfigurationReads = {
+            loadActive: () => Effect.succeed(Option.some({ generation: 1, revisionId: 'revision-old-pin' })),
+            loadHead: () => Effect.succeed({ activeGeneration: 1 }),
+            loadRetirements: () => Effect.succeed([]),
+            loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
+            loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),
+          };
+          return yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
+        });
+      // This serving pipeline is lexical only, so an old pinned defaults document cannot turn semantic on.
+      const unsafe = { ...discoveryDefaultsV1, options: { ...discoveryDefaultsV1.options, semanticEnabled: true } };
+      expectRetryableUnavailable(yield* Effect.flip(readWith(unsafe)));
+      // The same old pin with its ordinary options serves, so the refusal is the current safety invariant.
+      const safe = yield* readWith(discoveryDefaultsV1);
+      expect(safe.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
+      expect(safe.options.semanticEnabled).toBe(false);
+    }).pipe(Effect.provide(configurationLayers)),
+  );
 });
 
 const unexpectedRead = () => Effect.die('Blank preview must not read configuration');
@@ -1034,7 +1140,7 @@ describe('guest configuration preview admission', () => {
         revisionId: principalId,
         storefrontAppId,
       });
-      const receipt = yield* issuePreviewAuthorization(request, staffScope);
+      const receipt = yield* issuePreviewAuthorization(request, staffScope, false);
       const outcome = yield* runGuestPreview(request, receipt, { ...standIn, scope: authorizedScope }).pipe(
         Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
         Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),

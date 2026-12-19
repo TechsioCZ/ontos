@@ -13,7 +13,7 @@ import { effectivePolicyProblems } from '../configuration/lifecycle/assessment.t
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../configuration/policy/profile.ts';
 import { readEffectiveConfiguration } from './configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from './configuration.ts';
-import { admitDiscoveryGuest, readDiscoveryContext } from './context.ts';
+import { admittedMarket, admitDiscoveryGuest, readDiscoveryContext, withDiscoveryContext } from './context.ts';
 import type { DiscoveryContext, DiscoveryContextServices } from './context.ts';
 import { readVerifiedDiscoveryPage, runBoundDiscoveryQuery } from './discovery-pipeline.ts';
 import type { DiscoveryQueryBinding, DiscoveryQueryInput } from './discovery-pipeline.ts';
@@ -23,8 +23,10 @@ import { QueryInvalid, QueryUnavailable } from './outcome.ts';
 import { verifyPreviewAuthorization } from './preview-authorization.ts';
 import { sameIdentity } from './release.ts';
 import type { StaffPreviewAuthorizeRequestSchema } from '../../shared/domain/preview.ts';
+import { admitStorefrontCompany } from '../services/company-admission.ts';
+import { admitStorefrontRetail } from '../services/retail-admission.ts';
 import { queryUnavailable, readBoundLane } from './slice-directory.ts';
-import type { ServingLane, readPreviewProfile } from './slice-directory.ts';
+import type { DiscoveryGuest, ServingLane, readPreviewProfile } from './slice-directory.ts';
 
 export type PreviewRequest = typeof StaffPreviewAuthorizeRequestSchema.Type;
 
@@ -48,10 +50,106 @@ const products = 'PRODUCTS';
 const serving = 'SERVING';
 const verified = 'VERIFIED';
 const emptyQuery = 'empty_query';
+const unattributed = { matchedMembers: 0, total: true };
+const attributed = { adjustments: true, matchedMembers: 0, total: true } as const;
 const unavailable = () => new QueryUnavailable({ code: 'commerce_search_unavailable', retryable: true });
 const denied = () => new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'Discovery denied' });
 
 const ownerFailure = <E>(failure: E) => (Schema.is(ReadPermissionDenied)(failure) ? failure : unavailable());
+
+interface PreviewAudience {
+  readonly boundary: DateTime.Utc | undefined;
+  readonly context: QueryContext;
+  /** Present only for a Guest test context; a real signed-in selection has no Guest. */
+  readonly guest?: DiscoveryGuest;
+  readonly languageTag: string;
+}
+
+/** The capability the request's own signed-in owner contract needs, or none for a Guest. */
+const previewContextCapability = (request: PreviewRequest, capabilities: CommerceSearchCapabilityStates) => {
+  if (request.retail !== undefined) {
+    return capabilities['customer.retail-discovery'];
+  }
+  if (request.b2b !== undefined) {
+    return capabilities['customer.b2b-discovery'];
+  }
+  return null;
+};
+
+/**
+ * Run the same binding reads for every audience. A Guest keeps its single transaction; a real signed-in shopper is
+ * admitted and served through `withDiscoveryContext`, the same path as storefront search, so a revoked proof or a moved
+ * lane is refused exactly as it is there.
+ */
+const resolveAudienceBindings = <A, E, R>(
+  admitted: PreviewAudience,
+  resolveBindings: (discovery: DiscoveryContext, reads: PreviewReads) => Effect.Effect<A, E, R>,
+) => {
+  if (admitted.guest !== undefined) {
+    const { guest } = admitted;
+    return admitted.context
+      .transaction(
+        Effect.fnUntraced(function* resolveGuestBindings(
+          reads: PreviewReads,
+          { operationAt }: Parameters<Parameters<QueryContext['transaction']>[0]>[1],
+        ) {
+          const discovery = yield* readDiscoveryContext(guest, reads.directory, admitted.context.scope, operationAt);
+          return yield* resolveBindings(discovery, reads);
+        }),
+      )
+      .pipe(
+        Effect.catchIf(Schema.is(TransactionAborted), (failure) =>
+          Effect.fail(failure.reason === 'owner_denied' ? denied() : unavailable()),
+        ),
+      );
+  }
+  return withDiscoveryContext<PreviewReads, A, E, R, never>(
+    admitted.languageTag,
+    admitted.context,
+    () => ({
+      kind: 'read' as const,
+      run: Effect.fnUntraced(function* resolveSignedInBindings(discovery: DiscoveryContext, reads: PreviewReads) {
+        return yield* resolveBindings(discovery, reads);
+      }),
+    }),
+    admittedMarket(admitted.context).requestedMarketId,
+  );
+};
+
+const effectiveIntentFor = (intent: PreviewRequest['intent'], admitted: PreviewAudience) =>
+  admitted.guest === undefined ? { ...intent, languageTag: admitted.languageTag } : intent;
+
+/**
+ * Admits the request's one audience through the existing owner contracts: the Guest, a real signed-in Retail shopper
+ * with a Customer Context proof, or a buyer acting for one company. No subject is invented and no staff grant enters
+ * the customer query; a refused or revoked proof is a refusal, never a Guest answer.
+ */
+const admitPreviewAudience = Effect.fnUntraced(function* admitPreviewAudience(
+  request: PreviewRequest,
+  context: QueryContext,
+): Effect.fn.Return<PreviewAudience, InstanceType<typeof QueryUnavailable> | ReadPermissionDenied> {
+  const { languageTag } = request.intent;
+  if (request.retail !== undefined) {
+    const retail = yield* admitStorefrontRetail(languageTag, request.retail, context).pipe(
+      Effect.catchTag('SignedInSelectionDenied', () => Effect.fail(denied())),
+    );
+    return {
+      boundary: retail.context.nextApplicabilityBoundary,
+      context: { ...context, retail },
+      languageTag: retail.context.languageTag,
+    };
+  }
+  if (request.b2b !== undefined) {
+    const company = yield* admitStorefrontCompany(languageTag, request.b2b, context);
+    return {
+      boundary: company.context.nextApplicabilityBoundary,
+      context: { ...context, company },
+      languageTag: company.context.languageTag,
+    };
+  }
+  const guest = yield* admitDiscoveryGuest(languageTag, context);
+  return { boundary: guest.nextApplicabilityBoundary, context, guest, languageTag: guest.languageTag };
+});
 
 const currentForSlice = (lane: PreviewLane, discovery: DiscoveryContext, now: DateTime.Utc) =>
   lane.tenantId === discovery.guest.tenantId &&
@@ -157,114 +255,114 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
 ) {
   const registry = yield* CommerceSearchCapabilities;
   const capabilities = yield* registry.read;
-  if (capabilities['preview.guest-test-scope'].kind === 'not_installed' || 'cursor' in request.intent) {
+  const contextCapability = previewContextCapability(request, capabilities);
+  if (
+    capabilities['preview.guest-test-scope'].kind === 'not_installed' ||
+    contextCapability?.kind === 'not_installed' ||
+    'cursor' in request.intent
+  ) {
     return yield* unavailable();
   }
   const { context } = services;
   const { scope } = context;
-  const allowsReleaseAt = yield* verifyPreviewAuthorization(request, scope, receipt);
+  const { allowsReleaseAt, namesMerchandisingRules } = yield* verifyPreviewAuthorization(request, scope, receipt);
   const { intent, revisionId } = request;
-  const guest = yield* admitDiscoveryGuest(intent.languageTag, context);
+  const admitted = yield* admitPreviewAudience(request, context);
   if (intent.purpose === emptyQuery) {
     if (!allowsReleaseAt(yield* DateTime.now)) {
       return yield* denied();
     }
     return { kind: emptyQuery } as const;
   }
+  const effectiveIntent = effectiveIntentFor(intent, admitted);
   const proposedSelector = { kind: 'revision', revisionId } as const;
-  const bindings = yield* context
-    .transaction(
-      Effect.fnUntraced(function* resolveBindings(
-        reads: PreviewReads,
-        { operationAt }: Parameters<Parameters<QueryContext['transaction']>[0]>[1],
-      ) {
-        const discovery = yield* readDiscoveryContext(guest, reads.directory, scope, operationAt);
-        const [configuration, proposed] = yield* Effect.all(
-          [
-            readEffectiveConfiguration(discovery, reads.configuration, scope),
-            readEffectiveConfiguration(discovery, reads.configuration, scope, undefined, proposedSelector),
-          ],
-          { concurrency: 1 },
-        );
-        if (proposed.revisionId !== revisionId) {
-          return yield* unavailable();
-        }
-        const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
-        const [matchesLive, matchesProposed] = yield* Effect.all(
-          [
-            profileMatcher(configuration, metrics, scope, capabilities, 'SERVE'),
-            profileMatcher(proposed, metrics, scope, capabilities, 'ACTIVATE'),
-          ],
-          { concurrency: 1 },
-        );
-        const now = yield* DateTime.now;
-        if (
-          !matchesLive(discovery.lane) ||
-          !currentForSlice(discovery.lane, discovery, now) ||
-          (guest.nextApplicabilityBoundary !== undefined && DateTime.Order(now, guest.nextApplicabilityBoundary) >= 0)
-        ) {
-          return yield* unavailable();
-        }
-        const live = {
-          configuration,
-          configurationSelector: { kind: 'active' },
-          discovery,
-          emitContinuation: false,
-          expectedState: serving,
-        } as const satisfies DiscoveryQueryBinding;
-        if (matchesProposed(discovery.lane)) {
-          if (!coversDraftSchedule(proposed, discovery.lane, now, intent.query)) {
-            return yield* unavailable();
-          }
-          return {
-            live,
-            proposed: { ...live, configuration: proposed, configurationSelector: proposedSelector },
-            scheduleCheckedAt: now,
-          };
-        }
-        const [candidate] = candidates
-          .filter((lane) => lane.state === verified && currentForSlice(lane, discovery, now) && matchesProposed(lane))
-          .toSorted((left, right) => compareCoreSearchText(left.laneId, right.laneId));
-        if (candidate === undefined) {
-          return yield* unavailable();
-        }
-        const selected = yield* readBoundLane(guest, reads.directory, scope, now, candidate.laneId, verified);
-        if (
-          selected.configurationGeneration !== discovery.configurationGeneration ||
-          !currentForSlice(selected.lane, discovery, now) ||
-          !matchesProposed(selected.lane) ||
-          !coversDraftSchedule(proposed, selected.lane, now, intent.query)
-        ) {
-          return yield* unavailable();
-        }
-        return {
-          live,
-          proposed: {
-            configuration: proposed,
-            configurationSelector: proposedSelector,
-            discovery: selected,
-            emitContinuation: false,
-            expectedState: verified,
-          } as const satisfies DiscoveryQueryBinding,
-          scheduleCheckedAt: now,
-        };
-      }),
-    )
-    .pipe(
-      Effect.catchIf(Schema.is(TransactionAborted), (failure) =>
-        Effect.fail(failure.reason === 'owner_denied' ? denied() : unavailable()),
-      ),
+  const resolveBindings = Effect.fnUntraced(function* resolveBindings(
+    discovery: DiscoveryContext,
+    reads: PreviewReads,
+  ) {
+    const [configuration, proposed] = yield* Effect.all(
+      [
+        readEffectiveConfiguration(discovery, reads.configuration, scope),
+        readEffectiveConfiguration(discovery, reads.configuration, scope, undefined, proposedSelector),
+      ],
+      { concurrency: 1 },
     );
+    if (proposed.revisionId !== revisionId) {
+      return yield* unavailable();
+    }
+    const { candidates, metrics } = yield* reads.readPreviewProfile(discovery).pipe(Effect.mapError(ownerFailure));
+    const [matchesLive, matchesProposed] = yield* Effect.all(
+      [
+        profileMatcher(configuration, metrics, scope, capabilities, 'SERVE'),
+        profileMatcher(proposed, metrics, scope, capabilities, 'ACTIVATE'),
+      ],
+      { concurrency: 1 },
+    );
+    const now = yield* DateTime.now;
+    if (
+      !matchesLive(discovery.lane) ||
+      !currentForSlice(discovery.lane, discovery, now) ||
+      (admitted.boundary !== undefined && DateTime.Order(now, admitted.boundary) >= 0)
+    ) {
+      return yield* unavailable();
+    }
+    const live = {
+      configuration,
+      configurationSelector: { kind: 'active' },
+      discovery,
+      emitContinuation: false,
+      expectedState: serving,
+    } as const satisfies DiscoveryQueryBinding;
+    if (matchesProposed(discovery.lane)) {
+      if (!coversDraftSchedule(proposed, discovery.lane, now, effectiveIntent.query)) {
+        return yield* unavailable();
+      }
+      return {
+        live,
+        proposed: { ...live, configuration: proposed, configurationSelector: proposedSelector },
+        scheduleCheckedAt: now,
+      };
+    }
+    const [candidate] = candidates
+      .filter((lane) => lane.state === verified && currentForSlice(lane, discovery, now) && matchesProposed(lane))
+      .toSorted((left, right) => compareCoreSearchText(left.laneId, right.laneId));
+    if (candidate === undefined) {
+      return yield* unavailable();
+    }
+    const selected = yield* readBoundLane(discovery.guest, reads.directory, scope, now, candidate.laneId, verified);
+    if (
+      selected.configurationGeneration !== discovery.configurationGeneration ||
+      !currentForSlice(selected.lane, discovery, now) ||
+      !matchesProposed(selected.lane) ||
+      !coversDraftSchedule(proposed, selected.lane, now, effectiveIntent.query)
+    ) {
+      return yield* unavailable();
+    }
+    return {
+      live,
+      proposed: {
+        configuration: proposed,
+        configurationSelector: proposedSelector,
+        discovery: selected,
+        emitContinuation: false,
+        expectedState: verified,
+      } as const satisfies DiscoveryQueryBinding,
+      scheduleCheckedAt: now,
+    };
+  });
+  const bindings = yield* resolveAudienceBindings(admitted, resolveBindings);
+  const { explain } = request;
   const input = {
     group: products,
-    include: { matchedMembers: 0, total: true },
-    intent,
+    // Only Explain for a staff member who may manage the merchandising rules asks Core which applied to each hit.
+    include: explain !== undefined && namesMerchandisingRules ? attributed : unattributed,
+    intent: effectiveIntent,
     pageSize: 24,
     resolveTerms: (discovery: DiscoveryContext, configuration: EffectiveSearchConfiguration) =>
       services.resolveTerms(discovery, configuration).pipe(Effect.mapError(ownerFailure)),
   } as const;
   const compare = (binding: DiscoveryQueryBinding) =>
-    runBoundDiscoveryQuery(input, binding, context).pipe(
+    runBoundDiscoveryQuery(input, binding, admitted.context).pipe(
       Effect.catchIf(Schema.is(QueryInvalid), () => Effect.fail(unavailable())),
       Effect.flatMap((result) => comparisonSide(result, binding)),
     );
@@ -301,19 +399,21 @@ export const previewDiscovery = Effect.fnUntraced(function* previewDiscovery<E, 
   ) {
     return yield* unavailable();
   }
-  const { explain } = request;
   if (explain === undefined) {
     return { kind: 'comparison', live, proposed } as const;
   }
-  // Explain reads nothing more: both sides come from the pages just released, whatever the Product is.
+  // Explain reads nothing more: both sides come from the pages just released and, when the receipt names rules, the
+  // orders they were ranked with.
+  const explainSide = (observation: typeof baseline, side: typeof live) =>
+    explainProduct(
+      observation.page.hits,
+      { adjustmentRules: observation.adjustmentRules, query: intent.query, slots: observation.slots },
+      side.productRefs,
+      explain,
+    );
   return {
     kind: 'explanation',
-    live: explainProduct(baseline.page.hits, { query: intent.query, slots: baseline.slots }, live.productRefs, explain),
-    proposed: explainProduct(
-      candidate.page.hits,
-      { query: intent.query, slots: candidate.slots },
-      proposed.productRefs,
-      explain,
-    ),
+    live: yield* explainSide(baseline, live),
+    proposed: yield* explainSide(candidate, proposed),
   } as const;
 });

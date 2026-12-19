@@ -1,6 +1,6 @@
 import { getDocumentCompositionRevision } from '@app/shared-contracts';
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Deferred, Effect, Layer, Queue, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
@@ -14,6 +14,7 @@ import {
   ModuleIdSchema,
   PrincipalIdSchema,
   ResolvedModuleTargetSchema,
+  ResourceIdSchema,
   OntosSearchSuggestionsResponseSchema,
   SignOutResponseSchema,
   SwitchLegalEntityResponseSchema,
@@ -27,6 +28,7 @@ import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import type { OntosSearchSuggestionsResponse, ResolvedModuleTarget } from '../../../../shared/browser-api.ts';
 import type { AuthenticatedHomePageModel, HomePageModel } from '../../../../src/routes/[lang]/home-page-model.ts';
 import { businessShellTheme } from '../../../../src/routes/tenant-theme.ts';
+import { useSearchSuggestions } from '../../../../src/routes/use-search-suggestions.ts';
 import ShellHome from '../../../../src/routes/[lang]/page.tsx';
 import { registerSessionScopedReset } from '../../../../src/routes/session-scope.ts';
 import { makeShellBff } from '../../../support/shell-bff-double.ts';
@@ -211,6 +213,43 @@ const sent = (bff: ReturnType<typeof switchingBff>, endpoint: ShellBffEndpoint) 
   bff.requests
     .filter((received) => received.endpoint === endpoint)
     .map(({ acceptLanguage, body }) => ({ acceptLanguage, body }));
+
+const suggestionAnswer = (resourceId: string, title: string): OntosSearchSuggestionsResponse => ({
+  suggestions: [
+    {
+      kind: 'resource',
+      ref: {
+        moduleId: inventoryModuleId,
+        resourceId: Schema.decodeUnknownSync(ResourceIdSchema)(resourceId),
+        resourceType: 'stock-item',
+      },
+      title,
+    },
+  ],
+});
+
+const SuggestionProbe = ({
+  locale,
+  revision,
+  value,
+}: {
+  readonly locale: string;
+  readonly revision: string;
+  readonly value: string;
+}) => {
+  const suggestions = useSearchSuggestions(revision, value, locale);
+  return (
+    <ul>
+      {suggestions.map((suggestion) => (
+        <li key={`${suggestion.ref.resourceId}:${suggestion.title ?? ''}`}>{suggestion.title ?? 'hidden'}</li>
+      ))}
+    </ul>
+  );
+};
+
+const suggestionProbe = (revision: string, locale: string) => (
+  <SuggestionProbe locale={locale} revision={revision} value="Unit" />
+);
 
 afterEach(cleanup);
 
@@ -472,6 +511,102 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
     }).pipe(Effect.provide(bff.browser));
   }),
 );
+
+it.live('a late answer for an older text never reaches the current suggestions panel', () => {
+  const older = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const newer = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  let requested = 0;
+  const bff = makeShellBff({
+    suggestions: () => {
+      requested += 1;
+      return Deferred.await(requested === 1 ? older : newer);
+    },
+  });
+  return Effect.gen(function* lateOlderQuery() {
+    const user = userEvent.setup();
+    yield* renderHome(authenticatedModel());
+    const input = screen.getByRole('searchbox', { name: 'Search' });
+    yield* Effect.promise(() => user.type(input, 'Uni'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
+    yield* Effect.promise(() => user.type(input, 't'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
+    yield* Deferred.succeed(newer, suggestionAnswer('unit-new', 'Unit new'));
+    yield* Effect.promise(() => screen.findByText('Unit new'));
+    yield* Deferred.succeed(older, suggestionAnswer('unit-old', 'Unit old'));
+    yield* Effect.sleep('50 millis');
+    expect(screen.queryByText('Unit old')).toBeNull();
+    expect(screen.getByText('Unit new')).toBeTruthy();
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.live('a late answer for the same text in an older composition or locale never reaches the panel', () => {
+  const olderComposition = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const olderLocale = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const current = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const gates = [olderComposition, olderLocale, current] as const;
+  let requested = 0;
+  const bff = makeShellBff({
+    suggestions: () => {
+      const gate = gates[requested];
+      requested += 1;
+      return gate === undefined ? Effect.die('Unexpected suggestion request') : Deferred.await(gate);
+    },
+  });
+  return Effect.gen(function* lateOlderContext() {
+    const view = render(suggestionProbe('1'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
+    view.rerender(suggestionProbe('2'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
+    view.rerender(suggestionProbe('2'.repeat(64), 'cs'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(3)));
+    yield* Deferred.succeed(current, suggestionAnswer('unit-current', 'Unit current'));
+    yield* Effect.promise(() => screen.findByText('Unit current'));
+    yield* Deferred.succeed(olderLocale, suggestionAnswer('unit-old-locale', 'Unit old locale'));
+    yield* Deferred.succeed(olderComposition, suggestionAnswer('unit-old-composition', 'Unit old composition'));
+    yield* Effect.sleep('50 millis');
+    expect(screen.queryByText('Unit old locale')).toBeNull();
+    expect(screen.queryByText('Unit old composition')).toBeNull();
+    expect(screen.getByText('Unit current')).toBeTruthy();
+    expect(sent(bff, 'suggestions')).toEqual([
+      { acceptLanguage: 'en', body: { compositionRevision: '1'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
+      { acceptLanguage: 'en', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
+      { acceptLanguage: 'cs', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
+    ]);
+  }).pipe(Effect.provide(bff.browser));
+});
+
+it.live('a suggestion answered under an older composition or locale leaves the panel when the context changes', () => {
+  const first = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const second = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const third = Deferred.makeUnsafe<OntosSearchSuggestionsResponse>();
+  const gates = [first, second, third] as const;
+  let requested = 0;
+  const bff = makeShellBff({
+    suggestions: () => {
+      const gate = gates[requested];
+      requested += 1;
+      return gate === undefined ? Effect.die('Unexpected suggestion request') : Deferred.await(gate);
+    },
+  });
+  return Effect.gen(function* suggestionContextSwitch() {
+    const view = render(suggestionProbe('1'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
+    yield* Deferred.succeed(first, suggestionAnswer('unit-first', 'Unit first'));
+    yield* Effect.promise(() => screen.findByText('Unit first'));
+    view.rerender(suggestionProbe('2'.repeat(64), 'en'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(2)));
+    // The answer of the previous composition is not shown while the new composition asks.
+    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit first')).toBeNull()));
+    yield* Deferred.succeed(second, suggestionAnswer('unit-second', 'Unit second'));
+    yield* Effect.promise(() => screen.findByText('Unit second'));
+    view.rerender(suggestionProbe('2'.repeat(64), 'cs'));
+    yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(3)));
+    // Neither is the answer of the previous locale shown while the new locale asks.
+    yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit second')).toBeNull()));
+    yield* Deferred.succeed(third, suggestionAnswer('unit-third', 'Unit third'));
+    yield* Effect.promise(() => screen.findByText('Unit third'));
+  }).pipe(Effect.provide(bff.browser));
+});
 
 it.live('"/" focuses the top-bar search outside text fields', () =>
   Effect.gen(function* slashFocusesTopBarSearch() {

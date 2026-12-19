@@ -53,6 +53,16 @@ const bareOf = (code: string): string =>
     .replaceAll(/"(?:[^"\\\n]|\\.)*"/gu, '""')
     .replaceAll(/`(?:[^`\\]|\\.)*`/gu, '``');
 
+/*
+ * Public use (D27, #1722, #1730) is a publication fact about one image, not a permission: it names no principal, role or
+ * record a caller may act on, and the gate never reads it. Its sources say "grant" for that fact, and only they may.
+ */
+const PUBLIC_USE_SOURCES: ReadonlySet<string> = new Set([
+  'src/media/public-serving.ts',
+  'src/media/public-use-contract.ts',
+  'src/media/public-use-store.ts',
+]);
+
 /** Every shipped Core Media source: the media directory and the registrations. */
 const mediaSources = Effect.gen(function* mediaSources() {
   const media = yield* listFiles('src/media');
@@ -81,7 +91,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
       expect(sources.length).toBeGreaterThan(10);
       // `acl` as a word, a snake_case part or a camelCase part (`mediaAcl`, `file_acl`, `ACL`), never inside `oracle`.
       forbid(sources, 'an ACL', /(?:^|[^a-zA-Z])[aA]cl|[a-z0-9]Acl|ACL|AccessControlList/u);
-      forbid(sources, 'a permission or grant', /permission|grant|mandate/iu);
+      forbid(
+        sources.filter(([file]) => !PUBLIC_USE_SOURCES.has(file)),
+        'a permission or grant',
+        /permission|grant|mandate/iu,
+      );
       forbid(
         sources,
         'a hand-written access check',
@@ -136,53 +150,60 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
     }),
   );
 
-  suite.effect('adds only asset, rendition and link tables and no role, grant, ACL or permission table or column', () =>
-    Effect.gen(function* noPermissionTable() {
-      const schema = yield* readText('src/db/schema.ts');
-      const tables = [...schema.matchAll(/coreSchema\.table\(\s*'(?<table>[^']+)'/gu)].map(
-        (match) => match.groups?.['table'] ?? '',
-      );
-      expect(tables.filter((table) => /media/iu.test(table)).toSorted()).toEqual(MEDIA_TABLES);
-      // No table of Core is a media (or per-file) permission store.
-      expect(
-        tables.filter((table) => /(?:acl|media.*(?:grant|role|permission)|(?:grant|permission).*media)/iu.test(table)),
-      ).toEqual([]);
-      for (const table of MEDIA_TABLES) {
-        const start = schema.indexOf(`'${table}'`);
-        const end = schema.indexOf('export const', start);
-        const definition = schema.slice(start, end === -1 ? undefined : end);
-        expect(definition, `${table} must carry no permission column`).not.toMatch(
-          /(?:^|[^a-zA-Z])(?:acl|grants?|permissions?|roles?|owner_principal)/u,
+  suite.effect(
+    'adds only asset, rendition and link tables plus public use and no role, ACL or permission table or column',
+    () =>
+      Effect.gen(function* noPermissionTable() {
+        const schema = yield* readText('src/db/schema.ts');
+        const tables = [...schema.matchAll(/coreSchema\.table\(\s*'(?<table>[^']+)'/gu)].map(
+          (match) => match.groups?.['table'] ?? '',
         );
-        expect(definition, `${table} must carry no permission column`).not.toMatch(
-          /[a-z](?:Acl|Grants?|Permissions?|Roles?)/u,
-        );
-      }
-      expect(
-        getTableConfig(mediaAssetRenditions)
-          .columns.map((column) => column.name)
-          .toSorted(),
-      ).toEqual([
-        'byte_size',
-        'bytes',
-        'content_sha256',
-        'created_at',
-        'height',
-        'media_asset_id',
-        'mime_type',
-        'rendition',
-        'tenant_id',
-        'width',
-      ]);
-      // Only these tables key on a Media Asset: a new side table (shares, visibility, per-file rules) would fail here.
-      const keyedOnAsset = schema
-        .split('coreSchema.table(')
-        .slice(1)
-        .filter((block) => /mediaAssetId\(|mediaAssets\.|'media_asset_id'/u.test(block))
-        .map((block) => /^\s*'(?<table>[^']+)'/u.exec(block)?.groups?.['table'] ?? '');
-      // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission store.
-      expect(keyedOnAsset.toSorted()).toEqual(['evidence_references', ...MEDIA_TABLES]);
-    }),
+        expect(tables.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          ...MEDIA_TABLES,
+          'media_public_grants',
+        ]);
+        // No table of Core is a media (or per-file) permission store.
+        expect(
+          tables.filter((table) =>
+            /(?:acl|media.*(?:grant|role|permission)|(?:grant|permission).*media)/iu.test(table),
+          ),
+        ).toEqual(['media_public_grants']);
+        for (const table of MEDIA_TABLES) {
+          const start = schema.indexOf(`'${table}'`);
+          const end = schema.indexOf('export const', start);
+          const definition = schema.slice(start, end === -1 ? undefined : end);
+          expect(definition, `${table} must carry no permission column`).not.toMatch(
+            /(?:^|[^a-zA-Z])(?:acl|grants?|permissions?|roles?|owner_principal)/u,
+          );
+          expect(definition, `${table} must carry no permission column`).not.toMatch(
+            /[a-z](?:Acl|Grants?|Permissions?|Roles?)/u,
+          );
+        }
+        expect(
+          getTableConfig(mediaAssetRenditions)
+            .columns.map((column) => column.name)
+            .toSorted(),
+        ).toEqual([
+          'byte_size',
+          'bytes',
+          'content_sha256',
+          'created_at',
+          'height',
+          'media_asset_id',
+          'mime_type',
+          'rendition',
+          'tenant_id',
+          'width',
+        ]);
+        // Only these tables key on a Media Asset: a new side table (shares, visibility, per-file rules) would fail here.
+        const keyedOnAsset = schema
+          .split('coreSchema.table(')
+          .slice(1)
+          .filter((block) => /mediaAssetId\(|mediaAssets\.|'media_asset_id'/u.test(block))
+          .map((block) => /^\s*'(?<table>[^']+)'/u.exec(block)?.groups?.['table'] ?? '');
+        // `evidence_references` is the Evidence module's older table that may point at an asset; it is not a permission store.
+        expect(keyedOnAsset.toSorted()).toEqual(['evidence_references', ...MEDIA_TABLES, 'media_public_grants']);
+      }),
   );
 
   suite.effect(
@@ -203,8 +224,13 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media owns no 
             );
           }
         }
-        expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual(MEDIA_TABLES);
-        expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([]);
+        expect(created.filter((table) => /media/iu.test(table)).toSorted()).toEqual([
+          ...MEDIA_TABLES,
+          'media_public_grants',
+        ]);
+        expect(created.filter((table) => /(?:acl|media.*(?:grant|role|permission))/iu.test(table))).toEqual([
+          'media_public_grants',
+        ]);
       }),
   );
 

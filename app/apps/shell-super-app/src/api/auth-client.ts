@@ -97,6 +97,14 @@ import type { SaveTenantThemePayload, SaveTenantThemeResult } from '../../shared
 // @ontos-core-action attach-tenant-theme
 import { encodeAttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
 import type { AttachTenantThemePayload } from '../../shared/core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action grant-public-use
+import { encodeGrantPublicUsePayload } from '../../shared/core-actions/grant-public-use.ts';
+import type { GrantPublicUsePayload, GrantPublicUseResult } from '../../shared/core-actions/grant-public-use.ts';
+
+// @ontos-core-action revoke-public-use
+import { encodeRevokePublicUsePayload } from '../../shared/core-actions/revoke-public-use.ts';
+import type { RevokePublicUsePayload, RevokePublicUseResult } from '../../shared/core-actions/revoke-public-use.ts';
 // @ontos-codesmith-core-action-client-imports:end
 import type {
   AvailableLegalEntitiesResponse,
@@ -734,6 +742,35 @@ export const executeAttachTenantTheme = (
       ),
     ),
     Effect.tap(() => announceTenantThemeChange),
+  );
+
+// @ontos-core-action grant-public-use
+export const executeGrantPublicUse = (
+  payload: GrantPublicUsePayload,
+  options: IdentityClientOptions,
+): Effect.Effect<GrantPublicUseResult, IdentityClientError> =>
+  encodeGrantPublicUsePayload(payload).pipe(
+    Effect.flatMap((encoded) =>
+      invokeShellAuthenticationClient(options, (client) =>
+        client.coreActionGrantPublicUse.executeGrantPublicUse({ headers: identityHeaders(options), payload: encoded }),
+      ),
+    ),
+  );
+
+// @ontos-core-action revoke-public-use
+export const executeRevokePublicUse = (
+  payload: RevokePublicUsePayload,
+  options: IdentityClientOptions,
+): Effect.Effect<RevokePublicUseResult, IdentityClientError> =>
+  encodeRevokePublicUsePayload(payload).pipe(
+    Effect.flatMap((encoded) =>
+      invokeShellAuthenticationClient(options, (client) =>
+        client.coreActionRevokePublicUse.executeRevokePublicUse({
+          headers: identityHeaders(options),
+          payload: encoded,
+        }),
+      ),
+    ),
   );
 // @ontos-codesmith-core-action-client-operations:end
 

@@ -103,6 +103,12 @@ import { SaveTenantThemeRequestSchema, SaveTenantThemeResultSchema } from './cor
 // @ontos-core-action attach-tenant-theme
 import { AttachTenantThemePayloadSchema } from '@app/core-runtime/themes/contract';
 import { AttachTenantThemeRequestSchema } from './core-actions/attach-tenant-theme.ts';
+
+// @ontos-core-action grant-public-use
+import { GrantPublicUseRequestSchema, GrantPublicUseResultSchema } from './core-actions/grant-public-use.ts';
+
+// @ontos-core-action revoke-public-use
+import { RevokePublicUseRequestSchema, RevokePublicUseResultSchema } from './core-actions/revoke-public-use.ts';
 // @ontos-codesmith-core-action-contract-imports:end
 
 export type SafeTenantIdentity = typeof SafeTenantIdentitySchema.Type;
@@ -1886,6 +1892,30 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
         headers: IdentityRequestHeadersSchema,
         payload: AttachTenantThemeRequestSchema,
         success: AttachTenantThemePayloadSchema,
+      }),
+    ),
+  )
+
+  // @ontos-core-action grant-public-use
+  .add(
+    HttpApiGroup.make('coreActionGrantPublicUse').add(
+      HttpApiEndpoint.post('executeGrantPublicUse', '/core/actions/grant-public-use', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: GrantPublicUseRequestSchema,
+        success: GrantPublicUseResultSchema,
+      }),
+    ),
+  )
+
+  // @ontos-core-action revoke-public-use
+  .add(
+    HttpApiGroup.make('coreActionRevokePublicUse').add(
+      HttpApiEndpoint.post('executeRevokePublicUse', '/core/actions/revoke-public-use', {
+        error: identityErrors,
+        headers: IdentityRequestHeadersSchema,
+        payload: RevokePublicUseRequestSchema,
+        success: RevokePublicUseResultSchema,
       }),
     ),
   )

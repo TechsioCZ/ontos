@@ -13,6 +13,8 @@ import {
 import { capabilitiesRevisionOf } from '../../capabilities/registry.ts';
 import type { CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
 import { validateCapabilityRequirements } from '../../capabilities/validation.ts';
+import { groupUnitsOfOptions } from '../../projection/groups/units.ts';
+import type { DesiredGroupUnit } from '../../projection/groups/units.ts';
 import type { DiscoveryMetricBindings } from '../../query/order.ts';
 import { LEXICON_PARSE_OPTIONS, LexiconSectionSchema, resolveEffectiveLexicon } from '../lexicon/rules.ts';
 import type { LexiconLayer } from '../lexicon/rules.ts';
@@ -31,6 +33,7 @@ import {
   ACTIVE,
   BLOCKED,
   DRAFT,
+  GROUP_GENERATION_REQUIRED,
   HISTORY,
   PROFILE_GENERATION_REQUIRED,
   READY,
@@ -47,6 +50,7 @@ import type {
   BUILDING,
   PLANNED,
 } from './contracts.ts';
+import type { ConfigurationGroupUnit } from './lane-routines.ts';
 
 const RETIRED = 'RETIRED';
 const PRODUCTS = 'PRODUCTS';
@@ -66,6 +70,8 @@ interface Lane {
 interface Slice {
   /** Only lanes whose seals the caller has verified against current owner evidence. */
   readonly currentLanes: readonly Lane[];
+  /** The live group units of the slice's seller, storefront and language. */
+  readonly groupUnits: readonly ConfigurationGroupUnit[];
   readonly metricBindings: DiscoveryMetricBindings;
   readonly metrics: DiscoveryProfileInput['metrics'];
   readonly servingLaneId: LaneId | null;
@@ -90,6 +96,36 @@ export interface ProfileLaneRequest {
   readonly profileFingerprint: string;
   readonly sliceId: SliceId;
 }
+/** A group unit the candidate needs for the seller, storefront and language of a slice: requested or held. */
+export interface GroupUnitRequest {
+  readonly sliceId: SliceId;
+  readonly unit: DesiredGroupUnit;
+}
+const unitKeys = { CATEGORIES: 'categoryUnitId', CONTENT: 'contentUnitId' } as const;
+
+/**
+ * The serving group units a slice points at under the candidate, one per group the candidate answers for the slice's
+ * storefront and language; a group whose unit of the candidate's profile does not serve yet is missing (D26 section
+ * 4: a configuration is ready for a storefront only once its group units serve).
+ */
+const sliceGroupUnits = (wanted: readonly DesiredGroupUnit[], slice: Slice | undefined) => {
+  const served: Partial<Record<(typeof unitKeys)[keyof typeof unitKeys], ConfigurationGroupUnit['unitId']>> = {};
+  const missing: DesiredGroupUnit[] = [];
+  for (const unit of wanted) {
+    const serving = slice?.groupUnits.find(
+      (candidate) =>
+        candidate.group === unit.group &&
+        candidate.profileFingerprint === unit.profileFingerprint &&
+        candidate.state === SERVING,
+    );
+    if (serving === undefined) {
+      missing.push(unit);
+    } else {
+      served[unitKeys[unit.group]] = serving.unitId;
+    }
+  }
+  return { missing, served };
+};
 const bySliceId = (left: Slice, right: Slice): number => compareCoreSearchText(left.sliceId, right.sliceId);
 const liveSlices = (slices: readonly Slice[]) =>
   slices
@@ -231,7 +267,7 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
   evidence: ScopeEvidence,
   lexicon: typeof LexiconSectionSchema.Type | null,
   problems: Set<ReadinessProblemCode>,
-  laneRequests: ProfileLaneRequest[],
+  requests: { readonly groups: GroupUnitRequest[]; readonly lanes: ProfileLaneRequest[] },
 ) {
   const scope = { ...evidence.scope, tenantId: input.tenantId };
   if (!evidence.slices.some(({ state }) => state === ACTIVE)) {
@@ -295,20 +331,39 @@ const assessScope = Effect.fn('CommerceSearch.assessScope')(function* assessScop
   const lanes = yield* requiredProfileLanes({ options: policy.options, scope: evidence }).pipe(
     Effect.catchTag('EffectivePolicyInvalid', () => Effect.succeed(null)),
   );
-  if (lanes === null) {
+  // A policy that cannot go live (an unmatchable group, a missing capability) needs no group unit.
+  const wanted =
+    policyProblems.length > 0
+      ? []
+      : yield* groupUnitsOfOptions({
+          analyzer: evidence.profileAnalyzer,
+          installed: input.capabilities,
+          options: policy.options,
+          scope: evidence.scope,
+        }).pipe(Effect.catchTag('CoreSearchProjectionUnavailable', () => Effect.succeed(null)));
+  if (lanes === null || wanted === null) {
     problems.add(INVALID_OPTIONS);
     return { ...basis, slices };
   }
   return {
     ...basis,
-    slices: lanes.map((lane) => {
+    slices: lanes.map(({ sliceId, ...lane }) => {
+      const units = sliceGroupUnits(
+        wanted,
+        evidence.slices.find((candidate) => candidate.sliceId === sliceId),
+      );
+      if (units.missing.length > 0) {
+        problems.add(GROUP_GENERATION_REQUIRED);
+      }
+      // Every unit the candidate needs is requested or held, serving or not, so the runner keeps it until activation.
+      requests.groups.push(...wanted.map((unit) => ({ sliceId, unit })));
       if ('request' in lane) {
         const { request, ...slice } = lane;
         problems.add(PROFILE_GENERATION_REQUIRED);
-        laneRequests.push(request);
-        return slice;
+        requests.lanes.push(request);
+        return { ...slice, ...units.served, sliceId };
       }
-      return lane;
+      return { ...lane, ...units.served, sliceId };
     }),
   };
 });
@@ -346,10 +401,12 @@ export const assessConfigurationReadiness = Effect.fn('CommerceSearch.assessConf
     ) {
       problems.add(INVALID_LEXICON);
     }
+    const groupRequests: GroupUnitRequest[] = [];
     const laneRequests: ProfileLaneRequest[] = [];
+    const requests = { groups: groupRequests, lanes: laneRequests };
     const scopes = yield* Effect.forEach(
       affected,
-      (evidence) => assessScope(input, evidence, lexicon, problems, laneRequests),
+      (evidence) => assessScope(input, evidence, lexicon, problems, requests),
       { concurrency: 1 },
     );
     const [first, ...rest] = [...problems].toSorted(compareCoreSearchText);
@@ -359,7 +416,8 @@ export const assessConfigurationReadiness = Effect.fn('CommerceSearch.assessConf
         retirementRevision: input.retirementRevision,
         scopes,
       } satisfies ReadinessBasis,
-      laneRequests,
+      groupRequests: requests.groups,
+      laneRequests: requests.lanes,
       ...(first === undefined
         ? { outcome: READY, problems: [] as const }
         : { outcome: BLOCKED, problems: [first, ...rest] as const }),

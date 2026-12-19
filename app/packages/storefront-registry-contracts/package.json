@@ -15,7 +15,9 @@
     "./storefront-host": "./src/storefront-host.ts",
     "./storefront-search-read-functions": "./src/storefront-search-read-functions.ts",
     "./verify-current-storefront-application-v1": "./src/apis/verify-current-storefront-application-v1.ts",
-    "./verify-current-storefront-application-v1/client": "./src/api/verify-current-storefront-application-v1-client.ts"
+    "./verify-current-storefront-application-v1/client": "./src/api/verify-current-storefront-application-v1-client.ts",
+    "./storefront-dispatch-time": "./src/apis/storefront-dispatch-time.ts",
+    "./storefront-dispatch-time/client": "./src/api/storefront-dispatch-time-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
@@ -37,7 +39,8 @@
       "current-storefront-application",
       "resolve-storefront-client-binding",
       "storefront-application-hosts",
-      "verify-current-storefront-application-v1"
+      "verify-current-storefront-application-v1",
+      "storefront-dispatch-time"
     ],
     "moduleId": "commerce.storefront-registry",
     "packageName": "@app/storefront-registry"

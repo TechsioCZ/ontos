@@ -1,0 +1,509 @@
+import { Duration, Effect, Fiber, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { HttpClient } from 'effect/http';
+import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
+import { ProjectionStatusSchema } from '../../verticals/commerce-search/shared/configuration-contracts.ts';
+import { ownerRefused } from '../search-local/outcomes.mts';
+import { COLD_FILL, runColdFill } from './cold-fill.mts';
+import type { DrillProbe, DrillProduct } from './drill.mts';
+import type { Exchange, JsonValue } from './http.mts';
+import { runDrills } from './index-drills.mts';
+import type { GuestRead } from './outcomes.mts';
+import type { ProjectionOperator, ProjectionTuple, ProjectionWorkKind } from './projection.mts';
+import { REBUILD_ACTIVATION, runRebuildActivation, switchesOf } from './rebuild-activation.mts';
+import { LOST_INDEX, OWNER_OUTAGE_NEED, RECOVERY, runRecoveryDrill } from './recovery.mts';
+import { ProofRecorder, ProofRecorderLive } from './report.mts';
+
+/*
+ * A scripted Commerce Search for the index drills: one storefront slice, its runs as the status read reports them, and
+ * the Guest answers of the three routes before, during and after a piece of projection work. Each request starts a new
+ * run; the status reports it RUNNING for `runningReads` reads, then ACTIVATED on the serving lane (or ABANDONED when
+ * the scenario never settles). The Guest answers by the same phase, so a drill can be judged without any network.
+ */
+
+const SLICE_ID = '7d0b1f44-2f6a-4a51-9f53-1c0b5e1f0a01';
+const LANE_ID = '7d0b1f44-2f6a-4a51-9f53-1c0b5e1f0a02';
+const STARTED = '2026-12-18T10:00:00.000Z';
+const PRODUCT_ID = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
+const OTHER_PRODUCT_ID = '72bcd003-fcd5-4676-b1c8-8354cb322ad1';
+const CATEGORY_ID = '435c5d01-e47d-47da-9c2c-c1393923a45b';
+const CONTENT_ID = 'clanek-o-sroubovacich';
+const tuple: ProjectionTuple = {
+  languageTag: 'cs',
+  marketId: '5a8e0f31-03c1-4f0e-bd0b-0f3f4d7f2c10',
+  storefrontAppId: 'ontos-demo-search',
+};
+const product: DrillProduct = { productId: PRODUCT_ID, query: 'omegazkabcdefghijca' };
+const categoryProbe: DrillProbe = {
+  label: 'run Category omegazkabcdefghijob',
+  query: 'omegazkabcdefghijob',
+  target: { id: CATEGORY_ID, kind: 'category' },
+};
+const articleProbe: DrillProbe = { label: 'article sroubovaky', query: 'sroubovaky' };
+const synonymProbe: DrillProbe = { label: 'synonym sroubovak', query: 'sroubovak' };
+const NO_RESULTS = 'nulazkabcdefghij';
+
+/** How the Guest is answered while the work runs. */
+const DuringSchema = Schema.Literals(['disclosed', 'dropped', 'served', 'unavailable', 'undeclared']);
+type During = typeof DuringSchema.Type;
+/** What full search answers once the work settled. */
+const AfterSchema = Schema.Literals(['lost', 'revived', 'same']);
+type After = typeof AfterSchema.Type;
+
+interface WorldOptions {
+  readonly after?: After;
+  readonly during?: During;
+  /** The Category group answers `ready` and `disabled` in turn on every full search answer. */
+  readonly flapping?: boolean;
+  readonly refuseRequest?: boolean;
+  readonly refuseStatus?: boolean;
+  /** Status reads that report the new run RUNNING before it ends. */
+  readonly runningReads?: number;
+  readonly settles?: boolean;
+}
+
+const decodeStatus = Schema.decodeUnknownSync(ProjectionStatusSchema);
+const json = (status: number, body: JsonValue): Exchange => ({ body: JSON.stringify(body), elapsedMs: 1, status });
+const unavailableLink = { reason: 'TEMPORARILY_UNAVAILABLE', state: 'unavailable' };
+const hit = (productId: string) => ({ link: unavailableLink, matches: [], name: 'Šroubovák nerezový', productId });
+const emptyFull = () =>
+  json(200, {
+    categories: { items: [], state: 'ready' },
+    content: { items: [], state: 'ready' },
+    groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+    products: { items: [], total: 0 },
+    state: 'results',
+  });
+
+const runId = (ordinal: number) => `7d0b1f44-2f6a-4a51-9f53-${String(ordinal).padStart(12, '0')}`;
+
+const scriptedWorld = (options: WorldOptions = {}) => {
+  const { after = 'same', during = 'served', runningReads = 1, settles = true } = options;
+  const runs: { runId: string; status: 'ABANDONED' | 'ACTIVATED' | 'RUNNING' }[] = [
+    { runId: runId(1), status: 'ACTIVATED' },
+  ];
+  const requests: ProjectionWorkKind[] = [];
+  const world = { categoriesReady: true, fullAnswers: 0, readsSinceRequest: 0, worked: false, working: false };
+  const statusOf = () => {
+    if (world.working) {
+      world.readsSinceRequest += 1;
+      const newest = runs.at(-1);
+      if (newest !== undefined && world.readsSinceRequest > runningReads) {
+        newest.status = settles ? 'ACTIVATED' : 'ABANDONED';
+        world.working = false;
+        world.worked = true;
+      }
+    }
+    const servingNow = runs.every(({ status }) => status !== 'RUNNING') && runs.at(-1)?.status === 'ACTIVATED';
+    return decodeStatus({
+      groupUnits: [],
+      reconciliationIntervalMs: 300_000,
+      slices: [
+        {
+          ...tuple,
+          freshness: servingNow ? 'READY' : 'STALE',
+          lanes: [{ laneId: LANE_ID, profileFingerprint: 'profile-1', state: 'SERVING' }],
+          runs: runs.map((run) => {
+            const shown = { laneId: LANE_ID, runId: run.runId, startedAt: STARTED, status: run.status };
+            return run.status === 'RUNNING' ? shown : { ...shown, finishedAt: STARTED };
+          }),
+          servingLaneId: LANE_ID,
+          sliceId: SLICE_ID,
+          state: 'ACTIVE',
+        },
+      ],
+    });
+  };
+  const operator: ProjectionOperator = {
+    request: (kind, step) =>
+      options.refuseRequest === true
+        ? Effect.fail(ownerRefused('storefront', step, 'commerce-search', 'search_projection_work_workload_required'))
+        : Effect.sync(() => {
+            requests.push(kind);
+            runs.push({ runId: runId(runs.length + 1), status: 'RUNNING' });
+            world.working = true;
+            world.readsSinceRequest = 0;
+            return runId(100 + requests.length);
+          }),
+    status:
+      options.refuseStatus === true
+        ? Effect.fail(ownerRefused('storefront', 'search projection status', 'commerce-search', 'forbidden'))
+        : Effect.sync(statusOf),
+  };
+  const categories = () => {
+    if (options.flapping === true) {
+      world.categoriesReady = !world.categoriesReady;
+    }
+    return world.categoriesReady ? { items: [], state: 'ready' } : { state: 'disabled' };
+  };
+  const fullOf = (query: string, phase: 'after' | 'before') => {
+    world.fullAnswers += 1;
+    const lost = phase === 'after' && after === 'lost';
+    const products: string[] = [];
+    if (query === product.query || query === synonymProbe.query) {
+      products.push(PRODUCT_ID);
+    }
+    if (phase === 'after' && after === 'revived' && query === synonymProbe.query) {
+      products.push(OTHER_PRODUCT_ID);
+    }
+    const group = categories();
+    return json(200, {
+      categories:
+        query === categoryProbe.query && !lost && group.state === 'ready'
+          ? { items: [{ categoryId: CATEGORY_ID, link: unavailableLink, name: 'Šroubováky' }], state: 'ready' }
+          : group,
+      content:
+        query === articleProbe.query && !lost
+          ? {
+              items: [
+                { contentId: CONTENT_ID, language: 'cs', link: unavailableLink, name: 'Šroubováky', useKey: 'article' },
+              ],
+              state: 'ready',
+            }
+          : { items: [], state: 'ready' },
+      groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
+      products: { items: products.map(hit), total: products.length },
+      state: 'results',
+    });
+  };
+  const unavailableProblem = {
+    code: 'SEARCH_UNAVAILABLE',
+    retryable: true,
+    status: 503,
+    title: 'Unavailable',
+    type: 'about:blank',
+  };
+  const duringAnswers = {
+    disclosed: () => json(503, { ...unavailableProblem, items: [hit(PRODUCT_ID)] }),
+    dropped: (route) => {
+      if (route === 'listing') {
+        return json(200, { items: [], sort: 'RELEVANCE', state: 'results', total: 0 });
+      }
+      return route === 'full' ? emptyFull() : json(200, { groups: [], state: 'suggestions' });
+    },
+    served: (route) =>
+      route === 'suggestions'
+        ? json(200, { groups: [], state: 'suggestions' })
+        : json(200, { items: [hit(PRODUCT_ID)], sort: 'RELEVANCE', state: 'results', total: 1 }),
+    unavailable: () => json(503, unavailableProblem),
+    undeclared: () => json(500, { title: 'Internal Server Error' }),
+  } satisfies Record<During, (route: string) => Exchange>;
+  const read: GuestRead = (route, body) =>
+    Effect.sync(() => {
+      const query = Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(body['query']), () => '');
+      if (world.working && (route !== 'full' || during !== 'served')) {
+        return duringAnswers[during](route);
+      }
+      const phase = world.worked ? 'after' : 'before';
+      if (route === 'full') {
+        return fullOf(query, phase);
+      }
+      if (route === 'listing') {
+        const items = query === product.query ? [hit(PRODUCT_ID)] : [];
+        return json(200, { items, sort: 'RELEVANCE', state: 'results', total: items.length });
+      }
+      return json(200, { groups: [], state: 'suggestions' });
+    });
+  return { operator, read, requests, world };
+};
+
+const noHttp = HttpClient.make((request) => Effect.die(`Unexpected request to ${request.url}`));
+
+/** Runs a drill under the test clock to its end and answers the checks it recorded as [step, verdict] pairs. */
+const runScripted = <E, R>(drill: Effect.Effect<void, E, R>) =>
+  Effect.gen(function* scripted() {
+    const fiber = yield* drill.pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust(Duration.hours(2));
+    yield* Fiber.join(fiber);
+    const recorder = yield* ProofRecorder;
+    const checks = yield* recorder.checks;
+    return {
+      checks,
+      needs: yield* recorder.needsOnDev,
+      steps: checks.map(({ step, verdict }) => [step, verdict] as const),
+    };
+  }).pipe(Effect.provide(ProofRecorderLive));
+
+const TIMEOUT = Duration.seconds(30);
+
+/*
+ * G1 #1697 judged against a scripted Search: the drill passes only when a REBUILD built the storefront again, it
+ * serves from a run begun after the request, the Guest saw honest answers meanwhile, and the run Product, the run
+ * Category and the article are found again. Anything less is FAIL, or BLOCKED when the evidence could not be taken.
+ */
+
+const coldFill = (options: WorldOptions = {}, articles = [articleProbe]) =>
+  Effect.gen(function* drill() {
+    const world = scriptedWorld(options);
+    const result = yield* runScripted(
+      runColdFill({
+        articles,
+        category: Option.some(categoryProbe),
+        operator: world.operator,
+        product,
+        read: world.read,
+        timeout: TIMEOUT,
+        tuple,
+      }),
+    );
+    return { ...result, requests: world.requests };
+  });
+
+const coldFillVerdict = (steps: readonly (readonly [string, string])[], suffix: string) =>
+  steps.find(([step]) => step === `${COLD_FILL}: ${suffix}`)?.[1];
+
+it.effect('passes a REBUILD that serves again and finds the Product, Category and article as before', () =>
+  Effect.gen(function* wellBehaved() {
+    const { requests, steps } = yield* coldFill();
+    expect(requests).toEqual(['REBUILD']);
+    expect(steps.every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(steps.map(([step]) => step)).toEqual([
+      `${COLD_FILL}: Search queues REBUILD`,
+      `${COLD_FILL}: every slice of the storefront is built again from an empty generation and serves`,
+      `${COLD_FILL}: every 5xx is a declared retryable 503/504 problem and every question is answered`,
+      `${COLD_FILL}: no complete answer leaves out the published Product`,
+      `${COLD_FILL}: no problem carries results`,
+      `${COLD_FILL}: "run Product ${product.query}" answers as before`,
+      `${COLD_FILL}: "${categoryProbe.label}" answers as before`,
+      `${COLD_FILL}: "${articleProbe.label}" answers as before`,
+    ]);
+  }),
+);
+
+it.effect('fails a complete answer without the published Product while the slice is rebuilt', () =>
+  Effect.gen(function* dropped() {
+    const { steps } = yield* coldFill({ during: 'dropped' });
+    expect(coldFillVerdict(steps, 'no complete answer leaves out the published Product')).toBe('FAIL');
+  }),
+);
+
+it.effect('fails a rebuild that never serves again and a Category or article lost by the rebuild', () =>
+  Effect.gen(function* notServing() {
+    const abandoned = yield* coldFill({ settles: false });
+    expect(
+      coldFillVerdict(
+        abandoned.steps,
+        'every slice of the storefront is built again from an empty generation and serves',
+      ),
+    ).toBe('FAIL');
+    const lost = yield* coldFill({ after: 'lost' });
+    expect(coldFillVerdict(lost.steps, `"${categoryProbe.label}" answers as before`)).toBe('FAIL');
+    expect(coldFillVerdict(lost.steps, `"${articleProbe.label}" answers as before`)).toBe('FAIL');
+    expect(coldFillVerdict(lost.steps, `"run Product ${product.query}" answers as before`)).toBe('PASS');
+  }),
+);
+
+it.effect('fails a refused request and blocks a drill without status or without an article to look for', () =>
+  Effect.gen(function* refusals() {
+    const refused = yield* coldFill({ refuseRequest: true });
+    expect(refused.steps).toEqual([[`${COLD_FILL}: Search queues REBUILD`, 'FAIL']]);
+    expect(refused.checks[0]?.fields).toMatchObject({ reason: 'search_projection_work_workload_required' });
+    const unread = yield* coldFill({ refuseStatus: true });
+    expect(unread.steps).toEqual([[`${COLD_FILL}: projection status before the drill`, 'BLOCKED']]);
+    expect(unread.requests).toEqual([]);
+    const noArticle = yield* coldFill({}, []);
+    expect(coldFillVerdict(noArticle.steps, 'a Demo article is found again')).toBe('BLOCKED');
+  }),
+);
+
+/*
+ * G5 #1701 judged against a scripted Search: the configuration change runs once the REBUILD's run is seen open, the
+ * rebuilt storefront serves afterwards, and the Category group of the answers follows the activation and its rollback
+ * in order. A rebuild that ended before the activation began leaves the overlap BLOCKED; a group that flips back and
+ * forth mixes old and new and FAILs.
+ */
+
+const rebuildActivation = (options: WorldOptions = {}) =>
+  Effect.gen(function* activationDrill() {
+    const world = scriptedWorld(options);
+    let activations = 0;
+    const result = yield* runScripted(
+      runRebuildActivation({
+        activate: Effect.sync(() => {
+          activations += 1;
+        }),
+        operator: world.operator,
+        product,
+        read: world.read,
+        timeout: TIMEOUT,
+        tuple,
+      }),
+    );
+    return { ...result, activations, requests: world.requests };
+  });
+
+const activationVerdict = (steps: readonly (readonly [string, string])[], suffix: string) =>
+  steps.find(([step]) => step === `${REBUILD_ACTIVATION}: ${suffix}`)?.[1];
+
+it.effect('passes an activation that began while the storefront was rebuilding and answers wholly old or new', () =>
+  Effect.gen(function* overlapped() {
+    const { activations, requests, steps } = yield* rebuildActivation({ runningReads: 2 });
+    expect(requests).toEqual(['REBUILD']);
+    expect(activations).toBe(1);
+    expect(steps.every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(activationVerdict(steps, 'the activation began while the storefront was rebuilding')).toBe('PASS');
+  }),
+);
+
+it.effect('blocks the overlap when the rebuild ended first and still runs and restores the configuration', () =>
+  Effect.gen(function* ended() {
+    const { activations, steps } = yield* rebuildActivation({ runningReads: 0 });
+    expect(activations).toBe(1);
+    expect(activationVerdict(steps, 'the activation began while the storefront was rebuilding')).toBe('BLOCKED');
+    expect(activationVerdict(steps, 'every slice of the storefront serves again from the rebuilt generation')).toBe(
+      'PASS',
+    );
+  }),
+);
+
+it.effect('fails answers whose Category group flips back and forth, and a rebuild that never serves', () =>
+  Effect.gen(function* mixed() {
+    const flapping = yield* rebuildActivation({ flapping: true, runningReads: 4 });
+    expect(activationVerdict(flapping.steps, 'every answer is wholly old or wholly new')).toBe('FAIL');
+    const abandoned = yield* rebuildActivation({ settles: false });
+    expect(
+      activationVerdict(abandoned.steps, 'every slice of the storefront serves again from the rebuilt generation'),
+    ).toBe('FAIL');
+    expect(switchesOf(['ready', 'disabled', 'disabled', 'ready'])).toBe(2);
+  }),
+);
+
+it.effect('neither queues work nor changes the configuration without the status or with a refused request', () =>
+  Effect.gen(function* refused() {
+    const unread = yield* rebuildActivation({ refuseStatus: true });
+    expect(unread.steps).toEqual([[`${REBUILD_ACTIVATION}: projection status before the drill`, 'BLOCKED']]);
+    expect(unread.activations).toBe(0);
+    const denied = yield* rebuildActivation({ refuseRequest: true });
+    expect(denied.steps).toEqual([[`${REBUILD_ACTIVATION}: Search queues REBUILD`, 'FAIL']]);
+    expect(denied.activations).toBe(0);
+  }),
+);
+
+/*
+ * G6 #1702 and H4 #1707 judged against a scripted Search: losing the index (RECOVER) passes only when every slice of
+ * the seller serves again, every Guest answer meanwhile was honest, and every probe, synonyms included, answers as
+ * before. A Product a synonym brings back that the complete answer before did not have is a revival and FAILs. The
+ * owner outage cannot be brought about on DEV and is always BLOCKED and listed as a need.
+ */
+
+const recover = (options: WorldOptions = {}, synonyms = [synonymProbe]) =>
+  Effect.gen(function* drill() {
+    const world = scriptedWorld(options);
+    const result = yield* runScripted(
+      runRecoveryDrill({
+        articles: [articleProbe],
+        category: Option.some(categoryProbe),
+        noResults: NO_RESULTS,
+        operator: world.operator,
+        product,
+        read: world.read,
+        synonyms,
+        timeout: TIMEOUT,
+      }),
+    );
+    return { ...result, requests: world.requests };
+  });
+
+const recoveryVerdict = (steps: readonly (readonly [string, string])[], step: string) =>
+  steps.find(([name]) => name === step)?.[1];
+
+const OUTAGE_STEP = 'H4 owner outage: Guest answers while a mandatory owner is out';
+
+it.effect('passes a recovery that serves again and answers every probe and synonym as before the loss', () =>
+  Effect.gen(function* wellBehaved() {
+    const { needs, requests, steps } = yield* recover({ during: 'unavailable' });
+    expect(requests).toEqual(['RECOVER']);
+    expect(steps.filter(([step]) => step !== OUTAGE_STEP).every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(
+      recoveryVerdict(
+        steps,
+        `${LOST_INDEX}: every slice of the Demo seller serves again from a generation built after the loss`,
+      ),
+    ).toBe('PASS');
+    expect(recoveryVerdict(steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('PASS');
+    expect(recoveryVerdict(steps, `${RECOVERY}: the no-results word still finds nothing`)).toBe('PASS');
+    expect(recoveryVerdict(steps, OUTAGE_STEP)).toBe('BLOCKED');
+    expect(needs).toEqual([OWNER_OUTAGE_NEED]);
+  }),
+);
+
+it.effect('fails a Product a synonym revives and Categories or articles lost by the recovery', () =>
+  Effect.gen(function* revived() {
+    const revival = yield* recover({ after: 'revived' });
+    expect(recoveryVerdict(revival.steps, `${RECOVERY}: "${synonymProbe.label}" answers as before`)).toBe('FAIL');
+    const lost = yield* recover({ after: 'lost' });
+    expect(recoveryVerdict(lost.steps, `${RECOVERY}: "${categoryProbe.label}" answers as before`)).toBe('FAIL');
+    expect(recoveryVerdict(lost.steps, `${RECOVERY}: "${articleProbe.label}" answers as before`)).toBe('FAIL');
+  }),
+);
+
+it.effect('fails an undeclared 5xx or a problem carrying results while the index is lost', () =>
+  Effect.gen(function* dishonest() {
+    const undeclared = yield* recover({ during: 'undeclared' });
+    expect(
+      recoveryVerdict(
+        undeclared.steps,
+        `${LOST_INDEX}: every 5xx is a declared retryable 503/504 problem and every question is answered`,
+      ),
+    ).toBe('FAIL');
+    const disclosed = yield* recover({ during: 'disclosed' });
+    expect(recoveryVerdict(disclosed.steps, `${LOST_INDEX}: no problem carries results`)).toBe('FAIL');
+  }),
+);
+
+it.effect('blocks the synonym check without a synonym word and still reports the owner outage as blocked', () =>
+  Effect.gen(function* noSynonyms() {
+    const { steps } = yield* recover({}, []);
+    expect(recoveryVerdict(steps, `${RECOVERY}: Lexicon synonyms answer as before`)).toBe('BLOCKED');
+    const refused = yield* recover({ refuseRequest: true });
+    expect(refused.steps).toEqual([
+      [`${LOST_INDEX}: Search queues RECOVER`, 'FAIL'],
+      [OUTAGE_STEP, 'BLOCKED'],
+    ]);
+  }),
+);
+
+/*
+ * The index drills in their order on one scripted storefront: G1 REBUILD, G5 REBUILD with the configuration change,
+ * then G6/H4 RECOVER. Each starts only after the one before ended with the storefront serving again.
+ */
+
+it.effect('runs fill from empty, activation during a rebuild and recovery in order, each ending served', () =>
+  Effect.gen(function* drills() {
+    const world = scriptedWorld({ runningReads: 2 });
+    let activations = 0;
+    const { steps } = yield* runScripted(
+      runDrills(
+        {
+          articles: [articleProbe],
+          category: Option.some(categoryProbe),
+          noResults: NO_RESULTS,
+          operator: world.operator,
+          product,
+          read: world.read,
+          synonyms: [synonymProbe],
+          timeout: TIMEOUT,
+          tuple,
+        },
+        Effect.sync(() => {
+          activations += 1;
+        }),
+      ),
+    );
+    expect(world.requests).toEqual(['REBUILD', 'REBUILD', 'RECOVER']);
+    expect(activations).toBe(1);
+    const settles = steps.filter(([step]) => step.includes('serves'));
+    expect(settles.map(([, verdict]) => verdict)).toEqual(['PASS', 'PASS', 'PASS']);
+    expect(steps.filter(([step]) => step.startsWith(COLD_FILL)).every(([, verdict]) => verdict === 'PASS')).toBe(true);
+    expect(
+      steps.filter(([step]) => step.startsWith(REBUILD_ACTIVATION)).every(([, verdict]) => verdict === 'PASS'),
+    ).toBe(true);
+    expect(steps.filter(([step]) => step.startsWith(LOST_INDEX)).every(([, verdict]) => verdict === 'PASS')).toBe(true);
+  }),
+);

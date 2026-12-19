@@ -19,6 +19,8 @@ import {
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
+import { LANE_RECLAMATION_FAILURES } from './lane-reclamation-failures.ts';
+
 export const COMMERCE_SEARCH_SCHEMA_NAME = 'commerce_search';
 
 export const commerceSearchSchema = pgSchema(COMMERCE_SEARCH_SCHEMA_NAME);
@@ -423,6 +425,11 @@ export const discoveryGroupUnits = commerceSearchSchema.table.withRLS(
     coveredAt: instant('covered_at'),
     coveredPosition: bigint('covered_position', { mode: 'bigint' }),
     groupKind: text('group_kind').notNull(),
+    /**
+     * Until when a validated or activated configuration holds the unit: the runner retires a unit the active
+     * configuration does not ask for only once no slice points at it and this has passed (D26 section 4).
+     */
+    heldUntil: instant('held_until'),
     /** The Catalog source incarnation the unit was built from; a different one means a rebuild. */
     incarnation: text('incarnation'),
     languageTag: text('language_tag').notNull(),
@@ -586,6 +593,18 @@ class DiscoverySliceTables {
       laneId: laneId(),
       policyEpoch: text('policy_epoch'),
       profileFingerprint: text('profile_fingerprint').notNull(),
+      /** Failed reclamation steps of the retired lane in a row; any step that works clears them. */
+      reclaimFailedAttempts: integer('reclaim_failed_attempts').default(0).notNull(),
+      /** The last failed reclamation step, one of `LANE_RECLAMATION_FAILURES`; set while attempts are counted. */
+      reclaimFailure: text('reclaim_failure'),
+      /** Before this instant the runner does not read the failing lane again: its backoff. */
+      reclaimRetryAt: instant('reclaim_retry_at'),
+      /**
+       * The physical removal of a retired lane's Core unit: the reserved empty generation that replaces every row of
+       * the unit, then `EMPTY_ACTIVE` while the old generations are deleted in batches, then `RECLAIMED`, which also
+       * deletes the lane's runs and run pages (their cursors name the Products the company could see).
+       */
+      reclamation: jsonb('reclamation'),
       releaseDeadline: instant('release_deadline'),
       sealRevision: counter('seal_revision'),
       sliceBasisKey: text('slice_basis_key'),
@@ -611,7 +630,24 @@ class DiscoverySliceTables {
         foreignColumns: [this.discoverySlices.tenantId, this.discoverySlices.sliceId],
         name: 'commerce_search_slice_lanes_slice_fk',
       }).onDelete('restrict'),
+      // Every retired lane not reclaimed yet. The runner reclaims only those of retired slices; the superseded lanes of
+      // live slices and the lanes a seller recovery retired stay in the index for good, so it grows with them.
+      index('commerce_search_slice_lanes_reclaim_idx')
+        .on(table.tenantId, table.sliceId)
+        .where(
+          sql`${table.state} = '${sql.raw(RETIRED)}' and (${table.reclamation} ->> 'state') is distinct from 'RECLAIMED'`,
+        ),
       check('commerce_search_slice_lanes_state_ck', isOneOf(table.state, ['REQUESTED', VERIFIED, SERVING, RETIRED])),
+      check(
+        'commerce_search_slice_lanes_reclamation_ck',
+        sql`${table.reclamation} is null or (${table.state} = '${sql.raw(RETIRED)}' and jsonb_typeof(${table.reclamation}) = 'object')`,
+      ),
+      check(
+        'commerce_search_slice_lanes_reclaim_attempts_ck',
+        sql`(${table.reclaimFailedAttempts} = 0 and ${table.reclaimFailure} is null and ${table.reclaimRetryAt} is null) or (
+        ${table.reclaimFailedAttempts} > 0 and ${isOneOf(table.reclaimFailure, LANE_RECLAMATION_FAILURES)}
+        and ${table.reclaimRetryAt} is not null and ${table.state} = '${sql.raw(RETIRED)}')`,
+      ),
       check('commerce_search_slice_lanes_revision_ck', sql`${table.sealRevision} >= 0`),
       check(
         'commerce_search_slice_lanes_serving_stamps_ck',

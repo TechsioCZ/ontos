@@ -48,6 +48,7 @@ import {
   activateDiscoveryContentField,
   activateDiscoveryLexicon,
   activateDiscoveryProductsOnly,
+  discoveryLexiconAddChanges,
   rejectDiscoveryPrivatePolicy,
 } from './commerce-search-discovery-configuration.mts';
 import { runDiscoveryCategoryMove } from './commerce-search-discovery-category-move.mts';
@@ -107,6 +108,7 @@ import {
   activateDiscoveryOptions,
   readDiscoveryActivations,
   rollbackDiscoveryStorefront,
+  saveDiscoveryLexiconDraft,
   saveDiscoveryMerchandisingDraft,
 } from './commerce-search-discovery-governance.mts';
 import type { DiscoveryActivation } from './commerce-search-discovery-governance.mts';
@@ -523,14 +525,17 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     { bearer: merchandisingBearer, d24BaseUrl: guest.d24BaseUrl, pinnedProductId, tenantId },
     {
       activate: (rules) => activateDiscoveryMerchandising(first, rules),
-      discardDraft: saveDiscoveryMerchandisingDraft(first, []),
+      discardDraft: Effect.andThen(
+        saveDiscoveryMerchandisingDraft(first, []),
+        saveDiscoveryLexiconDraft(first, discoveryLexiconAddChanges),
+      ),
       history: readDiscoveryActivations(governance),
       previous,
       rollback: (source) => rollbackDiscoveryStorefront(first, source),
     },
   );
 
-  // A second Guest-only storefront of the same seller, with its own client, Market and Czech lane.
+  // A second Guest-only storefront of the same seller, with its own client, Market and Czech and English lanes.
   yield* Effect.logInfo('D26 scenario I1/I8 and G5: second storefront, Tenant layering, activation during rebuild');
   const extra = yield* host.extraStorefront;
   const secondAppId = randomUUID();
@@ -546,6 +551,11 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     tenantId,
   });
   yield* publishSlice(host, 'ENROLL', { languageTag: slice.languageTag, marketId, storefrontAppId: secondAppId });
+  yield* publishSlice(host, 'ENROLL', {
+    languageTag: discoveryEnglish.languageTag,
+    marketId,
+    storefrontAppId: secondAppId,
+  });
   const firstGuest = yield* mintDiscoveryGuestClient(guest);
   const secondGuest = yield* mintDiscoveryGuestClient({ ...guest, storefront: extra });
   const second = { kind: 'STOREFRONT', storefrontAppId: secondAppId } as const;
@@ -554,6 +564,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
     {
       activateSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'RELEVANCE' }),
       activateTenant: activateDiscoveryOptions(governance, { kind: 'TENANT' }, { defaultSort: 'TITLE_ASC' }),
+      prepareSecond: activateDiscoveryOptions(governance, second, { defaultSort: 'TITLE_ASC' }),
       rebuildFirst: (during) =>
         Effect.gen(function* rebuildFirst() {
           const reconciled = yield* requestSlice(host, 'RECONCILE', slice);
@@ -569,6 +580,7 @@ const runDiscoveryGovernance = Effect.fn('Discovery.governance')(function* runDi
             during,
           );
         }),
+      rollbackSecond: (source) => rollbackDiscoveryStorefront({ ...governance, storefrontAppId: secondAppId }, source),
     },
   );
   return yield* runDiscoveryProspective(
@@ -1194,7 +1206,7 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
   // G4 (#1700): retiring an active synonym ends its matches and its continuations at once.
   yield* Effect.logInfo('D26 scenario G4: synonym retirement');
   const { bearer: synonymBearer } = yield* mintDiscoveryGuestClient(guest);
-  let retirement: DiscoveryActivation | undefined;
+  let synonymAdded: DiscoveryActivation | undefined;
   yield* runDiscoverySynonymRetirement(
     { bearer: synonymBearer, d24BaseUrl: guest.d24BaseUrl, synonymProductId: renamedProductId },
     {
@@ -1202,20 +1214,22 @@ const runDiscoveryJourney = Effect.fnUntraced(function* runDiscoveryJourney(host
         activateDiscoveryLexicon({ ...access, storefrontAppId }, step).pipe(
           Effect.tap((activation) =>
             Effect.sync(() => {
-              retirement = activation;
+              if (step === 'add') {
+                synonymAdded = activation;
+              }
             }),
           ),
           Effect.asVoid,
         ),
     },
   );
-  if (retirement === undefined) {
-    return yield* Effect.fail(new Error('Discovery fixture: missing the synonym retirement activation'));
+  if (synonymAdded === undefined) {
+    return yield* Effect.fail(new Error('Discovery fixture: missing the synonym add activation'));
   }
   yield* runDiscoveryGovernance(host, {
     firstOnlyCandidates: limitProductIds,
     guest,
-    previous: retirement,
+    previous: synonymAdded,
     productIds: [renamedProductId, limitProductIds[4]],
     slice,
   });

@@ -39,6 +39,11 @@ export interface OwnerRuntimeConfiguration {
    */
   readonly requestServiceCredentialVariables?: readonly string[];
   readonly unitId: string;
+  /**
+   * Variables holding secrets only the unit's Outbox Worker reads, such as credentials it admits work with. The request
+   * service never receives them.
+   */
+  readonly workerCredentialVariables?: readonly string[];
 }
 
 export const SHELL_GATEWAY_BASE_URL_VARIABLE = 'ONTOS_SHELL_GATEWAY_BASE_URL';
@@ -55,6 +60,7 @@ const PRIVACY_UNIT = 'privacy';
 const COMMUNICATIONS_UNIT = 'communications';
 const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const CONTENT_UNIT = 'content';
+const CHANNEL_PUBLICATION_UNIT = 'channel-publication';
 const SYMMY_INTEGRATION_UNIT = 'symmy-integration';
 
 /** An owner API the Cloudflare Worker calls by URL on the owner's custom domain. */
@@ -99,6 +105,19 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // Search's own consumer identity per Tenant, to confirm storefront addresses in its storefront reads.
     requestServiceCredentialVariables: ['ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS'],
     unitId: SEARCH_UNIT,
+  },
+  {
+    // Channel Publication's builder and operator Actions ask their owners through the Shell's delegation.
+    // ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS is a JSON array `[{ "tenantId": <uuid>, "apiKey": <managed
+    // API key> }]` of each Tenant's enrolled integration principal, under which due refreshes are admitted; a Tenant
+    // without an entry gets no owner read, so nothing of it is built.
+    // Public addresses are the OntOS Registry's (#2244); no address credential is held here until D25 delivers its Reads.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    operatorValues: [],
+    unitId: CHANNEL_PUBLICATION_UNIT,
+    // the public request service admits nothing, so no Tenant's integration key reaches it
+    workerCredentialVariables: ['ONTOS_CHANNEL_PUBLICATION_INTEGRATION_CREDENTIALS'],
   },
   {
     apiDependencies: [shellGateway],
@@ -234,7 +253,11 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   },
   {
     apiDependencies: [shellGateway],
-    credentialVariables: [],
+    // ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES is the Privacy owner's JSON array of pre-verification binding
+    // policies (#1406 D.8, #1405). It is not a secret and has no default.
+    // ONTOS_PRIVACY_RETENTION_RULE_APPROVALS is the Controller's approved Retention Rule versions (#586, #587), operator
+    // data with no default: without it no rule can be recorded. Only the upsert Action reads it.
+    credentialVariables: ['ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES', 'ONTOS_PRIVACY_RETENTION_RULE_APPROVALS'],
     operatorValues: [],
     unitId: PRIVACY_UNIT,
   },
@@ -244,6 +267,47 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     operatorValues: [],
     unitId: SYMMY_INTEGRATION_UNIT,
   },
+];
+
+export interface UnitRuntimeValues {
+  readonly unitId: string;
+  readonly variables: readonly string[];
+}
+
+/**
+ * Per-environment values a unit's request service and Outbox Worker both read, whether or not it holds a module
+ * credential. Operators keep them on `migrator`, a secret one as a sensitive service secret. A unit holds the work that
+ * needs a missing one and says so.
+ */
+export const UNIT_RUNTIME_VALUES: readonly UnitRuntimeValues[] = [
+  // Channel Publication (D27): the API base channels reach the unit at, the secret its public document keys are derived
+  // from (sensitive, at least 32 bytes, never rotated in v1), the restore epoch its database must hold, the Controller
+  // Legal Entity of each Tenant's sitemap records, and the base of the Shell's anonymous Core Media route, without which no
+  // image address is published.
+  {
+    unitId: CHANNEL_PUBLICATION_UNIT,
+    variables: [
+      'ONTOS_CHANNEL_PUBLICATION_PUBLIC_BASE_URL',
+      'ONTOS_CHANNEL_PUBLICATION_PUBLIC_KEY_SECRET',
+      'ONTOS_CHANNEL_PUBLICATION_RECORD_CONTROLLERS',
+      'ONTOS_CHANNEL_PUBLICATION_RESTORE_HOLD',
+      'ONTOS_CORE_MEDIA_PUBLIC_BASE_URL',
+    ],
+  },
+];
+
+export interface WorkerOperatorValues {
+  readonly unitId: string;
+  readonly variables: readonly string[];
+}
+
+/**
+ * Per-environment values only a unit's Outbox Worker reads, for units that need none on their request service. None is
+ * a secret. Operators keep them as `migrator` variables; the worker holds the work that needs a missing one and says so.
+ */
+export const WORKER_OPERATOR_VALUES: readonly WorkerOperatorValues[] = [
+  // The Tenants the refresh scheduler serves (a JSON array of ids).
+  { unitId: CHANNEL_PUBLICATION_UNIT, variables: ['ONTOS_CHANNEL_PUBLICATION_SCHEDULER_TENANTS'] },
 ];
 
 /** The part of a module manifest that declares its calls to other modules. */

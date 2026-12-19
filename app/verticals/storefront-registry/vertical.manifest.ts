@@ -26,6 +26,9 @@ import { StorefrontApplicationHostsApi } from '@app/storefront-registry-contract
 import { storefrontApplicationHostsRead } from './src/api/storefront-application-hosts.read.ts';
 import { storefrontApplicationResourceDescriptor } from './shared/resources/storefront-application.ts';
 import { StorefrontApplicationsApi } from './shared/apis/storefront-applications.ts';
+import { setStorefrontDispatchTimeAction } from './src/actions/set-storefront-dispatch-time.action.ts';
+import { StorefrontDispatchTimeApi } from '@app/storefront-registry-contracts/storefront-dispatch-time';
+import { storefrontDispatchTimeRead } from './src/api/storefront-dispatch-time.read.ts';
 import { storefrontRegistryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { transferStorefrontHostAction } from './src/actions/transfer-storefront-host.action.ts';
 import { VerifyCurrentStorefrontApplicationV1Api } from '@app/storefront-registry-contracts/verify-current-storefront-application-v1';
@@ -62,6 +65,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       reviseStorefrontApplicationAction,
       revokeStorefrontClientBindingAction,
       transferStorefrontHostAction,
+      setStorefrontDispatchTimeAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -73,6 +77,7 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
       'storefront-addresses': StorefrontAddressesApi,
       'storefront-application-hosts': StorefrontApplicationHostsApi,
       'storefront-applications': StorefrontApplicationsApi,
+      'storefront-dispatch-time': StorefrontDispatchTimeApi,
       'verify-current-storefront-application-v1': VerifyCurrentStorefrontApplicationV1Api,
       // </generated-module-manifest-apis>
     },
@@ -117,6 +122,11 @@ export const storefrontRegistryManifest: OntosModuleManifestInput = defineOntosM
         apiKey: 'storefront-applications',
         operationKey: 'storefrontApplications.execute',
         registration: storefrontApplicationsRead,
+      },
+      {
+        apiKey: 'storefront-dispatch-time',
+        operationKey: 'storefrontDispatchTime.execute',
+        registration: storefrontDispatchTimeRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

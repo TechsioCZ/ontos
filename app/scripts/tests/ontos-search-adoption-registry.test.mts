@@ -12,6 +12,7 @@ import {
 import { assortmentManifest } from '../../verticals/assortment/vertical.manifest.ts';
 import { availabilityManifest } from '../../verticals/availability/vertical.manifest.ts';
 import { catalogManifest } from '../../verticals/catalog/vertical.manifest.ts';
+import { channelPublicationManifest } from '../../verticals/channel-publication/vertical.manifest.ts';
 import { commerceCartManifest } from '../../verticals/commerce-cart/vertical.manifest.ts';
 import { commerceCustomerContextManifest } from '../../verticals/commerce-customer-context/vertical.manifest.ts';
 import { commerceMarketCatalogManifest } from '../../verticals/commerce-market-catalog/vertical.manifest.ts';
@@ -64,6 +65,7 @@ const manifests = {
   assortment: assortmentManifest,
   availability: availabilityManifest,
   catalog: catalogManifest,
+  'channel-publication': channelPublicationManifest,
   'commerce-cart': commerceCartManifest,
   'commerce-customer-context': commerceCustomerContextManifest,
   'commerce-market-catalog': commerceMarketCatalogManifest,
@@ -187,6 +189,11 @@ const nothingToSearch: CoreSearchStaffAdoption = { kind: 'nothing-to-search' };
 /** The verticals Core does not index, with the adoption of every resource type they own. */
 const notIndexed = {
   availability: {},
+  'channel-publication': {
+    'commerce.channel-publication.publication-revision': nothingToSearch,
+    'commerce.channel-publication.publication-target': nothingToSearch,
+    'commerce.channel-publication.recipient-registration': nothingToSearch,
+  },
   'commerce-cart': {
     'commerce.cart.cart': nothingToSearch,
     'commerce.cart.final-cart-candidate': nothingToSearch,

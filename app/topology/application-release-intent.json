@@ -98,6 +98,9 @@
     },
     {
       "appId": "content"
+    },
+    {
+      "appId": "channel-publication"
     }
   ]
 }

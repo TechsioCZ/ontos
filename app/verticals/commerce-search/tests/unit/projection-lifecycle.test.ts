@@ -93,7 +93,7 @@ const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
 const candidate = {
   _tag: 'CANDIDATE',
   brand: { kind: 'UNKNOWN' },
-  categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+  categories: { ancestors: [], direct: [] },
   docDigest: 'b'.repeat(64),
   lifecycle: 'ACTIVE',
   locale: 'cs-CZ',
@@ -105,7 +105,7 @@ const candidate = {
   vector: {
     attributes: family,
     brand: empty,
-    classification: { assignments: 0, hierarchy: 0 },
+    classification: empty,
     codes: family,
     localized: { revision: 1, state: 'PRESENT' },
     measurementUnits: empty,

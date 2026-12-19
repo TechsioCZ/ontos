@@ -65,6 +65,8 @@ export const ASSORTMENT_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
     'assortment.read_guest_purchase_candidates(uuid,uuid,jsonb)',
     'assortment.record_guest_purchase_decision_evidence(uuid,uuid,jsonb)',
     'assortment.read_guest_visibility_candidates(uuid,uuid,jsonb)',
+    // The public publication read: the only way to read the SHARED visibility rules of several sellers at once.
+    'assortment.read_publication_visibility_rules(uuid,jsonb)',
     'assortment.record_guest_browse_context(uuid,uuid,jsonb)',
     'assortment.record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
   ],

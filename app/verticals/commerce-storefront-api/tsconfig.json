@@ -25,6 +25,7 @@
   "references": [
     { "path": "../../packages/availability-contracts" },
     { "path": "../../packages/merchandise-storefront-contracts" },
+    { "path": "../../packages/tax-contracts" },
     { "path": "../../packages/commerce-search-contracts" },
     {
       "path": "../../packages/assortment-storefront-contracts"

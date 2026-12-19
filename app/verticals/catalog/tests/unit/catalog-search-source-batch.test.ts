@@ -113,10 +113,15 @@ interface Statement {
   readonly params: readonly unknown[];
   readonly sql: string;
 }
+/** How a broken envelope differs: its first family absent, an extra family, its first family not rows, or no object. */
+const EnvelopeChangeSchema = Schema.Literals(['extra', 'malformed', 'missing', 'none', 'unchanged']);
+type EnvelopeChange = typeof EnvelopeChangeSchema.Type;
 interface Script {
   readonly bases?: readonly OwnerRow[];
   readonly brand?: { readonly assignmentRevision: number; readonly evidence: string; readonly revision: number };
   readonly closure?: Readonly<Record<string, readonly ClosureEntry[]>>;
+  /** Breaks the envelope one page statement answers, as a broken owner answer would. */
+  readonly envelope?: { readonly change: EnvelopeChange; readonly family: string };
   readonly failOn?: string;
   readonly families?: Readonly<Record<string, readonly object[]>>;
   readonly inventory?: readonly ProductFixture[];
@@ -139,6 +144,37 @@ const idParam = (params: readonly unknown[]) =>
   Schema.decodeUnknownSync(Schema.Array(Schema.String))(params.find((param) => Array.isArray(param)) ?? []);
 const boundAt = (params: readonly unknown[], position: string | undefined) =>
   position === undefined ? undefined : params[Number(position) - 1];
+
+/** Where one family of a page statement starts: its name bound as text, then its own rows. */
+const envelopeKey = /\$(?<position>\d+)::text, coalesce\(\(select jsonb_agg\(to_jsonb\(family_rows\)\) from \(/gu;
+const envelopeFamilies = /coalesce\(\(select jsonb_agg\(to_jsonb\(family_rows\)\) from \(/gu;
+/** One family of a page statement: its bound name, its own sub-statement and the parameters it binds. */
+interface FamilySegment {
+  readonly name: unknown;
+  readonly params: readonly unknown[];
+  readonly shared: string;
+  readonly sql: string;
+}
+/**
+ * The families of one page statement, each cut at its own bound name. `shared` is the statement text
+ * before the first family (the `with` clause its families share); `params` are exactly the parameters
+ * the family's own sub-statement references.
+ */
+const familySegments = ({ params, sql }: Statement): readonly FamilySegment[] => {
+  const keys = [...sql.matchAll(envelopeKey)];
+  const shared = sql.slice(0, keys[0]?.index ?? 0);
+  return keys.map((key, index) => {
+    const own = sql.slice(key.index + key[0].length, keys[index + 1]?.index ?? sql.length);
+    return {
+      name: boundAt(params, key.groups?.['position']),
+      params: [...own.matchAll(/\$(?<position>\d+)/gu)].map((reference) =>
+        boundAt(params, reference.groups?.['position']),
+      ),
+      shared,
+      sql: own,
+    };
+  });
+};
 
 const headRow = (fixture: ProductFixture) => ({
   brandClaim: null,
@@ -280,7 +316,70 @@ const sourceFixture = (script: Script = {}) => {
   const bases = [...(script.bases ?? [ownerRow])];
   const inventory = (script.inventory ?? []).toSorted((left, right) => (left.id < right.id ? -1 : 1));
   const byId = new Map(inventory.map((entry) => [entry.id, entry]));
-  const familyRows = (family: string, params: readonly unknown[], text: string): readonly object[] => {
+  /** The attributed rows of one authority family, as its own statement answered them. */
+  const profileFamilyRows = (family: 'profile.grants' | 'profile.labels', params: readonly unknown[], text: string) => {
+    const grants = family === 'profile.grants';
+    const rows = script.families?.[family] ?? [];
+    // Every head of the page's targets, each once; no count or category depth refuses a Product.
+    expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
+    // This family's own heads set, not the other one that shares the `with` clause, loads each head once.
+    expect(normalized(text)).toContain(
+      `, ${grants ? 'grant_heads' : 'label_heads'} as ( select distinct heads.head_id from unnest(`,
+    );
+    const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
+    const inWindow =
+      /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
+        text,
+      );
+    const at = script.now ?? instant;
+    if (grants) {
+      expect(text).toMatch(
+        /or g\.member_variant_id in \(select variant_id from page_variants where product_id = requested\.product_id\)/u,
+      );
+      expect(language).not.toBeNull();
+      expect(boundAt(params, inWindow?.groups?.['start'])).toBe(at);
+      expect(boundAt(params, inWindow?.groups?.['end'])).toBe(at);
+      expect(text).toContain("date_trunc('milliseconds', r.effective_to + interval '999 microseconds')");
+    }
+    const target = Schema.Struct({
+      language: Schema.optionalKey(Schema.Unknown),
+      memberVariantId: Schema.optionalKey(Schema.Unknown),
+      resourceId: DiscoveryResourceIdSchema,
+    });
+    const variant = Schema.Struct({ productId: CatalogSearchProductIdSchema, variantId: DiscoveryResourceIdSchema });
+    const category = Schema.Struct({ categoryId: Schema.Unknown });
+    const variantOwners = new Map(
+      (script.families?.['members.variants'] ?? []).flatMap((entry) =>
+        Schema.is(variant)(entry) ? [[entry.variantId, entry.productId] as const] : [],
+      ),
+    );
+    const attributed = idParam(params).map((id) => {
+      const categories = new Set(
+        (script.closure?.[id] ?? []).flatMap((entry) => (Schema.is(category)(entry) ? [entry.categoryId] : [])),
+      );
+      return {
+        id,
+        rows: new Set(
+          rows.filter(
+            (row) =>
+              Schema.is(target)(row) &&
+              (!grants || row.language === null || row.language === boundAt(params, language?.groups?.['locale'])) &&
+              (row.resourceId === id ||
+                (script.brand !== undefined && row.resourceId === brandId) ||
+                categories.has(row.resourceId) ||
+                (Schema.is(DiscoveryResourceIdSchema)(row.memberVariantId) &&
+                  variantOwners.get(row.memberVariantId) === id)),
+          ),
+        ),
+      };
+    });
+    return rows.flatMap((row) =>
+      attributed.some((entry) => entry.rows.has(row))
+        ? [grants ? { ...row, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) } : row]
+        : [],
+    );
+  };
+  const familyRows = (family: string, params: readonly unknown[], text: string): readonly unknown[] => {
     if (family === 'heads') {
       return idParam(params).flatMap<object>((id) => {
         const fixture = byId.get(id);
@@ -311,64 +410,38 @@ const sourceFixture = (script: Script = {}) => {
     if (classification !== undefined) {
       return classification;
     }
+    const segments = familySegments({ params, sql: text });
+    if (segments.length > 0) {
+      // A page statement answers each family it names from that family's own sub-statement; the
+      // authority families also read the `with` clause both of them share.
+      const answered = Object.fromEntries(
+        segments.map((segment) => {
+          const name = Schema.decodeUnknownSync(Schema.String)(segment.name);
+          return [
+            name,
+            family === 'profile.authority'
+              ? profileFamilyRows(
+                  name === 'grants' ? 'profile.grants' : 'profile.labels',
+                  params,
+                  segment.shared + segment.sql,
+                )
+              : familyRows(`${family}.${name}`, params, segment.sql),
+          ];
+        }),
+      );
+      const [first] = Object.keys(answered);
+      return Match.value(script.envelope?.family === family ? script.envelope.change : 'unchanged').pipe(
+        Match.when('extra', () => [{ ...answered, extra: [] }]),
+        Match.when('malformed', () => [{ ...answered, [first ?? 'none']: {} }]),
+        Match.when('missing', () => [Object.fromEntries(Object.entries(answered).filter(([name]) => name !== first))]),
+        Match.when('none', () => [null]),
+        Match.when('unchanged', () => [answered]),
+        Match.exhaustive,
+      );
+    }
     const rows = script.families?.[family] ?? [];
-    if (family.startsWith('profile.')) {
-      const grants = family === 'profile.grants';
-      // Every head of the page's targets, each once; no count or category depth refuses a Product.
-      expect(text).not.toMatch(/\blimit\b|\bdepth\b/u);
-      expect(text).toContain('select distinct heads.head_id');
-      const language = /\(g\.language is null or g\.language = \$(?<locale>\d+)::text\)/u.exec(text);
-      const inWindow =
-        /r\.effective_from <= \$(?<start>\d+)::timestamptz and \(r\.effective_to is null or \$(?<end>\d+)::timestamptz < r\.effective_to\)/u.exec(
-          text,
-        );
-      const at = script.now ?? instant;
-      if (grants) {
-        expect(text).toMatch(
-          /or g\.member_variant_id in \(select variant_id from page_variants where product_id = requested\.product_id\)/u,
-        );
-        expect(language).not.toBeNull();
-        expect(boundAt(params, inWindow?.groups?.['start'])).toBe(at);
-        expect(boundAt(params, inWindow?.groups?.['end'])).toBe(at);
-        expect(text).toContain("date_trunc('milliseconds', r.effective_to + interval '999 microseconds')");
-      }
-      const target = Schema.Struct({
-        language: Schema.optionalKey(Schema.Unknown),
-        memberVariantId: Schema.optionalKey(Schema.Unknown),
-        resourceId: DiscoveryResourceIdSchema,
-      });
-      const variant = Schema.Struct({ productId: CatalogSearchProductIdSchema, variantId: DiscoveryResourceIdSchema });
-      const category = Schema.Struct({ categoryId: Schema.Unknown });
-      const variantOwners = new Map(
-        (script.families?.['members.variants'] ?? []).flatMap((entry) =>
-          Schema.is(variant)(entry) ? [[entry.variantId, entry.productId] as const] : [],
-        ),
-      );
-      const attributed = idParam(params).map((id) => {
-        const categories = new Set(
-          (script.closure?.[id] ?? []).flatMap((entry) => (Schema.is(category)(entry) ? [entry.categoryId] : [])),
-        );
-        return {
-          id,
-          rows: new Set(
-            rows.filter(
-              (row) =>
-                Schema.is(target)(row) &&
-                (!grants || row.language === null || row.language === boundAt(params, language?.groups?.['locale'])) &&
-                (row.resourceId === id ||
-                  (script.brand !== undefined && row.resourceId === brandId) ||
-                  categories.has(row.resourceId) ||
-                  (Schema.is(DiscoveryResourceIdSchema)(row.memberVariantId) &&
-                    variantOwners.get(row.memberVariantId) === id)),
-            ),
-          ),
-        };
-      });
-      return rows.flatMap((row) =>
-        attributed.some((entry) => entry.rows.has(row))
-          ? [grants ? { ...row, ...projectedGrant(Schema.decodeUnknownSync(GrantWindowSchema)(row), at) } : row]
-          : [],
-      );
+    if (rows.length === 0) {
+      return [];
     }
     const productRow = Schema.Struct({ productId: CatalogSearchProductIdSchema });
     return rows.filter((row) => !Schema.is(productRow)(row) || idParam(params).includes(row.productId));
@@ -417,13 +490,17 @@ const sourceFixture = (script: Script = {}) => {
     }
     return text.includes('search_source_basis') ? basisRow() : [positional([script.now ?? instant])];
   };
+  /** A statement that carries many families fails on a fault of any one of them. */
+  const faulted = (family: string | undefined) =>
+    script.failOn !== undefined &&
+    (family === script.failOn || (family !== undefined && script.failOn.startsWith(`${family}.`)));
   const execute = (sql: string, params: readonly unknown[]) => {
     const text = normalized(sql);
     if (!text.includes('"catalog"') && !text.includes('clock_timestamp') && !text.includes('unnest')) {
       return Effect.succeed(scopedRows(text));
     }
     owned.push({ params, sql: text });
-    const failing = script.failOn !== undefined && (familyOf(text) === script.failOn || text.includes(script.failOn));
+    const failing = faulted(familyOf(text)) || (script.failOn !== undefined && text.includes(script.failOn));
     return failing ? Effect.fail(failure()) : Effect.succeed(answer(text, params));
   };
   return {
@@ -460,28 +537,34 @@ const kindOf = (statement: Statement): string => {
   return statement.sql.includes('search_source_basis') ? 'basis' : 'instant';
 };
 const kinds = (script: ReturnType<typeof sourceFixture>) => script.owned.map(kindOf);
+/**
+ * Every family one statement reads, each with the parameters its own (sub-)statement binds: a page
+ * statement yields each family it carries as `<statement>.<family>`.
+ */
+const familyStatements = (statement: Statement) => {
+  const kind = kindOf(statement);
+  const segments = familySegments(statement);
+  return segments.length === 0
+    ? [{ family: kind, params: statement.params }]
+    : segments.map(({ name, params }) => ({ family: `${kind}.${String(name)}`, params }));
+};
 const factFamilies = [
-  'profile.grants',
-  'profile.labels',
+  'profile.authority',
   'classifications.fence',
   'classifications.direct',
-  'codes.gtins',
-  'members.allowances',
-  'members.axes',
-  'members.axisHeads',
-  'members.localized',
-  'members.packages',
-  'members.values',
-  'members.variants',
-  'codes.skus',
+  'codes',
   'values.conversions',
-  'values.rules',
-  'values.sets',
-  'values.standardConversions',
-  'values.units',
+  'members',
   'values.unitSymbols',
-  'values.variants',
+  'values',
 ];
+/** The families each page statement carries, in the order it binds their names. */
+const pageStatementFamilies = {
+  codes: ['gtins', 'skus'],
+  members: ['allowances', 'axes', 'axisHeads', 'localized', 'packages', 'values', 'variants'],
+  'profile.authority': ['grants', 'labels'],
+  values: ['rules', 'sets', 'units', 'variants', 'standardConversions'],
+};
 const wireBytes = (response: CatalogSearchSourceResponse) =>
   new TextEncoder().encode(Schema.encodeSync(Schema.fromJsonString(CatalogSearchSourceResponseSchema))(response))
     .length;
@@ -853,6 +936,36 @@ const measuredAxis = (sourceVariantId?: string) => {
   return { facet, run, unit, variantId };
 };
 
+/** Products 1 and 3 sit in Category 1, Product 2 in Category 2, Product 4 in none; every label is granted. */
+const ownClassificationPage = (
+  labels: readonly [string, string],
+  fence: { assignments: number; hierarchy: number },
+  revisions: readonly [number, number] = [1, 1],
+) => {
+  const families = labelledCategories(2);
+  return read(
+    root(),
+    sourceFixture({
+      closure: {
+        [product(1)]: categorized(product(1), 1),
+        [product(2)]: categorized(product(2), 2).slice(1),
+        [product(3)]: categorized(product(3), 1),
+      },
+      families: {
+        ...families,
+        'classifications.fence': [fence],
+        'profile.labels': families['profile.labels'].map((label, index) => ({
+          ...label,
+          label: labels[index],
+          revision: revisions[index],
+        })),
+      },
+      inventory: [titled(1), titled(2), titled(3), titled(4)],
+    }),
+  ).pipe(Effect.map((response) => pageOf(response).rows.map(candidateOf)));
+};
+const unmovedFence = { assignments: 1, hierarchy: 1 };
+
 describe('catalog search source batch reader', () => {
   it.effect('answers an empty inventory with an empty SUFFIX_EXHAUSTED page and no set statement', () =>
     Effect.gen(function* empty() {
@@ -911,7 +1024,7 @@ describe('catalog search source batch reader', () => {
       const row = candidateOf(page.rows[0]);
       expect(row).toMatchObject({
         brand: { kind: 'UNKNOWN' },
-        categories: { ancestors: [], direct: [], revision: { assignments: 0, hierarchy: 0 } },
+        categories: { ancestors: [], direct: [] },
         lifecycle: activeLifecycle,
         locale: 'cs',
         productRef: productRef(product(1)),
@@ -931,7 +1044,7 @@ describe('catalog search source batch reader', () => {
       });
       // The emitted title carries the uses the publication gate decided, and the digest covers them.
       expect([...row.title.uses].toSorted()).toEqual(['DISPLAY', 'MATCH']);
-      expect(row.docDigest).toBe('68a3ac0262ac953bbc0cb6020bc16b098ab553e2c3d6c3adf7173872806f8d7b');
+      expect(row.docDigest).toBe('bea58e5914ca9a3bc1db4eafaeb5fc080969a96937b01e264f5eececba8a90ef');
       expect(kinds(script)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
       const [capture, ...rest] = script.owned;
       expect(capture?.sql).toContain("date_trunc('milliseconds', clock_timestamp())");
@@ -941,6 +1054,7 @@ describe('catalog search source batch reader', () => {
         [tenantId, instant, tenantId],
         [tenantId, instant, tenantId],
       ]);
+      // Each family that reads at the instant binds it in its own sub-statement of its page statement.
       const asOf = [
         'members.axes',
         'members.packages',
@@ -951,9 +1065,9 @@ describe('catalog search source batch reader', () => {
         'values.unitSymbols',
         'values.units',
       ];
-      const timed = rest.filter((statement) => asOf.includes(kindOf(statement)));
-      expect(timed.map(kindOf).toSorted()).toEqual(asOf.toSorted());
-      expect(timed.every((statement) => textParams(statement.params).includes(instant))).toBe(true);
+      const timed = rest.flatMap(familyStatements).filter(({ family }) => asOf.includes(family));
+      expect(timed.map(({ family }) => family).toSorted()).toEqual(asOf.toSorted());
+      expect(timed.every(({ params }) => textParams(params).includes(instant))).toBe(true);
       // No statement of the read binds any other instant than the captured one.
       const instants = script.owned.flatMap((statement) =>
         textParams(statement.params).filter((param) => /^\d{4}-\d{2}-\d{2}T/u.test(param)),
@@ -971,6 +1085,47 @@ describe('catalog search source batch reader', () => {
       expect(small.rows.map(rowKind)).toEqual(['candidate']);
       expect(large.rows.map(rowKind)).toEqual(['candidate', 'candidate', 'candidate']);
       expect(three.owned).toHaveLength(one.owned.length);
+      // 13 statements per page however many Products it carries: the authority, code, member and page
+      // value families are each read by one statement that carries all of them; the Tenant's Unit
+      // revisions and BOUND bindings keep a statement each.
+      expect(one.owned).toHaveLength(13);
+      expect(kinds(one)).toEqual(['instant', 'basis', 'page', 'heads', ...factFamilies, 'basis']);
+    }),
+  );
+
+  it.effect('binds the name of every family a page statement carries as text, each family once', () =>
+    Effect.gen(function* boundNames() {
+      const script = sourceFixture({ inventory: [titled(1)] });
+      expect(pageOf(yield* read(root(), script)).rows.map(rowKind)).toEqual(['candidate']);
+      const pageStatements = script.owned.filter((statement) => familySegments(statement).length > 0);
+      expect(
+        Object.fromEntries(
+          pageStatements.map((statement) => [kindOf(statement), familySegments(statement).map(({ name }) => name)]),
+        ),
+      ).toEqual(pageStatementFamilies);
+      // jsonb_build_object takes VARIADIC "any": an untyped name would fail the statement (42P18), so
+      // every family's rows follow a name bound as `$n::text`.
+      expect(pageStatements.map((statement) => statement.sql.match(envelopeFamilies)?.length)).toEqual(
+        pageStatements.map((statement) => familySegments(statement).length),
+      );
+    }),
+  );
+
+  it.effect('refuses a page statement whose envelope misses, adds or malforms a family as UNAVAILABLE', () =>
+    Effect.gen(function* brokenEnvelope() {
+      const changes: readonly NonNullable<Script['envelope']>[] = [
+        { change: 'unchanged', family: 'codes' },
+        { change: 'missing', family: 'codes' },
+        { change: 'extra', family: 'members' },
+        { change: 'malformed', family: 'values' },
+        { change: 'none', family: 'profile.authority' },
+      ];
+      const answers = yield* Effect.forEach(
+        changes,
+        (envelope) => read(root(), sourceFixture({ envelope, inventory: [titled(1)] })),
+        { concurrency: 1 },
+      );
+      expect(answers.map(responseKind)).toEqual(['page', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
     }),
   );
 
@@ -1303,9 +1458,9 @@ describe('catalog search source batch reader', () => {
         const response = yield* read(operation ?? after(product(0), pin), script);
 
         expect(kinds(script).filter((kind) => kind === 'basis')).toHaveLength(2);
-        expect(script.owned.find((entry) => kindOf(entry) === 'values.units')?.sql).toMatch(
-          /u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u,
-        );
+        const values = script.owned.find((entry) => kindOf(entry) === 'values');
+        const units = values === undefined ? undefined : familySegments(values).find(({ name }) => name === 'units');
+        expect(units?.sql).toMatch(/u\.effective_to is null or \$\d+::timestamptz < u\.effective_to/u);
         const rows = Match.value(response).pipe(
           Match.tag('REFS', refsOf),
           Match.orElse((other) => {
@@ -1384,6 +1539,53 @@ describe('catalog search source batch reader', () => {
       expect(refsOf(yield* read(byRefs(product(1)), script))).toEqual([a]);
       expect(pageOf(yield* read(after(product(0), basis, 1), script)).rows).toEqual([a]);
       expect(refsOf(yield* read(byRefs(product(2), product(1)), script))).toEqual([page.rows[1], a]);
+    }),
+  );
+
+  it.effect('digests only the Product own public classification, whatever else moves in the hierarchy', () =>
+    Effect.gen(function* ownClassification() {
+      const before = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence);
+      const [one, two, three, bare] = before.map(({ vector }) => vector.classification);
+      expect([one?.state, two?.state, three?.state, bare?.state]).toEqual([
+        'PRESENT',
+        'PRESENT',
+        'PRESENT',
+        'ESTABLISHED_EMPTY',
+      ]);
+      // Equal public classifications digest equally, different ones differently.
+      expect(three).toEqual(one);
+      expect(two?.digest).not.toBe(one?.digest);
+      // A sibling Category renamed while the tenant-wide counters moved: only its own Product changes,
+      // and every other candidate stays byte-identical, its document digest included.
+      const sibling = yield* ownClassificationPage(['Nářadí', 'Zahrádka'], { assignments: 7, hierarchy: 9 });
+      expect([sibling[0], sibling[2], sibling[3]]).toEqual([before[0], before[2], before[3]]);
+      expect(sibling[1]?.vector.classification.digest).not.toBe(two?.digest);
+      expect(sibling[1]?.docDigest).not.toBe(before[1]?.docDigest);
+      // Its own Category renamed: the Product's classification digest moves.
+      const own = yield* ownClassificationPage(['Kladiva', 'Zahrada'], unmovedFence);
+      expect(own[0]?.vector.classification.digest).not.toBe(one?.digest);
+      expect(own[0]?.vector.classification).toEqual(own[2]?.vector.classification);
+      expect(own[1]).toEqual(before[1]);
+    }),
+  );
+
+  it.effect('keeps the classification digest when a label is approved again with the same text', () =>
+    Effect.gen(function* reapprovedLabel() {
+      const before = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence);
+      // Category 1's label approved again with the same text, locale and uses: the public classification is
+      // unchanged and so is every digest. Only the label revision the document's category field carries moves,
+      // so the documents of Category 1 are rewritten all the same.
+      const reapproved = yield* ownClassificationPage(['Nářadí', 'Zahrada'], unmovedFence, [2, 1]);
+      expect(reapproved.map(({ vector }) => vector.classification)).toEqual(
+        before.map(({ vector }) => vector.classification),
+      );
+      const [first, second, third, bare] = reapproved;
+      expect([before[0], first].map((row) => row?.categories.direct[0]?.label?.revision)).toEqual([1, 2]);
+      expect([first?.docDigest === before[0]?.docDigest, third?.docDigest === before[2]?.docDigest]).toEqual([
+        false,
+        false,
+      ]);
+      expect([second, bare]).toEqual([before[1], before[3]]);
     }),
   );
 
@@ -1675,6 +1877,8 @@ interface LedgerRow {
   readonly kind: 'PRODUCT' | 'SHARED_FAMILY';
   readonly productId?: string;
   readonly seq: number;
+  /** The Products the statement finds under a Category marker's subtree; absent for any other marker. */
+  readonly subtreeProductIds?: readonly string[];
 }
 interface LedgerScript {
   readonly fail?: boolean;
@@ -1706,12 +1910,11 @@ const ledgerAnswer = (text: string, params: readonly unknown[], script: LedgerSc
     .filter(({ epoch, seq }) => epoch !== null && epoch > startEpoch && seq > afterSeq)
     .toSorted((left, right) => left.seq - right.seq)
     .slice(0, limit)
-    .map(({ epoch, kind, productId, seq }) => ({
-      epoch: String(epoch),
-      impactSeq: String(seq),
-      kind,
-      productId: productId ?? null,
-    }));
+    .map(({ epoch, kind, productId, seq, subtreeProductIds }) => {
+      const row = { epoch: String(epoch), impactSeq: String(seq), kind, productId: productId ?? null };
+      // The statement adds the subtree key to shared markers only.
+      return kind === 'PRODUCT' ? row : { ...row, subtreeProductIds: subtreeProductIds ?? null };
+    });
   const at = Number(bound(params, position, 'position'));
   const settled = at === 0 || ledger.some(({ epoch, seq }) => seq === at && epoch !== null);
   const edge = bound(params, crossedEdge.exec(text), 'edge');
@@ -1766,12 +1969,18 @@ const receiptOf = (response: CatalogSearchSourceResponse) =>
 const impactOf = (impact: CatalogSearchImpact) =>
   Match.value(impact).pipe(
     Match.tag('PRODUCT', ({ impactSeq, productRef: ref, sourceEpoch }) => [impactSeq, sourceEpoch, ref.resourceId]),
+    Match.tag('SHARED_KEYED', ({ impactSeq, productRefs, sourceEpoch }) => [
+      impactSeq,
+      sourceEpoch,
+      productRefs.map(({ resourceId }) => resourceId),
+    ]),
     Match.tag('SHARED_FAMILY', ({ impactSeq, sourceEpoch }) => [impactSeq, sourceEpoch, 'shared family']),
     Match.exhaustive,
   );
 const impactRef = (impact: CatalogSearchImpact) =>
   Match.value(impact).pipe(
     Match.tag('PRODUCT', ({ productRef: ref }) => ref),
+    Match.tag('SHARED_KEYED', ({ productRefs }) => productRefs),
     Match.tag('SHARED_FAMILY', () => {}),
     Match.exhaustive,
   );
@@ -1782,6 +1991,8 @@ const receiptPosition = (position: CatalogSearchImpactPosition) =>
     Match.exhaustive,
   );
 const startBasis = (sourceEpoch: string) => basisOf({ ...ownerRow, sourceEpoch });
+const productRange = (from: number, count: number) =>
+  Array.from({ length: count }, (_, index) => product(from + index));
 
 describe('catalog search impact reader', () => {
   it.effect('reads the current basis and the settled ledger in one statement at the truncated instant', () =>
@@ -1887,6 +2098,44 @@ describe('catalog search impact reader', () => {
         yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
       );
       expect(receipt.impacts.map(impactOf)).toEqual([['4', '41', 'shared family']]);
+    }),
+  );
+
+  it.effect('names the Products under a Category marker and keeps unkeyed markers unbounded', () =>
+    Effect.gen(function* keyed() {
+      const ledger: readonly LedgerRow[] = [
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 4, subtreeProductIds: [product(1), product(2)] },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 5 },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 6, subtreeProductIds: [] },
+      ];
+      const receipt = receiptOf(
+        yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
+      );
+      expect(receipt.impacts.map(impactOf)).toEqual([
+        ['4', '41', [product(1), product(2)]],
+        ['5', '41', 'shared family'],
+        ['6', '41', []],
+      ]);
+      expect(receipt.impacts.map(impactRef)[0]).toEqual([productRef(product(1)), productRef(product(2))]);
+    }),
+  );
+
+  it.effect('keeps a Category marker unbounded once its Products exceed the keyed budget of the receipt', () =>
+    Effect.gen(function* overBudget() {
+      const ledger: readonly LedgerRow[] = [
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 4, subtreeProductIds: productRange(1, 1001) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 5, subtreeProductIds: productRange(1, 600) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 6, subtreeProductIds: productRange(1, 401) },
+        { epoch: 41, kind: 'SHARED_FAMILY', seq: 7, subtreeProductIds: productRange(1, 400) },
+      ];
+      const receipt = receiptOf(
+        yield* impacts(ledgerFixture({ ledger }), { afterImpactSeq: '0', basis: startBasis('40'), limit: 30 }),
+      );
+      const named = receipt.impacts.map((entry) => {
+        const ids = impactOf(entry).at(-1);
+        return Array.isArray(ids) ? ids.length : ids;
+      });
+      expect(named).toEqual(['shared family', 600, 'shared family', 400]);
     }),
   );
 

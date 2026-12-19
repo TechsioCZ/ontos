@@ -12,9 +12,9 @@ import { contentRevisionResourceDescriptor } from './shared/resources/content-re
 import { contentStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 // </generated-module-manifest-imports>
-
 import { contentRuntimeManifest } from './vertical.runtime-declaration.ts';
 
+/** The Content module: its manifest identity and the writer of its staff search units. */
 const contentModuleId = 'commerce.content';
 
 export const contentManifest: OntosModuleManifestInput = defineOntosModuleManifest({

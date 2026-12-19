@@ -8,6 +8,7 @@ export const DECLARED_DELEGATED_CALLERS: readonly string[] = Object.freeze([
   'assortment',
   'availability',
   'catalog',
+  'channel-publication',
   'commerce-cart',
   'commerce-customer-context',
   'commerce-market-catalog',

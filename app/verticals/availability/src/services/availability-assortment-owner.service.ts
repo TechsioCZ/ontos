@@ -22,7 +22,7 @@ const { answerOf, unverifiable } = ownerFailures(owner);
  * Assortment's published answer speaks about an anonymous B2C visitor and is used for display only, because a Guest
  * context is not owner-backed (ADR-0036). Any other subject or use has no answer here.
  */
-const isAnswerable = ({ subject, useBoundary }: AvailabilityAttestationRequest): boolean => {
+export const isAnswerable = ({ subject, useBoundary }: AvailabilityAttestationRequest): boolean => {
   const { request } = subject.purchasingContext.contextVerification;
   return (
     request.subject.kind === 'GUEST' &&

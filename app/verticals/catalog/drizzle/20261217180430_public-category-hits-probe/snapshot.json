@@ -1,10 +1,11 @@
 {
-  "id": "d2647636-d6f3-4bf9-bd91-207786c26d92",
-  "prevIds": [
-    "52440094-e6e8-4cbe-acbf-6ed1e99ec898"
-  ],
   "version": "8",
   "dialect": "postgres",
+  "id": "d2647636-d6f3-4bf9-bd91-207786c26d92",
+  "prevIds": [
+    "52440094-e6e8-4cbe-acbf-6ed1e99ec898",
+    "a392b132-dc54-4cb3-9b91-629680395cf6"
+  ],
   "ddl": [
     {
       "name": "catalog",
@@ -222,7 +223,19 @@
     },
     {
       "isRlsEnabled": true,
+      "name": "package_option_name_revisions",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": true,
       "name": "package_option_role_revisions",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "package_option_tax_category_revisions",
       "entityType": "tables",
       "schema": "catalog"
     },
@@ -493,6 +506,12 @@
     {
       "isRlsEnabled": true,
       "name": "products",
+      "entityType": "tables",
+      "schema": "catalog"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "publication_source_epochs",
       "entityType": "tables",
       "schema": "catalog"
     },
@@ -6039,6 +6058,32 @@
       "default": null,
       "generated": null,
       "identity": null,
+      "name": "defined_by",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_content_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "identical_item_count",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_content_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
       "name": "prior_error_explanation",
       "entityType": "columns",
       "schema": "catalog",
@@ -6276,6 +6321,149 @@
       "name": "tenant_id",
       "entityType": "columns",
       "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "package_definition_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "locale",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "evidence_refs",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "catalog",
       "table": "package_option_role_revisions"
     },
     {
@@ -6459,6 +6647,136 @@
       "entityType": "columns",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "package_definition_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "content_revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "category",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "evidence_refs",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "type": "uuid",
@@ -12061,6 +12379,32 @@
       "name": "tenant_id",
       "entityType": "columns",
       "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "epoch",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "catalog",
       "table": "search_source_epochs"
     },
     {
@@ -12575,6 +12919,19 @@
       "generated": null,
       "identity": null,
       "name": "evidence_refs",
+      "entityType": "columns",
+      "schema": "catalog",
+      "table": "set_composition_revisions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "defined_by",
       "entityType": "columns",
       "schema": "catalog",
       "table": "set_composition_revisions"
@@ -16206,6 +16563,46 @@
       "nameExplicit": true,
       "columns": [
         "tenant_id",
+        "package_definition_id"
+      ],
+      "schemaTo": "catalog",
+      "tableTo": "package_definitions",
+      "columnsTo": [
+        "tenant_id",
+        "package_definition_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "catalog_package_option_name_revisions_package_fk",
+      "entityType": "fks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "package_definition_id",
+        "content_revision"
+      ],
+      "schemaTo": "catalog",
+      "tableTo": "package_content_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "package_definition_id",
+        "revision"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "catalog_package_option_name_revisions_content_fk",
+      "entityType": "fks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
         "product_id",
         "variant_id",
         "package_definition_id"
@@ -16245,6 +16642,46 @@
       "entityType": "fks",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "package_definition_id"
+      ],
+      "schemaTo": "catalog",
+      "tableTo": "package_definitions",
+      "columnsTo": [
+        "tenant_id",
+        "package_definition_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "catalog_package_option_tax_category_revisions_package_fk",
+      "entityType": "fks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "package_definition_id",
+        "content_revision"
+      ],
+      "schemaTo": "catalog",
+      "tableTo": "package_content_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "package_definition_id",
+        "revision"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "catalog_package_option_tax_category_revisions_content_fk",
+      "entityType": "fks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "nameExplicit": true,
@@ -18497,6 +18934,19 @@
       "columns": [
         "tenant_id",
         "package_definition_id",
+        "locale",
+        "revision"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_package_option_name_revisions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "package_definition_id",
         "revision"
       ],
       "nameExplicit": true,
@@ -18504,6 +18954,18 @@
       "entityType": "pks",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "columns": [
+        "tenant_id",
+        "package_definition_id",
+        "revision"
+      ],
+      "nameExplicit": true,
+      "name": "catalog_package_option_tax_category_revisions_pk",
+      "entityType": "pks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "columns": [
@@ -19275,6 +19737,16 @@
         "tenant_id"
       ],
       "nameExplicit": false,
+      "name": "publication_source_epochs_pkey",
+      "schema": "catalog",
+      "table": "publication_source_epochs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "tenant_id"
+      ],
+      "nameExplicit": false,
       "name": "search_source_epochs_pkey",
       "schema": "catalog",
       "table": "search_source_epochs",
@@ -19819,10 +20291,34 @@
         "action_invocation_id"
       ],
       "nullsNotDistinct": false,
+      "name": "catalog_package_option_name_revisions_invocation_uk",
+      "entityType": "uniques",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
       "name": "catalog_package_option_role_revisions_invocation_uk",
       "entityType": "uniques",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "catalog_package_option_tax_category_revisions_invocation_uk",
+      "entityType": "uniques",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "nameExplicit": true,
@@ -21475,6 +21971,20 @@
       "table": "package_content_revisions"
     },
     {
+      "value": "\"defined_by\" in ('MANUFACTURER', 'MERCHANT')",
+      "name": "catalog_package_content_revisions_origin_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_content_revisions"
+    },
+    {
+      "value": "\"identical_item_count\" is null or (\"defined_by\" is not null and \"defined_by\" = 'MERCHANT' and \"identical_item_count\" >= 2)",
+      "name": "catalog_package_content_revisions_count_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_content_revisions"
+    },
+    {
       "value": "\"unit_resource_type\" = 'commerce.catalog.product-unit'",
       "name": "catalog_package_content_revisions_unit_ck",
       "entityType": "checks",
@@ -21546,6 +22056,27 @@
     },
     {
       "value": "\"revision\" > 0",
+      "name": "catalog_package_option_name_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "value": "\"name\" = btrim(\"name\") and length(\"name\") between 1 and 240",
+      "name": "catalog_package_option_name_revisions_name_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "value": "\"reason\" = btrim(\"reason\") and length(\"reason\") between 1 and 1000",
+      "name": "catalog_package_option_name_revisions_reason_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "value": "\"revision\" > 0",
       "name": "catalog_package_option_role_revisions_number_ck",
       "entityType": "checks",
       "schema": "catalog",
@@ -21585,6 +22116,27 @@
       "entityType": "checks",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "value": "\"revision\" > 0",
+      "name": "catalog_package_option_tax_category_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "value": "\"category\" = btrim(\"category\") and length(\"category\") between 1 and 200",
+      "name": "catalog_package_option_tax_category_revisions_category_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "value": "\"reason\" = btrim(\"reason\") and length(\"reason\") between 1 and 1000",
+      "name": "catalog_package_option_tax_category_revisions_reason_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "value": "\"current_revision\" > 0",
@@ -22561,6 +23113,13 @@
     },
     {
       "value": "\"epoch\" > 0",
+      "name": "catalog_publication_source_epochs_positive_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "value": "\"epoch\" > 0",
       "name": "catalog_search_source_epochs_epoch_ck",
       "entityType": "checks",
       "schema": "catalog",
@@ -22625,6 +23184,13 @@
     {
       "value": "\"revision\" > 0",
       "name": "catalog_set_composition_revisions_number_ck",
+      "entityType": "checks",
+      "schema": "catalog",
+      "table": "set_composition_revisions"
+    },
+    {
+      "value": "\"defined_by\" in ('MANUFACTURER', 'MERCHANT')",
+      "name": "catalog_set_composition_revisions_origin_ck",
       "entityType": "checks",
       "schema": "catalog",
       "table": "set_composition_revisions"
@@ -24599,6 +25165,58 @@
       "roles": [
         "ontos_runtime"
       ],
+      "using": "\"catalog\".\"package_option_name_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_package_option_name_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"catalog\".\"package_option_name_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_package_option_name_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"package_option_name_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"catalog\".\"package_option_name_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_package_option_name_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"package_option_name_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_package_option_name_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_name_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
       "using": "\"catalog\".\"package_option_role_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
       "withCheck": null,
       "name": "catalog_package_option_role_revisions_tenant_select",
@@ -24644,6 +25262,58 @@
       "entityType": "policies",
       "schema": "catalog",
       "table": "package_option_role_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"package_option_tax_category_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_package_option_tax_category_revisions_tenant_select",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"catalog\".\"package_option_tax_category_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_package_option_tax_category_revisions_tenant_insert",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"package_option_tax_category_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"catalog\".\"package_option_tax_category_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_package_option_tax_category_revisions_tenant_update",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"package_option_tax_category_revisions\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_package_option_tax_category_revisions_tenant_delete",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "package_option_tax_category_revisions"
     },
     {
       "as": "PERMISSIVE",
@@ -26984,6 +27654,58 @@
       "entityType": "policies",
       "schema": "catalog",
       "table": "products"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"publication_source_epochs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_publication_source_epochs_tenant_select",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"catalog\".\"publication_source_epochs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_publication_source_epochs_tenant_insert",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"publication_source_epochs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": "\"catalog\".\"publication_source_epochs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "name": "catalog_publication_source_epochs_tenant_update",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"catalog\".\"publication_source_epochs\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "catalog_publication_source_epochs_tenant_delete",
+      "entityType": "policies",
+      "schema": "catalog",
+      "table": "publication_source_epochs"
     },
     {
       "as": "PERMISSIVE",

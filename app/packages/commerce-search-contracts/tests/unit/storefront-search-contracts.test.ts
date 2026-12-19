@@ -104,6 +104,47 @@ it('treats a listing without a query as a browse of at least one filter', () => 
   ).toBe(true);
 });
 
+it('refuses a definition ranged twice, including in a converted Unit and across Tenants', () => {
+  const listing = strict(StorefrontListingRequestSchema);
+  const definitionRef = catalogRef('commerce.catalog.attribute-definition');
+  const unitRef = catalogRef('commerce.catalog.unit');
+  const otherUnitRef = { ...unitRef, resourceId: 'ab444444-4444-4444-8444-444444444444' };
+  const range = (unit: typeof unitRef, max: string) => ({ definitionRef, range: { max, min: '1', unitRef: unit } });
+  const single = listing({ filters: { attributes: [range(unitRef, '10')] }, languageTag });
+  expect(Option.isSome(single)).toBe(true);
+  expect(
+    Option.isNone(
+      listing({ filters: { attributes: [range(unitRef, '10'), range(otherUnitRef, '100')] }, languageTag }),
+    ),
+  ).toBe(true);
+  const foreignDefinition = { ...definitionRef, tenantId: 'ab555555-5555-4555-8555-555555555555' };
+  expect(
+    Option.isNone(
+      listing({
+        filters: {
+          attributes: [
+            range(unitRef, '10'),
+            { definitionRef: foreignDefinition, range: { max: '100', min: '10', unitRef } },
+          ],
+        },
+        languageTag,
+      }),
+    ),
+  ).toBe(true);
+  // Two definitions each ranged once, or one definition ranged and another filtered by value, stay valid.
+  const otherDefinition = { ...definitionRef, resourceId: 'ab666666-6666-4666-8666-666666666666' };
+  expect(
+    Option.isSome(
+      listing({
+        filters: {
+          attributes: [range(unitRef, '10'), { ...range(otherUnitRef, '100'), definitionRef: otherDefinition }],
+        },
+        languageTag,
+      }),
+    ),
+  ).toBe(true);
+});
+
 it('keeps Retail selection on the internal listing hop, never in the public query intent', () => {
   const signedIn = { ...request, retail };
   const browse = { filters: { categories: [catalogRef('commerce.catalog.product-category')] }, languageTag, retail };
@@ -379,7 +420,18 @@ const pricedPage = () => {
     tenantId,
     visibility: 'PUBLIC',
   };
-  const retailPricing = { catalog: pairedCatalog(response), context, publication: 'b'.repeat(64), validUntil };
+  // Every Product's relevant selections: here the whole roster, as under PRODUCT_LEVEL.
+  const priceCohorts = response.products.map(({ productRef: ref, selections }) => ({
+    productRef: ref,
+    selections: selections.map(({ selection }) => selection),
+  }));
+  const retailPricing = {
+    catalog: pairedCatalog(response),
+    context,
+    priceCohorts,
+    publication: 'b'.repeat(64),
+    validUntil,
+  };
   const hits = [{ ...hit, identity: { ...hit.identity, productRef } }];
   const products = { hits, total: { kind: 'exact', value: 1 } };
   const result = { appliedSort: 'RELEVANCE', products, retailPricing, state: 'results' };
@@ -413,6 +465,23 @@ it.effect('rejects a discovery proof injected into a generated listing client an
     expect(Exit.isFailure(exit)).toBe(true);
   }),
 );
+
+it('states a declined Retail pricing only on a complete, nonempty page without prices', () => {
+  const decode = strict(storefrontProductSearchOperation.response);
+  const { products, result } = pricedPage();
+  const { retailPricing: _priced, ...unpriced } = result;
+  const declined = { ...unpriced, retailPricingDeclined: 'TOO_MANY_SELECTIONS' };
+  expect(Option.getOrThrow(decode(declined))).toMatchObject({ retailPricingDeclined: 'TOO_MANY_SELECTIONS' });
+  for (const invalid of [
+    { ...result, retailPricingDeclined: 'TOO_MANY_SELECTIONS' },
+    { ...declined, retailPricingDeclined: 'UNAVAILABLE' },
+    { ...declined, products: { ...products, next: 'more' } },
+    { ...declined, products: { ...products, total: { kind: 'exact', value: 2 } } },
+    { ...declined, products: { hits: [], total: { kind: 'exact', value: 0 } } },
+  ]) {
+    expect(Option.isNone(decode(invalid))).toBe(true);
+  }
+});
 
 it('binds internal Retail pricing to the entire returned page, context and one-unit amount', () => {
   const { assessedAt, catalog, context, fixture, id, products, response, result, retailPricing, validUntil } =
@@ -487,5 +556,36 @@ it('names only roster selections of each roster Product as its price cohort, in 
     ],
   ]) {
     expect(Option.isNone(withCohorts(cohorts)), JSON.stringify(cohorts)).toBe(true);
+  }
+  // Every priced page names them, whatever it asked: they are what each Product shows, not only what orders it.
+  const { priceCohorts: _named, ...unnamed } = retailPricing;
+  expect(Option.isNone(decode({ ...result, retailPricing: unnamed }))).toBe(true);
+});
+
+it('offers the Price facet only with the price cohorts it is bounded by and the facets it is stated in', () => {
+  const { response, result, retailPricing } = pricedPage();
+  const decode = strict(storefrontProductSearchOperation.response);
+  const [group] = response.products;
+  if (group === undefined) {
+    throw new Error('Expected the fixture roster of one Product');
+  }
+  const priceCohorts = [{ productRef: group.productRef, selections: [] }];
+  const facets = { groups: [], state: 'ready' };
+  interface Offer {
+    readonly priceCohorts?: typeof priceCohorts;
+    readonly priceFacet?: boolean;
+  }
+  // The fixture page names its own cohorts; each case below states them or leaves them out.
+  const { priceCohorts: _named, ...unnamed } = retailPricing;
+  const offered = (pricing: Offer, counted = true) =>
+    decode({ ...result, ...(counted ? { facets } : undefined), retailPricing: { ...unnamed, ...pricing } });
+  expect(Option.isSome(offered({ priceCohorts, priceFacet: true }))).toBe(true);
+  expect(Option.isSome(offered({ priceCohorts }))).toBe(true);
+  for (const refused of [
+    offered({ priceFacet: true }),
+    offered({ priceCohorts, priceFacet: true }, false),
+    offered({ priceCohorts, priceFacet: false }),
+  ]) {
+    expect(Option.isNone(refused)).toBe(true);
   }
 });

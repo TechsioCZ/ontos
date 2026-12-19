@@ -38,6 +38,7 @@ import { grantExternalPriceSourceAuthorityAction } from './src/actions/grant-ext
 import { manageCommitmentConfirmationAction } from './src/actions/manage-commitment-confirmation.action.ts';
 import { manageContractualDiscountAction } from './src/actions/manage-contractual-discount.action.ts';
 import { manageExternalPriceSourcePolicyAction } from './src/actions/manage-external-price-source-policy.action.ts';
+import { managePriceReductionAction } from './src/actions/manage-price-reduction.action.ts';
 import { manageProductCommercialFeesBulkAction } from './src/actions/manage-product-commercial-fees-bulk.action.ts';
 import { manageProductPricesBulkAction } from './src/actions/manage-product-prices-bulk.action.ts';
 import { manageQuantityTierAction } from './src/actions/manage-quantity-tier.action.ts';
@@ -54,6 +55,8 @@ import { PriceScheduleApi } from './shared/apis/price-schedule.ts';
 import { priceScheduleRead } from './src/api/price-schedule.read.ts';
 import { PriceSourceResultLookupApi } from './shared/apis/price-source-result-lookup.ts';
 import { priceSourceResultLookupRead } from './src/api/price-source-result-lookup.read.ts';
+import { PublicOfferPriceApi } from '@app/pricing-contracts/public-offer-price';
+import { publicOfferPriceRead } from './src/api/public-offer-price.read.ts';
 import { QuantityTierResultLookupApi } from './shared/apis/quantity-tier-result-lookup.ts';
 import { QuotationResultLookupApi } from './shared/apis/quotation-result-lookup.ts';
 import { QuotationVerificationApi } from '@app/pricing-contracts/quotation-verification';
@@ -233,6 +236,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       manageCommitmentConfirmationAction,
       manageContractualDiscountAction,
       manageExternalPriceSourcePolicyAction,
+      managePriceReductionAction,
       manageProductCommercialFeesBulkAction,
       manageProductPricesBulkAction,
       manageQuantityTierAction,
@@ -264,6 +268,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'price-result-lookup': PriceResultLookupApi,
       'price-schedule': PriceScheduleApi,
       'price-source-result-lookup': PriceSourceResultLookupApi,
+      'public-offer-price': PublicOfferPriceApi,
       'quantity-tier-result-lookup': QuantityTierResultLookupApi,
       'quotation-result-lookup': QuotationResultLookupApi,
       'quotation-verification': QuotationVerificationApi,
@@ -378,6 +383,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
         operationKey: 'externalPriceSourceScopes.execute',
         registration: externalPriceSourceScopesRead,
       },
+      { apiKey: 'public-offer-price', operationKey: 'publicOfferPrice.execute', registration: publicOfferPriceRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

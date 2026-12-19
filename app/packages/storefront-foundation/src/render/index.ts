@@ -38,6 +38,7 @@ export {
   initialSelection,
   isSafeHref,
   jsonForScript,
+  openChoice,
   PageViewKindSchema,
   PurchaseStatusSchema,
   publicRecordOf,
@@ -82,6 +83,9 @@ export type {
   RenderTableColumn,
   RenderTableRow,
   RenderVariant,
+  RenderVariantAxis,
+  RenderVariantAxisItem,
+  RenderVariantAxisValue,
   SelectionState,
   Transition,
 } from './view/index.ts';

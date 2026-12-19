@@ -56,6 +56,149 @@ it('says a Product with no Variants has none, in its own words', () => {
   expect(html).toContain('Tento produkt nemá žádné varianty');
 });
 
+const axisKey = (name: string) => name.padEnd(64, '0');
+
+/** The Product of the fixture with a colour and a size axis: red comes small and large, blue only large. */
+const optionsView = (preselectedVariantId?: string) => {
+  const view = productView();
+  const {
+    preselectedVariantId: _named,
+    purchase: _facts,
+    ...product
+  } = view.product ?? {
+    name: '',
+    purchaseScope: 'PUBLIC:-',
+    variantParameter: 'variant',
+    variants: [],
+  };
+  const of = (id: string, colour: string, size: string) => ({
+    axisValues: [
+      { axisId: 'axis-colour', key: axisKey(colour) },
+      { axisId: 'axis-size', key: axisKey(size) },
+    ],
+    id,
+    label: id,
+    unitId: 'unit-1',
+  });
+  return {
+    ...view,
+    product: {
+      ...product,
+      preselectedVariantId,
+      variantAxes: [
+        {
+          id: 'axis-colour',
+          label: 'Barva',
+          values: [
+            { items: [{ kind: 'controlled' as const, label: 'Červená', valueId: 'red' }], key: axisKey('a1') },
+            { items: [{ kind: 'controlled' as const, valueId: 'value-blue' }], key: axisKey('a2') },
+          ],
+        },
+        {
+          id: 'axis-size',
+          values: [
+            {
+              items: [{ amount: '10', kind: 'measurement' as const, unitId: 'unit-cm', unitLabel: 'cm' }],
+              key: axisKey('b1'),
+            },
+            { items: [{ kind: 'special' as const, state: 'NOT_APPLICABLE' as const }], key: axisKey('b2') },
+          ],
+        },
+      ],
+      variants: [of('red-small', 'a1', 'b1'), of('red-large', 'a1', 'b2'), of('blue-large', 'a2', 'b2')],
+    },
+  };
+};
+
+/** The tag of the option whose words are these, as written in the HTML. */
+const optionTag = (html: string, words: string): string =>
+  new RegExp(`<(?:a|span)[^>]*>${words}</(?:a|span)>`, 'u').exec(html)?.[0] ?? '';
+
+it('offers one choice per Variant Axis in the page model order, starting on the values of the Variant the page arrived with', () => {
+  const html = render(optionsView('blue-large'));
+  // Each axis is named by its label, or by its identity where it has none; no Variant is offered whole.
+  expect(html.indexOf('<legend>Barva</legend>')).toBeLessThan(html.indexOf('<legend>axis-size</legend>'));
+  expect(html).not.toContain('>red-small<');
+  // A value is named by its label, a controlled one with none by its identity, a measurement in its Unit's label, a state in the page's words.
+  expect(optionTag(html, 'value-blue')).toContain('aria-current="true"');
+  expect(optionTag(html, 'Neuplatňuje se')).toContain('aria-current="true"');
+  // A chosen value's link names no Variant, so it leaves the choice open again; another value's names the Variant it leads to.
+  expect(optionTag(html, 'value-blue')).toContain('href="?"');
+  expect(optionTag(html, 'Červená')).toContain('href="?variant=red-large"');
+  // Blue comes only large: a small size is shown but cannot be chosen.
+  expect(optionTag(html, '10 cm')).toMatch(/^<span[^>]*aria-disabled="true"/u);
+  expect(optionTag(html, '10 cm')).not.toContain('href');
+});
+
+it('offers a material Catalog axis as an exact choice, and in the Variant choice nothing but the Catalog axes: no price or material filter', () => {
+  const view = optionsView('red-large');
+  const { product } = view;
+  if (product === undefined) {
+    throw new Error('the fixture has no Product');
+  }
+  const facts = productView().product?.purchase;
+  const material = {
+    ...view,
+    product: {
+      ...product,
+      purchase: facts === undefined ? undefined : { ...facts, variantId: 'red-large' },
+      variantAxes: (product.variantAxes ?? []).map((axis) =>
+        axis.id === 'axis-colour'
+          ? {
+              ...axis,
+              label: 'Materiál',
+              values: [
+                { items: [{ kind: 'controlled' as const, label: 'Dub', valueId: 'oak' }], key: axisKey('a1') },
+                { items: [{ kind: 'controlled' as const, label: 'Buk', valueId: 'beech' }], key: axisKey('a2') },
+              ],
+            }
+          : axis,
+      ),
+    },
+  };
+  const html = render(material);
+  const choice = /<nav[^>]*aria-label="Varianta"[^>]*>[\s\S]*?<\/nav>/u.exec(html)?.[0] ?? '';
+  const productSection = /<section>[\s\S]*?<\/section>/u.exec(html)?.[0] ?? '';
+  expect(choice).not.toBe('');
+  expect(productSection).toContain(choice);
+  // One fieldset per Catalog axis, and no other control: no price or material filter widget in the choice or beside it.
+  expect(choice.match(/<fieldset/gu)?.length).toBe(2);
+  expect(choice.match(/<ul/gu)?.length).toBe(2);
+  expect(choice).toContain('<legend>Materiál</legend>');
+  expect(choice).not.toMatch(/Cena|price/iu);
+  for (const control of ['<input', '<select', '<button', 'type="range"']) {
+    expect(choice).not.toContain(control);
+  }
+  // The Product detail holds only the four Catalog axis values as links, and no form control of its own.
+  expect(productSection.match(/<a[ >]/gu)?.length).toBe(4);
+  expect(productSection.match(/<fieldset/gu)?.length).toBe(2);
+  expect(productSection).not.toMatch(/<form|<input|<select|<button|type="range"/iu);
+  // The material is chosen exactly, like any axis.
+  expect(optionTag(html, 'Dub')).toContain('aria-current="true"');
+  expect(optionTag(html, 'Buk')).toContain('href="?variant=blue-large"');
+  // The chosen Variant's safe Price stays beside the choice; only the filter controls are gone.
+  expect(productSection.slice(productSection.indexOf('</nav>'))).toContain('120');
+});
+
+it('offers every value a listed Variant has when no Variant was named, and asks nothing', () => {
+  const html = render(optionsView());
+  expect(html).not.toContain('aria-current="true"');
+  expect(html).not.toContain('aria-disabled');
+  expect(optionTag(html, 'Červená')).toContain('href="?variant=red-small"');
+  expect(optionTag(html, 'Neuplatňuje se')).toContain('href="?variant=red-large"');
+  expect(html).toContain('Vyberte variantu');
+});
+
+it('keeps the whole-Variant choice when two listed Variants have the same value on every axis', () => {
+  const view = optionsView('red-small');
+  const { product } = view;
+  const twin = { ...product.variants[0], id: 'red-small-twin', label: 'red-small-twin' };
+  const html = render({ ...view, product: { ...product, variants: [...product.variants, twin] } });
+  expect(html).not.toContain('<legend>');
+  expect(variantLink(html, 'red-small')).toContain('aria-current="true"');
+  expect(variantLink(html, 'red-small-twin')).toContain('aria-current="false"');
+});
+
 it('writes the head from the verified view: title, canonical, reciprocal alternates, x-default and structured data without an Offer', () => {
   const html = render(productView());
   const written = html.slice(0, html.indexOf('<main'));

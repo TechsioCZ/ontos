@@ -15,8 +15,10 @@ import {
   assetMetadataRead,
   confirmAssetAction,
   coreActionCatalog,
+  grantPublicUseAction,
   recordAssetIntegrityFailureAction,
   renameDisplayFilenameAction,
+  revokePublicUseAction,
   uploadAssetAction,
 } from '../../src/index.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
@@ -57,10 +59,13 @@ const integrity = recordAssetIntegrityFailureAction.descriptor;
 const metadata = assetMetadataRead.descriptor;
 const download = assetDownloadRead.descriptor;
 const current = assetCurrentRead.descriptor;
-const ACTIONS = [upload, confirm, rename, integrity] as const;
-const ALL = [upload, confirm, rename, integrity, metadata, download, current] as const;
+// Public use (D27, #1722, #1730): the two Actions that publish and unpublish one image.
+const publish = grantPublicUseAction.descriptor;
+const unpublish = revokePublicUseAction.descriptor;
+const ACTIONS = [upload, confirm, rename, integrity, publish, unpublish] as const;
+const ALL = [upload, confirm, rename, integrity, publish, unpublish, metadata, download, current] as const;
 
-/** The declarations of the seven capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
+/** The declarations of the nine capabilities that exist, as ADR-0030 and the design (D-H, A09, A11) fix them. */
 const EXPECTED = {
   confirm: {
     key: 'core.media.asset.confirm',
@@ -105,12 +110,31 @@ const EXPECTED = {
     risk: 'routine',
     selectors: ['all'],
   },
+  // Publishing makes the bytes readable by anyone, so both directions are sensitive and name their record.
+  publish: {
+    key: 'core.media.public-use.grant',
+    kind: 'action',
+    meaningVersion: 'scope.optional',
+    modes: ['run', 'propose', 'approve'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'sensitive',
+    selectors: ['all'],
+  },
   rename: {
     key: 'core.media.display-filename.rename',
     kind: 'action',
     modes: ['run', 'propose', 'approve'],
     placement: { group: 'media', level: 'extended' },
     risk: 'routine',
+    selectors: ['all'],
+  },
+  unpublish: {
+    key: 'core.media.public-use.revoke',
+    kind: 'action',
+    meaningVersion: 'scope.optional',
+    modes: ['run', 'propose', 'approve'],
+    placement: { group: 'media', level: 'extended' },
+    risk: 'sensitive',
     selectors: ['all'],
   },
   upload: {
@@ -139,11 +163,13 @@ it('declares each existing capability under its own key with the audited kind, r
   expect(metadata.accessDeclaration).toEqual(EXPECTED.metadata);
   expect(download.accessDeclaration).toEqual(EXPECTED.download);
   expect(current.accessDeclaration).toEqual(EXPECTED.current);
+  expect(publish.accessDeclaration).toEqual(EXPECTED.publish);
+  expect(unpublish.accessDeclaration).toEqual(EXPECTED.unpublish);
 });
 
-it('gives the seven capabilities seven distinct keys, all prefixed by the Core Media owner and none shared', () => {
+it('gives the nine capabilities nine distinct keys, all prefixed by the Core Media owner and none shared', () => {
   const keys = ALL.map((descriptor) => descriptor.accessDeclaration?.key ?? '');
-  expect(new Set(keys).size).toBe(7);
+  expect(new Set(keys).size).toBe(9);
   for (const key of keys) {
     expect(key.startsWith('core.media.')).toBe(true);
   }
@@ -176,12 +202,17 @@ it('is protected and Core-owned on every entrypoint, so the one gate always asks
   expect(current.entrypoint).toMatchObject({ access: 'read', role: 'api' });
 });
 
-it('is routine on every capability but the download, and only the rename may be proposed or approved', () => {
+it('is routine on every capability but the download and public use', () => {
   // The integrity record is run-only too: a proposal keeps no proof, and a proof is a service, never a payload.
   expect(integrity.accessDeclaration?.modes).toEqual(['run']);
   for (const [name, declaration] of Object.entries(EXPECTED)) {
-    // Bytes leaving Core are never routine: the download is sensitive, so an agent is refused it (design-part-2, D-H).
-    expect(declaration.risk).toBe(name === 'download' ? 'sensitive' : 'routine');
+    // Bytes leaving Core are never routine: the download and public use are sensitive (design-part-2, D-H; D27).
+    const raised = new Map<string, string>([
+      ['download', 'sensitive'],
+      ['publish', 'sensitive'],
+      ['unpublish', 'sensitive'],
+    ]);
+    expect(declaration.risk).toBe(raised.get(name) ?? 'routine');
   }
   expect(download.accessDeclaration?.risk).not.toBe('routine');
   expect(download.accessDeclaration?.modes).toEqual(['run']);
@@ -202,7 +233,7 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(current.accessDeclaration?.selectors).toEqual([]);
   expect(upload.accessDeclaration?.selectors).toEqual([]);
   expect(confirm.accessDeclaration?.selectors).toEqual([]);
-  // Record-scoped: the target is the asset id; the tenant half comes from the trusted scope.
+  // Record-scoped: the target is the asset id; the nineant half comes from the trusted scope.
   expect(metadata.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
     moduleKey: 'core.media',
     recordKey: mediaAssetId,
@@ -219,6 +250,17 @@ it('names the one exact record on exactly the record-scoped capabilities, never 
   expect(rename.accessTarget?.(renamePayload, scope)).toEqual({ moduleKey: 'core.media', recordKey: mediaAssetId });
   expect(metadata.accessDeclaration?.selectors).toEqual(['all']);
   expect(rename.accessDeclaration?.selectors).toEqual(['all']);
+  expect(publish.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
+    moduleKey: 'core.media',
+    recordKey: mediaAssetId,
+  });
+  expect(unpublish.accessTarget?.({ mediaAssetRef }, scope)).toEqual({
+    moduleKey: 'core.media',
+    recordKey: mediaAssetId,
+  });
+  // Publishing is a person's or agent's decision: no bound machine holds it.
+  expect(publish.accessWorkload).toBeUndefined();
+  expect(unpublish.accessWorkload).toBeUndefined();
 });
 
 it('rides the machine carrier on the upload legs and the integrity record only, with Core Media workload keys', () => {
@@ -241,7 +283,7 @@ it('rides the machine carrier on the upload legs and the integrity record only, 
   }
 });
 
-it('lists exactly the seven existing keys in the access catalog, with no duplicate and no workload entry', () => {
+it('lists exactly the nine existing keys in the access catalog, with no duplicate and no workload entry', () => {
   const descriptors = ALL.flatMap((descriptor) =>
     descriptor.accessDeclaration === undefined
       ? []
@@ -257,6 +299,8 @@ it('lists exactly the seven existing keys in the access catalog, with no duplica
     'core.media.asset.confirm',
     'core.media.asset.upload',
     'core.media.display-filename.rename',
+    'core.media.public-use.grant',
+    'core.media.public-use.revoke',
   ]);
 });
 
@@ -264,8 +308,10 @@ it('has no Core Media Action beyond the audited ones', () => {
   const mediaActions = coreActionCatalog.filter(({ owningModuleKey }) => owningModuleKey === 'core.media');
   expect(mediaActions.map(({ actionKey }) => actionKey).toSorted()).toEqual([
     'core.media.confirm-asset',
+    'core.media.grant-public-use',
     'core.media.record-asset-integrity-failure',
     'core.media.rename-display-filename',
+    'core.media.revoke-public-use',
     'core.media.upload-asset',
   ]);
 });
@@ -300,7 +346,7 @@ const allSources = Effect.fn('CoreMediaAuthorizationAudit.sources')(function* al
 });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarations in the source tree', (suite) => {
-  suite.effect('are exactly the seven audited keys, and none of the still-open keys exists before its operation', () =>
+  suite.effect('are exactly the nine audited keys, and none of the still-open keys exists before its operation', () =>
     Effect.gen(function* sourceKeys() {
       const declared = new Set<string>();
       for (const [, text] of yield* allSources()) {
@@ -316,6 +362,8 @@ it.layer(NodeServices.layer, { excludeTestServices: true })('core media declarat
         'core.media.asset.confirm',
         'core.media.asset.upload',
         'core.media.display-filename.rename',
+        'core.media.public-use.grant',
+        'core.media.public-use.revoke',
       ]);
       for (const open of OPEN_DECLARATIONS) {
         expect(declared.has(open), `${open} is declared before its operation exists`).toBe(false);

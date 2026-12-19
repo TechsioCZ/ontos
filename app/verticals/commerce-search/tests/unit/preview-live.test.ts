@@ -94,6 +94,10 @@ const discovery: DiscoveryContext = {
     laneId: '22222222-2222-4222-8222-222222222222',
     policyEpoch: '1',
     profileFingerprint: 'live',
+    reclaimFailedAttempts: 0,
+    reclaimFailure: null,
+    reclaimRetryAt: null,
+    reclamation: null,
     releaseDeadline: null,
     sealRevision: 1n,
     sliceBasisKey: null,
@@ -137,7 +141,7 @@ describe('Guest preview production composition', () => {
           revisionId: fields.principalId,
           storefrontAppId: fields.trustedStorefrontId,
         });
-        const receipt = yield* issuePreviewAuthorization(request, staff);
+        const receipt = yield* issuePreviewAuthorization(request, staff, false);
         const guest = verified('api_key');
         for (const [scope, target] of [
           [fields, request],

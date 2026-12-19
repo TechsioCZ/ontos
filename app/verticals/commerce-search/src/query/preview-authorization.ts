@@ -44,6 +44,8 @@ const claims = Schema.fromJsonString(
   Schema.Struct({
     issuedAt: Schema.DateTimeUtcFromMillis,
     jti: Schema.String.check(Schema.isUUID(4)),
+    /** The staff member may also manage the merchandising rules whose ids Explain would name. */
+    namesMerchandisingRules: Schema.Boolean,
     principalId: PrincipalIdSchema,
   }),
 );
@@ -68,10 +70,14 @@ const binding = (request: PreviewRequest, scope: OperationalScope, composition: 
     coreSearchStableJson([purpose, id, scope.tenantId, scope.legalEntityId, scope.correlationId, composition, request]),
   );
 
-/** Called only after the protected staff read has authorized the operation. Query text is AAD, never payload. */
+/**
+ * Called only after the protected staff read has authorized the operation. Query text is AAD, never payload.
+ * `namesMerchandisingRules` is the access gate's answer for the same staff member and scope, sealed into the receipt.
+ */
 export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePreviewAuthorization(
   request: PreviewRequest,
   staff: OperationalScope,
+  namesMerchandisingRules: boolean,
 ) {
   const composition = readVerifiedGatewayCompositionRevision(staff);
   if (
@@ -96,7 +102,7 @@ export const issuePreviewAuthorization = Effect.fnUntraced(function* issuePrevie
   const encrypted = yield* Effect.gen(function* encryptClaims() {
     const random = yield* SecureRandom.SecureRandom;
     const jti = yield* random.uuidV4();
-    const plain = yield* Schema.encodeEffect(claims)({ issuedAt, jti, principalId });
+    const plain = yield* Schema.encodeEffect(claims)({ issuedAt, jti, namesMerchandisingRules, principalId });
     const nonce = yield* random.randomBytes(Aead.aes256Gcm.nonceLength);
     const aad = binding(request, staff, composition, id);
     const body = yield* (yield* Aead.Aead).encrypt(key, utf8(plain), { aad, nonce });
@@ -151,7 +157,7 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
         : unavailable(),
     ),
   );
-  const { issuedAt, jti, principalId } = yield* Schema.decodeUnknownEffect(claims)(
+  const { issuedAt, jti, namesMerchandisingRules, principalId } = yield* Schema.decodeUnknownEffect(claims)(
     new TextDecoder().decode(decrypted),
   ).pipe(Effect.catchTag('SchemaError', failDenied));
   const expiresAt = DateTime.addDuration(issuedAt, '30 seconds');
@@ -177,5 +183,5 @@ export const verifyPreviewAuthorization = Effect.fnUntraced(function* verifyPrev
   if (!allowsReleaseAt(yield* DateTime.now)) {
     return yield* denied();
   }
-  return allowsReleaseAt;
+  return { allowsReleaseAt, namesMerchandisingRules };
 }, Effect.scoped);

@@ -1,3 +1,18 @@
+import { projectPublicB2bAvailability, readPublicB2bAvailability } from '../ingress/public-b2b-availability.ts';
+import { projectPublicB2bPrice, readPublicB2bPrice } from '../ingress/public-b2b-price.ts';
+import type { PublicPriceContext } from '../ingress/public-b2b-price.ts';
+import type {
+  StorefrontProductsDetailQuery,
+  StorefrontProductVariantPurchaseQuery,
+  StorefrontProductsListQuery,
+} from '@app/commerce-storefront-api-contracts/products';
+import {
+  projectProductAvailability,
+  projectProductAvailabilityAnswer,
+  projectProductList,
+  projectProductPrice,
+} from '../ingress/product-projection.ts';
+import { publicDetail } from './read-page.ts';
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
@@ -5,13 +20,8 @@ import type { CustomerProductId } from '@app/catalog-customer-product-contracts/
 import { askCatalogList, productDestinations } from '../ingress/product-destinations.ts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_PRODUCT_PAGE_DEFAULT } from '@app/commerce-storefront-api-contracts/products';
-import type {
-  StorefrontProductVariantPurchaseQuery,
-  StorefrontProductsListQuery,
-} from '@app/commerce-storefront-api-contracts/products';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import type { Array as EffectArray } from 'effect';
-
 import { callStorefrontOwner } from '../ingress/channel-gateway.ts';
 import { PRODUCT_SCAN_PAGE_SIZE } from '../ingress/channel-routes.ts';
 import { mapAssortmentReadFailure, productVisibilityRefusals } from '../ingress/owner-outcome-mapping.ts';
@@ -19,12 +29,6 @@ import { readProductAvailability } from '../ingress/product-availability.ts';
 import { readOptionalPrice } from '../ingress/product-price.ts';
 import { openProductCursor, productCursorKey, sealProductCursor } from '../ingress/product-cursor.ts';
 import type { ProductCursorBinding } from '../ingress/product-cursor.ts';
-import {
-  projectProductAvailability,
-  projectProductAvailabilityAnswer,
-  projectProductList,
-  projectProductPrice,
-} from '../ingress/product-projection.ts';
 import { scanProducts } from '../ingress/product-scan.ts';
 import { purchaseContextFor, issuedPriceContext } from '../ingress/purchasing-context.ts';
 import {
@@ -34,6 +38,8 @@ import {
   ownerRequest,
   readVisibleProduct,
 } from '../ingress/visible-product.ts';
+
+const PUBLIC_B2B_PRICE_ROUTE = 'products.b2b-price';
 
 /** Which Products of one candidate page may be disclosed, and the Market that was decided. */
 const decidePage = Effect.fnUntraced(function* decidePage(
@@ -153,21 +159,39 @@ interface VariantPurchase {
 const visiblePurchase = Effect.fnUntraced(function* visiblePurchase(
   { params, query }: VariantPurchase,
   channel: StorefrontChannelRequestContext,
-  routeKey: 'products.availability' | 'products.price',
+  routeKey: 'products.availability' | 'products.b2b-availability' | typeof PUBLIC_B2B_PRICE_ROUTE | 'products.price',
 ) {
   const { productId, variantId } = params;
-  const visible = yield* readVisibleProduct(channel, { ...query, productId });
-  if (!visible.product.variants.some((variant) => variant.variantId === variantId)) {
+  const { packageOptionId } = query;
+  // Availability asks the purchase rules itself; the public price of a B2B Channel has them asked with visibility.
+  const purchaseQuestion = routeKey === PUBLIC_B2B_PRICE_ROUTE ? { packageOptionId, variantId } : undefined;
+  const visible = yield* readVisibleProduct(channel, { ...query, productId, purchase: purchaseQuestion });
+  const listed = visible.product.variants.find((variant) => variant.variantId === variantId);
+  const pack = listed?.packageOptions?.find((option) => option.packageDefinitionId === packageOptionId);
+  // A pack is asked about only under the Variant that lists it.
+  if (listed === undefined || (packageOptionId !== undefined && pack === undefined)) {
     return yield* channel.refuse({ code: 'REQUEST_INVALID' });
   }
   const finishBy = yield* finishByOf(routeKey, channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
 
+  const exact = { productId, quantity: query.quantity, unitId: query.unitId, variantId };
   return {
     finishBy,
     marketId: visible.marketId,
-    purchase: { productId, quantity: query.quantity, unitId: query.unitId, variantId },
+    purchase:
+      pack === undefined
+        ? exact
+        : {
+            ...exact,
+            packageOption: {
+              packageDefinitionId: pack.packageDefinitionId,
+              revision: pack.contentRevision,
+              revisionId: pack.contentRevisionId,
+            },
+          },
+    purchaseEligibility: visible.purchaseEligibility,
     ...(yield* purchaseContextFor(channel, visible.marketId, finishBy)),
   };
 });
@@ -202,3 +226,44 @@ export const answerAvailability = Effect.fn('ProductsIngress.availability')(func
   const answer = yield* readProductAvailability(channel, purchasingContext, { ...purchase, marketId }, finishBy);
   return projectProductAvailabilityAnswer(purchase.productId, projectProductAvailability(purchase, answer));
 });
+
+export const answerPublicB2bDetail = Effect.fn('ProductsIngress.publicB2bDetail')(function* readPublicB2bProduct(
+  request: { readonly params: { readonly productId: string }; readonly query: StorefrontProductsDetailQuery },
+  channel: StorefrontChannelRequestContext,
+) {
+  const visible = yield* readVisibleProduct(channel, { ...request.query, productId: request.params.productId });
+  const detail = yield* publicDetail(channel, visible.product);
+  return { ...detail, channel: 'B2B' as const };
+});
+
+/**
+ * The public price of a public B2B Channel. Customer Context states that Channel's Market and Purchase Currency to
+ * anyone; it issues no purchasing context of a buyer there, and none is needed.
+ */
+export const answerPublicB2bPrice = Effect.fn('ProductsIngress.publicB2bPrice')(function* readPublicPrice(
+  request: VariantPurchase,
+  channel: StorefrontChannelRequestContext,
+) {
+  const { finishBy, purchase, purchaseEligibility, purchasingContext } = yield* visiblePurchase(
+    request,
+    channel,
+    PUBLIC_B2B_PRICE_ROUTE,
+  );
+  const context = purchasingContext.pipe(
+    Effect.map((view): Option.Option<PublicPriceContext> =>
+      view.outcome === 'ISSUED' && view.channelId === 'B2B'
+        ? Option.some({ channelId: view.channelId, currencyCode: view.currencyCode, marketId: view.marketId })
+        : Option.none(),
+    ),
+  );
+  const priced = yield* readPublicB2bPrice(channel, purchase, purchaseEligibility, context, finishBy);
+  return projectPublicB2bPrice(purchase.productId, priced);
+});
+
+export const answerPublicB2bAvailability = Effect.fn('ProductsIngress.publicB2bAvailability')(
+  function* readPublicAvailability(request: VariantPurchase, channel: StorefrontChannelRequestContext) {
+    const { finishBy, marketId, purchase } = yield* visiblePurchase(request, channel, 'products.b2b-availability');
+    const answer = yield* readPublicB2bAvailability(channel, marketId, purchase, finishBy);
+    return projectPublicB2bAvailability(purchase, answer);
+  },
+);

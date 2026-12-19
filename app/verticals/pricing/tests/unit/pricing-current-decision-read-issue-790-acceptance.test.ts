@@ -6,7 +6,6 @@ import {
 import { ReadHandlerUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { PricingPurchaseContextVerificationEvidenceSchema } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
 import { PricingEvaluationAttemptSchema } from '@app/pricing-contracts/domain/material-change';
-import { PricingDecisionOutcomeSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingDecisionOutcome } from '@app/pricing-contracts/pricing-decision';
 import { Effect, Exit, Match, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -31,6 +30,7 @@ import type {
 import { calculatePricingUnitPrice } from '../../src/services/unit-price-calculation.service.ts';
 import { makeIssue779Scenario } from './support/issue-779-line-value.fixture.ts';
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
+import { makeProvenAbsentOutcome } from './support/proven-absence.fixture.ts';
 import { unitPriceCalculationAttempt } from './support/unit-price-calculation.fixture.ts';
 
 /** The decision the governed Read makes: subject verification in `prepare`, then the evaluation in `finish`. */
@@ -45,9 +45,6 @@ const resolveCurrentPricingDecision = (
   );
 
 const decodeDecisionRequest = Schema.decodeUnknownSync(CurrentPricingDecisionRequestSchema, {
-  onExcessProperty: 'error',
-});
-const decodeInternalOutcome = Schema.decodeUnknownSync(PricingDecisionOutcomeSchema, {
   onExcessProperty: 'error',
 });
 const decodeSupportRequest = Schema.decodeUnknownSync(CurrentSupportedCurrenciesRequestSchema, {
@@ -302,127 +299,6 @@ const sourceFor = (
 
 const unexpectedResolvedPublication = () => Effect.die('Resolved publication is not expected in this fixture');
 
-const makeProvenAbsentOutcome = (attempt: ReturnType<typeof makeEvaluationAttempt>) => {
-  const { decision } = attempt.snapshot;
-  const [line] = decision.lines;
-  if (line === undefined) {
-    throw new Error('Issue #790 proven-absence fixture requires one Pricing Line');
-  }
-  const pricePredicateRef = 'pricing-price:exact:none:790';
-  const priceCompleteness = {
-    observedAt: '2026-09-28T10:00:03.000Z',
-    ownerRevision: 'pricing-price-set:790',
-    scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: pricePredicateRef },
-  };
-  const supportRootRef = {
-    moduleId: 'commerce.pricing' as const,
-    resourceId: '79000000-0000-4000-8000-000000000010',
-    resourceType: 'commerce.pricing.currency-support' as const,
-    tenantId: decision.tenantId,
-  };
-  const supportRevisionRef = {
-    moduleId: 'commerce.pricing' as const,
-    resourceId: '79000000-0000-4000-8000-000000000011',
-    resourceType: 'commerce.pricing.currency-support-revision' as const,
-    supportRootId: supportRootRef.resourceId,
-    tenantId: decision.tenantId,
-  };
-  const supportCompleteness = {
-    observedAt: '2026-09-28T10:00:03.000Z',
-    ownerRevision: supportRevisionRef.resourceId,
-    scope: { kind: 'EXACT_PREDICATE' as const, predicateRef: 'pricing-currency-support:tenant:790' },
-  };
-  const supportVerificationRef = 'pricing-currency-support-proof:tenant:790';
-  const exactKey = {
-    commercialScope: decision.commercialScope,
-    currencyCode: decision.currencyCode,
-    exactPredicateRef: pricePredicateRef,
-    groupSelector: { kind: 'NO_GROUP' as const },
-    pricingBasis: line.pricingBasis,
-    selection: line.catalog.selection,
-  };
-  return decodeInternalOutcome({
-    decision,
-    lookups: [
-      {
-        lookup: { absenceEvidence: priceCompleteness, exactKey, kind: 'NO_GROUP_ABSENT' },
-        occurrenceId: line.occurrenceId,
-        status: 'ABSENT',
-      },
-    ],
-    outcome: 'NO_APPLICABLE_PRICE',
-    proof: {
-      currencySupport: {
-        completenessEvidence: supportCompleteness,
-        currentnessEvidence: {
-          evaluatedAt: decision.operationTime,
-          evaluationMode: 'CURRENT_WITH_REVALIDATION',
-          observedAt: '2026-09-28T10:00:03.000Z',
-          revalidatedAt: '2026-09-28T10:00:04.000Z',
-          scheduleRevision: 1,
-          supportRevisionRef,
-          supportRootRef,
-        },
-        effectiveAt: decision.operationTime,
-        effectivePeriod: { effectiveFrom: '2026-09-01T00:00:00.000Z', effectiveTo: null },
-        factProofs: [
-          {
-            factRef: supportRootRef.resourceId,
-            factRevisionRef: supportRevisionRef.resourceId,
-            verificationRef: supportVerificationRef,
-          },
-        ],
-        generation: 1,
-        observedAt: '2026-09-28T10:00:03.000Z',
-        outcome: 'SUPPORTED_CURRENCIES_CURRENT',
-        pricingRevision: 'pricing-currency-support:790',
-        scheduleRevision: 1,
-        supportedCurrencies: ['CZK'],
-        supportRevisionRef,
-        supportRootRef,
-        tenantId: decision.tenantId,
-        verificationRef: supportVerificationRef,
-      },
-      currentness: {
-        materialBindings: [
-          {
-            completenessEvidence: line.catalog.completeness,
-            exactPredicateRef: line.catalog.completeness.scope.predicateRef,
-            identityRef: line.occurrenceId,
-            kind: 'CATALOG_HANDOFF',
-            revisionRef: line.catalog.ownerRevision,
-          },
-          {
-            completenessEvidence: line.catalog.completeness,
-            exactPredicateRef: line.catalog.completeness.scope.predicateRef,
-            identityRef: line.occurrenceId,
-            kind: 'CATALOG_HIERARCHY',
-            revisionRef: line.catalog.hierarchyRevision,
-          },
-          {
-            completenessEvidence: supportCompleteness,
-            exactPredicateRef: supportCompleteness.scope.predicateRef,
-            identityRef: decision.tenantId,
-            kind: 'CURRENCY_SUPPORT',
-            revisionRef: supportRevisionRef.resourceId,
-          },
-          {
-            completenessEvidence: priceCompleteness,
-            exactPredicateRef: pricePredicateRef,
-            identityRef: pricePredicateRef,
-            kind: 'ABSENCE',
-            revisionRef: priceCompleteness.ownerRevision,
-          },
-        ],
-        status: 'CURRENT',
-        verifiedAt: '2026-09-28T10:00:04.000Z',
-      },
-      effectiveAt: decision.operationTime,
-      observedAt: '2026-09-28T10:00:03.000Z',
-    },
-  });
-};
-
 describe('issue #790 Current Pricing Decision read acceptance', () => {
   it.effect('accepts one or many stable occurrences and requires an exact Variant and Commerce Market', () =>
     Effect.gen(function* exactWholeCandidate() {
@@ -628,10 +504,7 @@ describe('issue #790 Current Pricing Decision read acceptance', () => {
   it.effect('returns owner-proven exact-path absence with its internal evidence and no retained-read guarantee', () =>
     Effect.gen(function* provenAbsence() {
       const fixture = makeEvaluationRequest();
-      const outcome = makeProvenAbsentOutcome(fixture.attempts[0]);
-      if (outcome.outcome !== 'NO_APPLICABLE_PRICE') {
-        throw new Error('Issue #790 fixture requires canonical NO_APPLICABLE_PRICE');
-      }
+      const outcome = makeProvenAbsentOutcome(fixture.attempts[0].snapshot.decision);
       const whole: CurrentPricingDecisionWholeAttempt = {
         attempt: {
           attempt: fixture.attempts[0],

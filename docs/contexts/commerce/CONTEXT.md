@@ -955,6 +955,11 @@ basis. It distinguishes permitted quantity, known violated commercial conditions
 missing/conflicting/unverifiable inputs. It never silently changes the requested Quantity or creates
 Permission, Price, Availability or an Order.
 
+**Public Minimum Quantity** — The smallest Quantity of one exact offer that anyone may buy in one
+selling scope, stated by Customer Commerce Policy from the SHARED Commerce Quantity Rules alone,
+with the Catalog Unit's step and divisibility. A Customer Quantity Rule Assignment never answers
+it. Missing, inconsistent or unverifiable rules mean no permitted Quantity; one is never assumed.
+
 ## Editorial Content
 
 **Content** — Tenant-scoped editorial material such as a page, article, banner, buying guide or

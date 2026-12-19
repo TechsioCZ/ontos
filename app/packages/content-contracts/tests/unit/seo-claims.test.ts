@@ -88,7 +88,9 @@ const PAGE_OF_SET = [
   'language',
   'limit',
   'predicateRef',
+  'publication',
   'storefrontAppId',
+  'storefrontApplicationId',
   'subjectKey',
   'useKey',
 ];
@@ -128,7 +130,10 @@ describe('what the Content contracts never hold', () => {
       'context',
       'expectedContentRef',
       'language',
+      // The publication Channel Publication's builder reads for (D27); it names an application, never a visitor.
+      'publication',
       'storefrontAppId',
+      'storefrontApplicationId',
       'subject',
       'use',
       'useKey',
@@ -137,7 +142,15 @@ describe('what the Content contracts never hold', () => {
     expect(askable(PublishedContentRequestSchema)).toEqual([...oneUse, ...REFERENCE_MEMBERS].toSorted());
     // `changePosition`, `predicateRef` and `subjectKey` are the cursor of the page before.
     expect(askable(PublishedContentSetRequestSchema)).toEqual(PAGE_OF_SET.toSorted());
-    expect(askable(ContentChangesRequestSchema)).toEqual(['after', 'channel', 'context', 'limit', 'storefrontAppId']);
+    expect(askable(ContentChangesRequestSchema)).toEqual([
+      'after',
+      'channel',
+      'context',
+      'limit',
+      'publication',
+      'storefrontAppId',
+      'storefrontApplicationId',
+    ]);
   });
 
   it('1455-R8 declares no recommendation, targeting, experiment or discount member in any published answer', () => {

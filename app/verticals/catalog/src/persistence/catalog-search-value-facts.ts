@@ -65,6 +65,7 @@ import {
   productVariants,
   standardSymbolConversions,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import { DiscoveryFieldGrantedSchema, resolveDiscoveryFieldUse } from './discovery-field-authority.ts';
 import type { DiscoveryPublicProfile } from './discovery-field-authority.ts';
 import type { CurrentVariantAxisValue } from './variant-axis-persistence.ts';
@@ -220,6 +221,21 @@ export const catalogSearchValueStatements = ({ asOf, productIds, tenantId }: Val
         s.numerator, s.denominator
       from ${standardSymbolConversions} s`,
   };
+};
+
+/**
+ * The one page statement of the value facts that scale with the page: the rules, sets, units and
+ * Variants of its Products, and Catalog's standard symbol conversions (written only by migrations; the
+ * runtime may only read them). Each family query of {@link catalogSearchValueStatements} runs inside it
+ * unchanged, and each family's rows travel whole under the family name they were read by.
+ *
+ * The Tenant's Unit revisions (`conversions`) and BOUND bindings (`unitSymbols`) are not in it: they
+ * are the same for every page and Catalog sets no limit on how many a Tenant records, while one jsonb
+ * value is capped (about 255 MB). They stay rows of their own statements.
+ */
+export const catalogSearchValuePageStatement = (page: ValuePage) => {
+  const { conversions: _conversions, unitSymbols: _unitSymbols, ...pageFamilies } = catalogSearchValueStatements(page);
+  return catalogSearchFamilyStatement(pageFamilies);
 };
 
 interface DefinitionKey {

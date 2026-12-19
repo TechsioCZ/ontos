@@ -8,7 +8,8 @@ Search engine serves two consumers:
 
 How a MicroVertical contributes to staff search is in [OWNER_GUIDE.md](OWNER_GUIDE.md). Which owner provides each
 fact Commerce Search shows or decides on, and through which contract, is in
-[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md).
+[COMMERCE_OWNER_INPUTS.md](COMMERCE_OWNER_INPUTS.md). What customer autocomplete hands to D24, D25 and D26/H is in
+[AUTOCOMPLETE_HANDOFF.md](AUTOCOMPLETE_HANDOFF.md).
 
 ## One engine
 
@@ -280,7 +281,7 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
   - the Core revisions the seal covers (`core_active_revision`, `core_invalidation_revision`);
   - a separate `release_deadline`: the earliest other time edge, e.g. a merchandising schedule or the end of the
     material basis.
-- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**.
+- One **runner** per (tenant, selling legal entity) holds a lease and claims **runs**. This is the D26/G #1675 implementation: the single worker `commerce.search.run-search-projection-work` builds every lane; the `commerce.search.observe-*` workers only record a notice or wake and never build (test: `d26-g-link.test.ts`).
   - Publication order is always: Core commit first, then `seal_lane`. Never the reverse. Before the Core commit the
     runner stages the exact seal it will write as the lane's `successor` (same lease, run and seal-revision fence as
     `seal_lane`). A storefront read that finds Core already at the successor's generation and revisions serves the
@@ -314,6 +315,21 @@ The write rules (versions, replays, backfill precedence) are in `CoreSearchStaff
 Configuration (merchandising, lexicon, facets) has revisions with explicit draft, active and pin states, changed by
 compare-and-set. A preview of a proposed revision runs through the same pipeline as live search (see below).
 
+### Deployment notes
+
+- **Per-Product classification digest (`commerce.classification.v3.digest`).** Each Product document is stamped with
+  the digest of its own public classification instead of the tenant-wide classification counters (`v2`). The release
+  does not raise the facet format binding (`documentFormat` in `src/facets/evidence.ts`): that would withhold facets
+  on every serving generation until its rebuild finished.
+  - After this release every lane is rebuilt once, within one reconcile interval (15 minutes). Catalog's document
+    digest changed with the source vector, so the periodic reconcile pass finds every served document's
+    `sourceRevision` different from Catalog's `docDigest` at an unchanged basis. That is drift, and the pass requests
+    a rebuild (`src/projection/runner/reconcile.ts`). The old generation keeps serving until the new one is promoted.
+  - Until then a generation can hold documents of both layouts (a fill that was running at deploy finishes on the new
+    code). No reader depends on the stamp: listing, facets, Full Search, suggestions, company listing and staff preview
+    never read it, and the only reader of the stamp, the classification relation, answers unavailable for an
+    old-layout document instead of reading it.
+
 ### Storefront lanes and the edge
 
 The storefront reaches Search only through the Commerce Storefront API, never directly:
@@ -337,6 +353,44 @@ The storefront reaches Search only through the Commerce Storefront API, never di
   Commerce Search contracts, never on the vertical's runtime.
 - Problem codes: `SEARCH_UNAVAILABLE` (`503`, retryable) and `SEARCH_RESTART_REQUIRED` (`409`, a stale
   continuation).
+
+### Filters and ordering (D26/E5)
+
+Commerce Search reuses the Core structured store for membership, counts and neutral ordering; it keeps no second index
+or rank of its own. The reuse map, the OR/AND rule and the owner boundary are:
+
+- **Core primitives reused.** A Product listing compiles its filters to `CoreSearchStructuredFilterSchema` (`terms` for
+  Category, Brand, Variant Axis and opted-in descriptive values; `range` for measured values) and asks for exact
+  prospective counts with `CoreSearchStructuredCountRequestSchema`. Core orders by relevance or by public title
+  (`kind: 'name'`, `direction: 'asc' | 'desc'`, with `resource_id` as the stable tie-break). Customer price is never a
+  Core metric: Core finds the complete answer, Pricing states the customer's prices, and the edge applies
+  `orderRetailListingByPrice` / `retailPriceBounds` (`packages/commerce-search-contracts/src/domain/retail-price-order.ts`)
+  to that complete answer. The Availability metric (`availability.listing-availability`) is not installed yet.
+- **OR within one facet, AND across facets, without changing another Core consumer.** Core's filter contract is
+  unchanged: filters are AND-ed, values inside one `terms` filter are OR-ed and distinct, and all member conditions
+  must hold on one member path (`packages/core-runtime/src/search/structured/contracts.ts`). Commerce Search's
+  adapter merges every selection of one facet into one `terms` filter and keeps different facets as separate filters
+  (`facets/model.ts` `mergeFilters`; `query/listing-facets.ts` `filtersOf`). The shopper therefore gets OR inside a
+  facet and AND across facets without a new Core operator and with no behaviour change for OntOS Search or another
+  Core consumer.
+- **Where D26 starts.** Core owns the scoped index, matching, prospective counts, neutral relevance/title order and
+  tie-break, and cursor continuation. `verticals/commerce-search` owns what a storefront may ask and see: the facet
+  selection and field policy (`configuration/policy/`), the FACET-granted facet dictionary (`facets/evidence.ts`),
+  typed filter compilation against the admitted Tenant and exact Unit revision (`facets/model.ts`,
+  `query/listing-facets.ts`), the public sort set (`configuration/policy/effective.ts`: only sorts with an installed
+  owner metric are accepted; `NEWEST`, `BEST_SELLING`, `RATING`, `AVAILABLE_FIRST` and `DISCOUNT` are refused as
+  `UNSUPPORTED_SORT`), price cohort selection from relevant Catalog selections (`query/listing.ts`
+  `retailPriceCohorts`), and release (`query/discovery-pipeline.ts`). Pricing and Catalog own the price facts;
+  `verticals/commerce-storefront-api` owns the public edge and applies the price metric to a complete priced answer
+  (`api/ingress/retail-display-prices.ts`). Core never stores or compares a customer's price.
+
+Tests: `facets.test.ts` (OR merge and exact Units), `core-query.test.ts` (sort precedence, price gated on priced
+Retail and the Price facet), `retail-price-cohorts.test.ts` (relevant selections and Price facet offer),
+`retail-listing.test.ts` (filters before paging, price order refused when not offered), `discovery-relevance.test.ts`
+(relevance tiers and explicit title order), `verticals/commerce-storefront-api/tests/unit/retail-price-order.test.ts`
+(same Product minimum for range and both price orders, unknown last), and
+`verticals/commerce-storefront-api/tests/unit/retail-pricing-alternatives.test.ts` (priced complete answer and
+declared too-large refusal).
 
 ### Release protocol (single-snapshot release of storefront reads)
 
@@ -418,12 +472,31 @@ continuation.
 presents it in the Guest read `guest-preview`. Without `explain` the read compares the live and proposed first pages
 (Product refs, totals and each side's own group order, so a draft order is visible). With `explain` naming one Product, the same read answers for each side `not_in_answer`, or
 `in_answer` with the Product's position on that page, whether Core placed it by a merchandising pin, and each public
-match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what
-Core probes codes with). Explain reads nothing beyond the two released pages,
+match reason of the hit with the query words Core matched by it (for a code, the whole typed input, which is what Core
+probes codes with). Merchandising rules are named only to a staff member who may also manage them: the staff read asks
+the access gate whether its caller may run `commerce.search.search-merchandising-draft.save` (no read discloses the
+rules, so that right is the one that covers their ids) and seals the answer into the receipt; only `allowed` names
+them, while a denial or a right to propose only leaves the answer exactly as without the feature, and a gate that
+cannot answer issues no receipt. For such a staff member `in_answer` also carries `merchandising`: the ids of that
+side's boost and bury rules that applied to the hit (`boosts`, `buries`: their selector matched it and Core summed
+their amounts into its rank) and `clamped`, true when those amounts summed beyond plus or minus 1,000,000, the limit
+Core ranks with, so some named rule did not change the rank. Applied is not moved: a pinned hit is ordered by its pin
+whatever applied to it. Only that Explain read asks Core to attribute adjustments (`include.adjustments`): the page
+statement is unchanged, and the details statement of the page rows also returns, per row, the indexes of the boosts
+and buries whose selector holds by the rank's own predicates (a facet value on a matched Variant path, a Product on
+the row; none for a protected current code, whose rank ignores them); the in-memory evaluator decides the same.
+Commerce Search resolves each index to the rule the same compilation of the order took it from, and refuses the
+answer when a hit lacks attribution or names an index that is no boost or bury of the order. Every other read,
+shopper or preview, never asks, and runs the same statements, with the same text and parameters, as without the
+feature.
+Explain reads nothing beyond the two released pages,
 so a hidden, foreign, unknown or lower-ranked Product all answer `not_in_answer` with the same statements. It does not
-state boosts or buries (Core does not attribute score adjustments to a hit), scores, tiers, filters (preview takes
-none) or undisclosed matches. A field the query word only starts is stated as `prefix`, as on the storefront: Core
-ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`).
+state scores, tiers, filters (preview takes none) or undisclosed matches. A field the query word only starts is stated
+as `prefix`, as on the storefront: Core ranks it in the `direct` tier and names it in the slot evidence
+(`prefixRoles`). A shop's tier order ranks but never changes a stated reason: Core states the most specific one that
+holds, exact title, whole word, word start, morphology, synonym, typo, whatever tier ranked the hit, and on whichever
+Variant the caller sees it holds, not only on the Variant the order ranked the hit by. A Variant's text states a reason
+only through its fact sources, as every reason does.
 
 ### Groups and live policy decisions on the fast path
 
@@ -447,8 +520,38 @@ ranks it in the `direct` tier and names it in the slot evidence (`prefixRoles`).
   and staged at most 1,000 documents per Core page with a checkpoint after each, a bad row skipped alone; in the
   catch-up slot after the Product lanes, with one change read per owner, one keyed read per language and one Core
   covered change per unit, the covered position and instant stored per unit and the next Catalog edge as the runner's
-  wake. The runner reads the owners through their tenant-first scoped routines. No slice points at a unit yet; the
-  query path switches to them in step 8 (design `category-content-index`).
+  wake. The runner reads the owners through their tenant-first scoped routines. A slice's pointers
+  (`category_unit_id`, `content_unit_id`) name only serving units and move only with their checks: a lane promotion
+  (first or successor) waits until every unit the active configuration asks of its storefront and language serves and
+  sets the pointers in the same statement; a configuration activation points every assessed slice at exactly the
+  serving units its readiness named, in its own transaction, also when only a group profile changed; the runner's own
+  pass (`attach_group_units`) fills, moves or clears a pointer only while the configuration generation it computed the
+  wanted units from is still active, so it never undoes an activation, and it moves a pointer when a release changed a
+  group profile or analyzer without a new lane (the old unit then retires). A configuration that answers a group is
+  not READY for a storefront until that group's unit of its profile serves there (`GROUP_GENERATION_REQUIRED`);
+  validation requests the missing units and holds every unit it needs for a day (`held_until`), so the runner builds
+  them and does not retire them before activation. Storefront answers still come from the owner reads above; the query
+  path switches to the units in step 8 (design `category-content-index`).
+- **A group unit that does not serve yet.** A lane sealed while a unit it needs still builds (or keeps failing) waits
+  VERIFIED: the runner's turn is not pending, a REBUILD of it is acknowledged, other slices and sellers are served as
+  usual, and each ordinary wake (at most 30 s, the group build's own retry) tries the build and the promotion again;
+  a seal that passes meanwhile is retired and rebuilt by the next claim. Staff see it in the projection status: the
+  slice's VERIFIED lane beside a unit of its storefront and language that is REQUESTED or `rebuilding`. Shoppers see an
+  honest "not available yet" only where nothing served before: a new storefront, language or company slice, and every
+  slice after RECOVER, answer search unavailable (no serving lane) until the unit serves, then recover by themselves.
+  A slice that already serves keeps its lane and its answers while its successor waits. A unit with nothing to index
+  (no public Category, no published Content) serves empty. The group's owner capability is a host fact, the one the
+  query path reads; a Tenant on which the Content module is not active needs no exception, because Content's runner
+  reads answer the Tenant under its tenant RLS without a module check, so its Content unit serves what Content holds
+  for it (nothing, if it never used the module) and product search is never held back by it.
+- **Deploying the group unit gates** (migrations `20261217231458_group_unit_gates`, then
+  `20261218005242_group_pointer_generation`). Between the migration and the new worker code, the old runner calls
+  `promote_lane` and `attach_group_units` with their dropped signatures, so each such call fails (42883) and is retried
+  at the idle wake: lanes sealed in that window do not promote yet, the group pointers are not attached, and nothing
+  else changes. Serving lanes keep serving and keep resealing in place, and every storefront read is unchanged, because
+  the readers do not use the pointers before step 8. The window is the length of one deployment; once the new code
+  runs, the waiting lanes promote at its first turns. Restoring the old signatures for that window would be a
+  compatibility routine that outlives the deploy, so none is kept.
 - **Policy moved while the runner reseals.** When Assortment's decision-set generation is past the lane's policy epoch,
   Search asks Assortment `decide-guest-discovery-now` for the page's Products (at most 24, one hop on the request's
   read token) instead of taking the full path. Assortment takes the slice from its own stored build behind the seal

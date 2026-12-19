@@ -18,17 +18,21 @@ export const CorrelationIdSchema = Schema.String.check(Schema.isUUID(4), Schema.
   Schema.brand('ProofCorrelationId'),
 );
 const isCorrelationId = Schema.is(CorrelationIdSchema);
+/** One header name and value of an answer, as the HTTP client received them. */
+type AnswerHeader = readonly [name: string, value: string | undefined];
 
 export interface Exchange {
   readonly body: string;
   readonly correlationId?: typeof CorrelationIdSchema.Type;
   readonly elapsedMs: number;
+  /** The response headers; absent only on a transport failure or a fixture that supplies none. */
+  readonly headers?: readonly AnswerHeader[];
   readonly headerWaitMs?: number | null;
   /** The HTTP status, or null when no answer arrived (transport failure). */
   readonly status: number | null;
 }
 
-/** Sends one request and keeps its status, body and elapsed time (sending to the last byte of the body). */
+/** Sends one request and keeps its status, body, headers and elapsed time (sending to the last byte of the body). */
 export const exchange = (
   client: HttpClient.HttpClient,
   request: HttpClientRequest.HttpClientRequest,
@@ -47,7 +51,7 @@ export const exchange = (
               correlationId = id;
             }
             const body = yield* response.text;
-            return { body, status: response.status };
+            return { body, headers: Object.entries(response.headers), status: response.status };
           }),
         ),
       ),
@@ -55,7 +59,7 @@ export const exchange = (
     const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
     const answer = Result.match(answered, {
       onFailure: (): Exchange => ({ body: '', elapsedMs, headerWaitMs, status: null }),
-      onSuccess: ({ body, status }): Exchange => ({ body, elapsedMs, headerWaitMs, status }),
+      onSuccess: ({ body, headers, status }): Exchange => ({ body, elapsedMs, headers, headerWaitMs, status }),
     });
     return correlationId === undefined ? answer : { ...answer, correlationId };
   });

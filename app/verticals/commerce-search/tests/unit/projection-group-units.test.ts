@@ -41,6 +41,7 @@ import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
 import type { GroupOwnerReads, GroupUnitRow, GroupUnitState } from '../../src/projection/groups/units.ts';
 import { PublicCategoryChangesRowSchema } from '@app/catalog-selection-contracts/public-category-documents';
+import { PublishedSearchChangesRowSchema } from '@app/content-contracts/published-search-documents';
 import { catalogOf, categoryIdOf, changesAnswer, inventoryOf, sellerOf } from '../support/group-unit-fakes.ts';
 
 /*
@@ -171,7 +172,9 @@ describe('Category group unit', () => {
           storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
         };
 
-        expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+        expect(
+          yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({
           pending: false,
         });
         // The position first, then Catalog pages of 500 staged 1,000 rows at a time: 3 reads, 2 Core pages, 1 activation.
@@ -189,6 +192,128 @@ describe('Category group unit', () => {
       }),
   );
 
+  it.effect('catches a Category inserted behind the read cursor between inventory pages', () =>
+    Effect.gen(function* insertedBehindCursor() {
+      const { binding, core, row, unit } = yield* fixture;
+      const inventory = inventoryOf(600);
+      const answers: unknown[] = [changesAnswer()];
+      const catalog = catalogOf(inventory, answers);
+      const insertedId = categoryIdOf(0);
+      let duringPage = true;
+      const owners: GroupOwnerReads = {
+        ...catalog.owners,
+        categoryDocuments: (_locale, page, limit) =>
+          catalog.owners.categoryDocuments(_locale, page, limit).pipe(
+            Effect.map((rows) => {
+              if (duringPage && Option.isNone(page.ids) && Option.isSome(page.after)) {
+                duringPage = false;
+                // Sorts before the read cursor, so the pages already answered cannot carry it.
+                inventory.set(insertedId, { label: 'Vložená kategorie', labelRevision: 1 });
+                answers.push(changesAnswer({ categoryIds: [insertedId], sourceEpoch: '8', watermark: '8' }));
+              }
+              return rows;
+            }),
+          ),
+      };
+      const seller = sellerOf(row);
+      const ports: GroupBuildPorts & GroupCatchUpPorts = {
+        context: worker,
+        leased: (work) => work({ owners, state: seller.state }),
+        newId: Effect.succeed('50000000-0000-4000-8000-000000000005'),
+        storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
+      };
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
+        pending: false,
+      });
+      expect(catalog.reads).toEqual(['changes:0:0', 'page:500', 'page:500']);
+      expect(seller.current().coveredPosition).toEqual(Option.some('7'));
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(600);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(0);
+
+      // Catch-up from the epoch read before the traversal applies the inserted Category.
+      yield* catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+      expect(catalog.reads.slice(-2)).toEqual(['changes:7:1000', 'keyed:1']);
+      expect(seller.current().coveredPosition).toEqual(Option.some('8'));
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'kategorie'), scope)).total).toBe(601);
+      expect((yield* core.structuredStore.queryPage(titleSearch(unit, binding, 'vlozena'), scope)).total).toBe(1);
+    }),
+  );
+
+  /*
+   * C12 review points 3 and 6: an owner with nothing to publish for the group still gives the storefront a unit that
+   * serves, empty, so it never holds a lane's promotion back. That is also the Tenant whose Content module is not
+   * active: Content's runner reads answer its Tenant under Content's tenant RLS only, with no module check, so they
+   * answer empty there rather than refusing.
+   */
+  it.effect('an owner with no public Category or published Content gives an empty unit that serves', () =>
+    Effect.gen(function* emptyUnits() {
+      const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+      const emptyOwners: GroupOwnerReads = {
+        categoryChanges: () =>
+          Effect.succeed(Schema.decodeUnknownSync(PublicCategoryChangesRowSchema)(changesAnswer({ sourceEpoch: '3' }))),
+        categoryDocuments: () => Effect.succeed([]),
+        contentChanges: () =>
+          Effect.succeed(
+            Schema.decodeUnknownSync(PublishedSearchChangesRowSchema)({
+              more: false,
+              position: '3',
+              restart: false,
+              uses: [],
+              watermark: '3',
+            }),
+          ),
+        contentDocuments: () => Effect.succeed([]),
+      };
+      for (const group of ['CATEGORIES', 'CONTENT'] as const) {
+        const profile = yield* discoveryStructuredProfile({
+          analyzer: { kind: 'none' },
+          group,
+          language: 'cs',
+          metrics: [],
+          options,
+        });
+        const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
+          analyzerIdentity: 'none',
+          build: {},
+          coreActiveRevision: null,
+          coreInvalidationRevision: null,
+          coveredAtMs: null,
+          coveredPosition: null,
+          groupKind: group,
+          incarnation: null,
+          languageTag: 'cs',
+          nextEdgeMs: null,
+          profile,
+          profileFingerprint: 'profile',
+          skippedCount: 0,
+          state: 'REQUESTED',
+          storefrontAppId,
+          unitId,
+        });
+        const { registration, unit } = yield* groupRegistration(row, tenantId);
+        const binding = yield* Effect.fromNullishOr(
+          Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+        );
+        const projection = makeInMemoryCoreSearchProjectionStore([registration]);
+        const seller = sellerOf(row);
+        const ports: GroupBuildPorts = {
+          context: worker,
+          leased: (work) => work({ owners: emptyOwners, state: seller.state }),
+          newId: Effect.succeed('50000000-0000-4000-8000-000000000003'),
+          storeFor: () => Effect.succeed({ binding, projection, unit }),
+        };
+        expect(
+          yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({ pending: false });
+        expect(seller.writes, group).toEqual(['checkpoint', 'checkpoint', 'serve:3', 'attach', 'retire']);
+        expect(seller.current(), group).toMatchObject({ coveredPosition: Option.some('3'), state: 'SERVING' });
+        expect((yield* projection.readGenerationForWorker(unit, worker)).activeRevision, group).not.toBe('0');
+      }
+    }),
+  );
+
   it.effect('stops at the deadline with the checkpoint kept, and continues from it at the next turn', () =>
     Effect.gen(function* deadline() {
       const { binding, core, row, unit } = yield* fixture;
@@ -200,9 +325,11 @@ describe('Category group unit', () => {
         newId: Effect.succeed('50000000-0000-4000-8000-000000000002'),
         storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
       };
-      expect(yield* buildGroupUnits(ports, { deadlineMs: 0, desired: [] })).toEqual({ pending: true });
+      expect(yield* buildGroupUnits(ports, { deadlineMs: 0, desired: [], generation: 0 })).toEqual({ pending: true });
       expect(catalog.reads).toEqual([]);
-      expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.current().state).toBe('SERVING');
@@ -226,7 +353,7 @@ describe('Category group unit', () => {
           storeFor: () =>
             Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
         };
-        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
 
         // A relabelled and a hidden Category: one keyed read, one covered change, the edge for the runner's wake.
         inventory.set(first, { label: 'Kancelářské židle', labelRevision: 2 });
@@ -285,7 +412,7 @@ describe('Category group unit', () => {
         answers.push(changesAnswer({ categoryIds: [...categoryIds], edgesAt, sourceEpoch: epoch, watermark: epoch }));
         return catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
       };
-      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
       expect(seller.current().coveredPosition).toEqual(Option.some('7'));
 
       // A grant edge takes effect with no Catalog epoch since the build, then a second one at the same epoch.
@@ -298,7 +425,7 @@ describe('Category group unit', () => {
       // RECOVER rebuilds the unit at the unchanged epoch; the next one-epoch change still applies as a keyed change.
       yield* seller.state.rebuildUnits();
       answers.push(changesAnswer());
-      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
+      yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
       expect(seller.current()).toMatchObject({ build: Option.none(), state: 'SERVING' });
       inventory.delete(third);
       yield* catchUp([third], '8');
@@ -421,7 +548,9 @@ describe('group units never hold the Product work of a turn', () => {
         storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
       };
       // An owner outage: the build stays where it was and waits for the next wake.
-      expect(yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.current().state).toBe('REQUESTED');
@@ -442,7 +571,9 @@ describe('group units never hold the Product work of a turn', () => {
             unit,
           }),
       };
-      expect(yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] })).toEqual({
+      expect(
+        yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+      ).toEqual({
         pending: false,
       });
       expect(seller.writes).toContain('rebuild');

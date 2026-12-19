@@ -26,6 +26,11 @@ export * from './manage-zero-floor-authorization-action-client.ts';
 export * from './revise-commercial-fee-action-client.ts';
 export * from './revise-price-action-client.ts';
 export * from './set-supported-currencies-action-client.ts';
+export {
+  executeManagePriceReduction,
+  executeManagePriceReductionWithAuthorization,
+} from './manage-price-reduction-action-client.ts';
+export type { ManagePriceReductionActionClientOptions } from './manage-price-reduction-action-client.ts';
 // </generated-action-http-client-exports>
 export {
   executeCommercialFeeDefinition,

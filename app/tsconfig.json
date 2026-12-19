@@ -41,6 +41,9 @@
       "path": "verticals/commerce-customer-context"
     },
     {
+      "path": "packages/commerce-market-catalog-contracts"
+    },
+    {
       "path": "verticals/commerce-market-catalog"
     },
     {
@@ -69,6 +72,9 @@
     },
     {
       "path": "packages/price-group-catalog-contracts"
+    },
+    {
+      "path": "packages/tax-contracts"
     },
     {
       "path": "verticals/price-group-catalog"
@@ -216,6 +222,12 @@
     },
     {
       "path": "apps/storefront-reference"
+    },
+    {
+      "path": "packages/channel-publication-contracts"
+    },
+    {
+      "path": "verticals/channel-publication"
     }
   ]
 }

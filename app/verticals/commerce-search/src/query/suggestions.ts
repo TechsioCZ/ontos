@@ -33,12 +33,21 @@ import type {
 } from './listing.ts';
 import { unavailableCoreQuery } from './order.ts';
 import { mapDiscoveryOutcome } from './outcome.ts';
+import { SUGGESTION_LIMIT_MAXIMA } from '../configuration/policy/effective.ts';
 import { decodeSuggestions } from './request.ts';
 import type { StorefrontSuggestionsRequestSchema } from '@app/commerce-search-contracts/domain/storefront-search';
 
 const categoryGroup = 'CATEGORIES';
 const contentGroup = 'CONTENT';
 const suppressed = { limit: 0, state: 'disabled' } as const;
+const limitsWithinPlatformBounds = (limits: {
+  readonly categories: number;
+  readonly content: number;
+  readonly products: number;
+}) =>
+  limits.products <= SUGGESTION_LIMIT_MAXIMA.products &&
+  limits.categories <= SUGGESTION_LIMIT_MAXIMA.categories &&
+  limits.content <= SUGGESTION_LIMIT_MAXIMA.content;
 const ready = <Hit extends { readonly identity: CommerceSearchResultIdentity }>(
   hits: readonly Hit[],
   limit: number,
@@ -115,7 +124,7 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
           : yield* mapDiscoveryOutcome(intent, { kind: 'disabled', setting });
       }
       const { categories: categoryLimit, content: contentLimit, products: productLimit } = autocompleteLimits;
-      if (productLimit > 24) {
+      if (!limitsWithinPlatformBounds(autocompleteLimits)) {
         return yield* unavailableCoreQuery();
       }
       // A group refused without its owner answers before any owner read; the two owner reads are independent.
@@ -189,6 +198,10 @@ export const runSuggestions: <E, R, GroupError = never, GroupEnv = never>(
       }
       return response;
     });
+    if (context.retail !== undefined) {
+      // Neither anonymous memoization nor speculative Guest admission may run for an identified question.
+      return yield* suggestions(context);
+    }
     return yield* withStorefrontFastPath(
       intent.languageTag,
       context,

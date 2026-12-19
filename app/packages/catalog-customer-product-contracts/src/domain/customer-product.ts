@@ -18,6 +18,35 @@ export const CustomerUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.
 );
 export type CustomerUnitId = typeof CustomerUnitIdSchema.Type;
 
+/** The `resourceId` of the Catalog Attribute Definition a Product uses as one of its Variant Axes. */
+export const CustomerVariantAxisIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerVariantAxisId'),
+);
+export type CustomerVariantAxisId = typeof CustomerVariantAxisIdSchema.Type;
+
+/** The Catalog Controlled Attribute Value `resourceId`. */
+export const CustomerAttributeValueIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerAttributeValueId'),
+);
+export type CustomerAttributeValueId = typeof CustomerAttributeValueIdSchema.Type;
+
+/** The Catalog measurement Unit `resourceId` a Variant Axis value is bound to for display. */
+export const CustomerMeasurementUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerMeasurementUnitId'),
+);
+export type CustomerMeasurementUnitId = typeof CustomerMeasurementUnitIdSchema.Type;
+
+/** The Catalog Package Definition `resourceId` of a Package Option. */
+export const CustomerPackageDefinitionIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerPackageDefinitionId'),
+);
+export type CustomerPackageDefinitionId = typeof CustomerPackageDefinitionIdSchema.Type;
+
+/** The id the Catalog gives one content revision of a Package Option, as its publication read issues it. */
+export const CustomerContentRevisionIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerContentRevisionId'),
+);
+
 /** Matched exactly against stored Catalog locales; no fallback language is ever substituted. */
 export const CustomerProductLocaleSchema = Schema.String.check(
   Schema.isMinLength(2),

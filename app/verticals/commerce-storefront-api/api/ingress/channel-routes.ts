@@ -125,3 +125,13 @@ export const channelRouteLimits = (routeKey: ChannelRouteKey) =>
       decodeRouteLimit(routeKey)(document[routeKey]).pipe(Effect.mapError((cause) => new Config.ConfigError(cause))),
     ),
   );
+
+/**
+ * The anonymous routes of a Channel that is served only where the application's registration states it public
+ * (ADR-0038 and ADR-0041). An application that does not is refused as for any route outside its Channels.
+ */
+export const PUBLISHED_CHANNEL_ROUTES: ReadonlySet<ChannelRouteKey> = new Set([
+  'products.b2b-availability',
+  'products.b2b-detail',
+  'products.b2b-price',
+]);

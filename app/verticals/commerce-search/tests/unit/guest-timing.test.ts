@@ -4,7 +4,7 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import { Duration, Effect, Fiber, Logger, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
-import { timeGuestPhase, withGuestTiming } from '../../src/query/guest-timing.ts';
+import { noteGuestRefusal, timeGuestPhase, withGuestTiming } from '../../src/query/guest-timing.ts';
 
 const id = (d: string) => `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
 const correlationId = id('f');
@@ -226,6 +226,35 @@ describe('guest timing', () => {
       expect(yield* Effect.succeed(42).pipe(observe, record)).toBe(42);
       expect(yield* Effect.fail('refused').pipe(observe, Effect.flip, record)).toBe('refused');
       expect(attempts).toBe(2);
+    }),
+  );
+
+  it.effect('records the first refusal by its closed tag and never anything else', () =>
+    Effect.gen(function* refusalTag() {
+      const { entries, record } = capture();
+      yield* Effect.gen(function* refuse() {
+        yield* noteGuestRefusal('RangeUnitNotIndexed');
+        yield* noteGuestRefusal('FacetDictionaryUnusable');
+        return 'private result';
+      }).pipe(
+        withGuestTiming(scope(), 'listing'),
+        Effect.annotateLogs({ attributeId: 'private attribute', query: 'private search', unitId: 'private unit' }),
+        record,
+      );
+      expect(entries).toEqual([
+        timing({ correlationId, operation: 'listing', refusal: 'RangeUnitNotIndexed', totalMillis: 0 }),
+      ]);
+      expect(JSON.stringify(entries)).not.toContain('private');
+    }),
+  );
+
+  it.effect('ignores a refusal outside a timed read', () =>
+    Effect.gen(function* ignoredRefusal() {
+      const { entries, record } = capture();
+      yield* noteGuestRefusal('RangeUnitNotIndexed').pipe(record);
+      expect(entries).toEqual([]);
+      yield* Effect.void.pipe(withGuestTiming(scope(), 'listing'), record);
+      expect(entries).toEqual([timing({ correlationId, operation: 'listing', totalMillis: 0 })]);
     }),
   );
 

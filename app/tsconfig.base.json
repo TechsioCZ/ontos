@@ -149,6 +149,7 @@
               "**/packages/admin-ui/tests/**/*",
               "**/packages/catalog-selection-contracts/tests/**/*",
               "**/packages/commerce-cart-contracts/tests/**/*",
+              "**/packages/commerce-market-catalog-contracts/tests/**/*",
               "**/packages/core-runtime/scripts/**/*",
               "**/packages/core-runtime/tests/**/*",
               "**/packages/customer-market-retirement-contracts/tests/**/*",

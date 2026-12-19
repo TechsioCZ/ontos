@@ -33,6 +33,11 @@
         "SESSION_REFUSED": "Availability could not be shown."
       }
     },
+    "axisValue": {
+      "NONE": "None",
+      "NOT_APPLICABLE": "Not applicable",
+      "UNKNOWN": "Unknown"
+    },
     "cannotBeAsked": "The price and availability of this variant cannot be shown.",
     "choose": "Choose a variant to see its price and availability.",
     "noVariants": "This product has no variants to choose from.",

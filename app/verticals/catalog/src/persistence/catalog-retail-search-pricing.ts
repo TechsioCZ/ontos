@@ -41,13 +41,15 @@ export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailS
     return unavailable;
   }
   const selections = yield* owners.selections(input);
-  if (
-    selections.kind !== 'verified' ||
-    !catalogSearchSelectionsMatchRequest(input, selections) ||
-    selections.products.reduce((count, product) => count + product.selections.length, 0) >
-      CATALOG_SEARCH_PRICING_TARGET_LIMIT
-  ) {
+  if (selections.kind !== 'verified' || !catalogSearchSelectionsMatchRequest(input, selections)) {
     return unavailable;
+  }
+  // A verified roster past one batch is a fact about the question: no price is read, and no retry can price it.
+  if (
+    selections.products.reduce((count, product) => count + product.selections.length, 0) >
+    CATALOG_SEARCH_PRICING_TARGET_LIMIT
+  ) {
+    return { kind: 'too_many' };
   }
   const dispatch = yield* DateTime.now;
   if (DateTime.isLessThan(dispatch, start) || !catalogRetailBasisCurrent(dispatch, expectedBasis.nextBoundary)) {
@@ -71,5 +73,5 @@ export const readCatalogRetailSearchPricing = (
 ) =>
   readCatalogRetailSearchPricingWith(request, {
     pricing: (input, amount) => readCatalogSearchPricing(transaction, scope, input, amount),
-    selections: (input) => readCatalogSearchSelections(transaction, scope, input, 'retail-roster'),
+    selections: (input) => readCatalogSearchSelections(transaction, scope, input),
   });

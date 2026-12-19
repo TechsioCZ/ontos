@@ -377,8 +377,9 @@ export type ResolvedFilter =
       readonly min?: ResolvedBound;
     };
 /**
- * `filterIndex` is the index of the filter on the same facet, (facet, unit) or metric, whose bit a
- * prospective count ignores; null when the target is not filtered.
+ * `filterIndex` is the index of the filter on the same facet or metric, whose bit a prospective
+ * count ignores; a range count lifts the range filter of its facet in whatever unit it was asked
+ * in. Null when the target is not filtered.
  */
 export type ResolvedCountRequest =
   | {
@@ -453,6 +454,18 @@ export interface StructuredCompiledEdge {
   readonly synonym?: { readonly ruleRef: string; readonly ruleRevision: string };
 }
 
+/**
+ * The lexical graph of `CompiledStructuredQuery.edges` again, with its levels in Core order
+ * (`CORE_SEARCH_LEXICAL_TIER_MECHANISMS`): `edges[i]` is the same edge as `CompiledStructuredQuery.edges[i]`,
+ * its `leaves` index `leaves` here. Slot evidence is stated on it, so a reason names the most
+ * specific mechanism that holds whatever order ranked the hit. It is never rendered to SQL.
+ */
+export interface StructuredStatedGraph {
+  readonly edges: readonly StructuredCompiledEdge[];
+  readonly leaves: readonly TsQueryNode[];
+  readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
+}
+
 /** The one object both the SQL path and the pure evaluator execute. */
 export interface CompiledStructuredQuery {
   readonly codes?: {
@@ -490,6 +503,13 @@ export interface CompiledStructuredQuery {
   readonly queryKey: string | null;
   /** Indexed `[slot][level]`, levels as in `tierFormulas`; evaluated on the short vector. */
   readonly scoreQueries: readonly (readonly StructuredScoreQueries[])[];
+  /**
+   * Present only when the lexical levels are not in Core order. Slot evidence is then stated on
+   * this graph, on the matched path whose visible text reaches its lowest level: the evidence path
+   * or a path whose member a field occurrence the caller sees is recorded on
+   * (`structuredEvidenceGraph`). Ranking, tiers and the statements never read it.
+   */
+  readonly statedGraph?: StructuredStatedGraph;
   /** One entry per lexical level, best first; level k admits the mechanisms of levels up to k. */
   readonly tierFormulas: readonly { readonly formula: LeafFormula; readonly mechanism: LexicalTierMechanism }[];
 }

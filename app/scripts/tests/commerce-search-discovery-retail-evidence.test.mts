@@ -79,7 +79,9 @@ const candidate = (
 });
 const allow = candidate('ALLOW', { kind: 'SHARED' });
 const deny = candidate('DENY', { kind: 'SUBJECT', subject: subject.subject });
-const rows = [randomUUID(), randomUUID(), randomUUID()].flatMap((issuance) =>
+// The title, exact-SKU and subject listings, Full Search and suggestions: one Customer Context issuance each.
+const issuances = Array.from({ length: 5 }, () => randomUUID());
+const rows = issuances.flatMap((issuance) =>
   ['match', 'release'].flatMap((observation) =>
     [
       catalog.permitted,
@@ -118,8 +120,8 @@ const rows = [randomUUID(), randomUUID(), randomUUID()].flatMap((issuance) =>
   ),
 );
 
-it('requires all thirty products at matching and release for each identified search', () => {
-  expect(rows).toHaveLength(180);
+it('requires all thirty products at matching and release for each of the five signed reads', () => {
+  expect(rows).toHaveLength(300);
   expect(hasDiscoveryRetailDisclosure(fixture, rows)).toBe(true);
   for (const key of ['tenantId', 'principalId', 'profileId', 'bindingId', 'legalEntityId', 'marketId']) {
     expect(hasDiscoveryRetailDisclosure({ ...fixture, [key]: randomUUID() }, rows)).toBe(false);
@@ -139,10 +141,44 @@ it('requires all thirty products at matching and release for each identified sea
   ).toBe(false);
 });
 
+it('rejects a missing signed read, a read without its release recheck and a roster counted for another read', () => {
+  const { 3: full, 4: suggestions } = issuances;
+  expect(
+    hasDiscoveryRetailDisclosure(
+      fixture,
+      rows.filter(({ issuance }) => issuance !== suggestions),
+    ),
+  ).toBe(false);
+  expect(
+    hasDiscoveryRetailDisclosure(
+      fixture,
+      rows.filter(({ issuance }) => issuances.slice(0, 3).includes(issuance)),
+    ),
+  ).toBe(false);
+  // Full Search released without a recheck, its matching roster repeated in place of the release one.
+  expect(
+    hasDiscoveryRetailDisclosure(
+      fixture,
+      rows.map((row) => (row.issuance === full ? { ...row, observation: 'match' } : row)),
+    ),
+  ).toBe(false);
+  // Suggestions' release roster attributed to Full Search: right row count, wrong reads.
+  expect(
+    hasDiscoveryRetailDisclosure(
+      fixture,
+      rows.map((row) =>
+        row.issuance === suggestions && row.observation === 'release'
+          ? { ...row, issuance: full, observation: 'late' }
+          : row,
+      ),
+    ),
+  ).toBe(false);
+});
+
 it('rejects twenty-nine-product rosters and aliases or substitutions for either added Product', () => {
   for (const key of ['deniedProductId', 'inventoryProductId'] as const) {
     const shorter = rows.filter((row) => row.request.productRef.resourceId !== fixture[key]);
-    expect(shorter).toHaveLength(174);
+    expect(shorter).toHaveLength(290);
     expect(hasDiscoveryRetailDisclosure(fixture, shorter)).toBe(false);
     for (const alias of [
       catalog.hidden,
@@ -248,7 +284,7 @@ it('rejects guest rows, missing CCC evidence and decisions detached from their r
 
 it('requires the exact Retail DENY against the shared ALLOW in every signed observation', () => {
   const overrides = rows.filter((row) => row.request.productRef.resourceId === fixture.limitProductIds[1]);
-  expect(overrides).toHaveLength(6);
+  expect(overrides).toHaveLength(10);
   const otherProfile = { ...subject.subject, profileRef: customerRef('retail-customer-profile', randomUUID()) };
   for (const row of overrides) {
     const rest = rows.filter((other) => other !== row);

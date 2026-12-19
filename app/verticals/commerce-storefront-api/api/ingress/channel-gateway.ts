@@ -85,6 +85,7 @@ import {
   channelRouteKeys,
   channelRoutes,
   isChangeForm,
+  PUBLISHED_CHANNEL_ROUTES,
 } from './channel-routes.ts';
 import { ChannelRelayTransport } from './channel-relay-transport.ts';
 import type {
@@ -95,7 +96,12 @@ import type {
   ReadRouteKey,
 } from './channel-routes.ts';
 import { answeredOutcome, ownerFactsOf, ownerFailureOf, recordChannelRequest } from './channel-telemetry.ts';
-import type { ChannelRequestRecord, OwnerTrail, StorefrontConfigurationReason } from './channel-telemetry.ts';
+import type {
+  ChannelRequestRecord,
+  OwnerTrail,
+  StorefrontConfigurationReason,
+  StorefrontPartialReason,
+} from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
@@ -155,6 +161,8 @@ export class ChannelRequestState extends Context.Service<
   {
     readonly answered: Ref.Ref<Outcome>;
     readonly owners: Ref.Ref<OwnerTrail>;
+    /** Why the handler chose a partial answer, recorded only when the request is answered as `PARTIAL`. */
+    readonly partialReason?: Ref.Ref<StorefrontPartialReason | null>;
     /** Whether this request repeats a change its owner had already recorded: `Idempotent-Replayed`. */
     readonly replayed?: Ref.Ref<boolean>;
     /** The delay an owner's typed problem stated, for the refusal to state in its turn. */
@@ -231,6 +239,17 @@ export const markIdempotentReplay = Effect.serviceOption(ChannelRequestState).pi
     }),
   ),
 );
+
+/** States, for the operator only, why the answer the handler is about to give is partial. */
+export const notePartialReason = (reason: StorefrontPartialReason) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: ({ partialReason }) => (partialReason === undefined ? Effect.void : Ref.set(partialReason, reason)),
+      }),
+    ),
+  );
 
 const noteAnswer = <Answer>(answer: Answer) =>
   Effect.serviceOption(ChannelRequestState).pipe(
@@ -467,10 +486,12 @@ interface DelegationInput {
 /**
  * Decide whether sharing is allowed before even the module-state lookup. The B2B Channel searches only for a
  * company: its request is a customer's from the Channel header alone, so it neither uses nor fills a Guest share
- * whatever its body says, and that header is admitted strictly with the others. On B2C only a listing inspects the
- * presence of the Retail selector in the bounded body, after token and client admission; Full Search and suggestions
- * read no body here, so a Guest's refusals keep their order. HttpApi still decodes the whole question strictly from
- * those same buffered bytes. A header alone never selects a customer (ADR-0034): a B2B question names its company.
+ * whatever its body says, and that header is admitted strictly with the others. On B2C every question inspects the
+ * presence of the Retail selector in the bounded body, after token and client admission. A listing refuses an
+ * unreadable body here; on Full Search and suggestions an unreadable body names no Retail selector and is refused when
+ * the question is decoded, after the storefront and its origin, so a Guest's refusals keep their order. HttpApi still
+ * decodes the whole question strictly from those same buffered bytes. A header alone never selects a customer
+ * (ADR-0034): a B2B question names its company, a Retail question its profile.
  */
 const discoveryOf = (
   routeKey: ChannelRouteKey,
@@ -483,13 +504,15 @@ const discoveryOf = (
   if (request.headers['ontos-channel'] === 'B2B') {
     return Effect.succeed('b2b');
   }
-  if (routeKey !== 'search.list') {
-    return Effect.succeed('guest');
-  }
-  return request.json.pipe(
+  const selected = request.json.pipe(
     Effect.map((body) =>
       Predicate.isObject(body) && Object.hasOwn(body, 'retail') ? ('retail' as const) : ('guest' as const),
     ),
+  );
+  if (routeKey !== 'search.list') {
+    return selected.pipe(Effect.catchTag('HttpServerError', () => Effect.succeed('guest' as const)));
+  }
+  return selected.pipe(
     Effect.catchTag('HttpServerError', (failure) =>
       refuse({ code: isBodyTooLarge(failure) ? 'REQUEST_TOO_LARGE' : 'REQUEST_INVALID' }),
     ),
@@ -983,7 +1006,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const owners = yield* Ref.make<OwnerTrail>({ called: [] });
   const replayed = yield* Ref.make(false);
   const configurationReason = yield* Ref.make<StorefrontConfigurationReason | null>(null);
-  const state = { answered, owners, replayed, retryAfter };
+  const partialReason = yield* Ref.make<StorefrontPartialReason | null>(null);
+  const state = { answered, owners, partialReason, replayed, retryAfter };
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>
     Ref.get(replayed).pipe(
       Effect.map((repeat) =>
@@ -1054,6 +1078,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const registration = yield* search === undefined
         ? checkApplication
         : timeSearchPhase(search.timings, 'searchRegistryMillis', checkApplication);
+      if (
+        PUBLISHED_CHANNEL_ROUTES.has(routeKey) &&
+        registration.publicPublicationChannels?.includes(channel) !== true
+      ) {
+        return yield* fail({ code: 'STOREFRONT_CHANNEL_FORBIDDEN' });
+      }
       yield* admitOrigin(request.headers['origin'], registration.allowedOrigins, fail);
       const idempotencyKey = 'idempotencyKey' in admittedHeaders ? admittedHeaders.idempotencyKey : undefined;
       const guest = !isCustomerDiscovery(discovery) && (route.form === 'publicRead' || route.form === 'publicAction');
@@ -1086,6 +1116,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
               ...('guestSessionRef' in admittedHeaders
                 ? { guestSessionRef: admittedHeaders.guestSessionRef }
                 : undefined),
+              storefrontApplicationId: registration.storefrontApplicationId,
             }),
           ),
         ),
@@ -1156,9 +1187,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         ? (yield* Clock.currentTimeMillis) - startedAt
         : elapsedMillis(question.start, yield* Clock.monotonicTimeNanos);
     const reason = yield* Ref.get(configurationReason);
+    const partial = outcome.outcomeCode === 'PARTIAL' ? yield* Ref.get(partialReason) : null;
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
       ...(reason === null ? undefined : { configurationReason: reason }),
+      ...(partial === null ? undefined : { partialReason: partial }),
       ...(question === undefined ? undefined : yield* Ref.get(question.timings)),
       ...outcome,
       ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),

@@ -9,6 +9,7 @@ import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bi
 import {
   StorefrontClientEnrollmentError,
   changeStorefrontClientEnrollment,
+  changePublicationIntegrationEnrollment,
   previewStorefrontClientRegistration,
 } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
 import type { StorefrontClientEnrollmentCommand } from '../../src/access/workloads/storefront-client-enrollment-store.ts';
@@ -126,7 +127,24 @@ const fixture = Effect.gen(function* storefrontClientFixture() {
   const preview = (principalId: string) =>
     previewStorefrontClientRegistration(admin, { identityProvider: false, principalId, tenantId });
 
-  return { admin, admitted, audited, foreignTenantId, preview, principal, register, revoke, rows, tenantId };
+  const publicationIntegration = (
+    principalId: string,
+    command: { readonly action: 'register'; readonly rebindRevoked: boolean } | { readonly action: 'revoke' },
+  ) => changePublicationIntegrationEnrollment(admin, { ...command, operator, principalId, reason, tenantId });
+
+  return {
+    admin,
+    admitted,
+    audited,
+    foreignTenantId,
+    preview,
+    principal,
+    publicationIntegration,
+    register,
+    revoke,
+    rows,
+    tenantId,
+  };
 });
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enrollment', (suite) => {
@@ -279,6 +297,41 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
       expect(yield* refusalCodes(world.preview(human))).toEqual(['principal_not_service']);
       yield* world.register(client);
       expect(yield* world.preview(client)).toEqual([]);
+    }),
+  );
+
+  suite.effect('binds and ends the publication integration of a Tenant, audited', () =>
+    Effect.gen(function* publicationIntegrationLifecycle() {
+      const world = yield* fixture;
+      const integration = yield* world.principal('integration');
+      // The integration reads the owners and asks Privacy which Retention Rule covers a record (#1722, #1734).
+      const workloads = [
+        'commerce.channel-publication.owner-reads',
+        'privacy.core.retention-classification-check',
+        'commerce.storefront-registry.address-reader',
+      ];
+      const register = { action: 'register' as const, rebindRevoked: false };
+      expect(yield* world.publicationIntegration(integration, register)).toEqual({
+        activeWorkloads: workloads.toSorted(),
+        changedWorkloads: workloads,
+      });
+      expect(yield* world.admitted(integration)).toEqual(workloads.toSorted());
+      expect(yield* world.publicationIntegration(integration, { action: 'revoke' })).toEqual({
+        activeWorkloads: [],
+        changedWorkloads: workloads.toSorted(),
+      });
+      expect(yield* world.admitted(integration)).toEqual([]);
+      expect(yield* refusalCodes(world.publicationIntegration(integration, register))).toEqual([
+        'revoked_binding_not_confirmed',
+      ]);
+      const service = yield* world.principal();
+      expect(yield* refusalCodes(world.publicationIntegration(service, register))).toEqual([
+        'principal_not_integration',
+      ]);
+      expect((yield* world.audited(integration)).map(({ eventType }) => eventType)).toEqual([
+        'core.identity.channel-publication-integration-workloads.registered',
+        'core.identity.channel-publication-integration-workloads.revoked',
+      ]);
     }),
   );
 

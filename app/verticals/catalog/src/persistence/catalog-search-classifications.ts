@@ -386,7 +386,6 @@ const earliestExpiry = (expiries: Iterable<DateTime.Utc>) => {
 
 const publicFor = (
   tenantId: string,
-  revision: OwnerFacts['revision'],
   paths: readonly (readonly string[])[],
   grants: ReadonlyMap<string, Publication>,
 ) => {
@@ -432,7 +431,7 @@ const publicFor = (
       }));
   });
   return Schema.decodeUnknownEffect(CatalogSearchPublicClassificationSchema)(
-    { ancestors, direct, revision },
+    { ancestors, direct },
     CATALOG_SEARCH_PARSE_OPTIONS,
   ).pipe(Effect.mapError(invalid));
 };
@@ -507,8 +506,7 @@ export const assembleDiscoveryClassifications = Effect.fn('Catalog.assembleDisco
     const grants = new Map(publications.flat());
     const publicEntries = yield* Effect.forEach(
       entries,
-      ([id, paths]) =>
-        publicFor(page.tenantId, revision, paths, grants).pipe(Effect.map((facts) => [id, facts] as const)),
+      ([id, paths]) => publicFor(page.tenantId, paths, grants).pipe(Effect.map((facts) => [id, facts] as const)),
       sequential,
     );
     const expiries = [...grants.values()].flatMap((grant) => grant.expiries);

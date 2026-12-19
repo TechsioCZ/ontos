@@ -31,10 +31,10 @@ import { Effect, Match, Predicate, Schema } from 'effect';
 
 import type { AvailabilityExactSelectionMeaning } from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
-import type { AvailabilitySubject } from '../../shared/domain/availability-subject.ts';
 import type { AvailabilityUsablePosition } from '../domain/availability-reusable-quantity.ts';
 import { positionAuthorityFailure } from '../domain/availability-source-authority.ts';
-import { ownerFailures } from './availability-owner-failures.ts';
+import type { AvailabilityStockDemand } from '../domain/availability-source-authority.ts';
+import { availabilityEvidenceUnverifiable, availabilityOwnerAnswer } from './availability-public-evidence.service.ts';
 
 type PositionSetResponse = (typeof currentRelevantStockPositionSetOperation)['response']['Type'];
 export type AvailabilityStockPositionSet = Extract<PositionSetResponse, { readonly outcome: 'COMPLETE' }>;
@@ -73,9 +73,6 @@ export interface AvailabilityInventorySnapshot {
 const MAXIMUM_POSITIONS = 12;
 const POSITION_CONCURRENCY = 4;
 
-/** A missing or refused record is never a stock fact: it leaves the evidence unverifiable, not zero. */
-const { answerOf: stockFact, unverifiable } = ownerFailures('INVENTORY');
-
 const demandSchema = CatalogToStockBindingResolutionRequestSchema.fields.demand;
 const resolutionFields = CatalogToStockBindingResolutionResponseSchema.fields.resolution.fields;
 const sameDemand = Schema.toEquivalence(demandSchema);
@@ -88,7 +85,7 @@ const samePositionRef = Schema.toEquivalence(CurrentStockEvidenceForAvailability
 /** An INDETERMINATE decision keeps its cause here only: the outcome's kind, never a fact or identifier. */
 const answered = <Value>(read: string) =>
   Effect.fnUntraced(function* answerOf(outcome: CallOutcome<Value>) {
-    return yield* stockFact(outcome).pipe(
+    return yield* availabilityOwnerAnswer('INVENTORY', outcome).pipe(
       Effect.tapError(() =>
         Effect.logWarning('Inventory did not answer a stock read', { outcome: outcome._tag, read }),
       ),
@@ -96,53 +93,15 @@ const answered = <Value>(read: string) =>
   });
 
 const request = <A, I, Input>(schema: Schema.Codec<A, I>, input: Input): Effect.Effect<A, AvailabilityOwnerFailure> =>
-  Schema.decodeUnknownEffect(Schema.toType(schema))(input).pipe(Effect.mapError(unverifiable));
-
-/**
- * Inventory's sharing rule is evaluated for the Commerce-verified context only. A context Inventory cannot express
- * (another Channel, or no verified storefront) is passed on as unverifiable, so no Position counts as shared.
- */
-const sharingContext = (subject: AvailabilitySubject, customerConfigurationId: string) => {
-  const { contextVerification, dimensions } = subject.purchasingContext;
-  const { currentness, verificationRef, verifiedScope } = contextVerification.evidence;
-  const { channelId, legalEntityId, marketId, tenantId } = verifiedScope;
-  const storefrontApp = dimensions?.storefrontRef;
-  if ((channelId !== 'B2C' && channelId !== 'B2B') || storefrontApp === undefined) {
-    return {
-      _tag: 'UNVERIFIABLE' as const,
-      customerConfigurationId,
-      reason: 'OWNER_EVIDENCE_MISSING' as const,
-      tenantId,
-    };
-  }
-  return {
-    channel: channelId,
-    commerceMarketRef: {
-      moduleId: 'commerce.market-catalog' as const,
-      resourceId: marketId,
-      resourceType: 'commerce.market-catalog.market' as const,
-      tenantId,
-    },
-    customerConfigurationId,
-    evidenceRef: verificationRef,
-    observedAt: currentness.observedAt,
-    sellingLegalEntityRef: {
-      moduleId: 'core.identity' as const,
-      resourceId: legalEntityId,
-      resourceType: 'core.identity.legal-entity' as const,
-      tenantId,
-    },
-    status: 'CURRENT_OWNER_VERIFIED' as const,
-    storefrontRef: { appId: storefrontApp, tenantId },
-    tenantId,
-  };
-};
+  Schema.decodeUnknownEffect(Schema.toType(schema))(input).pipe(
+    Effect.mapError((cause) => availabilityEvidenceUnverifiable('INVENTORY', cause)),
+  );
 
 /** Only Inventory's own "no applicable relation" proves that a Position is not shared into this context. */
 const usabilityOf = (
   outcome: CallOutcome<StockSharingEligibilityResolutionResponse>,
   positionRef: CurrentStockEvidenceForAvailabilityRequest['positionRef'],
-  context: ReturnType<typeof sharingContext>,
+  context: AvailabilitySharingContext,
 ): AvailabilityUsablePosition['usability'] | undefined =>
   Match.valueTags(outcome, {
     Forbidden: () => 'INDETERMINATE' as const,
@@ -169,8 +128,13 @@ export interface AvailabilityInventoryQuestion {
   readonly demandOccurrenceId: string;
   readonly exactSelectionMeaning: AvailabilityExactSelectionMeaning;
   readonly previousCompleteness?: AvailabilityPreviousCompleteness;
-  readonly subject: AvailabilitySubject;
+  /** The commerce context Inventory's sharing rule is asked for, or why none can be expressed. */
+  readonly sharingContext: AvailabilitySharingContext;
+  readonly subject: AvailabilityStockDemand;
 }
+
+export type AvailabilitySharingContext =
+  (typeof StockSharingEligibilityResolutionRequestSchema.fields.commerceContextEvidence)['Encoded'];
 
 /** Selected backend, Current binding, complete candidate set and the facts of every candidate. Nothing is written. */
 export const availabilityInventoryEvidenceService = Effect.fn('availabilityInventoryEvidenceService')(
@@ -180,6 +144,7 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
   ): Effect.fn.Return<AvailabilityInventorySnapshot, AvailabilityOwnerFailure> {
     const { customerConfigurationId, demandOccurrenceId, exactSelectionMeaning, previousCompleteness, subject } =
       question;
+    const { sharingContext: context } = question;
     const { tenantId } = subject.selection.productRef;
     const bindingRequest = yield* request(CatalogToStockBindingResolutionRequestSchema, {
       customerConfigurationId,
@@ -214,7 +179,10 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
       !sameUnit(stockItem.unitRef, demand.unitRef) ||
       !sameMeaning(stockItem.exactSelectionMeaning, demand.exactSelectionMeaning)
     ) {
-      return yield* unverifiable('Inventory did not resolve the requested demand in the selected configuration');
+      return yield* availabilityEvidenceUnverifiable(
+        'INVENTORY',
+        'Inventory did not resolve the requested demand in the selected configuration',
+      );
     }
     const ownerConfigurationRef = {
       moduleId: 'commerce.inventory',
@@ -239,19 +207,27 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
       return { configuration, positions: [] };
     }
     if (set.completeness.scope.kind !== 'SAFELY_BROADER_SCOPE' || set.sharingEligibility !== 'NOT_EVALUATED') {
-      return yield* unverifiable('Inventory did not confirm the requested candidate scope');
+      return yield* availabilityEvidenceUnverifiable(
+        'INVENTORY',
+        'Inventory did not confirm the requested candidate scope',
+      );
     }
     if (set.positionRefs.length > MAXIMUM_POSITIONS) {
-      return yield* unverifiable('The candidate Stock Position set exceeds one decision');
+      return yield* availabilityEvidenceUnverifiable(
+        'INVENTORY',
+        'The candidate Stock Position set exceeds one decision',
+      );
     }
     if (
       set.positionRefs.some((ref) => ref.tenantId !== tenantId) ||
       new Set(set.positionRefs.map((ref) => ref.resourceId)).size !== set.positionRefs.length
     ) {
-      return yield* unverifiable('Inventory did not identify distinct Stock Positions in the selected Tenant');
+      return yield* availabilityEvidenceUnverifiable(
+        'INVENTORY',
+        'Inventory did not identify distinct Stock Positions in the selected Tenant',
+      );
     }
     const positionRefs = set.positionRefs.toSorted((left, right) => left.resourceId.localeCompare(right.resourceId));
-    const context = sharingContext(subject, customerConfigurationId);
     const positions = yield* Effect.forEach(
       positionRefs,
       Effect.fnUntraced(function* readPosition(positionRef) {
@@ -276,11 +252,17 @@ export const availabilityInventoryEvidenceService = Effect.fn('availabilityInven
           !sameStockItem(evidence.stockItem, stockItem) ||
           positionAuthorityFailure(evidence, subject, configuration) !== undefined
         ) {
-          return yield* unverifiable('Stock Position evidence does not match the resolved demand');
+          return yield* availabilityEvidenceUnverifiable(
+            'INVENTORY',
+            'Stock Position evidence does not match the resolved demand',
+          );
         }
         const usability = usabilityOf(sharing, positionRef, context);
         if (usability === undefined) {
-          return yield* unverifiable('Inventory did not confirm sharing for the requested Position and context');
+          return yield* availabilityEvidenceUnverifiable(
+            'INVENTORY',
+            'Inventory did not confirm sharing for the requested Position and context',
+          );
         }
         return { evidence, usability };
       }),

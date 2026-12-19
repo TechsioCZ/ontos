@@ -3,7 +3,8 @@
   "dialect": "postgres",
   "id": "1dcee4f3-9225-4ce2-b23e-f9e876d75efc",
   "prevIds": [
-    "089c7ee1-2a67-437f-8374-d06de96e1f4b"
+    "089c7ee1-2a67-437f-8374-d06de96e1f4b",
+    "68160351-73d6-4c0d-91a4-102e5c981723"
   ],
   "ddl": [
     {
@@ -241,6 +242,12 @@
     {
       "isRlsEnabled": true,
       "name": "price_invocation_receipts",
+      "entityType": "tables",
+      "schema": "pricing"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "price_reduction_declarations",
       "entityType": "tables",
       "schema": "pricing"
     },
@@ -5454,6 +5461,175 @@
       "entityType": "columns",
       "schema": "pricing",
       "table": "price_invocation_receipts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "gen_random_uuid()",
+      "generated": null,
+      "identity": null,
+      "name": "price_reduction_declaration_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tenant_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "legal_entity_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "price_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "price_revision_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "declaration_number",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "starts_at",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "ends_at",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "withdrawn",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "action_invocation_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "acting_principal_id",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "recorded_at",
+      "entityType": "columns",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
     },
     {
       "type": "uuid",
@@ -11033,6 +11209,29 @@
       "columns": [
         "tenant_id",
         "legal_entity_id",
+        "price_id",
+        "price_revision_id"
+      ],
+      "schemaTo": "pricing",
+      "tableTo": "price_revisions",
+      "columnsTo": [
+        "tenant_id",
+        "legal_entity_id",
+        "price_id",
+        "price_revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "name": "pricing_price_reduction_declarations_revision_fk",
+      "entityType": "fks",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
         "price_id"
       ],
       "schemaTo": "pricing",
@@ -12155,6 +12354,16 @@
       "name": "price_invocation_receipts_pkey",
       "schema": "pricing",
       "table": "price_invocation_receipts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "price_reduction_declaration_id"
+      ],
+      "nameExplicit": false,
+      "name": "price_reduction_declarations_pkey",
+      "schema": "pricing",
+      "table": "price_reduction_declarations",
       "entityType": "pks"
     },
     {
@@ -13356,6 +13565,33 @@
       "entityType": "uniques",
       "schema": "pricing",
       "table": "price_invocation_receipts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "legal_entity_id",
+        "price_id",
+        "price_revision_id",
+        "declaration_number"
+      ],
+      "nullsNotDistinct": false,
+      "name": "pricing_price_reduction_declarations_number_uk",
+      "entityType": "uniques",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "action_invocation_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "pricing_price_reduction_declarations_invocation_uk",
+      "entityType": "uniques",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
     },
     {
       "nameExplicit": true,
@@ -14936,6 +15172,27 @@
       "entityType": "checks",
       "schema": "pricing",
       "table": "price_invocation_receipts"
+    },
+    {
+      "value": "\"declaration_number\" > 0",
+      "name": "pricing_price_reduction_declarations_number_ck",
+      "entityType": "checks",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "value": "\"ends_at\" is null or \"ends_at\" > \"starts_at\"",
+      "name": "pricing_price_reduction_declarations_period_ck",
+      "entityType": "checks",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "value": "\"reason\" = btrim(\"reason\") and length(\"reason\") between 1 and 1000",
+      "name": "pricing_price_reduction_declarations_reason_ck",
+      "entityType": "checks",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
     },
     {
       "value": "\"revision_number\" > 0",
@@ -17430,6 +17687,58 @@
       "entityType": "policies",
       "schema": "pricing",
       "table": "price_invocation_receipts"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "SELECT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "\"pricing\".\"price_reduction_declarations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"pricing\".\"price_reduction_declarations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "withCheck": null,
+      "name": "pricing_price_reduction_declarations_scope_select",
+      "entityType": "policies",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "INSERT",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": null,
+      "withCheck": "\"pricing\".\"price_reduction_declarations\".\"tenant_id\" = nullif(current_setting('ontos.tenant_id', true), '')::uuid and \"pricing\".\"price_reduction_declarations\".\"legal_entity_id\" = nullif(current_setting('ontos.legal_entity_id', true), '')::uuid",
+      "name": "pricing_price_reduction_declarations_scope_insert",
+      "entityType": "policies",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "UPDATE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "false",
+      "withCheck": "false",
+      "name": "pricing_price_reduction_declarations_scope_update",
+      "entityType": "policies",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
+    },
+    {
+      "as": "PERMISSIVE",
+      "for": "DELETE",
+      "roles": [
+        "ontos_runtime"
+      ],
+      "using": "false",
+      "withCheck": null,
+      "name": "pricing_price_reduction_declarations_scope_delete",
+      "entityType": "policies",
+      "schema": "pricing",
+      "table": "price_reduction_declarations"
     },
     {
       "as": "PERMISSIVE",

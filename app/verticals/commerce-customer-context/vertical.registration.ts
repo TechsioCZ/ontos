@@ -117,6 +117,7 @@ import { portalCounterpartySubjectsRead } from './src/api/portal-counterparty-su
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { privacyRetentionObligationsRead } from './src/api/privacy-retention-obligations.read.ts';
+import { publicMinimumQuantityRead } from './src/api/public-minimum-quantity.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
 import { purchaseLimitEvaluationRead } from './src/api/purchase-limit-evaluation.read.ts';
 import { purchaseLimitPolicyReadRead } from './src/api/purchase-limit-policy-read.read.ts';
@@ -381,6 +382,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
       'privacy-retention-obligations': () => import('./src/api/privacy-retention-obligations-client.ts'),
       'profile-reconciliation-read': () => import('./src/api/profile-reconciliation-read-client.ts'),
+      'public-minimum-quantity': () =>
+        import('@app/commerce-customer-context-contracts/public-minimum-quantity/client'),
       'purchase-currency-policy-current': () => import('./src/api/purchase-currency-policy-current-client.ts'),
       'purchase-currency-resolution': () => import('./src/api/purchase-currency-resolution-client.ts'),
       'purchase-limit-evaluation': () => import('./src/api/purchase-limit-evaluation-client.ts'),
@@ -515,6 +518,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     portalCounterpartySubjectsRead,
     pricingPurchaseContextVerificationRead,
     privacyRetentionObligationsRead,
+    publicMinimumQuantityRead,
     purchaseCurrencyResolutionRead,
     purchasingContextResolutionRead,
     retailConsentBindingRead,

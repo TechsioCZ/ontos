@@ -15,15 +15,12 @@ type DiscoveryQueryEntrypointKey = `commerce.search.api.${
   | 'storefront-search-suggestions'}`;
 
 const listingKey = 'commerce.search.api.storefront-product-search';
-export const retailQueryCalls = {
+
+/** Only a listing prices: the signed-in Retail shopper's own one-unit prices, never on another storefront read. */
+export const retailPricingCall = {
   catalogPricing: declaredCall(
     catalogRetailSearchPricingOperation,
     `${listingKey}.requirement.catalog-retail-search-pricing`,
-  ),
-  disclosure: declaredCall(discoveryDisclosureOperation, `${listingKey}.requirement.signed-in-discovery-disclosure`),
-  signedIn: declaredCall(
-    signedInStorefrontDiscoveryContextOperation,
-    `${listingKey}.requirement.signed-in-discovery-context`,
   ),
 };
 
@@ -37,95 +34,76 @@ const guestQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) => ({
 });
 
 /**
- * A business buyer's calls: Customer Context admits the person for one company on every request, and Assortment
- * verifies each page against that company's own seal. The listing's admission is the one its Retail path declares.
+ * A signed-in shopper's calls on every storefront read: Customer Context admits the person on every request, for a
+ * Retail profile or for one company. Assortment then discloses each Product of the lane for the Retail shopper, or
+ * verifies each page against the company's own seal.
  */
-const companyQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) => ({
+const signedInQueryCalls = (entrypointKey: DiscoveryQueryEntrypointKey) => ({
   companyCoverage: declaredCall(
     verifyCounterpartyDiscoveryCoverageOperation,
     `${entrypointKey}.requirement.verify-counterparty-discovery-coverage`,
   ),
+  disclosure: declaredCall(discoveryDisclosureOperation, `${entrypointKey}.requirement.signed-in-discovery-disclosure`),
   signedIn: declaredCall(
     signedInStorefrontDiscoveryContextOperation,
     `${entrypointKey}.requirement.signed-in-discovery-context`,
   ),
 });
 
-export type DiscoveryQueryCallSet = ReturnType<typeof guestQueryCalls> & ReturnType<typeof companyQueryCalls>;
+export type DiscoveryQueryCallSet = ReturnType<typeof guestQueryCalls> & ReturnType<typeof signedInQueryCalls>;
 
-/** The staff Guest preview serves no business buyer: it declares the Guest calls only. */
-export function discoveryQueryCalls(
-  entrypointKey: 'commerce.search.api.guest-preview',
-): ReturnType<typeof guestQueryCalls>;
-export function discoveryQueryCalls(entrypointKey: typeof listingKey): DiscoveryQueryCallSet & typeof retailQueryCalls;
+/** Every preview and storefront discovery read declares both the Guest and the signed-in owner calls. */
+export function discoveryQueryCalls(entrypointKey: typeof listingKey): DiscoveryQueryCallSet & typeof retailPricingCall;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey): DiscoveryQueryCallSet;
 export function discoveryQueryCalls(entrypointKey: DiscoveryQueryEntrypointKey) {
-  if (entrypointKey === 'commerce.search.api.guest-preview') {
-    return guestQueryCalls(entrypointKey);
-  }
-  const calls = { ...guestQueryCalls(entrypointKey), ...companyQueryCalls(entrypointKey) };
-  return entrypointKey === listingKey ? { ...calls, ...retailQueryCalls } : calls;
+  const calls = { ...guestQueryCalls(entrypointKey), ...signedInQueryCalls(entrypointKey) };
+  return entrypointKey === listingKey ? { ...calls, ...retailPricingCall } : calls;
 }
 
 const storefrontCaller = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
 
-const retailRequirements = [
-  {
-    callers: storefrontCaller,
-    condition: 'commerce.search.condition.signed-in-listing',
-    entrypointKey: listingKey,
-    evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
-    key: retailQueryCalls.signedIn.requirementKey,
-    provider: retailQueryCalls.signedIn.operation.provider,
-  },
-  {
-    callers: storefrontCaller,
-    condition: 'commerce.search.condition.signed-in-listing-disclosure',
-    entrypointKey: listingKey,
-    evidence: ['commerce.assortment.evidence.signed-in-discovery-disclosure-current'],
-    key: retailQueryCalls.disclosure.requirementKey,
-    provider: retailQueryCalls.disclosure.operation.provider,
-  },
-  {
-    callers: storefrontCaller,
-    condition: 'commerce.search.condition.signed-in-listing-pricing',
-    entrypointKey: listingKey,
-    evidence: ['commerce.catalog.evidence.retail-search-pricing-current'],
-    key: retailQueryCalls.catalogPricing.requirementKey,
-    provider: retailQueryCalls.catalogPricing.operation.provider,
-  },
-] as const satisfies readonly (typeof OntosOperationRequirementSchema.Type)[];
-
-/**
- * A storefront read serves business buyers; the staff Guest preview never does. The listing already requires the
- * signed-in admission for its Retail path, the other storefront reads add it for companies.
- */
-const companyRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
-  const calls = companyQueryCalls(entrypointKey);
-  const coverage = {
-    callers: storefrontCaller,
-    condition: 'commerce.search.condition.verify-counterparty-discovery-coverage-required',
-    entrypointKey,
-    evidence: ['commerce.assortment.evidence.counterparty-discovery-coverage-current'],
-    key: calls.companyCoverage.requirementKey,
-    provider: calls.companyCoverage.operation.provider,
-  } as const;
-  if (entrypointKey === 'commerce.search.api.guest-preview') {
-    return [];
-  }
+/** Preview and every storefront read serve signed-in Retail shoppers and business buyers through the same owners. */
+const signedInRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
+  const calls = signedInQueryCalls(entrypointKey);
+  const requirements = [
+    {
+      callers: storefrontCaller,
+      condition: 'commerce.search.condition.verify-counterparty-discovery-coverage-required',
+      entrypointKey,
+      evidence: ['commerce.assortment.evidence.counterparty-discovery-coverage-current'],
+      key: calls.companyCoverage.requirementKey,
+      provider: calls.companyCoverage.operation.provider,
+    },
+    {
+      callers: storefrontCaller,
+      condition: 'commerce.search.condition.signed-in-discovery-disclosure',
+      entrypointKey,
+      evidence: ['commerce.assortment.evidence.signed-in-discovery-disclosure-current'],
+      key: calls.disclosure.requirementKey,
+      provider: calls.disclosure.operation.provider,
+    },
+    {
+      callers: storefrontCaller,
+      condition: 'commerce.search.condition.signed-in-discovery',
+      entrypointKey,
+      evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
+      key: calls.signedIn.requirementKey,
+      provider: calls.signedIn.operation.provider,
+    },
+  ] as const;
   return entrypointKey === listingKey
-    ? [coverage]
-    : [
-        coverage,
+    ? [
+        ...requirements,
         {
           callers: storefrontCaller,
-          condition: 'commerce.search.condition.signed-in-company-discovery',
+          condition: 'commerce.search.condition.signed-in-listing-pricing',
           entrypointKey,
-          evidence: ['commerce.customer-context.evidence.discovery.signed-in-selection-current'],
-          key: calls.signedIn.requirementKey,
-          provider: calls.signedIn.operation.provider,
+          evidence: ['commerce.catalog.evidence.retail-search-pricing-current'],
+          key: retailPricingCall.catalogPricing.requirementKey,
+          provider: retailPricingCall.catalogPricing.operation.provider,
         } as const,
-      ];
+      ]
+    : requirements;
 };
 
 export const discoveryQueryRequirements = (entrypointKey: DiscoveryQueryEntrypointKey) => {
@@ -155,7 +133,6 @@ export const discoveryQueryRequirements = (entrypointKey: DiscoveryQueryEntrypoi
       key: calls.guest.requirementKey,
       provider: calls.guest.operation.provider,
     },
-    ...(entrypointKey === listingKey ? retailRequirements : []),
-    ...companyRequirements(entrypointKey),
+    ...signedInRequirements(entrypointKey),
   ] as const satisfies readonly (typeof OntosOperationRequirementSchema.Type)[];
 };

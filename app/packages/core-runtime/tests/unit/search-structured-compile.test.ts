@@ -25,6 +25,7 @@ import {
 import {
   CoreSearchStructuredPageRequestSchema,
   CoreSearchStructuredProfileSchema,
+  coreSearchStableJson,
   coreSearchStructuredProfileFingerprint,
 } from '../../src/search/structured/contracts.ts';
 import type {
@@ -760,11 +761,12 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
         kind: 'range',
         unit: 'cm',
       },
-      // Another unit of the same facet is another target: never converted, never the same bit.
+      // Another unit of the same facet is another target for uniqueness, but the count still lifts
+      // the range filter of its facet in whatever unit it was asked in; units are never converted.
       {
         facet: 'length',
         facetUnit: structuredFacetUnitKey('length', 'mm'),
-        filterIndex: null,
+        filterIndex: 1,
         kind: 'range',
         unit: 'mm',
       },
@@ -805,6 +807,36 @@ it.effect('resolves filters, counts and order to dictionary keys and canonical d
       compile({ order: { direction: 'asc', kind: 'metric', members: 'all', metric: 'stock' } }),
     );
     expect(Schema.is(CoreSearchProjectionInvalid)(undeclared)).toBe(true);
+  }),
+);
+
+it.effect('lifts the range filter of its facet for a range count in any unit', () =>
+  Effect.gen(function* lift() {
+    const compiled = yield* compile({
+      counts: [{ buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'mm' }],
+      filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '10.50' }, unit: 'cm' }],
+      order: { kind: 'name' },
+    });
+    expect(compiled.filters).toEqual([
+      {
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'cm'),
+        kind: 'range',
+        min: { inclusive: true, value: '10.5' },
+        unit: 'cm',
+      },
+    ]);
+    // The count in mm lifts the cm range filter of the same facet; units are never converted.
+    expect(compiled.counts).toEqual([
+      {
+        buckets: ['60', '70'],
+        facet: 'length',
+        facetUnit: structuredFacetUnitKey('length', 'mm'),
+        filterIndex: 0,
+        kind: 'range',
+        unit: 'mm',
+      },
+    ]);
   }),
 );
 
@@ -1230,5 +1262,42 @@ it.effect('preserves literal replacement characters and well-formed surrogate pa
       codes: { compatibility: 'strict', prefix: false, probes: ['TR-\uFFFD', 'TR-\u{1F600}'] },
     });
     expect(probes.codes?.probes).toEqual(['TR-\uFFFD', 'TR-\u{1F600}']);
+  }),
+);
+
+it.effect('shares one leaf for every expression that is equal in every part', () =>
+  Effect.gen(function* internEqualExpressions() {
+    // Both slots carry the same attested word, so both edges have the same expression at each of
+    // the four lexical levels: eight level expressions become two leaves, not one per edge and level.
+    const compiled = yield* compile({ lexical: lexicalOf('televizor televizor', { morphology: true, typo: true }) });
+    const expected = [0, 1, 1, 1];
+    expect(compiled.edges.map(({ leaves }) => leaves)).toEqual([expected, expected]);
+    expect(compiled.leaves).toHaveLength(2);
+    // Interning compares every part of an expression: no two leaves are equal.
+    expect(new Set(compiled.leaves.map((leaf) => coreSearchStableJson(leaf))).size).toBe(2);
+  }),
+);
+
+it.effect('scores a leaf that covers two slots with the same restriction in both', () =>
+  Effect.gen(function* sharedRestrictedLeaf() {
+    // The synonym edge `led tv` to `televizor` spans slots 0 and 1, so both slots' score queries
+    // contain its leaf, restricted to the same weight classes and with the same member form.
+    const compiled = yield* compile({ lexical: lexicalOf('led tv', { morphology: true, rules: [tvRule] }) });
+    const scoreItems = (slot: number, level: number): readonly (readonly string[])[] =>
+      (compiled.scoreQueries[slot]?.[level] ?? []).map((query) =>
+        query.kind === 'or' ? query.items.map((item) => renderTsQuery(item)) : [renderTsQuery(query)],
+      );
+    const atSynonymLevel = 2;
+    // Slot 0 carries edge 0 and the synonym edge, slot 1 edge 1 and the synonym edge, in edge order:
+    // per weight class, the synonym leaf and its member form are the last two items of both.
+    const synonymItems = (slot: number) => scoreItems(slot, atSynonymLevel).map((items) => items.slice(2));
+    expect(scoreItems(0, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(scoreItems(1, atSynonymLevel).map((items) => items.length)).toEqual([4, 4, 4]);
+    expect(synonymItems(0)).toEqual([
+      ["'t:televizor':A | 'x:televizor':A | 'm:k':A", "'u:televizor':A | 'y:televizor':A | 'n:k':A"],
+      ["'t:televizor':AB | 'x:televizor':AB | 'm:k':AB", "'u:televizor':AB | 'y:televizor':AB | 'n:k':AB"],
+      ["'t:televizor':ABC | 'x:televizor':ABC | 'm:k':ABC", "'u:televizor':ABC | 'y:televizor':ABC | 'n:k':ABC"],
+    ]);
+    expect(synonymItems(1)).toEqual(synonymItems(0));
   }),
 );

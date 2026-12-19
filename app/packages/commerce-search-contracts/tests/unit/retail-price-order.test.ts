@@ -1,7 +1,11 @@
 import { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { RetailPriceCohortSchema, orderRetailListingByPrice } from '../../src/domain/retail-price-order.ts';
+import {
+  RetailPriceCohortSchema,
+  orderRetailListingByPrice,
+  retailPriceBounds,
+} from '../../src/domain/retail-price-order.ts';
 import type { RetailPriceCohort, RetailSelectionPrice } from '../../src/domain/retail-price-order.ts';
 
 const tenantId = 'ab111111-1111-4111-8111-111111111111';
@@ -56,6 +60,7 @@ const ordered = (...products: (typeof p)[]) => ({
   productIds: products.map(({ resourceId }) => resourceId),
 });
 const incomparable = { kind: 'incomparable' };
+const bounded = (min: string, max: string) => ({ currencyCode: 'CZK', kind: 'bounds', max, min, unitId: piece });
 
 it('orders both ways by the same Product minimum, never by the dearest Variant', () => {
   expect(order({ sort: 'PRICE_ASC' })).toEqual(ordered(p, q));
@@ -125,4 +130,43 @@ it('refuses to call a nonempty answer price-ordered when no Product has a provab
     expect(order({ ...ask, cohorts: [cohort(p), cohort(s, sOnly)] })).toEqual({ kind: 'unpriced' });
   }
   expect(order({ cohorts: [], sort: 'PRICE_DESC' })).toEqual(ordered());
+});
+
+it('bounds the answer by the lowest and highest Product minimum, never by a dearer Variant or an unpriced Product', () => {
+  const bounds = (input: Partial<Parameters<typeof retailPriceBounds>[0]>) =>
+    retailPriceBounds({ cohorts, prices, ...input });
+  // P's dearer Variant at 900 is not its minimum, so the range stops at Q's 150; S without a price adds nothing.
+  expect(bounds({})).toEqual(bounded('100', '150'));
+  expect(bounds({ cohorts: [...cohorts, cohort(s, sOnly)] })).toEqual(bounded('100', '150'));
+  expect(bounds({ cohorts: [cohort(p, pDear), cohort(q, qOnly)] })).toEqual(bounded('150', '900'));
+  expect(bounds({ cohorts: [cohort(q, qOnly)] })).toEqual(bounded('150', '150'));
+});
+
+it('states no range without a provable minimum or across Units and currencies, and refuses a malformed input', () => {
+  for (const none of [[], [cohort(p), cohort(s, sOnly)]]) {
+    expect(retailPriceBounds({ cohorts: none, prices })).toEqual({ kind: 'none' });
+  }
+  for (const other of [price(sOnly, '120', kilogram), price(sOnly, '120', piece, 'EUR')]) {
+    expect(retailPriceBounds({ cohorts: [...cohorts, cohort(s, sOnly)], prices: [...prices, other] })).toEqual({
+      kind: 'none',
+    });
+  }
+  expect(retailPriceBounds({ cohorts: [...cohorts, cohort(p, pCheap)], prices })).toEqual({ kind: 'malformed' });
+  expect(retailPriceBounds({ cohorts, prices: [...prices, price(pCheap, '50')] })).toEqual({ kind: 'malformed' });
+});
+
+it('bounds exactly the domain a range filters: the returned min to max keeps every Product with a price', () => {
+  // P's cohort holds both Variants, as under broad compatibility, so its minimum is 100 even where only 900 is shown.
+  const all = [...cohorts, cohort(r, rLoose, rBox), cohort(s, sOnly)];
+  const priced = [...prices, price(rLoose, '120'), price(rBox, '130')];
+  const bounds = retailPriceBounds({ cohorts: all, prices: priced });
+  expect(bounds).toEqual(bounded('100', '150'));
+  if (bounds.kind !== 'bounds') {
+    throw new Error('Expected bounds');
+  }
+  const range = { max: bounds.max, min: bounds.min };
+  // S has no price for this customer: no range holds it. Every other Product answers, in either order.
+  expect(order({ cohorts: all, prices: priced, range })).toEqual(ordered(p, q, r));
+  expect(order({ cohorts: all, prices: priced, range, sort: 'PRICE_ASC' })).toEqual(ordered(p, r, q));
+  expect(order({ cohorts: all, prices: priced, range, sort: 'PRICE_DESC' })).toEqual(ordered(q, r, p));
 });

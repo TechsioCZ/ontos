@@ -193,6 +193,11 @@ export const layerFingerprint = (
 
 const sameOptions = Schema.toEquivalence(SearchOptionsSchema);
 
+/** The one readiness problem the runner resolves by itself: a Category or Content unit that does not serve yet. */
+const GROUP_GENERATION_REQUIRED = 'GROUP_GENERATION_REQUIRED';
+const awaitsGroupUnits = ({ outcome, problems }: ValidationResult) =>
+  outcome === 'BLOCKED' && problems.length > 0 && problems.every((problem) => problem === GROUP_GENERATION_REQUIRED);
+
 export interface LifecycleInput {
   readonly owner: ConfigurationOwner;
   readonly query: string;
@@ -210,6 +215,40 @@ const attempt = <A,>(step: string, expected: string, call: OwnerCall<A>) =>
   Effect.matchEffect(call, {
     onFailure: (error) => note(step, 'FAIL', expected, refusalFields(error)).pipe(Effect.as(Option.none<A>())),
     onSuccess: (value) => Effect.succeed(Option.some(value)),
+  });
+
+/**
+ * Validates, and validates again while the only blocking reason is a group unit that does not serve yet (the runner
+ * builds it), until it serves or the run's timeout passes. A refusal is the step's FAIL and answers none.
+ */
+const validateWhileUnitsBuild = (
+  input: LifecycleInput,
+  verdict: { readonly expected: string; readonly step: string },
+  candidate: ValidateCandidate,
+  callStep = verdict.step,
+) =>
+  Effect.gen(function* validateWhileBuilding() {
+    const started = yield* Clock.currentTimeMillis;
+    for (;;) {
+      const validated = yield* attempt(verdict.step, verdict.expected, input.owner.validate(candidate, callStep));
+      const elapsedMs = (yield* Clock.currentTimeMillis) - started;
+      if (
+        Option.isNone(validated) ||
+        !awaitsGroupUnits(validated.value) ||
+        elapsedMs + Duration.toMillis(POLL_INTERVAL) >= Duration.toMillis(input.timeout)
+      ) {
+        return validated;
+      }
+      yield* Effect.sleep(POLL_INTERVAL);
+    }
+  });
+
+/** The group units did not serve within the timeout: not a failure of the lifecycle, the proof could not go on. */
+const unitsStillBuilding = (step: string, expected: string, fields: ProofFields = {}) =>
+  note(step, 'BLOCKED', expected, {
+    ...fields,
+    problems: GROUP_GENERATION_REQUIRED,
+    reason: 'a Category or Content unit the candidate needs did not serve within the timeout',
   });
 
 /** What the proof found and must leave: the active view, its draft head and its storefront layer. */
@@ -319,19 +358,24 @@ const change = (input: LifecycleInput, { layer, view }: Baseline) =>
     }
     const { revisionId } = saved.value;
     const validateStep = 'validate the draft';
-    const validated = yield* attempt(
-      validateStep,
-      'READY for exactly this draft at the active generation',
-      input.owner.validate({ expectedGeneration: view.generation, revisionId, target }, validateStep),
+    const readyDraft = 'READY for exactly this draft at the active generation';
+    const validated = yield* validateWhileUnitsBuild(
+      input,
+      { expected: readyDraft, step: validateStep },
+      { expectedGeneration: view.generation, revisionId, target },
     );
     if (Option.isNone(validated)) {
+      return;
+    }
+    if (awaitsGroupUnits(validated.value)) {
+      yield* unitsStillBuilding(validateStep, readyDraft);
       return;
     }
     const ready =
       validated.value.outcome === 'READY' &&
       validated.value.revisionId === revisionId &&
       validated.value.observedGeneration === view.generation;
-    yield* note(validateStep, ready ? 'PASS' : 'FAIL', 'READY for exactly this draft at the active generation', {
+    yield* note(validateStep, ready ? 'PASS' : 'FAIL', readyDraft, {
       outcome: validated.value.outcome,
       problems: validated.value.problems.join(',') || 'none',
     });
@@ -424,14 +468,16 @@ const restore = (input: LifecycleInput, { head, layer, view }: Baseline) =>
       return;
     }
     const target = { kind: STOREFRONT, storefrontAppId: input.storefrontAppId } as const;
-    const validated = yield* attempt(
-      step,
-      expected,
-      input.owner.validate(
-        { expectedGeneration: current.generation, revisionId: saved.value.revisionId, target },
-        'restore: validate the original layer',
-      ),
+    const validated = yield* validateWhileUnitsBuild(
+      input,
+      { expected, step },
+      { expectedGeneration: current.generation, revisionId: saved.value.revisionId, target },
+      'restore: validate the original layer',
     );
+    if (Option.isSome(validated) && awaitsGroupUnits(validated.value)) {
+      yield* unitsStillBuilding(step, expected, { restoredDraft: saved.value.revisionId, validated: false });
+      return;
+    }
     if (Option.isNone(validated) || validated.value.outcome !== 'READY') {
       yield* note(step, 'FAIL', expected, { restoredDraft: saved.value.revisionId, validated: false });
       return;

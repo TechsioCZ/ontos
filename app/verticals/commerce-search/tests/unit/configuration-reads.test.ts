@@ -851,8 +851,12 @@ const sliceRow = (sliceId: string, state: string, servingLaneId: string | null) 
   storefrontAppId: summer,
 });
 const laneRow = (laneId: string, sliceId: string, state: string, validUntil: string | null) => ({
+  failedAttempts: 0,
+  failure: null,
   laneId,
   profileFingerprint: `profile-${laneId.slice(-1)}`,
+  reclaimed: false,
+  retryAt: null,
   sliceId,
   state,
   validFrom: validUntil === null ? null : verifiedAt,
@@ -1117,6 +1121,58 @@ describe('projection status', () => {
     }),
   );
 
+  it.effect('reports the reclamation of every retired lane of a retired slice, with its failure and retry', () =>
+    Effect.gen(function* reclamationStatus() {
+      const retryAt = '2026-12-04T11:00:00.000000Z';
+      const { projection, statements } = yield* harness(
+        () => [
+          {
+            groupUnits: [],
+            lanes: [
+              {
+                ...laneRow(laneOne, sliceOne, 'RETIRED', null),
+                current: null,
+                failedAttempts: 3,
+                failure: 'CORE_REFUSED',
+                retryAt,
+              },
+              { ...laneRow(laneTwo, sliceOne, 'RETIRED', null), current: null, reclaimed: true },
+              // A lane superseded on a live slice is not reclaimed: it reports no reclamation.
+              { ...laneRow(laneThree, sliceTwo, 'RETIRED', null), current: null },
+            ],
+            runners: [],
+            runs: [],
+            slices: [sliceRow(sliceOne, 'RETIRED', null), sliceRow(sliceTwo, 'PLANNED', null)],
+          },
+        ],
+        sellerId,
+      );
+      const { slices } = yield* projection;
+      expect(slices.map(({ lanes }) => lanes)).toEqual([
+        [
+          {
+            laneId: laneOne,
+            profileFingerprint: 'profile-1',
+            reclamation: { failedAttempts: 3, failure: 'CORE_REFUSED', retryAt: instant(retryAt), state: 'PENDING' },
+            state: 'RETIRED',
+          },
+          {
+            laneId: laneTwo,
+            profileFingerprint: 'profile-2',
+            reclamation: { failedAttempts: 0, state: 'RECLAIMED' },
+            state: 'RETIRED',
+          },
+        ],
+        [{ laneId: laneThree, profileFingerprint: 'profile-3', state: 'RETIRED' }],
+      ]);
+      const lanes = statements.find(({ sql }) => sql.includes(`${table('slice_lanes')}."reclaim_failure"`));
+      expect(lanes?.sql).toContain(`${table('slice_lanes')}."reclaim_failed_attempts"`);
+      expect(lanes?.sql).toContain(
+        `coalesce((${table('slice_lanes')}."reclamation" ->> 'state') = 'RECLAIMED', false)`,
+      );
+    }),
+  );
+
   it.effect('refuses a Tenant-wide projection status and seller-scoped configuration reads before any statement', () =>
     Effect.gen(function* scopeRefusals() {
       const tenantWide = yield* harness(projectionRows);
@@ -1128,8 +1184,14 @@ describe('projection status', () => {
           Effect.flip(reads.readConfigurationView({ languageTag, target: summerTarget })),
           Effect.flip(reads.readConfigurationRevisions({ limit: 10 })),
           Effect.flip(reads.readActivationStatus({ actionInvocationId: invocation(1) })),
+          Effect.flip(
+            reads
+              .readRevisionReadiness({ revisionId: activeRevision, target: summerTarget })
+              .pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+          ),
         ]),
       );
+      expect(refused).toHaveLength(4);
       expect(refused.every(Schema.is(ConfigurationPersistenceUnavailable))).toBe(true);
       expect(touchesOwner(seller.statements)).toBe(false);
     }),

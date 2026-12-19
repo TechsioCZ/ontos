@@ -58,7 +58,7 @@ export const contentMediaCurrentCalls = {
 /** The stored facts the read uses. */
 export type ContentMediaQueries = Pick<
   PublishedContentQueries,
-  'blockVariants' | 'documents' | 'mediaVariant' | 'page' | 'position' | 'storefrontClient'
+  'admittedMachines' | 'blockVariants' | 'documents' | 'mediaVariant' | 'page' | 'position'
 >;
 
 export type ContentMediaCurrentRunContext = ReadRunContext<

@@ -17,6 +17,7 @@ import {
 } from '../../../shared/actions/request-search-projection-work.ts';
 import type { RequestSearchProjectionWorkPayload } from '../../../shared/actions/request-search-projection-work.ts';
 import { SliceMetricLayoutSchema } from '../../configuration/lifecycle/lane-routines.ts';
+import type { LaneReclamationFailure } from '../../database/lane-reclamation-failures.ts';
 import type { SliceMetricLayout } from '../../configuration/lifecycle/lane-routines.ts';
 import { DiscoverySliceCounterpartyIdSchema, DiscoverySliceKeySchema } from '../slice/identity.ts';
 import type { StoredSlice } from '../slice/planner.ts';
@@ -153,11 +154,28 @@ const RunRecordRowSchema = Schema.Struct({
   status: ClaimStatusSchema,
 });
 
+/** A retired lane of a retired slice whose reclamation is not finished, with its failed attempts and backoff. */
+const RetiredLaneRowSchema = Schema.Struct({
+  // True when the backoff of a failing lane has ended, or it never failed.
+  due: Schema.Boolean,
+  failedAttempts: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  laneId: DiscoveryLaneIdSchema,
+  // Decoded by the reclamation itself, so one malformed record fails only its own lane.
+  reclamation: Schema.Unknown,
+  retryAtMs: Schema.OptionFromNullOr(EpochMillisSchema),
+  sliceId: sliceIdSchema,
+});
+export type RetiredLaneRow = typeof RetiredLaneRowSchema.Type;
+// The retry instant a recorded failure set; none when the record cleared the lane's failures.
+const RetryRowSchema = Schema.Struct({ retryAtMs: Schema.OptionFromNullOr(EpochMillisSchema) });
+
 const decodeRows = {
   due: Schema.decodeUnknownEffect(Schema.Array(DueRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   pass: Schema.decodeUnknownEffect(Schema.Array(PassRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   reconcileLanes: Schema.decodeUnknownEffect(Schema.Array(ReconcileLaneRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   release: Schema.decodeUnknownEffect(Schema.Array(ReleaseRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
+  retiredLanes: Schema.decodeUnknownEffect(Schema.Array(RetiredLaneRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
+  retry: Schema.decodeUnknownEffect(Schema.Array(RetryRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   schedule: Schema.decodeUnknownEffect(Schema.Array(ScheduleRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
   slices: Schema.decodeUnknownEffect(Schema.Array(SliceRowSchema), PROJECTION_WORK_PARSE_OPTIONS),
 };
@@ -189,10 +207,12 @@ const definitions = {
   readReconcileLanes: define(runRoutines.readReconcileLanes, ReconcileLaneWireRowSchema),
   readReconcileSchedule: define(runRoutines.readReconcileSchedule, Schema.toEncoded(ScheduleRowSchema)),
   readRequests: define(runRoutines.readRequests, Schema.Struct({ requested: Schema.Unknown })),
+  readRetiredLanes: define(runRoutines.readRetiredLanes, Schema.toEncoded(RetiredLaneRowSchema)),
   readRunPages: define(runRoutines.readRunPages, pageRow),
   readRunRecord: define(runRoutines.readRunRecord, RunRecordRowSchema),
   readSlices: define(runRoutines.readSlices, SliceWireRowSchema),
   recordDiscoveryTuple: define(runRoutines.recordDiscoveryTuple, applied),
+  recordLaneReclamationAttempt: define(runRoutines.recordLaneReclamationAttempt, Schema.toEncoded(RetryRowSchema)),
   recordRunPage: define(runRoutines.recordRunPage, applied),
   recoverSeller: define(runRoutines.recoverSeller, recoveryReceipt),
   releaseRunnerLease: define(runRoutines.releaseRunnerLease, Schema.toEncoded(ReleaseRowSchema)),
@@ -206,6 +226,7 @@ const definitions = {
     runRoutines.upsertSlicePlan,
     Schema.Struct({ sliceId: Schema.String.pipe(Schema.brand('DiscoverySliceId')) }),
   ),
+  writeLaneReclamation: define(runRoutines.writeLaneReclamation, applied),
   writeReconcilePass: define(runRoutines.writeReconcilePass, Schema.toEncoded(PassRowSchema)),
   writeRunRecord: define(runRoutines.writeRunRecord, applied),
 };
@@ -529,12 +550,25 @@ export const stageLaneSuccessor = (
       ])
     : Effect.succeed([]);
 
+/** One group unit a promoted slice must point at: the storefront, language, group and profile the configuration asks. */
+export interface PromotedGroupUnit {
+  readonly group: string;
+  readonly languageTag: string;
+  readonly profileFingerprint: string;
+  readonly storefrontAppId: string;
+}
+
+/**
+ * Zero rows: the lane is not current and VERIFIED under this generation, or a group unit it needs does not serve yet.
+ * The slice then points at exactly the named units and at none for a group not named.
+ */
 export const promoteLane = (
   invoker: ScopedRoutineInvoker,
   input: {
     attributeRoleBindings: Readonly<Record<string, string>>;
     expectedConfigurationGeneration: number;
     expectedProfileFingerprint: string;
+    groupUnits: readonly PromotedGroupUnit[];
     laneId: string;
   },
 ) =>
@@ -543,6 +577,12 @@ export const promoteLane = (
     input.attributeRoleBindings,
     input.expectedConfigurationGeneration,
     input.expectedProfileFingerprint,
+    input.groupUnits.map(({ group, languageTag, profileFingerprint, storefrontAppId }) => ({
+      group,
+      languageTag,
+      profileFingerprint,
+      storefrontAppId,
+    })),
   ]);
 
 const decodeSliceMetricLayout = Schema.decodeUnknownEffect(SliceMetricLayoutSchema, { onExcessProperty: 'error' });
@@ -640,6 +680,58 @@ export const makeRunState = (
       Effect.mapError(failedRoutine(runRoutines.readRunRecord.routineKey)),
       Effect.flatMap((rows) => atMostOne(rows, runRoutines.readRunRecord.routineKey)),
     ),
+  /**
+   * Retired lanes of the seller's retired slices whose Core unit is not reclaimed yet, at most `limit` under the lease:
+   * the lanes due now first, then those still backing off.
+   */
+  readRetiredLanes: (limit: number) =>
+    runnerId === undefined || runnerId.length === 0
+      ? Effect.fail(unboundRunner())
+      : invoker.invoke(definitions.readRetiredLanes, [runnerId, limit]).pipe(
+          Effect.mapError(failedRoutine(runRoutines.readRetiredLanes.routineKey)),
+          Effect.flatMap((rows) =>
+            decodeRows.retiredLanes(rows).pipe(Effect.mapError(rejectedRow(runRoutines.readRetiredLanes.routineKey))),
+          ),
+        ),
+  /**
+   * Record one retired lane's reclamation step under the lease: a failure counts one more failed attempt and keeps the
+   * lane out of the batch for `retryInMs`; `none` clears them. Answers the recorded retry instant: none after a clear, or
+   * when the lane is no longer a retired lane of a retired slice.
+   */
+  recordLaneReclamationAttempt: (input: {
+    readonly failure: Option.Option<{ readonly code: LaneReclamationFailure; readonly retryInMs: number }>;
+    readonly laneId: string;
+  }) =>
+    runnerId === undefined || runnerId.length === 0
+      ? Effect.fail(unboundRunner())
+      : invoker
+          .invoke(definitions.recordLaneReclamationAttempt, [
+            runnerId,
+            input.laneId,
+            input.failure.pipe(
+              Option.map(({ code }) => code),
+              Option.getOrNull,
+            ),
+            input.failure.pipe(
+              Option.map(({ retryInMs }) => retryInMs),
+              Option.getOrNull,
+            ),
+          ])
+          .pipe(
+            Effect.mapError(failedRoutine(runRoutines.recordLaneReclamationAttempt.routineKey)),
+            Effect.flatMap((rows) =>
+              decodeRows
+                .retry(rows)
+                .pipe(Effect.mapError(rejectedRow(runRoutines.recordLaneReclamationAttempt.routineKey))),
+            ),
+            Effect.flatMap((rows) => atMostOne(rows, runRoutines.recordLaneReclamationAttempt.routineKey)),
+            Effect.map((row) =>
+              row.pipe(
+                Option.flatMap(({ retryAtMs }) => retryAtMs),
+                Option.map(Number),
+              ),
+            ),
+          ),
   /** Stored slices of the verified seller for the planner, retired ones included. */
   readSlices: () => readSlices(invoker),
   /** Remember the tuple of an ENROLL in the transaction that acknowledges it; fails when the runner row is missing. */
@@ -692,6 +784,18 @@ export const makeRunState = (
         ]),
       ),
     ),
+  /** Compare-and-set one retired lane's reclamation under this delivery's lease while its slice is retired. */
+  writeLaneReclamation: (input: {
+    readonly expected: object | null;
+    readonly laneId: string;
+    readonly value: object;
+  }) =>
+    runnerId === undefined || runnerId.length === 0
+      ? Effect.fail(unboundRunner())
+      : invoker.invoke(definitions.writeLaneReclamation, [runnerId, input.laneId, input.expected, input.value]).pipe(
+          Effect.mapError(failedRoutine(runRoutines.writeLaneReclamation.routineKey)),
+          Effect.map((rows) => rows.length === 1),
+        ),
   /** Compare-and-set one section of the run's records under this delivery's lease; false when refused. */
   writeRunRecord: (input: {
     readonly expected: object | null;

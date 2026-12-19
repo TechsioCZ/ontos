@@ -37,8 +37,12 @@ const language = 'cs';
 const useKey = 'pece-o-stul';
 const contentId = '30000000-0000-4000-8000-000000000001';
 const variantId = '30000000-0000-4000-8000-000000000002';
+const insertedUseKey = 'aaa-pece-o-stul';
+const insertedContentId = '30000000-0000-4000-8000-000000000003';
+const insertedVariantId = '30000000-0000-4000-8000-000000000004';
 const r2 = { revisionId: '30000000-0000-4000-8000-000000000012', title: 'Péče o dubový stůl' };
 const r3 = { revisionId: '30000000-0000-4000-8000-000000000013', title: 'Olejování dubového stolu' };
+const inserted = { revisionId: '30000000-0000-4000-8000-000000000014', title: 'Vložený článek' };
 
 const worker = attestOutboxWorkerHandlerContext({
   attemptNumber: 1,
@@ -72,8 +76,17 @@ interface Published {
   readonly title: string;
 }
 
+const idsOf = (key: string) =>
+  key === useKey ? { contentId, variantId } : { contentId: insertedContentId, variantId: insertedVariantId };
+
 /** The row Content's published-pages read hands over for the use at a revision. */
-const rowOf = ({ revisionId, title }: Published) => ({ contentId, revisionId, texts: [], title, useKey, variantId });
+const rowOf = (key: string, { revisionId, title }: Published) => ({
+  ...idsOf(key),
+  revisionId,
+  texts: [],
+  title,
+  useKey: key,
+});
 
 /** What one Search hit serves: the use, its title and the Content, variant and revision ids it carries. */
 const servedOf = (document: CoreSearchProjectionHit) => ({
@@ -82,22 +95,42 @@ const servedOf = (document: CoreSearchProjectionHit) => ({
   title: document.title,
   useKey: document.ref.resourceId,
 });
+const servedHits = (hits: readonly { readonly document: CoreSearchProjectionHit }[]) =>
+  hits.map(({ document }) => servedOf(document));
 
 /** The hit Search serves while Content publishes the use at that revision. */
-const hitOf = ({ revisionId, title }: Published) => ({
-  ids: { 'content-id': contentId, 'revision-id': revisionId, 'variant-id': variantId },
-  sourceRevision: revisionId,
-  title,
-  useKey,
-});
+const hitOfUse = (key: string, { revisionId, title }: Published) => {
+  const ids = idsOf(key);
+  return {
+    ids: { 'content-id': ids.contentId, 'revision-id': revisionId, 'variant-id': ids.variantId },
+    sourceRevision: revisionId,
+    title,
+    useKey: key,
+  };
+};
+const hitOf = (row: Published) => hitOfUse(useKey, row);
 
 /** Content as the runner reads it: the use's Current published revision (none once withdrawn) and scripted changes. */
 const contentOwner = () => {
   const reads: string[] = [];
   const changes: { readonly uses: readonly string[]; readonly watermark: string }[] = [];
-  let published: Option.Option<Published> = Option.some(r2);
+  const published = new Map<string, Published>([[useKey, r2]]);
   // What the keyed re-read hands over, when a test makes Content answer with an older row than it publishes now.
   let keyedOverride: Option.Option<Published> = Option.none();
+  // Runs once, right after an inventory page is answered: Content acting while the build holds that page.
+  let duringPage: (() => void) | null = null;
+  const keysOfPage = (ids: Option.Option<readonly string[]>, after: string, limit: number): readonly string[] => {
+    if (Option.isSome(ids)) {
+      return ids.value.filter((key) => published.has(key) || (key === useKey && Option.isSome(keyedOverride)));
+    }
+    const keys: string[] = [];
+    for (const key of [...published.keys()].toSorted()) {
+      if (key > after) {
+        keys.push(key);
+      }
+    }
+    return keys.slice(0, limit);
+  };
   const owners: GroupOwnerReads = {
     categoryChanges: () => Effect.die('No Catalog read is expected'),
     categoryDocuments: () => Effect.die('No Catalog read is expected'),
@@ -117,102 +150,139 @@ const contentOwner = () => {
       Effect.sync(() => {
         expect(languageTag).toBe(language);
         reads.push(Option.isSome(page.ids) ? `keyed:${page.ids.value.join(',')}` : `page:${String(limit)}`);
-        const answered = Option.isSome(keyedOverride) && Option.isSome(page.ids) ? keyedOverride : published;
         const after = Option.getOrElse(page.after, () => '');
-        const named = Option.match(page.ids, { onNone: () => useKey > after, onSome: (ids) => ids.includes(useKey) });
-        return named ? Option.toArray(answered).map(rowOf) : [];
+        // Answered before the hook runs, so the page carries the older row even though Content moved on.
+        const rows = keysOfPage(page.ids, after, limit).flatMap((key) => {
+          const override = key === useKey ? keyedOverride : Option.none<Published>();
+          const row = Option.isSome(override) ? override.value : published.get(key);
+          return row === undefined ? [] : [rowOf(key, row)];
+        });
+        if (Option.isNone(page.ids) && duringPage !== null) {
+          const hook = duringPage;
+          duringPage = null;
+          hook();
+        }
+        return rows;
       }),
   };
   return {
     change: (uses: readonly string[], watermark: string) => changes.push({ uses, watermark }),
+    duringPage: (hook: () => void) => {
+      duringPage = hook;
+    },
+    insert: (key: string, row: Published) => {
+      published.set(key, row);
+    },
     keyedOverride: (row: Option.Option<Published>) => {
       keyedOverride = row;
     },
     owners,
     publish: (row: Option.Option<Published>) => {
-      published = row;
+      if (Option.isSome(row)) {
+        published.set(useKey, row.value);
+      } else {
+        published.delete(useKey);
+      }
     },
     reads,
   };
 };
 
-const fixture = Effect.gen(function* contentUnitFixture() {
-  const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
-  const profile = yield* discoveryStructuredProfile({
-    analyzer: { kind: 'none' },
-    group: 'CONTENT',
-    language,
-    metrics: [],
-    options,
-  });
-  const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
-    analyzerIdentity: 'none',
-    build: {},
-    coreActiveRevision: null,
-    coreInvalidationRevision: null,
-    coveredAtMs: null,
-    coveredPosition: null,
-    groupKind: 'CONTENT',
-    incarnation: null,
-    languageTag: language,
-    nextEdgeMs: null,
-    profile,
-    profileFingerprint: 'profile',
-    skippedCount: 0,
-    state: 'REQUESTED',
-    storefrontAppId,
-    unitId,
-  });
-  const { registration, unit } = yield* groupRegistration(row, tenantId);
-  const binding = yield* Effect.fromNullishOr(
-    Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
-  );
-  const core = yield* makeInMemoryCoreSearchCatchUp([registration]).pipe(
-    Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([registration])),
-  );
-  const content = contentOwner();
-  const seller = sellerOf(row);
-  const ports: GroupBuildPorts & GroupCatchUpPorts = {
-    context: worker,
-    leased: (work) => work({ owners: content.owners, state: seller.state }),
-    newId: Effect.succeed('50000000-0000-4000-8000-000000000071'),
-    storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
-  };
-  const titleSearch = (query: string): CoreSearchStructuredPageRequestInput => ({
-    binding: 'configuration-1',
-    counts: [],
-    filters: [],
-    include: { matchedMembers: 0, total: true },
-    lexical: {
-      query,
-      request: {
-        policy: { morphology: { kind: 'disabled' }, prefix: false, synonyms: false, typo: { kind: 'disabled' } },
-        rules: [],
-        scope: { actualLanguage: language, consumer: 'commerce-search', storefrontId: storefrontAppId, tenantId },
-        slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+const fixtureWith = (prepare: (content: ReturnType<typeof contentOwner>) => void) =>
+  Effect.gen(function* contentUnitFixture() {
+    const options = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)(discoveryDefaultsV1.options);
+    const profile = yield* discoveryStructuredProfile({
+      analyzer: { kind: 'none' },
+      group: 'CONTENT',
+      language,
+      metrics: [],
+      options,
+    });
+    const row = yield* Schema.decodeUnknownEffect(GroupUnitRowSchema)({
+      analyzerIdentity: 'none',
+      build: {},
+      coreActiveRevision: null,
+      coreInvalidationRevision: null,
+      coveredAtMs: null,
+      coveredPosition: null,
+      groupKind: 'CONTENT',
+      incarnation: null,
+      languageTag: language,
+      nextEdgeMs: null,
+      profile,
+      profileFingerprint: 'profile',
+      skippedCount: 0,
+      state: 'REQUESTED',
+      storefrontAppId,
+      unitId,
+    });
+    const { registration, unit } = yield* groupRegistration(row, tenantId);
+    const binding = yield* Effect.fromNullishOr(
+      Result.getOrUndefined(resolveCoreSearchStructuredProfile(registration, unit)),
+    );
+    const core = yield* makeInMemoryCoreSearchCatchUp([registration]).pipe(
+      Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([registration])),
+    );
+    const content = contentOwner();
+    prepare(content);
+    const seller = sellerOf(row);
+    let generations = 0;
+    const ports: GroupBuildPorts & GroupCatchUpPorts = {
+      context: worker,
+      leased: (work) => work({ owners: content.owners, state: seller.state }),
+      // Every build begins a new generation with its own key.
+      newId: Effect.sync(() => {
+        generations += 1;
+        return `50000000-0000-4000-8000-${String(70 + generations).padStart(12, '0')}`;
+      }),
+      storeFor: () => Effect.succeed({ binding, catchUp: core.catchUpStore, projection: core.projectionStore, unit }),
+    };
+    const titleSearch = (query: string): CoreSearchStructuredPageRequestInput => ({
+      binding: 'configuration-1',
+      counts: [],
+      filters: [],
+      include: { matchedMembers: 0, total: true },
+      lexical: {
+        query,
+        request: {
+          policy: { morphology: { kind: 'disabled' }, prefix: false, synonyms: false, typo: { kind: 'disabled' } },
+          rules: [],
+          scope: { actualLanguage: language, consumer: 'commerce-search', storefrontId: storefrontAppId, tenantId },
+          slots: [{ alternatives: [{ kind: 'token', text: query }], id: 'slot-0' }],
+        },
       },
-    },
-    order: {
-      adjustments: [],
-      classWeights: { A: 1000, B: 300, C: 100, D: 10 },
-      kind: 'relevance',
-      priorities: CORE_SEARCH_TIER_MECHANISMS,
-    },
-    pageSize: 5,
-    profileFingerprint: binding.fingerprint,
-    unit,
+      order: {
+        adjustments: [],
+        classWeights: { A: 1000, B: 300, C: 100, D: 10 },
+        kind: 'relevance',
+        priorities: CORE_SEARCH_TIER_MECHANISMS,
+      },
+      pageSize: 5,
+      profileFingerprint: binding.fingerprint,
+      unit,
+    });
+    /** What the unit answers for one title word: each hit's use, title and the revision ids it carries. */
+    const found = (query: string) =>
+      core.structuredStore.queryPage(titleSearch(query), scope).pipe(Effect.map(({ hits }) => servedHits(hits)));
+    const catchUp = catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
+    const runBuild = () => buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 });
+    yield* runBuild();
+    return { catchUp, content, found, runBuild, seller };
   });
-  /** What the unit answers for one title word: each hit's use, title and the revision ids it carries. */
-  const found = (query: string) =>
-    core.structuredStore
-      .queryPage(titleSearch(query), scope)
-      .pipe(Effect.map(({ hits }) => hits.map(({ document }) => servedOf(document))));
-  const catchUp = catchUpGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER });
-  yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [] });
-  return { catchUp, content, found, seller };
-});
+
+const fixture = fixtureWith(() => {});
 
 describe('Search Content group revisions', () => {
+  it.effect('finds an already published page from Content inventory when no change event ever named it', () =>
+    Effect.gen(function* inventory() {
+      const { content, found, seller } = yield* fixture;
+      // The build read the owner position and its inventory only; the change read named no use.
+      expect(content.reads).toStrictEqual(['changes:0:0', 'page:100']);
+      expect(seller.current()).toMatchObject({ coveredPosition: Option.some('10'), state: 'SERVING' });
+      expect(yield* found('dubovy')).toStrictEqual([hitOf(r2)]);
+    }),
+  );
+
   it.effect('serves the Current R2, ignores a draft R3, then replaces R2 by R3 once Content publishes it', () =>
     Effect.gen(function* revisions() {
       const { catchUp, content, found, seller } = yield* fixture;
@@ -285,5 +355,73 @@ describe('Search Content group revisions', () => {
       expect(yield* found('pece')).toStrictEqual([]);
       expect(yield* found('dubovy')).toStrictEqual([]);
     }),
+  );
+
+  it.effect('catches a publication inserted behind the read cursor while the inventory page is held', () =>
+    Effect.gen(function* insertedBehindCursor() {
+      const { catchUp, content, found, seller } = yield* fixtureWith((owner) => {
+        owner.duringPage(() => {
+          owner.insert(insertedUseKey, inserted);
+          owner.change([insertedUseKey], '11');
+        });
+      });
+      expect(content.reads).toStrictEqual(['changes:0:0', 'page:100']);
+      expect(seller.current().coveredPosition).toStrictEqual(Option.some('10'));
+      expect(yield* found('vlozeny')).toStrictEqual([]);
+
+      // Catch-up from the position read before the traversal names the inserted use and reads its Current row.
+      yield* catchUp;
+      expect(content.reads.slice(-2)).toStrictEqual(['changes:10:1000', `keyed:${insertedUseKey}`]);
+      expect(seller.current().coveredPosition).toStrictEqual(Option.some('11'));
+      expect(yield* found('vlozeny')).toStrictEqual([hitOfUse(insertedUseKey, inserted)]);
+      expect(yield* found('pece')).toStrictEqual([hitOf(r2)]);
+    }),
+  );
+
+  it.effect('removes a use withdrawn while the inventory page is held, so the older page is not restored', () =>
+    Effect.gen(function* withdrawnDuringInventory() {
+      const { catchUp, content, found, seller } = yield* fixtureWith((owner) => {
+        owner.duringPage(() => {
+          owner.publish(Option.none());
+          owner.change([useKey], '13');
+        });
+      });
+      // The build has staged and activated the row answered before the withdrawal; catch-up removes it.
+      expect(seller.current()).toMatchObject({ coveredPosition: Option.some('10'), state: 'SERVING' });
+      expect(yield* found('dubovy')).toStrictEqual([hitOf(r2)]);
+
+      yield* catchUp;
+      expect(content.reads.slice(-2)).toStrictEqual(['changes:10:1000', `keyed:${useKey}`]);
+      expect(seller.current().coveredPosition).toStrictEqual(Option.some('13'));
+      expect(yield* found('pece')).toStrictEqual([]);
+      expect(yield* found('dubovy')).toStrictEqual([]);
+    }),
+  );
+
+  it.effect(
+    'discovers a page use Search never knew on a Content inventory rebuild with no change event naming it',
+    () =>
+      Effect.gen(function* lostFirstSignal() {
+        const { catchUp, content, found, runBuild, seller } = yield* fixtureWith((owner) =>
+          owner.publish(Option.none()),
+        );
+        expect(yield* found('pece')).toStrictEqual([]);
+
+        // Content publishes the use for the first time, but the change feed Search reads never names it: the first
+        // publication signal was lost. Catch-up has no key to re-read, so the use stays unknown.
+        content.publish(Option.some(r2));
+        yield* catchUp;
+        expect(content.reads.at(-1)).toBe('changes:10:1000');
+        expect(content.reads.filter((read) => read.startsWith('keyed:'))).toStrictEqual([]);
+        expect(yield* found('pece')).toStrictEqual([]);
+
+        // A rebuild walks Content's Current published inventory from the start position, without an ID list or a change
+        // event, and discovers the use with its Current safe owner data.
+        yield* seller.state.rebuildUnits();
+        expect(yield* runBuild()).toEqual({ pending: false });
+        expect(content.reads.slice(-2)).toStrictEqual(['changes:0:0', 'page:100']);
+        expect(yield* found('pece')).toStrictEqual([hitOf(r2)]);
+        expect(seller.current()).toMatchObject({ coveredPosition: Option.some('10'), state: 'SERVING' });
+      }),
   );
 });

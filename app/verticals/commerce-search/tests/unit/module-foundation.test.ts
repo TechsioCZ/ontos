@@ -5,7 +5,6 @@ import {
   OntosMcpHidden,
   ReadHandlerUnavailable,
   ReadInputValidationError,
-  ReadPermissionDenied,
   ReadRuntime,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
@@ -35,6 +34,7 @@ import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
 import { activateStorefrontSearchConfigurationAction } from '../../src/actions/activate-storefront-search-configuration.action.ts';
@@ -63,11 +63,13 @@ import type {
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { effectiveCapabilityRequirements, resolveEffectivePolicy } from '../../src/configuration/policy/effective.ts';
 import { discoveryProfileFingerprint, discoveryStructuredProfile } from '../../src/configuration/policy/profile.ts';
+import { groupUnitsOfOptions } from '../../src/projection/groups/units.ts';
 import { ConfigurationScopeSchema } from '../../shared/configuration/policy.ts';
 import { guestPreviewRead } from '../../src/api/guest-preview.read.ts';
 import { searchConfigurationActivationStatusRead } from '../../src/api/search-configuration-activation-status.read.ts';
 import { searchConfigurationCapabilitiesRead } from '../../src/api/search-configuration-capabilities.read.ts';
 import { searchConfigurationCurrentRead } from '../../src/api/search-configuration-current.read.ts';
+import { searchConfigurationReadinessRead } from '../../src/api/search-configuration-readiness.read.ts';
 import { searchConfigurationRevisionsRead } from '../../src/api/search-configuration-revisions.read.ts';
 import { searchProjectionStatusRead } from '../../src/api/search-projection-status.read.ts';
 import { staffPreviewAuthorizeRead } from '../../src/api/staff-preview-authorize.read.ts';
@@ -89,7 +91,7 @@ import {
 import {
   discoveryQueryCalls,
   discoveryQueryRequirements,
-  retailQueryCalls,
+  retailPricingCall,
 } from '../../src/requirements/query-calls.ts';
 import type { DiscoveryQueryCallSet } from '../../src/requirements/query-calls.ts';
 import { storefrontGroupRoutineReads } from '../../src/query/group-readers.ts';
@@ -169,7 +171,10 @@ const storefrontActor = {
 const companyRelay =
   'The Commerce Storefront API edge relays an anonymous visitor of its B2C storefront, or a business buyer whose company only Customer Context can admit.';
 const storefrontActorReasons = new Map<string, string>([
-  ['guest-preview', storefrontActor.reason],
+  [
+    'guest-preview',
+    'The Commerce Storefront API edge relays a Guest or a real signed-in Retail shopper or business buyer; Customer Context admits the person for that stored selection, not staff authority.',
+  ],
   [
     'storefront-product-search',
     'The Commerce Storefront API edge relays a B2C or B2B listing; only Customer Context can admit a Retail subject or a business buyer of one company.',
@@ -276,6 +281,7 @@ describe('native Commerce Search consumer module', () => {
       'searchConfigurationActivationStatus',
       'searchConfigurationCapabilities',
       'searchConfigurationCurrent',
+      'searchConfigurationReadiness',
       'searchConfigurationRevisions',
       'searchProjectionStatus',
       'staffPreviewAuthorize',
@@ -290,6 +296,7 @@ describe('native Commerce Search consumer module', () => {
       'search-configuration-activation-status',
       'search-configuration-capabilities',
       'search-configuration-current',
+      'search-configuration-readiness',
       'search-configuration-revisions',
       'search-projection-status',
       'staff-preview-authorize',
@@ -315,6 +322,7 @@ describe('native Commerce Search consumer module', () => {
       searchConfigurationActivationStatusRead,
       searchConfigurationCapabilitiesRead,
       searchConfigurationCurrentRead,
+      searchConfigurationReadinessRead,
       searchConfigurationRevisionsRead,
       searchProjectionStatusRead,
     ];
@@ -329,7 +337,7 @@ describe('native Commerce Search consumer module', () => {
         risk: descriptor.accessDeclaration?.risk,
       })),
     ).toEqual(
-      readKeys.slice(1, 6).map((apiKey) => ({
+      readKeys.slice(1, 7).map((apiKey) => ({
         apiKey,
         authorization: 'protected',
         evidence: 'metadata_only',
@@ -499,6 +507,22 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
   const first = inventorySlice(fingerprint, storefrontAppId, 0);
   const second = inventorySlice(fingerprint, otherStorefront, 1);
   const slices = [first, second];
+  // The seller's runner serves the group units of the shipped defaults for every storefront.
+  const groupUnits = yield* groupUnitsOfOptions({
+    analyzer: { kind: 'none' },
+    installed: commerceSearchCapabilityStates,
+    options: discoveryDefaultsV1.options,
+    scope: { languageTag: 'en', storefrontAppId },
+  });
+  const groupUnitRows = slices.flatMap(({ slice_id }) =>
+    groupUnits.map(({ group, profileFingerprint }, index) => ({
+      group_kind: group,
+      profile_fingerprint: profileFingerprint,
+      slice_id,
+      unit_id: `${slice_id}-${index}`,
+      unit_state: 'SERVING',
+    })),
+  );
   const calls: string[] = [];
   const laneWrites: { readonly routine: string; readonly values: readonly unknown[] }[] = [];
   type Retirement = Effect.Success<ReturnType<ConfigurationCommandRecords['loadRetirements']>>[number];
@@ -628,6 +652,12 @@ const bindingsHarness = Effect.fn('test.configurationBindingsHarness')(function*
         return inventoryInvoker.invoke(routine, values);
       }
       return Effect.sync(() => {
+        if (routine.name === 'commerce_search_configuration_group_units') {
+          return groupUnitRows;
+        }
+        if (routine.name.endsWith('_request_configuration_group_unit')) {
+          return [{ unitId: values.at(1) }];
+        }
         if (
           routine.name.endsWith('_request_configuration_lane') ||
           routine.name.endsWith('_promote_configuration_lane')
@@ -1415,7 +1445,6 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                       },
                     ]),
               ],
-              revision: { assignments: 1, hierarchy: 1 },
             },
             docDigest: 'b'.repeat(64),
             lifecycle: 'ACTIVE',
@@ -1428,7 +1457,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
             vector: {
               attributes: withAxes ? pipelineFamily : pipelineEmpty,
               brand: pipelineFamily,
-              classification: { assignments: 1, hierarchy: 1 },
+              classification: pipelineFamily,
               codes: pipelineEmpty,
               localized: { revision: 1, state: 'PRESENT' },
               measurementUnits: withAxes ? pipelineFamily : pipelineEmpty,
@@ -1483,8 +1512,8 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     tenantId: pipelineTenant,
   });
   // The shared harness supports the listing call set, but a Retail call in these Guest tests has no answer.
-  const standIn = makeExecutionStandIn<DiscoveryQueryServices, DiscoveryQueryCallSet & typeof retailQueryCalls>(
-    { ...discoveryQueryCalls(entrypointKey), ...retailQueryCalls },
+  const standIn = makeExecutionStandIn<DiscoveryQueryServices, DiscoveryQueryCallSet & typeof retailPricingCall>(
+    { ...discoveryQueryCalls(entrypointKey), ...retailPricingCall },
     {
       answers: {
         coverage: () => {
@@ -1544,6 +1573,10 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
                     laneId: pipelineLane,
                     policyEpoch: '1',
                     profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
+                    reclaimFailedAttempts: 0,
+                    reclaimFailure: null,
+                    reclaimRetryAt: null,
+                    reclamation: null,
                     releaseDeadline: null,
                     sealRevision: 1n,
                     sliceBasisKey: pipelineBasisKey,
@@ -1674,7 +1707,8 @@ describe('storefront reads on the discovery pipeline', () => {
         if (value.outcome === 'ADMITTED') {
           expect(yield* read).toEqual({ evidence: { resultCount: 0 }, result: { state: 'empty_query' } });
         } else {
-          expect(yield* Effect.flip(read)).toBeInstanceOf(ReadPermissionDenied);
+          // Customer Context's denial is the shopper's own refusal, typed apart from the storefront's 403.
+          expect(yield* Effect.flip(read)).toBeInstanceOf(SignedInSelectionDenied);
         }
         expect(steps).toEqual([
           {
@@ -1960,19 +1994,11 @@ describe('storefront reads on the discovery pipeline', () => {
       );
       // The converted Unit adds no bucket and no second range: each length is listed once, in its own Unit.
       expect(JSON.stringify(groups)).not.toContain(millimetreUnit.resourceId);
-      const key = { definitionRef: lengthAxis, kind: 'attribute' };
-      expect(lengthGroups).toEqual([
-        {
-          key,
-          kind: 'values',
-          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
-        },
-        { key, kind: 'range', max: '20', min: '20', unitRef: lengthUnit },
-      ]);
       const inCentimetres = yield* pipeline.provide(
         runStorefrontProductSearch(
           {
             ...tableQuery,
+            facets: 'include',
             filters: {
               attributes: [{ definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } }],
             },
@@ -1981,6 +2007,73 @@ describe('storefront reads on the discovery pipeline', () => {
         ),
       );
       expect(inCentimetres.result).toMatchObject({ products: { total: { value: 1 } } });
+      const centimetreGroups =
+        inCentimetres.result.state === 'results' && inCentimetres.result.facets?.state === 'ready'
+          ? inCentimetres.result.facets.groups
+          : [];
+      const lengthKey = { definitionRef: lengthAxis, kind: 'attribute' };
+      // The stored-Unit range count lifts the range asked in the equivalent Unit: both answers match.
+      expect(lengthGroups).toEqual([
+        {
+          key: lengthKey,
+          kind: 'values',
+          values: [{ count: 1, value: { amount: '20', kind: 'measurement', unitRef: lengthUnit } }],
+        },
+        { key: lengthKey, kind: 'range', max: '30', min: '10', unitRef: lengthUnit },
+      ]);
+      expect(lengthGroups).toEqual(
+        centimetreGroups.filter(
+          ({ key }) => 'definitionRef' in key && key.definitionRef.resourceId === lengthAxis.resourceId,
+        ),
+      );
+    }),
+  );
+
+  it.effect('refuses two range selections for one definition as an invalid request', () =>
+    Effect.gen(function* duplicateRange() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true, withEquivalents: 'all' });
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: millimetreUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+    }),
+  );
+
+  it.effect('refuses a second range on one definition in an unindexed Unit before any data lookup', () =>
+    Effect.gen(function* duplicateRangeUnindexedUnit() {
+      const pipeline = yield* storefrontPipeline(listingKey, { withAxes: true });
+      const unindexedUnit = catalogRef('unit', '9');
+      const failure = yield* Effect.flip(
+        pipeline.provide(
+          runStorefrontProductSearch(
+            {
+              ...tableQuery,
+              filters: {
+                attributes: [
+                  { definitionRef: lengthAxis, range: { max: '25', min: '15', unitRef: lengthUnit } },
+                  { definitionRef: lengthAxis, range: { max: '250', min: '150', unitRef: unindexedUnit } },
+                ],
+              },
+            },
+            pipeline.context,
+          ),
+        ),
+      );
+      expect(failure).toBeInstanceOf(ReadInputValidationError);
+      expect(failure).not.toBeInstanceOf(ReadHandlerUnavailable);
     }),
   );
 

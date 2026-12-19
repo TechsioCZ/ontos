@@ -31,6 +31,8 @@ import { SearchConfigurationCapabilitiesApi } from './shared/apis/search-configu
 import { searchConfigurationCapabilitiesRead } from './src/api/search-configuration-capabilities.read.ts';
 import { SearchConfigurationCurrentApi } from './shared/apis/search-configuration-current.ts';
 import { searchConfigurationCurrentRead } from './src/api/search-configuration-current.read.ts';
+import { SearchConfigurationReadinessApi } from './shared/apis/search-configuration-readiness.ts';
+import { searchConfigurationReadinessRead } from './src/api/search-configuration-readiness.read.ts';
 import { SearchConfigurationRevisionsApi } from './shared/apis/search-configuration-revisions.ts';
 import { searchConfigurationRevisionsRead } from './src/api/search-configuration-revisions.read.ts';
 import { SearchProjectionStatusApi } from './shared/apis/search-projection-status.ts';
@@ -64,6 +66,7 @@ interface CommerceSearchManifest extends OntosModuleManifestInput {
       readonly 'search-configuration-activation-status': typeof SearchConfigurationActivationStatusApi;
       readonly 'search-configuration-capabilities': typeof SearchConfigurationCapabilitiesApi;
       readonly 'search-configuration-current': typeof SearchConfigurationCurrentApi;
+      readonly 'search-configuration-readiness': typeof SearchConfigurationReadinessApi;
       readonly 'search-configuration-revisions': typeof SearchConfigurationRevisionsApi;
       readonly 'search-projection-status': typeof SearchProjectionStatusApi;
       readonly 'staff-preview-authorize': typeof StaffPreviewAuthorizeApi;
@@ -107,6 +110,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
       'search-configuration-activation-status': SearchConfigurationActivationStatusApi,
       'search-configuration-capabilities': SearchConfigurationCapabilitiesApi,
       'search-configuration-current': SearchConfigurationCurrentApi,
+      'search-configuration-readiness': SearchConfigurationReadinessApi,
       'search-configuration-revisions': SearchConfigurationRevisionsApi,
       'search-projection-status': SearchProjectionStatusApi,
       'staff-preview-authorize': StaffPreviewAuthorizeApi,
@@ -139,6 +143,7 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         'search-configuration-activation-status': OntosMcpHidden,
         'search-configuration-capabilities': OntosMcpHidden,
         'search-configuration-current': OntosMcpHidden,
+        'search-configuration-readiness': OntosMcpHidden,
         'search-configuration-revisions': OntosMcpHidden,
         'search-projection-status': OntosMcpHidden,
         'staff-preview-authorize': OntosMcpHidden,
@@ -164,6 +169,11 @@ export const commerceSearchManifest: CommerceSearchManifest = defineOntosModuleM
         apiKey: 'search-configuration-current',
         operationKey: 'searchConfigurationCurrent.execute',
         registration: searchConfigurationCurrentRead,
+      },
+      {
+        apiKey: 'search-configuration-readiness',
+        operationKey: 'searchConfigurationReadiness.execute',
+        registration: searchConfigurationReadinessRead,
       },
       {
         apiKey: 'search-configuration-revisions',

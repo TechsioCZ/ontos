@@ -181,7 +181,11 @@ import {
   renewApplicationCompositionAuthoritySnapshot,
 } from '../application-composition-authority-publication.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
-import { OWNER_RUNTIME_CONFIGURATIONS, unitApiBaseUrl } from '../ops/owner-runtime-configuration.mts';
+import {
+  OWNER_RUNTIME_CONFIGURATIONS,
+  WORKER_OPERATOR_VALUES,
+  unitApiBaseUrl,
+} from '../ops/owner-runtime-configuration.mts';
 import { SHELL_ID, SHELL_PORT, readHostedUnits, workspaceRoot } from './hosted-units.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { PublicOriginSchema, demoFixturesEnabled, n1StorefrontOrigin } from './deployment-profile.mts';
@@ -344,6 +348,10 @@ const SUPERVISOR_ONLY_KEYS: readonly string[] = [
  * Owner secrets only an owner's request side may hold (`requestServiceCredentialVariables`, for example Commerce
  * Search's storefront address reader keys). The Outbox host runs every owner's workers, so it never gets them.
  */
+const WORKER_ONLY_KEYS = [
+  ...OWNER_RUNTIME_CONFIGURATIONS.flatMap(({ workerCredentialVariables = [] }) => workerCredentialVariables),
+  ...WORKER_OPERATOR_VALUES.flatMap(({ variables }) => variables),
+];
 const REQUEST_SERVICE_ONLY_KEYS: readonly string[] = OWNER_RUNTIME_CONFIGURATIONS.flatMap(
   ({ requestServiceCredentialVariables = [] }) => requestServiceCredentialVariables,
 );
@@ -386,7 +394,7 @@ export const processEnvironment = (
   const hidden = [
     ...SUPERVISOR_ONLY_KEYS,
     ...Object.entries(OWNED_KEYS).flatMap(([owner, keys]) => (served.has(owner) ? [] : keys)),
-    ...(served.has(OUTBOX_HOST_ID) ? REQUEST_SERVICE_ONLY_KEYS : []),
+    ...(served.has(OUTBOX_HOST_ID) ? REQUEST_SERVICE_ONLY_KEYS : WORKER_ONLY_KEYS),
   ];
   const removed = new Set(hidden);
   const own = new Map<string, string>();

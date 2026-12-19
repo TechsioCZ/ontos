@@ -18,15 +18,18 @@
     "db:verify": "node scripts/verify-db-schema.mts"
   },
   "dependencies": {
+    "@app/assortment-contracts": "workspace:*",
     "@app/assortment-storefront-contracts": "workspace:*",
     "@app/availability-contracts": "workspace:*",
     "@app/catalog-customer-product-contracts": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
+    "@app/commerce-market-catalog-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/inventory": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/storefront-registry-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
     "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",

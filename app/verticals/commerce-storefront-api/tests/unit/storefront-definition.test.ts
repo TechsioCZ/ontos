@@ -38,15 +38,10 @@ describe('Commerce Storefront API definition', () => {
     const route = declarationOf(operationId);
     expect(annotations.audience.channels).toStrictEqual(route.channels);
     expect(annotations.ownerOperations).toStrictEqual(route.ownerCalls);
-    // A Guest of B2C, a Retail shopper on the listing, or on B2B the signed-in buyer of one company.
-    if (operationId === 'search.list') {
+    // A Guest or a signed-in Retail shopper of B2C, or on B2B the signed-in buyer of one company, on every question.
+    if (operationId.startsWith('search.')) {
       expect(route.form).toBe('publicRead');
       expect(annotations.audience).toStrictEqual({ actors: ['guest', 'retail', 'b2b'], channels: ['B2C', 'B2B'] });
-      return;
-    }
-    if (operationId === 'search.full' || operationId === 'search.suggestions') {
-      expect(route.form).toBe('publicRead');
-      expect(annotations.audience).toStrictEqual({ actors: ['guest', 'b2b'], channels: ['B2C', 'B2B'] });
       return;
     }
     expect(annotations.audience.actors).toStrictEqual(
@@ -63,7 +58,7 @@ describe('Commerce Storefront API definition', () => {
     ({ annotations, operationId }) => {
       const { form } = declarationOf(operationId);
       const codes = annotations.errorCodes;
-      // Only a signed-in search (a Retail listing, or a business buyer's question) asks Customer Context for a
+      // Only a signed-in search (a Retail shopper's or a business buyer's question) asks Customer Context for a
       // discovery proof on an otherwise public read.
       const readsCustomer = form === 'customerRead' || operationId.startsWith('search.');
       const sessionFailures = ['CUSTOMER_SESSION_EXPIRED', 'CUSTOMER_SESSION_INVALID'];

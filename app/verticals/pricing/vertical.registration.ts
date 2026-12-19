@@ -22,6 +22,7 @@ import { grantExternalPriceSourceAuthorityAction } from './src/actions/grant-ext
 import { manageCommitmentConfirmationAction } from './src/actions/manage-commitment-confirmation.action.ts';
 import { manageContractualDiscountAction } from './src/actions/manage-contractual-discount.action.ts';
 import { manageExternalPriceSourcePolicyAction } from './src/actions/manage-external-price-source-policy.action.ts';
+import { managePriceReductionAction } from './src/actions/manage-price-reduction.action.ts';
 import { manageProductCommercialFeesBulkAction } from './src/actions/manage-product-commercial-fees-bulk.action.ts';
 import { manageProductPricesBulkAction } from './src/actions/manage-product-prices-bulk.action.ts';
 import { manageQuantityTierAction } from './src/actions/manage-quantity-tier.action.ts';
@@ -35,6 +36,7 @@ import { quotationResultLookupRead } from './src/api/quotation-result-lookup.rea
 import { priceGroupSourcePricesRead } from './src/api/price-group-source-prices.read.ts';
 import { externalPriceSourceScopesRead } from './src/api/external-price-source-scopes.read.ts';
 import { priceSourceResultLookupRead } from './src/api/price-source-result-lookup.read.ts';
+import { publicOfferPriceRead } from './src/api/public-offer-price.read.ts';
 import { quotationVerificationRead } from './src/api/quotation-verification.read.ts';
 import { reviseCommercialFeeAction } from './src/actions/revise-commercial-fee.action.ts';
 import { revisePriceAction } from './src/actions/revise-price.action.ts';
@@ -51,6 +53,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     manageCommitmentConfirmationAction,
     manageContractualDiscountAction,
     manageExternalPriceSourcePolicyAction,
+    managePriceReductionAction,
     manageProductCommercialFeesBulkAction,
     manageProductPricesBulkAction,
     manageQuantityTierAction,
@@ -83,6 +86,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
       'price-result-lookup': () => import('./src/api/price-result-lookup-client.ts'),
       'price-schedule': () => import('./src/api/price-schedule-client.ts'),
       'price-source-result-lookup': () => import('./src/api/price-source-result-lookup-client.ts'),
+      'public-offer-price': () => import('@app/pricing-contracts/public-offer-price/client'),
       'quantity-tier-result-lookup': () => import('./src/api/quantity-tier-result-lookup-client.ts'),
       'quotation-result-lookup': () => import('./src/api/quotation-result-lookup-client.ts'),
       'quotation-verification': () => import('@app/pricing-contracts/quotation-verification/client'),
@@ -133,6 +137,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     priceGroupSourcePricesRead,
     externalPriceSourceScopesRead,
     priceSourceResultLookupRead,
+    publicOfferPriceRead,
     quotationVerificationRead,
     zeroFloorAuthorizationResultLookupRead,
     // </generated-module-registration-reads>

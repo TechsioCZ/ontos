@@ -30,9 +30,10 @@ import {
 } from '@app/core-runtime/search/structured/contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
-import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
+import type { CommerceSearchCapabilities, CommerceSearchCapabilityStates } from '../../capabilities/registry.ts';
 import { discoveryGroupActive } from '../../configuration/policy/effective.ts';
 import { discoveryStructuredProfile } from '../../configuration/policy/profile.ts';
+import type { SearchOptions } from '../../configuration/policy/schema.ts';
 import { DISCOVERY_GROUP_KINDS } from '../../database/schema.ts';
 import {
   DiscoverySliceIdSchema,
@@ -69,7 +70,13 @@ const groupSources = {
 } as const;
 /** The configuration's key of each group's Full Search and suggestion settings. */
 const optionGroups = { CATEGORIES: 'categories', CONTENT: 'content' } as const;
-/** The owner capability each group is read through; a group whose owner this host does not install has no unit. */
+/**
+ * The owner capability each group is read through; a group whose owner this host does not install has no unit. That
+ * is the same host-wide fact the query path reads (`prepareOptionalGroup`). A Tenant on which the owner module is not
+ * active needs no exception: the owners' runner reads answer the verified Tenant under the owner's tenant RLS with no
+ * module check, never refusing, so its unit builds from what the owner holds for it (nothing, for a Tenant that never
+ * used the module) and serves; the group answers that, as the query path's owner reads answer it today.
+ */
 const groupCapabilities = { CATEGORIES: 'catalog.category-public', CONTENT: 'content.publication' } as const;
 
 const strict = { onExcessProperty: 'error' } as const;
@@ -212,9 +219,12 @@ const wantedOf = (units: readonly DesiredGroupUnit[]) =>
 
 /** The seller's group unit rows under the runner lease of `runnerId`, over one seller-scoped routine invoker. */
 export const groupUnitState = (invoker: ScopedRoutineInvoker, runnerId: string) => ({
-  /** Point the serving slices at the serving unit of each wanted group; the slices whose pointers moved. */
-  attachUnits: (wanted: readonly DesiredGroupUnit[]) =>
-    invoker.invoke(routines.attachGroupUnits, [runnerId, wantedOf(wanted)]).pipe(
+  /**
+   * Point the serving slices at the serving unit of each group wanted under configuration `generation`; nothing once
+   * another generation is active. The slices whose pointers moved.
+   */
+  attachUnits: (wanted: readonly DesiredGroupUnit[], generation: number) =>
+    invoker.invoke(routines.attachGroupUnits, [runnerId, wantedOf(wanted), generation]).pipe(
       Effect.mapError(failed(runRoutines.attachGroupUnits.routineKey)),
       Effect.map((rows) => rows.map(({ sliceId }) => sliceId)),
     ),
@@ -387,6 +397,36 @@ const unitOfProfile = (
   storefrontAppId: scope.storefrontAppId,
 });
 
+/**
+ * The units one storefront and language needs under one set of effective options: one per group the options answer
+ * and the host installs the owner of, each with the group's own profile. The runner asks this of the active
+ * configuration, the configuration assessment of the candidate it validates or activates.
+ */
+export const groupUnitsOfOptions = Effect.fn('CommerceSearch.groupUnitsOfOptions')(
+  function* groupUnitsOfOptions(input: {
+    readonly analyzer: DiscoveryAnalyzer;
+    readonly installed: CommerceSearchCapabilityStates;
+    readonly options: SearchOptions;
+    readonly scope: { readonly languageTag: string; readonly storefrontAppId: string };
+  }) {
+    const { analyzer, installed, options, scope } = input;
+    const [language] = scope.languageTag.split('-');
+    if (language !== 'cs' && language !== 'en') {
+      return [];
+    }
+    const groups = DISCOVERY_GROUP_KINDS.filter(
+      (group) =>
+        discoveryGroupActive(options, optionGroups[group]) && installed[groupCapabilities[group]].kind === 'installed',
+    );
+    const profiles = yield* Effect.forEach(
+      groups,
+      (group) => discoveryStructuredProfile({ analyzer, group, language, metrics: [], options }),
+      { concurrency: 1 },
+    ).pipe(Effect.mapError((cause) => groupUnavailable('The group profile is invalid', cause)));
+    return profiles.map((profile, index) => unitOfProfile(scope, analyzer, groups[index] ?? CATEGORIES, profile));
+  },
+);
+
 /** The units of one storefront and language: one per group its effective configuration answers. */
 const unitsOfScope = Effect.fnUntraced(function* unitsOfScope(
   capabilities: CommerceSearchCapabilities['Service'],
@@ -394,22 +434,12 @@ const unitsOfScope = Effect.fnUntraced(function* unitsOfScope(
   scope: { readonly languageTag: string; readonly storefrontAppId: string; readonly tenantId: string },
 ) {
   const analyzer = Option.getOrUndefined(capabilities.scopeEvidence(scope))?.profileAnalyzer;
-  const [language] = scope.languageTag.split('-');
-  if (analyzer === undefined || (language !== 'cs' && language !== 'en')) {
+  if (analyzer === undefined) {
     return [];
   }
   const options = yield* effectiveOptions(work, scope);
   const installed = yield* capabilities.read;
-  const groups = DISCOVERY_GROUP_KINDS.filter(
-    (group) =>
-      discoveryGroupActive(options, optionGroups[group]) && installed[groupCapabilities[group]].kind === 'installed',
-  );
-  const profiles = yield* Effect.forEach(
-    groups,
-    (group) => discoveryStructuredProfile({ analyzer, group, language, metrics: [], options }),
-    { concurrency: 1 },
-  ).pipe(Effect.mapError((cause) => groupUnavailable('The group profile is invalid', cause)));
-  return profiles.map((profile, index) => unitOfProfile(scope, analyzer, groups[index] ?? CATEGORIES, profile));
+  return yield* groupUnitsOfOptions({ analyzer, installed, options, scope });
 });
 
 /**

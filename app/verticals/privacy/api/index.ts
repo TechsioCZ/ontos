@@ -119,6 +119,7 @@ import { recordPrivacyRepresentationActionApiLive } from './record-privacy-repre
 import { recordProcessingInterventionActionApiLive } from './record-processing-intervention-action-server.ts';
 import { recordRetentionExceptionActionApiLive } from './record-retention-exception-action-server.ts';
 import { responsibilityAssignmentsReadApiLive } from './responsibility-assignments-read-server.ts';
+import { retentionClassificationReadApiLive } from './retention-classification-read-server.ts';
 import { retentionRulesReadApiLive } from './retention-rules-read-server.ts';
 import { sourceProcessingEligibilityReadApiLive } from './source-processing-eligibility-read-server.ts';
 import { sourceProcessingEligibilitySetReadApiLive } from './source-processing-eligibility-set-read-server.ts';
@@ -140,7 +141,7 @@ import { DsrOwnerTaskAuthorityUnavailableLive } from '../src/actions/privacy-dsr
 import { DsrOwnerInventoryAuthorityUnavailableLive } from '../src/actions/privacy-dsr-owner-inventory-authority.ts';
 import { DsrSubstantiveDecisionAuthorityUnavailableLive } from '../src/actions/privacy-dsr-substantive-decision-authority.ts';
 import { ProcessingActivityCoverageAuthorityUnavailableLive } from '../src/actions/processing-activity-coverage-authority.ts';
-import { RetentionRuleGovernanceAuthorityUnavailableLive } from '../src/actions/retention-rule-governance-authority.ts';
+import { RetentionRuleGovernanceAuthorityFromApprovalsLive } from '../src/actions/retention-rule-approvals.ts';
 import { CommunicationsOwnerExecutionAuthorityLive } from '../src/integrations/communications-owner-execution-authority.ts';
 import { SymmyOwnerExecutionAuthorityLive } from '../src/integrations/symmy-owner-execution-authority.ts';
 import { AntiResurrectionEnforcementAuthorityUnavailableLive } from '../src/actions/privacy-anti-resurrection-enforcement-authority.ts';
@@ -295,7 +296,7 @@ const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
   AntiResurrectionEnforcementAuthorityUnavailableLive,
   RetentionDispositionAuthorityUnavailableLive,
   ProcessingActivityCoverageAuthorityUnavailableLive,
-  RetentionRuleGovernanceAuthorityUnavailableLive,
+  RetentionRuleGovernanceAuthorityFromApprovalsLive,
   DsrVerificationAuthorityUnavailableLive,
   NoticeChannelDeliveryAuthorityUnavailableLive,
   PrivacyNoticePresentationUnavailableLive,
@@ -458,6 +459,7 @@ export const makePrivacyApiRuntime = (
     recordProcessingInterventionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recordRetentionExceptionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     responsibilityAssignmentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    retentionClassificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retentionRulesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProcessingEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProcessingEligibilitySetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

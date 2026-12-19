@@ -33,6 +33,7 @@ import type {
   RenderJsonLd,
   RenderProduct,
   RenderVariant,
+  RenderVariantAxis,
 } from './view/page-view.ts';
 import { INITIAL_QUANTITY } from './view/interaction.ts';
 
@@ -193,12 +194,17 @@ const productContents = Effect.fn('StorefrontRender.productContents')(function* 
 });
 
 const variantsOf = (product: TruthfulProduct): readonly RenderVariant[] =>
-  product.variants.map(({ name, unitId, unitLabel, variantId }) => ({
+  product.variants.map(({ axisValues, name, unitId, unitLabel, variantId }) => ({
+    axisValues,
     id: variantId.toLowerCase(),
     label: name,
     unitId,
     unitLabel,
   }));
+
+/** The Product's axes exactly as the API stated them for the Variants it listed. */
+const variantAxesOf = (product: TruthfulProduct): readonly RenderVariantAxis[] | undefined =>
+  product.variantAxes?.map(({ axisId, label, values }) => ({ id: axisId, label, values }));
 
 const productOf = Effect.fn('StorefrontRender.productOf')(function* productSection(
   input: PageBuild,
@@ -228,6 +234,7 @@ const productOf = Effect.fn('StorefrontRender.productOf')(function* productSecti
     preselectedVariantId: preselected?.id,
     purchase: Option.getOrUndefined(purchase),
     purchaseScope: yield* purchaseScopeOf(purchaseOwnerOf(input)),
+    variantAxes: variantAxesOf(safe.product),
     variantParameter: input.profile.queryClasses.variantParameter,
     variants,
   } satisfies RenderProduct;

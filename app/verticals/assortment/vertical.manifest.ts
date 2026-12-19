@@ -49,6 +49,8 @@ import { guestBrowseContextResourceDescriptor } from './shared/resources/guest-b
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
 import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
+import { PublicationDisclosureApi } from '@app/assortment-contracts/publication-disclosure';
+import { publicationDisclosureRead } from './src/api/publication-disclosure.read.ts';
 import { PurchaseApi } from './shared/apis/purchase.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
 import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-closed-assortment-boundary.action.ts';
@@ -152,6 +154,8 @@ const guestCoverageVerificationRequirements = [
  * An anonymous storefront decision relays the storefront's own assertion to each owner: under its Selling Legal Entity
  * where the owner takes one (which keeps the verified Storefront), and at Tenant scope for Catalog, which forbids it.
  */
+const catalogModuleId = 'commerce.catalog';
+
 const anonymousStorefrontRequirement = (
   entrypointKey: string,
   condition: string,
@@ -188,7 +192,7 @@ const anonymousStorefrontOwnerRequirements = (entrypointKey: string, condition: 
     'tenant',
     {
       entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
-      moduleId: 'commerce.catalog',
+      moduleId: catalogModuleId,
     },
     'commerce.catalog.assortment-product-classification-batch-v1.read',
   ),
@@ -210,6 +214,35 @@ const storefrontVisibilityRequirements = [storefrontProductListingRead, storefro
     ),
 );
 
+const classificationBatchDeclaration = 'commerce.catalog.assortment-product-classification-batch-v1.read';
+
+/**
+ * A public publication read asks Catalog only when a category rule could decide: under the builder's relayed
+ * workload, or under the own rights of the staff member who previews it.
+ */
+const publicationDisclosureRequirements = [
+  {
+    callers: [
+      {
+        declarationKey: classificationBatchDeclaration,
+        kind: 'registered' as const,
+        legalEntityScope: 'tenant' as const,
+        pinPrincipal: false,
+      },
+      { kind: 'person' as const, legalEntityScope: 'tenant' as const },
+    ],
+    condition: 'commerce.assortment.condition.publication-category-rule',
+    entrypointKey: publicationDisclosureRead.descriptor.entrypoint.entrypointKey,
+    evidence: [classificationBatchDeclaration],
+    key: 'commerce.assortment.requirement.publication-disclosure-classification',
+    provider: {
+      entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
+      moduleId: catalogModuleId,
+      schemaVersion: '1',
+    },
+  },
+] satisfies readonly (typeof OntosOperationRequirementSchema.Encoded)[];
+
 const storefrontPurchaseRequirements = [
   ...anonymousStorefrontOwnerRequirements(
     storefrontPurchaseEligibilityRead.descriptor.entrypoint.entrypointKey,
@@ -220,7 +253,7 @@ const storefrontPurchaseRequirements = [
     'commerce.assortment.condition.anonymous-storefront-purchase',
     'selection-meaning',
     'tenant',
-    { entrypointKey: 'commerce.catalog.api.selection-stock-meaning', moduleId: 'commerce.catalog' },
+    { entrypointKey: 'commerce.catalog.api.selection-stock-meaning', moduleId: catalogModuleId },
     'commerce.catalog.selection-stock-meaning.read',
   ),
 ];
@@ -270,6 +303,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       'discovery-disclosure': DiscoveryDisclosureApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       'owner-action-approvals': OwnerActionApprovalApi,
+      'publication-disclosure': PublicationDisclosureApi,
       purchase: PurchaseApi,
       'rule-revision-detail': RuleRevisionDetailApi,
       'seal-counterparty-discovery-coverage': SealCounterpartyDiscoveryCoverageApi,
@@ -328,6 +362,11 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
         registration: importSymmyRuleAction,
+      },
+      {
+        apiKey: 'publication-disclosure',
+        operationKey: 'publicationDisclosure.execute',
+        registration: publicationDisclosureRead,
       },
       {
         apiKey: 'rule-revision-detail',
@@ -444,6 +483,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       ...assortmentFixtureOwnerRequirements,
       ...storefrontPurchaseRequirements,
       ...storefrontVisibilityRequirements,
+      ...publicationDisclosureRequirements,
       ...assortmentDiscoveryRequirements,
       ...guestBuildOperationRequirements,
       ...counterpartyBuildOperationRequirements,

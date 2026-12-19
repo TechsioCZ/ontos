@@ -2,6 +2,7 @@ import { Effect, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 
 import { StorefrontSearchResultsSchema } from '../../packages/commerce-storefront-api-contracts/src/search.ts';
+import { leakedIn } from './disclosure.mts';
 import type { Exchange } from './http.mts';
 import type { AvailabilityTally, GuestRead } from './outcomes.mts';
 import { check, needOnDev, record } from './report.mts';
@@ -67,11 +68,22 @@ export interface DisclosureInput<R = never> {
   readonly visible: readonly [string, string];
 }
 
+/** One shared leak check over every answer: metadata, and the hidden ID once the rule hides it. */
+const noLeak = (answer: Exchange, hiddenValues: readonly string[], judgement: Judgement): Judgement => {
+  const leaked = leakedIn(answer, hiddenValues);
+  return leaked.length === 0
+    ? judgement
+    : { ...judgement, fields: { ...judgement.fields, leaked: leaked.join(',') }, verdict: 'FAIL' };
+};
+
 export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
   Effect.gen(function* disclosure() {
     const { categoryId, childCategoryId, hidden, query, read, tally, timeout, visible } = input;
-    const ask = (body: ReturnType<typeof wordQuestion>, judge: (answer: Exchange) => Judgement) =>
-      settle(read, 'listing', body, judge, timeout, tally);
+    const ask = (
+      body: ReturnType<typeof wordQuestion>,
+      judge: (answer: Exchange) => Judgement,
+      hiddenValues: readonly string[] = [],
+    ) => settle(read, 'listing', body, (answer) => noLeak(answer, hiddenValues, judge(answer)), timeout, tally);
     const served = yield* ask(wordQuestion(STOREFRONT_LOCALE, query), (answer) =>
       judgeListing(answer, {
         categoryCounts: { [categoryId]: 3, [childCategoryId]: 1 },
@@ -93,15 +105,28 @@ export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
       yield* recordSettled(
         'disclosure: the run word lists, totals and counts only what stays visible',
         'exactly the two visible run Products, total 2, run Category 2, child Category 1',
-        yield* ask(wordQuestion(STOREFRONT_LOCALE, query), (answer) =>
-          judgeListing(answer, { categoryCounts: { [categoryId]: 2, [childCategoryId]: 1 }, productIds: visible }),
+        yield* ask(
+          wordQuestion(STOREFRONT_LOCALE, query),
+          (answer) =>
+            judgeListing(answer, {
+              categoryCounts: { [categoryId]: 2, [childCategoryId]: 1 },
+              productIds: visible,
+            }),
+          [hidden],
         ),
       );
       yield* recordSettled(
         'disclosure: the Category filter lists and counts only what stays visible',
         'exactly the two visible run Products, the selected Category counting 2',
-        yield* ask(browseQuestion(STOREFRONT_LOCALE, [categoryId]), (answer) =>
-          judgeListing(answer, { categoryCounts: { [categoryId]: 2 }, categoryFiltered: true, productIds: visible }),
+        yield* ask(
+          browseQuestion(STOREFRONT_LOCALE, [categoryId]),
+          (answer) =>
+            judgeListing(answer, {
+              categoryCounts: { [categoryId]: 2 },
+              categoryFiltered: true,
+              productIds: visible,
+            }),
+          [hidden],
         ),
       );
       yield* recordSettled(
@@ -111,7 +136,7 @@ export const runDisclosureChecks = <R,>(input: DisclosureInput<R>) =>
           read,
           'full',
           { limit: 24, locale: STOREFRONT_LOCALE, query },
-          (answer) => judgeFullProducts(answer, visible),
+          (answer) => noLeak(answer, [hidden], judgeFullProducts(answer, visible)),
           timeout,
           tally,
         ),

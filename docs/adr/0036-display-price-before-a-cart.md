@@ -112,3 +112,45 @@ preflight reports the owner-backed Guest reader as BLOCKED.
    facts that depend on no customer.
 4. **Let the edge ask Pricing as the storefront for a signed-in customer.** Rejected: an application identity never
    stands in for a customer.
+
+## Proposed amendment: a tax-inclusive public price without a context (D27, #1722, #1730, #1731)
+
+Status: **proposed**. No person has approved or reviewed it; the decision above is unchanged.
+
+A public feed has no visitor, so it cannot use a display context. It states the VAT-inclusive price anybody pays for one
+exact offer, and the amounts stay with their owners:
+
+- **Catalog** states the tax category of a Variant (`commerce.catalog.api.catalog-tax-category`).
+- **Pricing** states what it charges everybody before Tax (`commerce.pricing.api.public-offer-price`): no Purchasing
+  Context, Guest, Profile or Price Group, no contractual discount and no promotion. It is a second statement next to the
+  price decision, never a substitute: it is no Quotation and no input to an Order.
+- **Tax** states the gross amount (`commerce.tax.api.public-gross-price`) of an ordinary Czech domestic sale now. It
+  derives the classification itself from the category the caller read; it is not a Tax Decision about a purchase.
+
+Each Read admits Channel Publication's enrolled `owner-reads` worker, a person's session with the right and a call the
+storefront edge relays. An amount an owner cannot establish is not stated.
+
+A reduced price is stated only for a reduction the merchant declares. These are working defaults the product owner can
+change; the legal reading of the 30-day reference price rule is **not verified**.
+
+- The declaration is an explicit governed Pricing Action (`commerce.pricing.manage-price-reduction`) on one Price
+  Revision, with a start not before that Revision applies and an optional end. A lower price alone is no reduction, so a
+  correction is no discount. A new Price Revision ends the statement; a declaration can be withdrawn. The period starts
+  no earlier than the price was recorded, so a backdated price is not reduced before anybody could pay it, ends no later
+  than the price does, and the reduction is stated only while everything charged since its start equals the current
+  amount.
+- The reference price is the lowest amount with Tax charged to everybody for the same whole offer quantity in the 30 days
+  before the start. Pricing states what was charged, as recorded at each instant, so a later correction does not rewrite
+  the past. Tax computes each past instant under the seller's regime and the Tax Rules effective then, and Catalog states
+  since when the tax category holds.
+- Where the recorded price history, the tax category, the VAT regime or a Tax Rule does not cover all 30 days, a VAT
+  regime, rule, correction or rule end that decides a past instant was recorded after that instant, or the reference is
+  not higher than the current price, no reduction is stated and the current price stays stated.
+
+The storefront's public price read may state the same amount as `taxInclusive` beside its price before Tax, only when
+the price Pricing publishes to everybody equals the decision it shows. The field is additive; the display decision above,
+its amount and its outcomes are unchanged.
+
+Residual risk: Tax cannot verify that the category it is given is what the Catalog states; both admitted callers read it
+from the Catalog in the same request. Pricing and Tax publish no change events, so a published amount can be stale until
+the next build or the owner's stated boundary.

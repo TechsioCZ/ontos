@@ -25,10 +25,11 @@ import { STOREFRONT_SEARCH_READ_TTL_SECONDS } from '@app/shared-contracts';
 import { DateTime, Effect, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
-import { discoveryQueryCalls, retailQueryCalls } from '../../src/requirements/query-calls.ts';
+import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { admitStorefrontGuest } from '../../src/services/guest-admission.ts';
-import { admitStorefrontRetail } from '../../src/services/retail-admission.ts';
+import { admitStorefrontRetail, withRetailPricing } from '../../src/services/retail-admission.ts';
 
 const epoch = 1_800_000_000_000;
 const at = (offset: number) => DateTime.makeUnsafe(epoch + offset);
@@ -138,9 +139,10 @@ const disclosure = (refs: readonly ProductRef[], admission = renewed) => {
   });
 };
 
+const listingCalls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
 const ok = <const A>(value: A) => Effect.succeed({ _tag: 'Ok', value } as const);
-const fixture = (answers: ExecutionStandInAnswers<typeof retailQueryCalls> = {}) => {
-  const { call, steps } = makeExecutionStandIn(retailQueryCalls, {
+const fixture = (answers: ExecutionStandInAnswers<typeof listingCalls> = {}) => {
+  const { call, steps } = makeExecutionStandIn(listingCalls, {
     answers: { signedIn: () => ok({ context: admitted, outcome: 'ADMITTED' }), ...answers },
     operationAt: at(0),
     services: () => ({}),
@@ -381,8 +383,10 @@ it.effect('uses the earliest exclusive boundary and rejects a window that closes
 it.effect('preserves explicit denials and discards all provider diagnostics at both calls', () =>
   Effect.gen(function* ownerFailures() {
     yield* TestClock.setTime(epoch);
+    // Only Customer Context's denial of the profile is the shopper's own refusal; one that refuses the storefront
+    // workload's call stays the storefront's 403 below.
     expect(yield* Effect.flip(fixture({ signedIn: () => ok({ outcome: 'DENIED' }) }).admit)).toBeInstanceOf(
-      ReadPermissionDenied,
+      SignedInSelectionDenied,
     );
     for (const [failure, expected] of [
       [{ _tag: 'Forbidden', reason: selection.discoveryProof }, ReadPermissionDenied],
@@ -412,13 +416,12 @@ const pairedAnswer = ({ expectedBasis, response }: ReturnType<typeof wireUntil>)
   });
 const verifiedPricing = pairedAnswer(pricingWire);
 const pricedAdmission = Effect.fnUntraced(function* pricedAdmission(
-  catalogPricing: NonNullable<ExecutionStandInAnswers<typeof retailQueryCalls>['catalogPricing']>,
+  catalogPricing: NonNullable<ExecutionStandInAnswers<typeof listingCalls>['catalogPricing']>,
 ) {
   const { call, steps } = fixture({ catalogPricing });
-  const { pricing } = yield* admitStorefrontRetail(
-    'cs-CZ',
-    { ...selection, pricing: 'one_unit' },
-    { call, scope: trusted },
+  const { pricing } = withRetailPricing(
+    yield* admitStorefrontRetail('cs-CZ', selection, { call, scope: trusted }),
+    call,
   );
   if (!pricing) {
     throw new Error('Missing one-unit relay');
@@ -432,6 +435,14 @@ it.effect('relays only the exact one-unit Catalog request without the discovery 
     const { pricing, steps } = yield* pricedAdmission(() => ok(verifiedPricing));
     expect(yield* pricing(pricingRequest)).toEqual(verifiedPricing);
     expect(steps.slice(1)).toEqual([{ input: pricingRequest, kind: 'call', name: 'catalogPricing' }]);
+  }),
+);
+
+it.effect('relays a roster Catalog states is too many to price as such, never as an outage', () =>
+  Effect.gen(function* relayTooMany() {
+    yield* TestClock.setTime(epoch);
+    const { pricing } = yield* pricedAdmission(() => ok({ kind: 'too_many' }));
+    expect(yield* pricing(pricingRequest)).toEqual({ kind: 'too_many' });
   }),
 );
 

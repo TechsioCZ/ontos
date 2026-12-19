@@ -36,6 +36,7 @@ import {
   variantLocalizedFactRevisions,
   variantLocalizedFacts,
 } from '../database/schema.ts';
+import { catalogSearchFamilyStatement } from './catalog-search-family-envelope.ts';
 import {
   allowedValueKeyHash,
   effectiveItemToAttributeValue,
@@ -269,6 +270,15 @@ export const catalogSearchMemberStatements = ({ asOf, locale, productIds, tenant
       where ${page} and r.lifecycle_state = ${active} and p.lifecycle_state = ${active}`,
   };
 };
+
+/**
+ * The one page statement of the member facts: every family query of
+ * {@link catalogSearchMemberStatements} runs inside it unchanged, and each family's rows travel
+ * whole under the family name they were read by. A page therefore reads its member facts in one
+ * round trip instead of seven, and every family is still read exactly as its own statement read it.
+ */
+export const catalogSearchMemberPageStatement = (page: CatalogSearchMemberPage) =>
+  catalogSearchFamilyStatement(catalogSearchMemberStatements(page));
 
 interface ProductKey {
   readonly productId: string;

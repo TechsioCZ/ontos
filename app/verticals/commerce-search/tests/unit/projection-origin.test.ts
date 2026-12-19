@@ -51,6 +51,7 @@ const discoveryProjectionStoreLive = Layer.mergeAll(
   CounterpartyDiscoverySourcesLive,
   Layer.succeed(DiscoveryLaneStores, {
     forRegistration: () => Effect.die('a projection origin test opens no lane-local Core store'),
+    forRetirement: () => Effect.die('a projection origin test retires no lane'),
   }),
   Layer.succeed(GroupUnitStores, {
     forRegistration: () => Effect.die('a projection origin test opens no group unit Core store'),

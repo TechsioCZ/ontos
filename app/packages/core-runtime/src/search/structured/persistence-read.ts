@@ -24,7 +24,7 @@ import type {
   CoreSearchProjectionUnavailableError,
   CoreSearchStructuredBinding,
 } from '../projection.ts';
-import { structuredFacetMarkerLexeme } from './build.ts';
+import { structuredFacetMarkerLexeme, structuredTitleKey } from './build.ts';
 import { compileStructuredQuery, finalizeStructuredPrefilter, structuredMarkerFilters } from './compile.ts';
 import {
   compareCoreSearchText,
@@ -52,7 +52,15 @@ import type {
   CoreSearchStructuredReadConstraint,
   CoreSearchStructuredSlotEvidence,
 } from './contracts.ts';
-import { structuredMemberContributesText, structuredSlotEvidence } from './evaluate.ts';
+import {
+  structuredAttestedMembers,
+  structuredEvidenceGraph,
+  structuredExactTitleBelow,
+  structuredMemberContributesText,
+  structuredSlotEvidence,
+  structuredSpanTexts,
+} from './evaluate.ts';
+import type { StructuredEvidenceGraph, StructuredSpanTexts } from './evaluate.ts';
 import type {
   CompiledStructuredQuery,
   LexemePosition,
@@ -233,6 +241,8 @@ const OccurrenceRowSchema = Schema.Struct({
   targetKind: Schema.Literals([FIELD, CODE]),
 });
 const DetailsRowSchema = Schema.Struct({
+  /** Present exactly when the request includes adjustments (`structuredPageDetailsStatement`). */
+  adjustments: Schema.optionalKey(Schema.Array(Schema.Number)),
   codeOccurrences: Schema.Boolean,
   codePrefix: Schema.Boolean,
   codes: Schema.Array(
@@ -378,6 +388,12 @@ interface TextLevel {
 
 /** What the evidence of one page hit is decided on. */
 interface HitEvidence {
+  /**
+   * Ordinals of the matched paths a reason may be stated on, ascending: the evidence path and every
+   * matched path whose member a field occurrence the caller sees is recorded on. The details
+   * statement returns the member text of each (`p.ordinal = ev.ordinal` or a member occurrence).
+   */
+  readonly candidates: readonly number[];
   readonly compiled: CompiledStructuredQuery;
   readonly document: TextLevel;
   /** The evidence path: its ordinal, leaf bits and member text. */
@@ -434,9 +450,9 @@ const occurrenceOf = (row: OccurrenceRow): Option.Option<CoreSearchStructuredOcc
 
 /* Slot and occurrence evidence ---------------------------------------------------------------- */
 
-const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, bits: readonly boolean[]): boolean => {
+const edgeLeafHolds = (edge: StructuredCompiledEdge, level: number, holds: (leaf: number) => boolean): boolean => {
   const leaf = edge.leaves[level] ?? null;
-  return leaf !== null && bits[leaf] === true;
+  return leaf !== null && holds(leaf);
 };
 
 /** The logical span of a field target: its offsets placed on the role span of its level. */
@@ -477,30 +493,23 @@ const slotOccurrences = (
   );
 };
 
+/** The visible text of one level, each role span restricted once; none for a level without text. */
+const spanTextsOf = (text: TextLevel | undefined): StructuredSpanTexts =>
+  text === undefined ? [] : structuredSpanTexts(text.vector, text.spans);
+
 const edgeEvidence = (
   evidence: HitEvidence,
-  path: NonNullable<HitEvidence['evidence']>,
+  graph: StructuredEvidenceGraph,
   edge: StructuredCompiledEdge,
 ): CoreSearchStructuredSlotEvidence | undefined => {
-  const { compiled, document } = evidence;
-  const level = compiled.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, path.bits));
+  const { satisfiedBy } = graph;
+  const level = graph.tierFormulas.findIndex((_, index) => edgeLeafHolds(edge, index, graph.holds));
   const leafIndex = edge.leaves[level] ?? null;
-  const leaf = leafIndex === null ? undefined : compiled.leaves[leafIndex];
-  const mechanism = compiled.tierFormulas[level]?.mechanism;
+  const leaf = leafIndex === null ? undefined : graph.leaves[leafIndex];
+  const mechanism = graph.tierFormulas[level]?.mechanism;
   if (leaf === undefined || mechanism === undefined) {
     return undefined;
   }
-  const satisfiedBy = (node: TsQueryNode): ReadonlySet<string> =>
-    new Set<string>([
-      ...document.spans.flatMap((span) =>
-        evaluateNormalTsQuery(node, withinSpan(document.vector, span)) ? [span.role] : [],
-      ),
-      ...(path.member?.spans ?? []).flatMap((span) =>
-        path.member !== undefined && evaluateNormalTsQuery(node, withinSpan(path.member.vector, span))
-          ? [span.role]
-          : [],
-      ),
-    ]);
   const satisfied = satisfiedBy(leaf);
   const roles = evidence.roles.filter((role) => satisfied.has(role));
   const slot = structuredSlotEvidence(edge, mechanism, roles, () => satisfiedBy(withoutTsQueryPrefixes(leaf)));
@@ -512,7 +521,8 @@ const edgeEvidence = (
 /**
  * Slot evidence by the rule of `CompiledStructuredQuery.edges`, on the evidence path: from slot 0,
  * the first edge that starts at the current slot, holds at the hit's best lexical level and from
- * whose end the remaining slots can still be covered.
+ * whose end the remaining slots can still be covered; stated on the evidence graph
+ * (`structuredEvidenceGraph`) over the candidate paths (`HitEvidence.candidates`).
  */
 const slotEvidence = (
   evidence: HitEvidence,
@@ -523,8 +533,17 @@ const slotEvidence = (
   if (path === undefined) {
     return undefined;
   }
+  const graph = structuredEvidenceGraph(
+    compiled,
+    spanTextsOf(evidence.document),
+    { bits: path.bits, level, member: spanTextsOf(path.member) },
+    () => evidence.candidates.map((ordinal) => spanTextsOf(evidence.members.get(ordinal))),
+  );
+  if (graph === undefined) {
+    return undefined;
+  }
   const slotCount = compiled.scoreQueries.length;
-  const usable = compiled.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, level, path.bits));
+  const usable = graph.edges.filter((edge) => edge.end > edge.start && edgeLeafHolds(edge, graph.level, graph.holds));
   const coverable = new Set<number>();
   const reaches = (slot: number): boolean => slot >= slotCount || coverable.has(slot);
   let from = slotCount;
@@ -540,7 +559,7 @@ const slotEvidence = (
   while (slot < slotCount) {
     const current = slot;
     const edge = usable.find((candidate) => candidate.start === current && reaches(candidate.end));
-    const found = edge === undefined ? undefined : edgeEvidence(evidence, path, edge);
+    const found = edge === undefined ? undefined : edgeEvidence(evidence, graph, edge);
     if (edge === undefined || found === undefined) {
       return undefined;
     }
@@ -555,6 +574,8 @@ const slotEvidence = (
 /** What every hit of one page is assembled with. */
 interface HitContext {
   readonly compiled: CompiledStructuredQuery;
+  /** The request includes the boosts and buries of each hit. */
+  readonly includesAdjustments: boolean;
   readonly profile: CoreSearchStructuredProfile;
   /** Keys of `profile.roles`, in profile order. */
   readonly roles: readonly string[];
@@ -592,7 +613,15 @@ const hitEvidenceOf = (context: HitContext, hidden: number, details: DetailsRow)
   );
   const declares = details.codeOccurrences || details.occurrenceRoles.some((role) => visible.has(role));
   const path = Option.getOrUndefined(details.evidence);
+  const attested = structuredAttestedMembers(occurrences);
+  if ([...attested].some((ordinal) => !members.has(ordinal))) {
+    return undefined;
+  }
+  const candidates = [...new Set([...(path === undefined ? [] : [path.ordinal]), ...attested])].toSorted(
+    (left, right) => left - right,
+  );
   return {
+    candidates,
     compiled: context.compiled,
     document,
     evidence: path === undefined ? undefined : { bits: path.bits, member: members.get(path.ordinal) },
@@ -610,6 +639,35 @@ const codeMatchesOf = (details: DetailsRow | undefined): readonly CoreSearchStru
     }),
   );
 
+/**
+ * The exact-title test of a page row the order ranks above its exact title
+ * (`structuredExactTitleBelow`), which the page statement therefore never made: the title the
+ * caller sees, keyed as it was stored (`structuredTitleKey` of the document title), equals the
+ * query key.
+ */
+const exactTitleHolds = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit): boolean =>
+  context.profile.exactTitle &&
+  context.compiled.queryKey !== null &&
+  !hasBit(row.hidden, STRUCTURED_HIDDEN_TITLE_BIT) &&
+  structuredTitleKey(document.title) === context.compiled.queryKey;
+
+/** The tier the order ranked the hit at, and the exact title the page statement left undecided. */
+const setTierOf = (context: HitContext, row: HitRow, document: CoreSearchProjectionHit, hit: MutableHit): void => {
+  const tier = Option.getOrUndefined(
+    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(context.compiled)[position]),
+  );
+  if (tier !== undefined) {
+    hit.tier = tier;
+  }
+  if (structuredExactTitleBelow(context.compiled, tier) && exactTitleHolds(context, row, document)) {
+    hit.exactTitle = true;
+  }
+};
+
+/** The protected tier ranks without adjustments; a read without details ranks without relevance. */
+const hitAdjustmentsOf = (row: HitRow, details: DetailsRow | undefined): readonly number[] | undefined =>
+  row.protected || details === undefined ? [] : details.adjustments;
+
 const structuredHit = (
   context: HitContext,
   row: HitRow,
@@ -625,6 +683,13 @@ const structuredHit = (
     pinned: row.pinned,
     protected: row.protected,
   };
+  if (context.includesAdjustments) {
+    const applied = hitAdjustmentsOf(row, details);
+    if (applied === undefined) {
+      return Effect.fail(structuredUnavailable());
+    }
+    hit.adjustments = applied;
+  }
   if (details?.codePrefix === true && hit.codeMatches.length > 0) {
     hit.codePrefix = true;
   }
@@ -635,12 +700,7 @@ const structuredHit = (
       onSome: (value) => ({ key: use.metric, value }),
     });
   }
-  const tier = Option.getOrUndefined(
-    Option.flatMapNullishOr(row.tierPosition, (position) => structuredTierPriorities(compiled)[position]),
-  );
-  if (tier !== undefined) {
-    hit.tier = tier;
-  }
+  setTierOf(context, row, document, hit);
   if (details === undefined || (compiled.tierFormulas.length === 0 && compiled.codes === undefined)) {
     return Effect.succeed(hit);
   }
@@ -1183,6 +1243,7 @@ export const readStructuredPage = Effect.fn('CoreSearchStructuredPersistence.rea
   const details = yield* readDetails(transaction, plan, pageRows);
   const context: HitContext = {
     compiled,
+    includesAdjustments: plan.window.include.adjustments === true,
     profile,
     roles: profile.roles.map(({ key }): string => key),
   };

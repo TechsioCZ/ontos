@@ -123,7 +123,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.action_receipt_principal_constraint_count === 2,
     row.acknowledgement_issuer_column_count === 1,
     row.acknowledgement_principal_binding_count === 1,
-    row.append_only_policy_count === 62,
+    row.append_only_policy_count === 64,
     row.canonical_currency_set_routine_count === 1,
     row.canonical_support_exclusion_count === 1,
     row.canonical_support_legal_entity_column_count === 0,
@@ -158,7 +158,7 @@ const infrastructureMatchesExpectedContract = (row: InfrastructureRow | undefine
     row.gateway_scope_column_count === 0,
     row.journal_count === 1,
     row.legacy_runtime_privilege_count === 0,
-    row.policy_count === 274,
+    row.policy_count === 278,
     row.price_exclusion_count === 1,
     row.price_function_count === 5,
     row.price_function_public_execute_count === 0,
@@ -409,7 +409,7 @@ const verification = Effect.gen(function* verifyPricingDatabase() {
              where namespace.nspname = $1
                and relation.relname in (
                  'price_invocation_receipts', 'price_revisions', 'price_schedule_acknowledgements',
-                 'price_schedule_entries', 'price_schedule_revisions',
+                 'price_schedule_entries', 'price_schedule_revisions', 'price_reduction_declarations',
                  'price_source_assertion_deliveries', 'price_source_assertions', 'prices',
                  'external_price_source_authority_grants',
                  'external_price_source_policies', 'external_price_source_policy_ends',

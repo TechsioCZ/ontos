@@ -37,7 +37,7 @@ const serverHead = ({
 export const documentOf = (view: PageView): string =>
   [
     '<!doctype html>',
-    `<html lang="${view.language}"><head><meta charset="utf-8"/>`,
+    `<html lang="${view.language}"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>`,
     '<link rel="stylesheet" href="/styles.css"/><link rel="stylesheet" href="/theme.css"/>',
     `${serverHead(view.head)}</head>`,
     `<body><div id="root">${renderToString(<StorefrontPage view={view} />)}</div>`,

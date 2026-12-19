@@ -208,7 +208,7 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       // Each harness models one registered gateway binding. Only the composition, signing keys and ledger are shared.
       const mount = Effect.fnUntraced(function* mount(
         principal: typeof staff,
-        access: 'allowed' | 'denied',
+        access: NonNullable<Parameters<typeof makeReadTestHarness>[0]['access']>,
         preview: 'installed' | 'not_installed' = 'installed',
       ) {
         const installed = preview === 'installed';
@@ -352,6 +352,16 @@ it.live('binds a single staff grant to one exact storefront execution before adm
       expect(refused.snapshot().gateTransactions).toHaveLength(2);
       const disabled = yield* mount(staff, 'allowed', 'not_installed');
       expect((yield* disabled.post(22, body)).status).toBe(503);
+      // The grant also asks the gate whether the staff member may manage the merchandising rules Explain would name:
+      // a denial still issues the receipt (without the rules), an unanswered question issues none.
+      const previewOnly = { 'commerce.search.preview.authorize': 'allowed' } as const;
+      const withoutRules = yield* mount(staff, previewOnly);
+      expect((yield* withoutRules.post(26, body)).status).toBe(200);
+      const unanswered = yield* mount(staff, {
+        ...previewOnly,
+        'commerce.search.search-merchandising-draft.save': 'unavailable',
+      });
+      expect((yield* unanswered.post(27, body)).status).toBe(503);
       const authorizer = yield* mount(staff, 'allowed');
       expect((yield* authorizer.post(23, json({ ...request, legalEntityId }))).status).toBe(400);
       const issued = yield* authorizer.post(12, body);

@@ -5,6 +5,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import type { CallRouteRequest, CoreRunRead, RouteAnswer } from '../../src/execution/contract.ts';
 import { coreCallRouteFor, readErrorProblem } from '../../src/execution/core-route.ts';
 import { RouteAnswerSchema } from '../../src/execution/module-call-route.ts';
+import { assetPublicUseRead } from '../../src/generated-reads/asset-public-use.ts';
 import { deliveryStateRead } from '../../src/generated-reads/delivery-state.ts';
 import { legalEntityDetailRead } from '../../src/generated-reads/legal-entity-detail.ts';
 import { coreOperationRegistrations, isGenuineCoreOperation } from '../../src/modules/module-operation-execution.ts';
@@ -154,6 +155,7 @@ it('lets only the outbox delivery-state Read bind the caller (AD-8)', () => {
 
 it('pairs each Core operation with the genuine Core read that answers it, by the same wire schemas', () => {
   expect(coreOperationRegistrations).toEqual([
+    { operation: coreOperations.assetPublicUse, registration: assetPublicUseRead },
     { operation: coreOperations.legalEntityDetail, registration: legalEntityDetailRead },
     {
       bindsCaller: true,
@@ -161,6 +163,7 @@ it('pairs each Core operation with the genuine Core read that answers it, by the
       registration: deliveryStateRead,
     },
   ]);
+  expect(isGenuineCoreOperation(assetPublicUseRead)).toBe(true);
   expect(isGenuineCoreOperation(deliveryStateRead)).toBe(true);
   expect(isGenuineCoreOperation(legalEntityDetailRead)).toBe(true);
   const { descriptor } = legalEntityDetailRead;

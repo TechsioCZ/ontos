@@ -21,7 +21,10 @@ import {
   CoreSearchStructuredStore,
   coreSearchStructuredCursorAfter,
 } from '@app/core-runtime/search/structured/contracts';
-import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
+import type {
+  CoreSearchStructuredHit,
+  CoreSearchStructuredPageRequestInput,
+} from '@app/core-runtime/search/structured/contracts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -45,6 +48,7 @@ import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { previewDiscovery } from '../../src/query/preview.ts';
+import { mixedClassificationMetadata } from '../support/classification-layouts.ts';
 import type { GuestPreviewServices, PreviewReads } from '../../src/query/preview.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
@@ -200,6 +204,8 @@ interface Settings {
   readonly failSide?: number;
   readonly guest?: 'denied' | 'outage' | 'past' | 'boundary';
   readonly live?: 'expired' | 'retired' | 'deadline';
+  /** The access gate allows the staff caller to manage merchandising rules, so Explain may name them. */
+  readonly merchandisingRules?: boolean;
   readonly noMatch?: boolean;
   readonly ownerChange?: 'catalog' | 'classification' | 'policy' | 'slice';
   /** The Explain target the Guest read presents instead of the authorized one; `none` presents a comparison. */
@@ -273,6 +279,10 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     laneId: liveId,
     policyEpoch: '1',
     profileFingerprint: fingerprint,
+    reclaimFailedAttempts: 0,
+    reclaimFailure: null,
+    reclaimRetryAt: null,
+    reclamation: null,
     releaseDeadline: settings.live === 'deadline' ? DateTime.toDateUtc(DateTime.add(now, { milliseconds: 1 })) : null,
     sealRevision: 1n,
     sliceBasisKey: digest,
@@ -496,25 +506,26 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         const resourceId = requests.length === 1 ? id('4') : id('5');
         const ref = { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId };
         const key = { rowId: resourceId };
+        const hit = {
+          codeMatches: [],
+          document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
+            archived: false,
+            facets: [],
+            // Consecutive pages of both classification stamps, as a generation can hold them until rebuilt.
+            metadata: mixedClassificationMetadata(requests.length),
+            ref,
+            title: 'Table',
+          }),
+          key,
+          matchedMembers: [],
+          pinned: false,
+          protected: false,
+        } satisfies CoreSearchStructuredHit;
         return {
           basis,
           counts: [],
-          hits: [
-            {
-              codeMatches: [],
-              document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-                archived: false,
-                facets: [],
-                metadata: [],
-                ref,
-                title: 'Table',
-              }),
-              key,
-              matchedMembers: [],
-              pinned: false,
-              protected: false,
-            },
-          ],
+          // As Core: the boosts and buries of the hit only when the read asks for them.
+          hits: [input.include.adjustments === true ? { ...hit, adjustments: [] } : hit],
           next: coreSearchStructuredCursorAfter(basis, key),
           total: requests.length + 24,
         };
@@ -555,7 +566,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const target =
     settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : presented;
   const run = (installed = true) =>
-    issuePreviewAuthorization(request, settings.caller ?? staffScope).pipe(
+    issuePreviewAuthorization(request, settings.caller ?? staffScope, settings.merchandisingRules === true).pipe(
       Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
       Effect.provide([
         installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
@@ -667,25 +678,40 @@ describe('Guest configuration preview', () => {
     }),
   );
 
-  it.effect('explains a Product from the two released pages with exactly the reads of the comparison', () =>
+  it.effect('explains a Product from the two released pages with the reads of the comparison', () =>
     Effect.gen(function* explain() {
       const compared = yield* fixture();
       yield* compared.run();
+      // A comparison never asks Core for the boosts and buries of its hits, whoever asked for it.
+      expect(compared.requests.some(({ include }) => 'adjustments' in include)).toBe(false);
+      const merchandiser = yield* fixture({ merchandisingRules: true });
+      yield* merchandiser.run();
+      expect(merchandiser.requests).toEqual(compared.requests);
+      const attributed = compared.requests.map((request) => ({
+        ...request,
+        include: { ...request.include, adjustments: true },
+      }));
       const absent = { kind: 'not_in_answer' } as const;
       const first = { kind: 'in_answer', matches: [], pinned: false, position: 1 } as const;
-      const cases = [
-        [productRef(id('4')), { live: first, proposed: absent }],
-        [productRef(id('5')), { live: absent, proposed: first }],
-        // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
-        [productRef(id('0')), { live: absent, proposed: absent }],
-        [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
-      ] as const;
-      for (const [target, sides] of cases) {
-        const test = yield* fixture({ explain: target });
-        expect(yield* test.run()).toEqual({ kind: 'explanation', ...sides });
-        expect(test.steps).toEqual(compared.steps);
-        expect(test.configurationReads).toEqual(compared.configurationReads);
-        expect(test.requests).toEqual(compared.requests);
+      const merchandised = { ...first, merchandising: { boosts: [], buries: [], clamped: false } } as const;
+      for (const merchandisingRules of [false, true]) {
+        // Only a staff member who may manage the merchandising rules learns which applied, and only then does Core
+        // attribute them; anyone else gets the answer and the Core reads of an Explain without rules.
+        const shown = merchandisingRules ? merchandised : first;
+        const cases = [
+          [productRef(id('4')), { live: shown, proposed: absent }],
+          [productRef(id('5')), { live: absent, proposed: shown }],
+          // Unknown, and the live hit's identity under another tenant: the same answer as any Product not shown.
+          [productRef(id('0')), { live: absent, proposed: absent }],
+          [productRef(id('4'), wrongTenant), { live: absent, proposed: absent }],
+        ] as const;
+        for (const [target, sides] of cases) {
+          const test = yield* fixture({ explain: target, merchandisingRules });
+          expect(yield* test.run()).toStrictEqual({ kind: 'explanation', ...sides });
+          expect(test.steps).toEqual(compared.steps);
+          expect(test.configurationReads).toEqual(compared.configurationReads);
+          expect(test.requests).toEqual(merchandisingRules ? attributed : compared.requests);
+        }
       }
     }),
   );

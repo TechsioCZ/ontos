@@ -5,9 +5,14 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
+  CustomerAttributeValueIdSchema,
+  CustomerContentRevisionIdSchema,
+  CustomerMeasurementUnitIdSchema,
+  CustomerPackageDefinitionIdSchema,
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
   CustomerUnitIdSchema,
+  CustomerVariantAxisIdSchema,
   CustomerVariantIdSchema,
   translatedCustomerProductFields,
   untranslatedCustomerProductFields,
@@ -22,15 +27,112 @@ export type CustomerProductDetailRequest = typeof CustomerProductDetailRequestSc
 /** The most Variants one detail lists. A Product with more ACTIVE Variants is unavailable, never truncated. */
 export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 
+/** The most Variant Axes Catalog lets one Product declare. */
+export const CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM = 32;
+/** The most items one value of one axis holds: an axis allows at most this many values. */
+export const CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM = 1000;
+
+/**
+ * Catalog's own identity of one value of one axis of this Product: two keys are equal exactly when the values are. It
+ * is a digest of the stored value without a secret, so a guess of the value can be checked against it: the Storefront
+ * API derives the public key from it with its own key and never forwards it.
+ */
+export const CustomerVariantAxisValueKeySchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)).pipe(
+  Schema.brand('CatalogCustomerVariantAxisValueKey'),
+);
+export type CustomerVariantAxisValueKey = typeof CustomerVariantAxisValueKeySchema.Type;
+
+/** An owner-approved label in exactly the requested locale, never another language's. */
+const customerLabelSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000), Schema.isTrimmed());
+
+/**
+ * One item of an axis value, as Catalog discloses it to Guests: only with a current DISPLAY grant of the Variant's value
+ * on that axis. A Controlled Attribute Value is effective and ACTIVE or RETIRED, and has a `label` only where Catalog
+ * holds one approved and granted for display in exactly the requested locale. A measurement is its exact `amount` in the
+ * Unit its discovery unit binding publishes, `unitId`, with that Unit's `unitLabel` under the same rule; the stored unit
+ * symbol is never given. A text value has no label Catalog could approve, so an axis of text is never stated.
+ */
+export const CustomerVariantAxisValueItemSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal('CONTROLLED'),
+    label: Schema.optionalKey(customerLabelSchema),
+    valueId: CustomerAttributeValueIdSchema,
+  }),
+  Schema.Struct({
+    amount: Schema.String.check(Schema.isMaxLength(128), Schema.isPattern(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u)),
+    kind: Schema.Literal('MEASUREMENT'),
+    unitId: CustomerMeasurementUnitIdSchema,
+    unitLabel: Schema.optionalKey(customerLabelSchema),
+  }),
+  Schema.Struct({ kind: Schema.Literal('SPECIAL'), state: Schema.Literals(['NONE', 'NOT_APPLICABLE', 'UNKNOWN']) }),
+]);
+export type CustomerVariantAxisValueItem = typeof CustomerVariantAxisValueItemSchema.Type;
+
+/**
+ * One Variant Axis of the Product, in Catalog's axis order. `label` is the axis's own label, present only where Catalog
+ * holds one approved and granted for display in exactly the requested locale. `values` are exactly the values the
+ * listed Variants carry on it, each once and at least two, in Catalog's value order: measurements by amount, then
+ * Controlled Attribute Values by id, then the special states. A value only an unlisted Variant carries is never named,
+ * and the Product's allowed values are not stated.
+ */
+const customerVariantAxisSchema = Schema.Struct({
+  axisId: CustomerVariantAxisIdSchema,
+  label: Schema.optionalKey(customerLabelSchema),
+  values: Schema.Array(
+    Schema.Struct({
+      items: Schema.Array(CustomerVariantAxisValueItemSchema).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CUSTOMER_PRODUCT_AXIS_VALUE_ITEM_MAXIMUM),
+      ),
+      key: CustomerVariantAxisValueKeySchema,
+    }),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM)),
+});
+/** The most Package Options one Variant lists. */
+export const CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM = 100;
+
+/**
+ * One ACTIVE Package Option of the Variant that holds no Set: a whole pack sold as itself. `contentRevision` is the
+ * content in force, which with the id names the exact pack, and `contentRevisionId` the Catalog's one id of both, as
+ * its publication read issues it; `unitId` is the ACTIVE Unit the pack is counted in, absent
+ * when none is Current.
+ */
+const customerPackageOptionSchema = Schema.Struct({
+  contentRevision: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 1 })),
+  contentRevisionId: CustomerContentRevisionIdSchema,
+  /** The pack's own stated name in exactly the requested locale, absent when an operator states none there. */
+  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+  packageDefinitionId: CustomerPackageDefinitionIdSchema,
+  unitId: Schema.optionalKey(CustomerUnitIdSchema),
+  unitLabel: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
+  ),
+});
+export type CustomerPackageOption = typeof customerPackageOptionSchema.Type;
+
 /**
  * Every ACTIVE Variant whose recorded combination Catalog verifies Current; none when Catalog verifies that no
  * combination is recorded. A listed Variant is not a purchase-ready Catalog Selection. `unitId` is the ACTIVE Unit the
  * Variant's own quantity is stated in, and `unitLabel` that Unit's own label; absent, none is Current. `name` is the
  * Variant's Catalog name in exactly the requested locale, absent when it has none there, and never another language's.
+ * `axisValues` is the Variant's value on each of the Product's `variantAxes`, in their order, and is present exactly
+ * when they are.
  */
 const customerProductVariantsSchema = Schema.Array(
   Schema.Struct({
+    axisValues: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({ axisId: CustomerVariantAxisIdSchema, key: CustomerVariantAxisValueKeySchema }),
+      ).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM)),
+    ),
     name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed())),
+    /** Absent when the Variant is sold in no whole pack. */
+    packageOptions: Schema.optionalKey(
+      Schema.Array(customerPackageOptionSchema).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(CUSTOMER_PRODUCT_PACKAGE_OPTION_MAXIMUM),
+      ),
+    ),
     unitId: Schema.optionalKey(CustomerUnitIdSchema),
     unitLabel: Schema.optionalKey(
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240), Schema.isTrimmed()),
@@ -40,13 +142,82 @@ const customerProductVariantsSchema = Schema.Array(
 ).check(Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
 
 /**
+ * The Variant Axes of the Product on which the listed Variants differ and whose values Catalog discloses; absent when
+ * there is none, as for a Product with one listed Variant.
+ */
+const customerProductVariantAxesSchema = Schema.optionalKey(
+  Schema.Array(customerVariantAxisSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM),
+  ),
+);
+
+interface AxesOfVariants {
+  readonly variantAxes?:
+    | readonly {
+        readonly axisId: string;
+        readonly values: readonly { readonly key: string }[];
+      }[]
+    | undefined;
+  readonly variants: readonly {
+    readonly axisValues?: readonly { readonly axisId: string; readonly key: string }[] | undefined;
+  }[];
+}
+
+/**
+ * The axes describe exactly the listed Variants: each Variant has one value on every axis, in axis order, and each value
+ * an axis names is carried by at least one of them, so nothing about an unlisted Variant can be read from the answer.
+ */
+export const variantAxesDescribeVariants = ({ variantAxes, variants }: AxesOfVariants): boolean => {
+  if (variantAxes === undefined) {
+    return variants.every(({ axisValues }) => axisValues === undefined);
+  }
+  const axisIds = variantAxes.map(({ axisId }) => axisId);
+  if (variants.length === 0 || new Set(axisIds).size !== axisIds.length) {
+    return false;
+  }
+  const carried = variantAxes.map(() => new Set<string>());
+  const describedVariants = variants.every(
+    ({ axisValues }) =>
+      axisValues?.length === variantAxes.length &&
+      axisValues.every(({ axisId, key }, index) => {
+        const axis = variantAxes[index];
+        if (axis?.axisId !== axisId || !axis.values.some((value) => value.key === key)) {
+          return false;
+        }
+        carried[index]?.add(key);
+        return true;
+      }),
+  );
+  return (
+    describedVariants &&
+    variantAxes.every(
+      ({ values }, index) =>
+        new Set(values.map(({ key }) => key)).size === values.length && carried[index]?.size === values.length,
+    )
+  );
+};
+
+/**
  * One Catalog-ready ACTIVE Product. An absent, inactive or not Catalog-ready Product answers the same not-found
  * problem. Catalog states no Assortment visibility, Price or availability.
  */
 export const CustomerProductDetailResponseSchema = Schema.Union([
-  Schema.Struct({ ...translatedCustomerProductFields, variants: customerProductVariantsSchema }),
-  Schema.Struct({ ...untranslatedCustomerProductFields, variants: customerProductVariantsSchema }),
-]);
+  Schema.Struct({
+    ...translatedCustomerProductFields,
+    variantAxes: customerProductVariantAxesSchema,
+    variants: customerProductVariantsSchema,
+  }),
+  Schema.Struct({
+    ...untranslatedCustomerProductFields,
+    variantAxes: customerProductVariantAxesSchema,
+    variants: customerProductVariantsSchema,
+  }),
+]).check(
+  Schema.makeFilter(
+    (detail) => variantAxesDescribeVariants(detail) || 'Variant Axes must describe the listed Variants',
+  ),
+);
 export type CustomerProductDetailResponse = typeof CustomerProductDetailResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

@@ -63,6 +63,27 @@ export const effectiveQuantityContent = (
   );
 };
 
+/** The content revision of one Package Definition in effect now; none when its history establishes none. */
+export const readEffectiveContentRevision = Effect.fn('PackagePersistence.effectiveContentRevision')(
+  function* readEffectiveContentRevision(
+    transaction: ScopedTransaction,
+    tenantId: string,
+    packageDefinitionId: string,
+  ) {
+    const revisions = yield* transaction
+      .select({ effectiveAt: packageContentRevisions.effectiveAt, revision: packageContentRevisions.revision })
+      .from(packageContentRevisions)
+      .where(
+        and(
+          eq(packageContentRevisions.tenantId, tenantId),
+          eq(packageContentRevisions.packageDefinitionId, packageDefinitionId),
+        ),
+      );
+    const effective = resolveEffectiveRevision(revisions, yield* DateTime.nowAsDate);
+    return 'revision' in effective ? effective.revision : undefined;
+  },
+);
+
 export class PackagePersistenceUnavailable extends Schema.TaggedError<PackagePersistenceUnavailable>()(
   'PackagePersistenceUnavailable',
   { code: Schema.Literal('package_persistence_unavailable'), reason: Schema.String },
@@ -186,6 +207,7 @@ const sameRef = (
 
 const validContent = (content: Content, tenantId: string, definitionId: string): boolean =>
   Schema.is(PackageDefinitionContentInputSchema)(content) &&
+  (content.identicalItemCount === undefined || content.definedBy === 'MERCHANT') &&
   sameRef(content.form.productRef, tenantId, 'commerce.catalog.product') &&
   sameRef(content.form.variantRef, tenantId, variantType) &&
   sameRef(content.unitRef, tenantId, 'commerce.catalog.product-unit') &&
@@ -259,8 +281,10 @@ export const packagePersistenceForScope = (
         amount: content.amount,
         changeKind: intent?.changeKind ?? 'physical_change',
         configurationKey: content.configurationKey ?? null,
+        definedBy: content.definedBy ?? null,
         effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe(content.effectiveAt)),
         evidenceRefs: [...input.payload.evidenceRefs],
+        identicalItemCount: content.identicalItemCount ?? null,
         lifecycleState: row.lifecycleState,
         lowerCount: content.lower?.count ?? null,
         lowerPackageDefinitionId: content.lower?.revision.resourceRef.resourceId ?? null,
@@ -488,8 +512,10 @@ export const packagePersistenceForScope = (
         amount: prior.amount,
         changeKind: 'physical_change',
         configurationKey: prior.configurationKey,
+        definedBy: prior.definedBy,
         effectiveAt: retiredAt,
         evidenceRefs: [...input.payload.evidenceRefs],
+        identicalItemCount: prior.identicalItemCount,
         lifecycleState: 'RETIRED',
         lowerCount: prior.lowerCount,
         lowerPackageDefinitionId: prior.lowerPackageDefinitionId,

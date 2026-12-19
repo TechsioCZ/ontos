@@ -259,14 +259,15 @@ const UNSEEN = {
 } satisfies Readonly<Record<Exclude<LinkKind, 'product'>, string>>;
 
 /**
- * Follows the link of every hit the run Product's full search and suggestions answer, and reports each kind this run
- * did not see as BLOCKED, so a run without links or pages never reads as proven.
+ * Follows the link of every hit the run Product's full search and suggestions answer, and of the exact-Variant hits
+ * the code checks saw (`exact-codes.mts`), and reports each kind this run did not see as BLOCKED, so a run without
+ * links or pages never reads as proven.
  */
-export const runLinkChecks = (read: GuestRead, product: LinkedProduct) =>
+export const runLinkChecks = (read: GuestRead, product: LinkedProduct, exactHits: readonly LinkTarget[] = []) =>
   Effect.gen(function* links() {
     const full = yield* read('full', { limit: 24, locale: STOREFRONT_LOCALE, query: product.marker });
     const suggestions = yield* read('suggestions', { locale: STOREFRONT_LOCALE, query: typedPrefix(product.marker) });
-    const targets = linkTargets(full, suggestions, product);
+    const targets = [...linkTargets(full, suggestions, product), ...exactHits];
     if (!targets.some(({ kind }) => kind === 'product')) {
       yield* record(
         check(PHASE, 'run Product link', 'FAIL', {

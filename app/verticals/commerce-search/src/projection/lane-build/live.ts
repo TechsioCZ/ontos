@@ -19,6 +19,8 @@ import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceSearchCapabilities } from '../../capabilities/registry.ts';
 import type { GuestDiscoverySources as Owners } from '../owner-sources/clients.ts';
+import { desiredGroupUnits, groupUnitKey, groupUnitState } from '../groups/units.ts';
+import type { GroupUnitRow } from '../groups/units.ts';
 import type { CounterpartyDiscoverySources } from '../owner-sources/counterparty.ts';
 import { DiscoveryCoverageSliceSchema, audienceCoverage } from '../slice/coverage.ts';
 import type { DiscoveryCoverageSlice } from '../slice/coverage.ts';
@@ -36,9 +38,9 @@ import { allocateDiscoveryProjectionVersion } from '../run/versions.ts';
 import type { RunnerSteps } from '../runner/run.ts';
 
 import { chooseLane, laneUnavailable } from './build.ts';
-import type { ClaimedLane, LaneBuildPorts, LaneClaim, LaneTarget } from './build.ts';
+import type { ClaimedLane, LaneBuildPorts, LaneClaim, LanePromotion, LaneTarget } from './build.ts';
 import type { DiscoveryLaneStores } from './core-store.ts';
-import { decodeLaneWork, laneFacetBinding, resolveLaneDescriptor } from './descriptor.ts';
+import { decodeLaneWork, laneFacetBinding, laneMerchandisingHorizons, resolveLaneDescriptor } from './descriptor.ts';
 import type { LaneDescriptor, LaneWork, LaneWorkLane } from './descriptor.ts';
 
 type Unavailable = ReturnType<typeof laneUnavailable>;
@@ -369,11 +371,11 @@ const rebuildPorts = (
   delivery: DeliveryLanes,
   lease: Lease,
   core: DiscoveryRebuildPorts['core'],
-  slice: DiscoveryCoverageSlice,
+  descriptor: LaneDescriptor,
 ): DiscoveryRebuildPorts => ({
   core,
   isLaneSealed: (seal) => readWork(lease).pipe(Effect.map((work) => sealMatches(findLane(work, seal.laneId), seal))),
-  owners: laneOwners(delivery, slice),
+  owners: laneOwners(delivery, descriptor.slice),
   pinBase: (run, evidence) =>
     encodeBase(evidence).pipe(
       Effect.mapError((cause) => laneUnavailable('Discovery base cannot be encoded', cause)),
@@ -387,8 +389,19 @@ const rebuildPorts = (
   readClaimStatus: (run) => readClaimStatus(lease, run),
   readPages: (runId) => lease((state) => state.readRunPages({ runId })),
   readPublication: (run) => readPublication(lease, run),
-  // No merchandising edge is published to the build yet; the Assortment seal interval bounds the lane.
-  readReleaseHorizons: () => Effect.succeed([]),
+  readReleaseHorizons: Effect.fn('CommerceSearch.readLaneReleaseHorizons')(function* readLaneReleaseHorizons(run) {
+    const now = yield* Clock.currentTimeMillis;
+    const work = yield* readWork(lease);
+    if (work.activeGeneration !== descriptor.configurationGeneration) {
+      return yield* laneUnavailable('The active configuration moved during the lane build');
+    }
+    return yield* laneMerchandisingHorizons({
+      now,
+      slice: run.slice,
+      tenantId: delivery.seller.tenantId,
+      work,
+    });
+  }),
   state: {
     finishRun: (input) => lease((state) => state.finishRun(input)),
     recordRunPage: (input) => lease((state) => state.recordRunPage(input)),
@@ -477,30 +490,54 @@ const buildLane = Effect.fn('CommerceSearch.buildDiscoveryLane')(function* build
     shouldDefer: Clock.currentTimeMillis.pipe(Effect.map((now) => now >= turn.deadlineMs)),
     slice: descriptor.slice,
   };
-  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor.slice)).pipe(
+  return yield* resumeDiscoveryRun(run, rebuildPorts(delivery, turn.lease, core, descriptor)).pipe(
     Effect.mapError(asUnavailable('Discovery lane build failed')),
   );
 });
 
-/** Promote a sealed lane under the active configuration generation; a lane that already serves is done. */
+/**
+ * Promote a sealed lane under the active configuration generation, together with the slice's group pointers: the
+ * lane serves only once every group unit the active configuration asks of its storefront and language serves (D26
+ * section 4), so a first slice or a successor serves nothing until all its parts do. A lane that already serves is
+ * done. A refused lane WAITS when one of those units does not serve yet; any other refusal is the caller's to retry.
+ */
 const promoteLane = Effect.fn('CommerceSearch.promoteDiscoveryLane')(function* promoteLane(
-  lease: Lease,
+  delivery: DeliveryLanes,
+  turn: Pick<Turn, 'lease'> & { readonly readUnits: Effect.Effect<readonly GroupUnitRow[], Unavailable> },
   promotion: { readonly descriptor: LaneDescriptor; readonly lane: LaneWorkLane },
 ) {
+  const { lease } = turn;
   const { descriptor, lane } = promotion;
+  const before = yield* readWork(lease);
+  const slices = before.slices.filter(({ lanes }) => lanes.some(({ laneId }) => laneId === lane.laneId));
+  const groupUnits = yield* desiredGroupUnits(delivery.capabilities, {
+    tenantId: delivery.seller.tenantId,
+    work: { ...before, slices },
+  });
   const promoted = yield* lease((state) =>
     state.promoteLane({
       attributeRoleBindings: descriptor.attributeRoleBindings,
       expectedConfigurationGeneration: descriptor.configurationGeneration,
       expectedProfileFingerprint: descriptor.profileFingerprint,
+      groupUnits,
       laneId: lane.laneId,
     }),
   );
   if (promoted.length === 1) {
-    return true;
+    return 'SERVING' satisfies LanePromotion;
   }
   const work = yield* readWork(lease);
-  return work.slices.some(({ servingLaneId }) => Option.contains(servingLaneId, lane.laneId));
+  if (work.slices.some(({ servingLaneId }) => Option.contains(servingLaneId, lane.laneId))) {
+    return 'SERVING' satisfies LanePromotion;
+  }
+  const serving = new Set(
+    (yield* turn.readUnits).flatMap((row) =>
+      row.state === 'SERVING' ? [groupUnitKey({ ...row, group: row.groupKind })] : [],
+    ),
+  );
+  return groupUnits.every((unit) => serving.has(groupUnitKey(unit)))
+    ? ('REFUSED' satisfies LanePromotion)
+    : ('WAITING' satisfies LanePromotion);
 });
 
 /** Compare the active generation, never a partially built replacement or the lexical profile alone. */
@@ -546,7 +583,17 @@ export const deliveryLaneBuildPorts = (
     describe: (work, slice) =>
       resolveLaneDescriptor(delivery.capabilities, { slice, tenantId: delivery.seller.tenantId, work }),
     needsDocumentRebuild: (work, slice) => needsDocumentRebuild(delivery, work, slice),
-    promote: (lane, descriptor) => promoteLane(lease, { descriptor, lane }),
+    promote: (lane, descriptor) =>
+      promoteLane(
+        delivery,
+        {
+          lease,
+          readUnits: withLease((scope) => groupUnitState(scope.routineInvoker, runnerId).readUnits()).pipe(
+            Effect.mapError(asUnavailable('The group units are unavailable')),
+          ),
+        },
+        { descriptor, lane },
+      ),
     readWork: readWork(lease),
   };
 };

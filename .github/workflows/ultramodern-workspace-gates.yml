@@ -716,6 +716,12 @@ jobs:
         # shellcheck disable=SC2086 # REQUIRED_UNITS is a list of separate unit paths.
         run: bash scripts/unpack-unit-build-outputs.sh "$RUNNER_TEMP/native-composition-units" .output $REQUIRED_UNITS
 
+      # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
+      # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
+      - name: Install xmllint for the Channel Publication XML checks
+        if: contains(toJSON(matrix), 'channel-publication')
+        run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
+
       - name: Run ${{ matrix.name }}
         working-directory: app
         env:
@@ -984,6 +990,12 @@ jobs:
         run: |
           config="$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")"
           echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+
+      # The XML well-formedness and schema checks of Channel Publication read what it serves with libxml2. Without the
+      # tool they would report NOT_RUN and the row would stay green, so a row that runs that package installs it.
+      - name: Install xmllint for the Channel Publication XML checks
+        if: contains(toJSON(matrix), 'channel-publication')
+        run: command -v xmllint >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libxml2-utils; }
 
       # A slow cluster start, restore or test is read against measured CPU, iowait, steal and write-back of
       # this runner; the runner ends the sampler with the job and the samples print after the tests.

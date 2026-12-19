@@ -5,6 +5,7 @@ import {
   normalizeStorefrontHost,
 } from '@app/storefront-registry-contracts/storefront-host';
 import { DateTime, Effect, Result, Schema } from 'effect';
+import { StorefrontPublicPublicationChannelsSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { StorefrontApplicationCommandRejected } from '../../shared/action-contracts.ts';
 import { StorefrontApplicationCommandRejected as CommandRejected } from '../../shared/action-contracts.ts';
 import type { StorefrontClientBindingCommandRejected } from '../../shared/actions/storefront-client-binding.ts';
@@ -12,6 +13,11 @@ import { StorefrontClientBindingCommandRejected as BindingCommandRejected } from
 import type { StorefrontHostCommandRejected } from '../../shared/actions/storefront-host.ts';
 import { StorefrontHostCommandRejected as HostCommandRejected } from '../../shared/actions/storefront-host.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
+import type { StorefrontDispatchTimeCommandRejected } from '../../shared/actions/set-storefront-dispatch-time.ts';
+import {
+  SetStorefrontDispatchTimeResultSchema,
+  StorefrontDispatchTimeCommandRejected as DispatchTimeCommandRejected,
+} from '../../shared/actions/set-storefront-dispatch-time.ts';
 import type { StorefrontApplicationRef } from '../../shared/resources/storefront-application.ts';
 import { StorefrontAdministrationPersistenceUnavailable } from './storefront-administration-persistence-unavailable.ts';
 
@@ -26,6 +32,8 @@ export const StorefrontAdministrationAuditEvidenceSchema = Schema.Struct({
   generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   languageCount: Schema.optionalKey(Schema.Int),
   operation: Schema.Literals(['REGISTER', 'REVISE']),
+  /** The channels the requested revision publishes to anyone; empty publishes none. */
+  publicPublicationChannels: StorefrontPublicPublicationChannelsSchema,
   reason: Schema.String,
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
@@ -82,6 +90,20 @@ export const normalizedStorefrontHost = (stated: string) =>
     onSuccess: (host) => Effect.succeed({ host, hostNormalizerVersion: STOREFRONT_HOST_NORMALIZER_VERSION }),
   });
 
+/** What a dispatch-time command leaves in the audit trail; `null` days is a withdrawn statement. */
+export const StorefrontDispatchTimeAuditEvidenceSchema = Schema.Struct({
+  changed: Schema.Boolean,
+  dispatchDays: SetStorefrontDispatchTimeResultSchema.fields.dispatchDays,
+  operation: Schema.Literal('SET_DISPATCH_TIME'),
+  reason: Schema.String,
+  variantId: SetStorefrontDispatchTimeResultSchema.fields.variantId,
+});
+
+export const rejectStorefrontDispatchTimeCommand = (
+  code: StorefrontDispatchTimeCommandRejected['code'],
+  reason: string,
+): Effect.Effect<never, StorefrontDispatchTimeCommandRejected> =>
+  Effect.fail(new DispatchTimeCommandRejected({ code, reason }));
 /** Handler-boundary translation: the persistence cause stays on the PersistenceFailure, never on the contract error. */
 export const administrationPersistenceUnavailable = ({
   reason,

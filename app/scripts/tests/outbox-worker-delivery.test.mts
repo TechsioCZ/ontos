@@ -400,6 +400,7 @@ it.live('bundles every hosted owner entry into the real Outbox Worker host artif
     // The bundle hosts the Core owner and exactly the declared hosted owners, in topology order.
     const { ownerIds, shellId } = declaredHostedOwners();
     expect(ownerIds.length).toBeGreaterThan(0);
+    expect(ownerIds).toContain('channel-publication');
     expect(owners.map(({ ownerId }) => ownerId)).toEqual([shellId, ...ownerIds]);
     for (const owner of owners) {
       expect(artifact.sourceInputs).toContain(`${owner.path}/${owner.hostEntry}`);

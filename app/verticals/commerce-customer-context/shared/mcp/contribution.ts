@@ -437,6 +437,7 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     en: 'Commerce customer context',
   },
   reads: {
+    'public-minimum-quantity': OntosMcpHidden,
     // Discovery proofs and profile checks are internal exchanges, never agent tools.
     'assortment-retail-profile-current': OntosMcpHidden,
     'guest-discovery-slice-basis': OntosMcpHidden,

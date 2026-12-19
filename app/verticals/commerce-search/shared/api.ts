@@ -12,6 +12,7 @@ import { SaveSearchMerchandisingDraftActionApi } from './apis/save-search-mercha
 import { SearchConfigurationActivationStatusApi } from './apis/search-configuration-activation-status.ts';
 import { SearchConfigurationCapabilitiesApi } from './apis/search-configuration-capabilities.ts';
 import { SearchConfigurationCurrentApi } from './apis/search-configuration-current.ts';
+import { SearchConfigurationReadinessApi } from './apis/search-configuration-readiness.ts';
 import { SearchConfigurationRevisionsApi } from './apis/search-configuration-revisions.ts';
 import { SearchProjectionStatusApi } from './apis/search-projection-status.ts';
 import { StaffPreviewAuthorizeApi } from './apis/staff-preview-authorize.ts';
@@ -46,6 +47,7 @@ export const commerceSearchApi = HttpApi.make('CommerceSearchApi')
   .addHttpApi(SearchConfigurationActivationStatusApi)
   .addHttpApi(SearchConfigurationCapabilitiesApi)
   .addHttpApi(SearchConfigurationCurrentApi)
+  .addHttpApi(SearchConfigurationReadinessApi)
   .addHttpApi(SearchConfigurationRevisionsApi)
   .addHttpApi(SearchProjectionStatusApi)
   .addHttpApi(StaffPreviewAuthorizeApi)

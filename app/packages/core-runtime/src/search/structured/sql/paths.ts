@@ -763,8 +763,18 @@ const relatedLeavesSql = (scope: StructuredSqlScope, count: number, decided: SQL
  * the caller's grants hide the title; `pc`, `ph` are the probed current and historical
  * product-level codes and `pp` a product-level code a probe starts, `ac`, `ah`, `ap` the same of
  * any code, `mc` a probed or prefix-matched member-level code.
+ *
+ * With `text`, the row also carries the entry's stored full text vector, its text segmentation
+ * flag and its role spans (`lex_full`, `segmented`, `role_spans`), which the details statement
+ * reads from here instead of reading the page entry a second time. A page statement leaves them
+ * out: it never reads the entry's text.
  */
-export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entryIds?: readonly string[]): SQL => {
+export const structuredDocSql = (
+  plan: StructuredSqlPlan,
+  restriction: SQL,
+  entryIds?: readonly string[],
+  text = false,
+): SQL => {
   const { compiled, scope } = plan;
   const keys = summaryKeys(plan);
   const population = structuredPopulationSql(plan, restriction, entryIds);
@@ -816,6 +826,7 @@ export const structuredDocSql = (plan: StructuredSqlPlan, restriction: SQL, entr
     sql`x.entry_id, x.resource_id, (case when ${hiddenTitle} then '' else x.title_key end) as title_key, (case when ${hiddenTitle} then '' else x.title_sort end) as title_sort, ${hiddenTitle} as hidden_title`,
     sql`x.member_count, x.has_member_text, x.source_revision, x.hidden, x.unit_key, x.module_key, x.resource_type`,
     sql`x.values_segmented, x.product_value_ids, x.product_num_ids, x.product_num_values`,
+    ...(text ? [sql`x.lex_full, x.segmented, x.role_spans`] : []),
     sql`${virtualMetricsSql(keys)} as virtual_metrics`,
     ...(related ? [sql`x.record_key, x.related_refs, x.unit_id`] : []),
     codes.columns,

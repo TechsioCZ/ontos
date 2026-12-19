@@ -1,4 +1,4 @@
-import type { ScopedRoutineInvoker } from '@app/core-runtime';
+import type { CoreSearchProjectionInvalid, ScopedRoutineInvoker } from '@app/core-runtime';
 import { CatalogSearchDocDigestSchema } from '@app/catalog-selection-contracts/catalog-search-facts';
 import {
   CatalogSearchProductRefSchema,
@@ -391,25 +391,49 @@ const retireTuple = Effect.fn('CommerceSearch.retireDiscoveryTuple')(function* r
   return false;
 });
 
+/** How soon a reclamation pass that could not even read or record its lanes is tried again. */
+const RECLAIM_RETRY_MS = 30_000;
+
 /**
  * A RETIRE asks to check one tuple's Guest slice. Customer Context decides: NOT_APPLICABLE retires the live slice and
  * its lanes (queries stop serving it at once), an unavailable owner keeps the request, and an eligible tuple keeps
  * serving. A tuple without a live slice is already retired. The company slices of the tuple follow the B2B basis and
  * enrolment at every reconciliation pass.
+ *
+ * Every turn then reclaims the Core units of the seller's retired lanes, Guest and company alike, whichever step retired
+ * them. It settles no request: it only asks for the wake its unfinished or backing-off lanes need. A pass that fails as
+ * a whole (its lanes could not be read or recorded) is logged and tried again shortly.
  */
-export const retireStep = (runState: RunStateService['Service'], owners: Owners): RunnerSteps<Unavailable>['retire'] =>
-  Effect.fn('CommerceSearch.retireDiscoveryTuples')(function* retire({ requests, runnerId, withLease }: StepInput) {
+export const retireStep = (
+  runState: RunStateService['Service'],
+  owners: Owners,
+  reclaim: (input: StepInput) => Effect.Effect<Option.Option<number>, Unavailable | CoreSearchProjectionInvalid>,
+): RunnerSteps<Unavailable>['retire'] =>
+  Effect.fn('CommerceSearch.retireDiscoveryTuples')(function* retire(input: StepInput) {
+    const { requests, runnerId, withLease } = input;
     const retirements = requests.flatMap(({ request }) => (request.kind === 'RETIRE' ? [request] : []));
-    if (retirements.length === 0) {
-      return { pending: false };
-    }
     const lease = <A, E>(work: (state: RunState) => Effect.Effect<A, E>) =>
       withLease((scope) => work(runState.forScope(scope.routineInvoker, { runnerId }))).pipe(
         Effect.mapError(asUnavailable('Retirement failed')),
       );
-    const slices = yield* lease((state) => state.readSlices());
-    const pending = yield* Effect.forEach(retirements, (request) => retireTuple(owners, { lease, request, slices }), {
-      concurrency: 1,
-    });
-    return { pending: pending.some(Boolean) };
+    let pending = false;
+    if (retirements.length > 0) {
+      const slices = yield* lease((state) => state.readSlices());
+      const outcomes = yield* Effect.forEach(
+        retirements,
+        (request) => retireTuple(owners, { lease, request, slices }),
+        { concurrency: 1 },
+      );
+      pending = outcomes.some(Boolean);
+    }
+    const wake = yield* reclaim(input).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning('commerce-search.lane-reclamation-pass-failed').pipe(
+          Effect.annotateLogs({ reason: error.reason }),
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((now) => Option.some(now + RECLAIM_RETRY_MS)),
+        ),
+      ),
+    );
+    return Option.match(wake, { onNone: () => ({ pending }), onSome: (wakeAtMs) => ({ pending, wakeAtMs }) });
   });

@@ -11,7 +11,11 @@ import {
 } from '@app/core-runtime/search/retrieval/contracts';
 import type { RetrievalEvidence, RetrievalSourceBasis } from '@app/core-runtime/search/retrieval/contracts';
 import type { MergedRetrievalHit } from '@app/core-runtime/search/retrieval/merge';
-import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
+import {
+  coreSearchStableDigest,
+  coreSearchStableJson,
+  coreSearchStructuredExactTitle,
+} from '@app/core-runtime/search/structured/contracts';
 import type {
   CoreSearchStructuredHit,
   CoreSearchStructuredOccurrenceDecision,
@@ -168,7 +172,7 @@ export const structuredMatchEvidence = (
     if (slot === undefined || id === undefined || !slot.roles.includes(match.role)) {
       return undefined;
     }
-    const exactTitle = hit.tier === 'exact_title' && basis.field === 'PRODUCT_TITLE';
+    const exactTitle = coreSearchStructuredExactTitle(hit) && basis.field === 'PRODUCT_TITLE';
     const mechanism = exactTitle ? EXACT_PUBLIC_TITLE : slot.mechanism;
     return { basis, kind: lexical, locator: entity, mechanism, slots: [id] };
   }

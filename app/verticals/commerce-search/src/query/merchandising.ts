@@ -51,6 +51,7 @@ const adjustmentOf = (
  * codes, before paging. No hit list, membership, count or owner authorization is computed here.
  * Non-relevance sorts bypass all rules, including a tenant's configured non-relevance default.
  * Core fingerprints the actual adjustments, so starts/ends change continuation compatibility.
+ * `ruleIds[i]` is the rule `adjustments[i]` was compiled from.
  */
 export const rankAdjustments = Effect.fn('CommerceSearch.rankAdjustments')(function* rankAdjustments({
   languageTag,
@@ -92,11 +93,10 @@ export const rankAdjustments = Effect.fn('CommerceSearch.rankAdjustments')(funct
     previousOrder = order;
     return { kind: 'pin', order, resourceId: pin.selector.ref.resourceId };
   });
-  const scoreAdjustments = applicable.flatMap((rule) =>
-    rule.kind === 'PIN' ? [] : [adjustmentOf(rule, selectorTerms)],
-  );
-  return yield* Schema.decodeUnknownEffect(AdjustmentListSchema, { onExcessProperty: 'error' })([
+  const scoreRules = applicable.flatMap((rule) => (rule.kind === 'PIN' ? [] : [rule]));
+  const adjustments = yield* Schema.decodeUnknownEffect(AdjustmentListSchema, { onExcessProperty: 'error' })([
     ...pinAdjustments,
-    ...scoreAdjustments,
+    ...scoreRules.map((rule) => adjustmentOf(rule, selectorTerms)),
   ]).pipe(Effect.mapError((cause) => new MerchandisingRejected({ cause, reason: 'INVALID_ADJUSTMENT' })));
+  return { adjustments, ruleIds: [...pins, ...scoreRules].map(({ id }) => id) };
 });

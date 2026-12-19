@@ -17,6 +17,7 @@ import type {
   ReleaseStorefrontHostPayload,
   TransferStorefrontHostPayload,
 } from '../../shared/actions/storefront-host.ts';
+import type { SetStorefrontDispatchTimePayload } from '../../shared/actions/set-storefront-dispatch-time.ts';
 import { StorefrontApplicationResourceIdSchema } from '../../shared/resources/storefront-application.ts';
 import { Effect, Schema } from 'effect';
 
@@ -158,6 +159,11 @@ const ReleaseHostOutcomeSchema = Schema.Union([
   }),
 ]);
 
+const SetDispatchTimeOutcomeSchema = Schema.Union([
+  Schema.TaggedStruct('stored', { changed: Schema.Boolean }),
+  Schema.TaggedStruct('application_not_found', {}),
+  Schema.TaggedStruct('application_retired', {}),
+]);
 const MutationRowSchema = Schema.Struct({ payload: Schema.Unknown });
 const parameters = [
   { source: 'tenantId', type: 'uuid' },
@@ -222,6 +228,14 @@ const releaseHostRoutine = defineScopedRoutine({
   routineKey: 'storefront-administration.release-host',
   schema: 'storefront_registry',
 });
+const setDispatchTimeRoutine = defineScopedRoutine({
+  name: 'set_storefront_dispatch_time',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters,
+  resultSchema: MutationRowSchema,
+  routineKey: 'storefront-administration.set-dispatch-time',
+  schema: 'storefront_registry',
+});
 
 const CommandContextSchema = Schema.Struct({
   actionInvocationId: ActionInvocationIdSchema,
@@ -246,6 +260,8 @@ type ClaimHostOutcome = typeof ClaimHostOutcomeSchema.Type;
 type ReleaseHostOutcome = typeof ReleaseHostOutcomeSchema.Type;
 type TransferHostOutcome = typeof TransferHostOutcomeSchema.Type;
 /** `localDevelopment` is this process's profile: the routine admits a loopback origin only when it is true. */
+type SetDispatchTimeCommand = SetStorefrontDispatchTimePayload & CommandContext;
+type SetDispatchTimeOutcome = typeof SetDispatchTimeOutcomeSchema.Type;
 type RegisterStorefrontApplicationOutcome = typeof RegisterOutcomeSchema.Type;
 type ReviseStorefrontApplicationOutcome = typeof ReviseOutcomeSchema.Type;
 
@@ -258,6 +274,9 @@ export interface StorefrontAdministrationPersistence {
   readonly releaseHost: (command: ReleaseHostCommand) => Effect.Effect<ReleaseHostOutcome, PersistenceFailure>;
   readonly revise: (command: ReviseCommand) => Effect.Effect<ReviseStorefrontApplicationOutcome, PersistenceFailure>;
   readonly revokeClient: (command: RevokeClientCommand) => Effect.Effect<RevokeClientOutcome, PersistenceFailure>;
+  readonly setDispatchTime: (
+    command: SetDispatchTimeCommand,
+  ) => Effect.Effect<SetDispatchTimeOutcome, PersistenceFailure>;
   readonly transferHost: (command: TransferHostCommand) => Effect.Effect<TransferHostOutcome, PersistenceFailure>;
 }
 
@@ -288,6 +307,7 @@ export const storefrontAdministrationPersistence = (
   releaseHost: (command) => invoke(transaction, releaseHostRoutine, command, ReleaseHostOutcomeSchema),
   revise: (command) => invoke(transaction, reviseRoutine, command, ReviseOutcomeSchema),
   revokeClient: (command) => invoke(transaction, revokeClientRoutine, command, RevokeClientOutcomeSchema),
+  setDispatchTime: (command) => invoke(transaction, setDispatchTimeRoutine, command, SetDispatchTimeOutcomeSchema),
   transferHost: (command) => invoke(transaction, transferHostRoutine, command, TransferHostOutcomeSchema),
 });
 

@@ -75,8 +75,15 @@ const TENANT_KEY_STEP = 'owner api key for the tenant context';
 const SHELL = 'shell-super-app';
 const CONFIGURATION_STEP = 'storefront search configuration';
 const isFailed = Schema.is(FailedOutcomeSchema);
-/** Validation problems that clear on their own: the storefront's first slice and its profile lanes are still building. */
-const BUILDING_PROBLEMS: ReadonlySet<string> = new Set(['NO_ACTIVE_SLICE', 'PROFILE_GENERATION_REQUIRED']);
+/**
+ * Validation problems that clear on their own: the storefront's first slice, its profile lanes and its Category and
+ * Content units are still building.
+ */
+const BUILDING_PROBLEMS: ReadonlySet<string> = new Set([
+  'GROUP_GENERATION_REQUIRED',
+  'NO_ACTIVE_SLICE',
+  'PROFILE_GENERATION_REQUIRED',
+]);
 const ASSOCIATION_STEP = 'storefront market association';
 
 export type StorefrontMarket = Pick<typeof CreateMarketResultSchema.Type, 'definitionRevisionRef' | 'marketRef'>;

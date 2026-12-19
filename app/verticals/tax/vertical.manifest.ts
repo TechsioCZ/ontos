@@ -21,6 +21,8 @@ import { ImportSellerVatRegimeDeclarationsActionApi } from './shared/apis/import
 import { ListTaxRulesApi } from './shared/apis/list-tax-rules.ts';
 import { listTaxRulesRead } from './src/api/list-tax-rules.read.ts';
 import { orderTaxFinalizationResourceDescriptor } from './shared/resources/order-tax-finalization.ts';
+import { PublicGrossPriceApi } from '@app/tax-contracts/public-gross-price';
+import { publicGrossPriceRead } from './src/api/public-gross-price.read.ts';
 import { SellerVatRegimeAtInstantApi } from './shared/apis/seller-vat-regime-at-instant.ts';
 import { sellerVatRegimeDeclarationResourceDescriptor } from './shared/resources/seller-vat-regime-declaration.ts';
 import { SellerVatRegimeHistoryApi } from './shared/apis/seller-vat-regime-history.ts';
@@ -71,6 +73,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
       'import-seller-vat-regime-declarations-action': ImportSellerVatRegimeDeclarationsActionApi,
       'list-tax-rules': ListTaxRulesApi,
       'owner-action-approvals': OwnerActionApprovalApi,
+      'public-gross-price': PublicGrossPriceApi,
       'seller-vat-regime-at-instant': SellerVatRegimeAtInstantApi,
       'seller-vat-regime-history': SellerVatRegimeHistoryApi,
       'tax-correction-preview': TaxCorrectionPreviewApi,
@@ -102,6 +105,7 @@ export const taxManifest: OntosModuleManifestInput = defineOntosModuleManifest({
         registration: importSellerVatRegimeDeclarationsAction,
       },
       { apiKey: 'list-tax-rules', operationKey: 'listTaxRules.execute', registration: listTaxRulesRead },
+      { apiKey: 'public-gross-price', operationKey: 'publicGrossPrice.execute', registration: publicGrossPriceRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

@@ -14,7 +14,13 @@ import {
 } from '../materialize-zerops-environment.mts';
 import { DEMO_FIXTURES_ENABLED_VARIABLE, N1_STOREFRONT_ORIGIN_VARIABLE } from '../zerops/deployment-profile.mts';
 import { readZeropsDeploymentYaml } from './zerops-deployment.fixture.mts';
-import { declaresModuleCalls } from '../ops/owner-runtime-configuration.mts';
+import { processEnvironment } from '../zerops/app-host.mts';
+import {
+  declaresModuleCalls,
+  OWNER_RUNTIME_CONFIGURATIONS,
+  UNIT_RUNTIME_VALUES,
+  WORKER_OPERATOR_VALUES,
+} from '../ops/owner-runtime-configuration.mts';
 import { loadStorefrontClientTokenLimits } from '../../apps/shell-super-app/api/auth/storefront-client/limits.ts';
 import {
   channelRouteKeys,
@@ -316,4 +322,43 @@ it('declares no runtime variable that references its own name', () => {
       return separator > 0 && line.slice(separator + 1).includes(`\${${line.slice(0, separator)}}`);
     });
   expect(selfReferences).toEqual([]);
+});
+
+it('gives each owner its shared values in both processes and restricts worker-only and request-only values', () => {
+  for (const {
+    credentialVariables,
+    operatorValues,
+    requestServiceCredentialVariables = [],
+    unitId,
+    workerCredentialVariables = [],
+  } of OWNER_RUNTIME_CONFIGURATIONS) {
+    const shared = [
+      ...credentialVariables,
+      ...operatorValues.map(({ variable }) => variable),
+      ...(UNIT_RUNTIME_VALUES.find((unit) => unit.unitId === unitId)?.variables ?? []),
+    ];
+    const worker = [
+      ...workerCredentialVariables,
+      ...(WORKER_OPERATOR_VALUES.find((unit) => unit.unitId === unitId)?.variables ?? []),
+    ];
+    const data = {
+      [unitId]: Object.fromEntries(
+        [...shared, ...worker, ...requestServiceCredentialVariables].map((key) => [key, key]),
+      ),
+    };
+    const request = processEnvironment([unitId], data, {}).environment;
+    const host = processEnvironment(['outbox-worker-host', unitId], data, {}).environment;
+    for (const key of shared) {
+      expect(request[key]).toBe(key);
+      expect(host[key]).toBe(key);
+    }
+    for (const key of worker) {
+      expect(request[key]).toBeUndefined();
+      expect(host[key]).toBe(key);
+    }
+    for (const key of requestServiceCredentialVariables) {
+      expect(request[key]).toBe(key);
+      expect(host[key]).toBeUndefined();
+    }
+  }
 });

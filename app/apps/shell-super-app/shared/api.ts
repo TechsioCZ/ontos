@@ -68,6 +68,7 @@ import {
 } from '../api/symmy/demo-catalog-contract.ts';
 import { Schema } from 'effect';
 import { ShellAuthenticationApi as ShellBrowserApi } from './browser-api.ts';
+import { PublicMediaGroup } from './public-media-api.ts';
 
 // Every request, response and error shape below is a Schema.* value declared in `../api/symmy/*contract.ts`;
 // this module only wires those schemas to the Symmy routes.
@@ -318,6 +319,12 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
 
   // @ontos-core-action attach-tenant-theme
   .add(ShellBrowserApi.groups.coreActionAttachTenantTheme)
+
+  // @ontos-core-action grant-public-use
+  .add(ShellBrowserApi.groups.coreActionGrantPublicUse)
+
+  // @ontos-core-action revoke-public-use
+  .add(ShellBrowserApi.groups.coreActionRevokePublicUse)
   // @ontos-codesmith-core-action-server-api-groups:end
   .add(ShellBrowserApi.groups.coreMediaDownload)
   .add(ShellBrowserApi.groups.coreHostedOperations)
@@ -325,6 +332,8 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(ShellBrowserApi.groups.peopleAdministration)
   .add(ShellBrowserApi.groups.oauthConnectionsAdmin)
   .add(ShellBrowserApi.groups.coreMediaUpload)
+  // Published images (D27): the one anonymous Core Media route, checked by the public media boundary.
+  .add(PublicMediaGroup)
   .add(GatewayContextApiGroup)
   .add(ShellBrowserApi.groups.apiKeyGatewayRead)
   .add(ShellBrowserApi.groups.documentGateway)

@@ -15,7 +15,7 @@ const PHASE = 'config';
 const nonEmpty = Schema.String.check(Schema.isMinLength(1));
 const uuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 
-const ZeropsProjectIdSchema = nonEmpty.pipe(Schema.brand('ZeropsProjectId'));
+export const ZeropsProjectIdSchema = nonEmpty.pipe(Schema.brand('ZeropsProjectId'));
 const ProofPrincipalIdSchema = uuid.pipe(Schema.brand('ProofPrincipalId'));
 const ProofTenantIdSchema = uuid.pipe(Schema.brand('ProofTenantId'));
 const ProofLegalEntityIdSchema = uuid.pipe(Schema.brand('ProofLegalEntityId'));
@@ -133,7 +133,7 @@ type ReadOutcome<A> =
 const failed = (step: string, expected: string, path: string) =>
   record(check(PHASE, step, 'FAIL', { expected, fields: { path } }));
 
-const readJson = <A, I>(step: string, path: string, schema: Schema.Codec<A, I>, secret: boolean) =>
+export const readJson = <A, I>(step: string, path: string, schema: Schema.Codec<A, I>, secret: boolean) =>
   Effect.gen(function* readInput() {
     const fileSystem = yield* FileSystem.FileSystem;
     const info = yield* Effect.option(fileSystem.stat(path));

@@ -141,11 +141,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 54 operations whose answers all decode', () => {
+  it('states every endpoint fully, with 57 operations whose answers all decode', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(54);
+    expect(routes).toHaveLength(57);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 27, 2, 9, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 30, 2, 9, 7]);
     for (const path of [
       '/storefront/v1/pages',
       '/storefront/v1/product-details',
@@ -214,9 +214,7 @@ describe('a question is a POST read that answers 200 (ADR-0037, decision 8, prop
       expect(route.endpoint.method, route.id).toBe('POST');
       expect(route.endpoint.schemas.payload.length, route.id).toBeGreaterThan(0);
       expect(route.endpoint.schemas.query, route.id).toBeUndefined();
-      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(
-        route.id === 'search.list' ? ['guest', 'retail', 'b2b'] : ['guest', 'b2b'],
-      );
+      expect(route.endpoint.annotations.audience.actors, route.id).toStrictEqual(['guest', 'retail', 'b2b']);
       expect(statusesOf(route), route.id).toStrictEqual([200]);
       expect(declaresHeader(route, 'location'), route.id).toBe(false);
       expect(route.headers.has(storefrontHeaderNames.idempotencyKey), route.id).toBe(false);
@@ -293,7 +291,7 @@ describe('every change requires an Idempotency-Key, which is a 428', () => {
 
 describe('a read declares no ACTION_ code', () => {
   it('states no ACTION_ error code on any GET, and never a Replayed or revision refusal', () => {
-    expect(reads).toHaveLength(27);
+    expect(reads).toHaveLength(30);
     expect(reads.flatMap((route) => [...route.codes].filter((code) => code.startsWith('ACTION_')))).toStrictEqual([]);
     expect(reads.filter((route) => declaresHeader(route, 'idempotent-replayed')).map(({ id }) => id)).toStrictEqual([]);
   });
@@ -585,7 +583,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('declares Ontos-Customer-Session as required on every customer route, which the edge route table decides', () => {
     const publicRoutes = routes.filter((route) => ['publicAction', 'publicRead'].includes(edgeFormOf(route) ?? ''));
-    expect(publicRoutes).toHaveLength(16);
+    expect(publicRoutes).toHaveLength(19);
     expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
       idsOf(routes.filter((route) => !publicRoutes.includes(route))),
     );
@@ -607,7 +605,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
           parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
         ),
     );
-    expect(headerSchemas).toHaveLength(332);
+    expect(headerSchemas).toHaveLength(341);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 

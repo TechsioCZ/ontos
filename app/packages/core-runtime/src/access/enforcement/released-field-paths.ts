@@ -1,3 +1,4 @@
+import type { ReleasedFieldEntry } from './released-field-group-paths.ts';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Context, Effect } from 'effect';
 
@@ -54,31 +55,39 @@ const historicalParent = (parentKey: string) => sql`
     from releases join parents on parents.before_position is null or releases.position < parents.before_position
   )`;
 
-/** The groups to govern under this declaration, read through this executor; a release is global, so no scope is installed. */
-export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function* governByReleaseEffect(
-  executor: Pick<CoreDbExecutor, 'select'>,
+/**
+ * A release's entries in key order, by code point. After newest release first it makes the read's order
+ * total: the groups a parent governs come out the same whatever plan read them, and a page read that
+ * sorts its rows itself (`releasedGatesOf`) can sort them exactly the same way.
+ */
+export const releasedEntryOrder = sql`${accessCatalogEntries.capabilityKey} collate "C"`;
+
+/** One entry of a release as a governed read reads it, or none where the release holds nothing of the parent. */
+export interface ReleasedEntryRow {
+  readonly entry: ReleasedFieldEntry | null;
+  readonly snapshot: string;
+}
+
+/** What one parent's release rows decide: its governed groups, or a publication whose paths cannot be interpreted. */
+export type GovernedReleases =
+  | { readonly groups: readonly AccessFieldGroup[]; readonly kind: 'governed' }
+  | { readonly kind: 'unknown' };
+
+/**
+ * The groups to govern under this declaration for rows already read in `governByRelease`'s order
+ * (newest release first): the one decision of the release read, kept pure so a page of units decides
+ * from one read of the release history instead of one read each (`ReleasedSearchPathsService`).
+ */
+export const governedFromReleases = (
   parentKey: string,
   groups: readonly AccessFieldGroup[],
-) {
-  // The left join keeps the newest release visible even if it removed every group of
-  // this parent. A single statement gives current and historical paths one read point.
-  const rows = yield* executor
-    .select({ entry: reviewedEntryJson, snapshot: accessCatalogSnapshots.catalogSnapshotId })
-    .from(accessCatalogSnapshots)
-    .leftJoin(
-      accessCatalogEntries,
-      and(
-        eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
-        historicalParent(parentKey),
-      ),
-    )
-    .orderBy(desc(accessCatalogSnapshots.publishedAt), desc(accessCatalogSnapshots.catalogSnapshotId))
-    .pipe(Effect.mapError((cause) => readUnavailable(cause)));
+  rows: readonly ReleasedEntryRow[],
+): GovernedReleases => {
   const newest = rows[0]?.snapshot;
   // Before the first publication no release has named a path, so none can have been protected: the
   // declaration alone decides, and each declared group still rides its own access decision.
   if (newest === undefined) {
-    return groups;
+    return { groups, kind: 'governed' };
   }
   const current = rows.flatMap(({ entry, snapshot }) => (snapshot === newest && entry !== null ? [entry] : []));
   const governed = governedFieldGroups(parentKey, groups, current);
@@ -86,7 +95,7 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
   const historical: AccessFieldGroup[] = [];
   // The paths on R2 cannot prove which paths the same key governed on R1.
   if (rows.some(({ entry }) => entry !== null && entry.fields === undefined)) {
-    return yield* unknownReleasedFieldPaths();
+    return { kind: 'unknown' };
   }
   for (const { entry } of rows) {
     if (entry === null) {
@@ -110,7 +119,35 @@ export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function
   const aliasesOnly = [...unrecorded.values()].flatMap((entry) =>
     named.has(entry.key) ? [] : deletedGroup(entry, []),
   );
-  return markUnrecorded([...all, ...aliasesOnly], new Set(unrecorded.keys()));
+  return { groups: markUnrecorded([...all, ...aliasesOnly], new Set(unrecorded.keys())), kind: 'governed' };
+};
+
+/** The groups to govern under this declaration, read through this executor; a release is global, so no scope is installed. */
+export const governByRelease = Effect.fn('ReleasedFieldPaths.governed')(function* governByReleaseEffect(
+  executor: Pick<CoreDbExecutor, 'select'>,
+  parentKey: string,
+  groups: readonly AccessFieldGroup[],
+) {
+  // The left join keeps the newest release visible even if it removed every group of
+  // this parent. A single statement gives current and historical paths one read point.
+  const rows = yield* executor
+    .select({ entry: reviewedEntryJson, snapshot: accessCatalogSnapshots.catalogSnapshotId })
+    .from(accessCatalogSnapshots)
+    .leftJoin(
+      accessCatalogEntries,
+      and(
+        eq(accessCatalogEntries.catalogSnapshotId, accessCatalogSnapshots.catalogSnapshotId),
+        historicalParent(parentKey),
+      ),
+    )
+    .orderBy(
+      desc(accessCatalogSnapshots.publishedAt),
+      desc(accessCatalogSnapshots.catalogSnapshotId),
+      releasedEntryOrder,
+    )
+    .pipe(Effect.mapError((cause) => readUnavailable(cause)));
+  const governed = governedFromReleases(parentKey, groups, rows);
+  return governed.kind === 'unknown' ? yield* unknownReleasedFieldPaths() : governed.groups;
 });
 
 /** The same read over a Core database, as the seam a test may replace. */

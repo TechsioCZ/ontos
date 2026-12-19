@@ -66,7 +66,8 @@ const fixture = Effect.fnUntraced(function* fixture() {
   const ring = { activeKeyId: 'first', keys };
   const staff = scope('session');
   const guest = scope('api_key');
-  const proof = yield* issuePreviewAuthorization(request, staff).pipe(
+  // Issued for a staff member the gate does not allow to manage merchandising rules.
+  const proof = yield* issuePreviewAuthorization(request, staff, false).pipe(
     Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
   );
   return { guest, proof, request, ring, staff };
@@ -97,17 +98,48 @@ describe('Search preview authorization', () => {
         },
       });
       yield* Effect.gen(function* redeem() {
-        yield* verifyPreviewAuthorization(decoded.request, guest, decoded.proof);
+        const first = yield* verifyPreviewAuthorization(decoded.request, guest, decoded.proof);
         expect((yield* Effect.flip(verifyPreviewAuthorization(request, guest, proof))).code).toBe(
           'read_permission_denied',
         );
-        const next = yield* issuePreviewAuthorization(request, staff);
-        yield* verifyPreviewAuthorization(request, guest, next);
+        // The receipt carries the gate's answer about the merchandising rules, sealed for exactly that issuance.
+        const next = yield* issuePreviewAuthorization(request, staff, true);
+        const second = yield* verifyPreviewAuthorization(request, guest, next);
+        expect([first.namesMerchandisingRules, second.namesMerchandisingRules]).toEqual([false, true]);
         expect(HashSet.size(yield* Ref.get(consumed))).toBe(2);
       }).pipe(
         Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.provideService(GatewayAssertionRedemptionService, ledger),
       );
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect('binds the single-use receipt to the exact real signed-in selection', () =>
+    Effect.gen(function* selection() {
+      const { guest, request, ring, staff } = yield* fixture();
+      const discoveryProof = `ccc:discovery:v1:${'a'.repeat(16)}.${'q'.repeat(24)}`;
+      const retail = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+        ...request,
+        retail: { discoveryProof, marketId: 'online-cz' },
+      });
+      const issued = yield* issuePreviewAuthorization(retail, staff, false).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+      );
+      expect(Redacted.value(issued)).not.toContain(discoveryProof);
+      const changed = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+        ...retail,
+        retail: { ...retail.retail, marketId: 'other-market' },
+      });
+      const ledger = GatewayAssertionRedemptionService.of({ consume: () => Effect.void });
+      yield* verifyPreviewAuthorization(retail, guest, issued).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+        Effect.provideService(GatewayAssertionRedemptionService, ledger),
+      );
+      const refused = yield* verifyPreviewAuthorization(changed, guest, issued).pipe(
+        Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
+        Effect.provideService(GatewayAssertionRedemptionService, ledger),
+        Effect.flip,
+      );
+      expect(refused).toMatchObject({ code: 'read_permission_denied' });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('hides ledger outages and refuses completion at the exclusive deadline', () =>
@@ -145,9 +177,10 @@ describe('Search preview authorization', () => {
         Effect.provideService(PreviewKeys, { open: Effect.succeed(rotated) }),
         Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
       );
-      expect(Object.keys(verified)).toEqual([]);
-      expect(verified(DateTime.makeUnsafe(30_999))).toBe(true);
-      expect(verified(DateTime.makeUnsafe(31_000))).toBe(false);
+      expect(Object.keys(verified)).toEqual(['allowsReleaseAt', 'namesMerchandisingRules']);
+      expect(Object.keys(verified.allowsReleaseAt)).toEqual([]);
+      expect(verified.allowsReleaseAt(DateTime.makeUnsafe(30_999))).toBe(true);
+      expect(verified.allowsReleaseAt(DateTime.makeUnsafe(31_000))).toBe(false);
       keys.delete('first');
       expect(
         yield* Effect.flip(
@@ -202,7 +235,7 @@ describe('Search preview authorization', () => {
             const invalid = { ...ring, keys: new Map([['first', entry]]) };
             expect(
               yield* Effect.flip(
-                issuePreviewAuthorization(request, staff).pipe(
+                issuePreviewAuthorization(request, staff, false).pipe(
                   Effect.provideService(PreviewKeys, { open: Effect.succeed(invalid) }),
                 ),
               ),
@@ -294,9 +327,9 @@ describe('Search preview authorization', () => {
           verifyPreviewAuthorization(request, guest, noncanonical),
           verifyPreviewAuthorization(request, guest, Redacted.make(`${Redacted.value(proof)}=`)),
           verifyPreviewAuthorization(request, guest, Redacted.make('a'.repeat(1025))),
-          Effect.asVoid(issuePreviewAuthorization(request, unselected)),
-          Effect.asVoid(issuePreviewAuthorization(request, { ...staff })),
-          Effect.asVoid(issuePreviewAuthorization(request, guest)),
+          Effect.asVoid(issuePreviewAuthorization(request, unselected, false)),
+          Effect.asVoid(issuePreviewAuthorization(request, { ...staff }, false)),
+          Effect.asVoid(issuePreviewAuthorization(request, guest, false)),
           verifyPreviewAuthorization(request, guest, tampered),
           verifyPreviewAuthorization({ ...request, executionNonce: clientId }, guest, proof),
           verifyPreviewAuthorization({ ...request, intent: changed.intent }, guest, proof),
@@ -324,7 +357,7 @@ describe('Search preview authorization', () => {
       const missing = { ...ring, keys: new Map<string, Redacted.Redacted<CryptoKey>>() };
       expect(
         yield* Effect.flip(
-          issuePreviewAuthorization(request, staff).pipe(
+          issuePreviewAuthorization(request, staff, false).pipe(
             Effect.provideService(PreviewKeys, { open: Effect.succeed(missing) }),
           ),
         ),

@@ -35,7 +35,8 @@
     "communications": "http://localhost:4133/.well-known/ontos-module-manifest.json",
     "commerce-storefront-api": "http://localhost:4134/.well-known/ontos-module-manifest.json",
     "content": "http://localhost:4135/.well-known/ontos-module-manifest.json",
-    "commerce-search": "http://localhost:4136/.well-known/ontos-module-manifest.json"
+    "commerce-search": "http://localhost:4136/.well-known/ontos-module-manifest.json",
+    "channel-publication": "http://localhost:4137/.well-known/ontos-module-manifest.json"
   },
   "schemaVersion": 1,
   "environment": "development",
@@ -77,7 +78,8 @@
     "communications": 4133,
     "commerce-storefront-api": 4134,
     "content": 4135,
-    "commerce-search": 4136
+    "commerce-search": 4136,
+    "channel-publication": 4137
   },
   "manifests": {
     "assortment": "http://localhost:4104/mf-manifest.json",
@@ -1910,6 +1912,54 @@
           "buildMarker": "90b851d5528c0238"
         }
       }
+    },
+    "channel-publication": {
+      "apiBaseUrl": "http://localhost:4137/channel-publication-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/channel-publication",
+        "buildMarker": "4504cf492df49a68"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-channel-publication",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_CHANNEL_PUBLICATION",
+        "api": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+        },
+        "zephyr": {
+          "runtime": "api-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_CHANNEL_PUBLICATION_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_CHANNEL_PUBLICATION_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_CHANNEL_PUBLICATION_WORKER",
+          "serviceBindingEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_CHANNEL_PUBLICATION_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_CHANNEL_PUBLICATION_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalChannelPublicationBackend",
+        "manifestEnv": "VERTICAL_CHANNEL_PUBLICATION_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4137/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4137/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/channel-publication",
+          "buildMarker": "4504cf492df49a68"
+        }
+      }
     }
   },
   "apis": {
@@ -1948,6 +1998,7 @@
     "communications": "http://localhost:4133/communications-api",
     "commerce-storefront-api": "http://localhost:4134/commerce-storefront-api-api",
     "content": "http://localhost:4135/content-api",
-    "commerce-search": "http://localhost:4136/commerce-search-api"
+    "commerce-search": "http://localhost:4136/commerce-search-api",
+    "channel-publication": "http://localhost:4137/channel-publication-api"
   }
 }

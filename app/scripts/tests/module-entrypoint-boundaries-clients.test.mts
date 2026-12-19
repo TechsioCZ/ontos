@@ -256,27 +256,36 @@ for (const throughSymlink of [false, true]) {
   );
 }
 
-it.live(`checks actual Market typed client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
-  Effect.gen(function* actualMarketTypedClient() {
-    const root = yield* makeActualMarketClientFixture();
-    const file = 'verticals/commerce-market-catalog/src/api/commerce-market-catalog-client.ts';
-    const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
-    yield* write(root, file, `${original}\nexport const privateMarketClientCallable = () => 'private';\n`);
-    const consumer = 'apps/shell-super-app/src/market-client-consumer.ts';
-    yield* write(
-      root,
-      consumer,
-      "import { privateMarketClientCallable } from '@app/commerce-market-catalog/api/client';\n",
-    );
-    const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
-    expect(Exit.isFailure(result)).toBe(true);
-    if (Exit.isFailure(result)) {
-      const diagnostic = Cause.pretty(result.cause);
-      expect(diagnostic).toContain(consumer);
-      expect(diagnostic).toContain(file);
-    }
-  }),
-);
+for (const [name, source, allowed] of [
+  [
+    'actual public owner types',
+    "import type { EligibleMarketTuplesRequest, EligibleMarketTuplesResponse } from '@app/commerce-market-catalog/api/client';\n",
+    true,
+  ],
+  [
+    PRIVATE_COLOCATED_CALLABLE_CASE,
+    "import { privateMarketClientCallable } from '@app/commerce-market-catalog/api/client';\n",
+    false,
+  ],
+] as const) {
+  it.live(`checks actual Market typed client ${name}`, () =>
+    Effect.gen(function* actualMarketTypedClient() {
+      const root = yield* makeActualMarketClientFixture();
+      const file = 'verticals/commerce-market-catalog/src/api/commerce-market-catalog-client.ts';
+      const original = yield* Effect.promise(() => readFile(path.join(root, file), 'utf-8'));
+      yield* write(root, file, `${original}\nexport const privateMarketClientCallable = () => 'private';\n`);
+      const consumer = 'apps/shell-super-app/src/market-client-consumer.ts';
+      yield* write(root, consumer, source);
+      const result = yield* Effect.exit(checkModuleEntrypointBoundaries(root));
+      const diagnostic = Exit.isFailure(result) ? Cause.pretty(result.cause) : name;
+      if (Exit.isFailure(result)) {
+        expect(diagnostic).toContain(consumer);
+        expect(diagnostic).toContain(file);
+      }
+      expect(Exit.isSuccess(result), diagnostic).toBe(allowed);
+    }),
+  );
+}
 
 it.live(`checks actual Privacy client ${PRIVATE_COLOCATED_CALLABLE_CASE}`, () =>
   Effect.gen(function* actualPrivacyClientPublication() {

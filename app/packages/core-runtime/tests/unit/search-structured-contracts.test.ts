@@ -352,11 +352,11 @@ it('preserves canonical digest bytes across escaped keys, controls, surrogate pa
   expect(coreSearchStableJson({ 'a"b': [binding.query] })).toBe(String.raw`{"a\"b":["Žlutý \"slon\"\\"]}`);
 });
 
-it('the profile rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
+it('the profile accepts an empty role list and rejects duplicate roles, duplicate metrics and unknown weight classes', () => {
   const decode = Schema.decodeUnknownResult(CoreSearchStructuredProfileSchema, { onExcessProperty: 'error' });
   expect(Result.isSuccess(decode(profileInput))).toBe(true);
+  expect(Result.isSuccess(decode({ ...profileInput, roles: [] }))).toBe(true);
   const rejected = [
-    { ...profileInput, roles: [] },
     { ...profileInput, roles: [titleRole, titleRole] },
     { ...profileInput, roles: [{ key: 'title', typo: true, weightClass: 'E' }] },
     { ...profileInput, roles: [{ key: 'Title', typo: true, weightClass: 'A' }] },
@@ -571,7 +571,7 @@ it('an invalid structured registration refuses every document', () => {
   // A registration literal is typed, not decoded: the schema filters are enforced on first use.
   const unchecked: readonly CoreSearchStructuredProfile[] = [
     { ...profile, metrics: ['price', 'price'] },
-    { ...profile, roles: [profile.roles[0], profile.roles[0]] },
+    { ...profile, roles: [titleRole, titleRole] },
     { ...profile, analyzer: { identity: morphologyIdentity, kind: 'morphology' }, language: 'en' },
   ];
   expect(
@@ -753,9 +753,16 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
       },
     },
     { ...browse, lexical: { ...lexical, query: 'x'.repeat(201) }, order: relevance },
-    // One filter and one count request per facet, per (facet, unit) and per metric.
+    // One filter per facet and per metric; one count request per facet, per (facet, unit) and per metric.
     { ...browse, filters: [browse.filters[0], browse.filters[0]] },
     { ...browse, counts: [browse.counts[0], browse.counts[0]] },
+    {
+      ...browse,
+      filters: [
+        { facet: 'length', kind: 'range', max: { inclusive: false, value: '70' }, unit: 'cm' },
+        { facet: 'length', kind: 'range', max: { inclusive: false, value: '30' }, unit: 'in' },
+      ],
+    },
     { ...browse, filters: [{ facet: 'color', kind: 'terms', values: [] }] },
     { ...browse, filters: [{ facet: 'length', kind: 'range', min: { inclusive: true, value: '6e1' }, unit: 'cm' }] },
     { ...browse, counts: [{ facet: 'color', kind: 'terms', limit: 501 }] },
@@ -783,14 +790,14 @@ it('a page request is browse, text or code, and relevance needs text or codes', 
       }),
     ),
   ).toBe(true);
-  // The same facet in two units is two independent ranges.
+  // A count reads one stored unit, so two counts on one facet in different units are independent.
   expect(
     Result.isSuccess(
       decodeRequest({
         ...browse,
-        filters: [
-          { facet: 'length', kind: 'range', max: { inclusive: false, value: '70' }, unit: 'cm' },
-          { facet: 'length', kind: 'range', max: { inclusive: false, value: '30' }, unit: 'in' },
+        counts: [
+          { buckets: ['60', '70'], facet: 'length', kind: 'range', unit: 'cm' },
+          { facet: 'length', kind: 'range', unit: 'mm' },
         ],
       }),
     ),

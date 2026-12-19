@@ -93,6 +93,7 @@ import {
   discoveryUnitBindings,
   gatewayAssertionRedemptions,
   productInventoryEpochs,
+  publicationSourceEpochs,
   searchSourceEpochs,
   searchSourceImpacts,
   standardSymbolConversions,
@@ -348,6 +349,7 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     const runtimeRole = sql.identifier(bootstrap.database.runtimeRole);
     const readOnlyTenantTables: readonly (typeof tenantTables)[number][] = [
       productInventoryEpochs,
+      publicationSourceEpochs,
       searchSourceEpochs,
       searchSourceImpacts,
     ];
@@ -396,7 +398,7 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
     select count(*)::integer as tables,
       count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
       count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs',
-        'search_source_epochs','search_source_impacts','discovery_field_grants',
+        'publication_source_epochs','search_source_epochs','search_source_impacts','discovery_field_grants',
         'discovery_localized_labels','discovery_unit_bindings','standard_symbol_conversions') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'SELECT') and
         has_table_privilege(${bootstrap.database.runtimeRole},c.oid,'INSERT') and
@@ -422,7 +424,7 @@ const grantCatalogRuntimeAccess = Effect.fn('MediaOrdering.grantCatalogRuntimeAc
           'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))) as valid
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='catalog' and c.relkind='r' and c.relname in
-        ('product_inventory_epochs','search_source_epochs','search_source_impacts')`;
+        ('product_inventory_epochs','publication_source_epochs','search_source_epochs','search_source_impacts')`;
     yield* requireCondition(inventory !== undefined && inventory.valid, 'owned-catalog-epochs-read-only');
     const [decisions] = yield* client<{ valid: boolean }>`select
       (count(*) = ${appendOnlyTenantTables.length} and bool_and(

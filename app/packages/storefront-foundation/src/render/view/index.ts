@@ -6,6 +6,7 @@ export {
   changeQuantity,
   INITIAL_QUANTITY,
   initialSelection,
+  openChoice,
   PurchaseStatusSchema,
   purchaseStatus,
   receive,
@@ -50,4 +51,7 @@ export type {
   RenderTableColumn,
   RenderTableRow,
   RenderVariant,
+  RenderVariantAxis,
+  RenderVariantAxisItem,
+  RenderVariantAxisValue,
 } from './page-view.ts';

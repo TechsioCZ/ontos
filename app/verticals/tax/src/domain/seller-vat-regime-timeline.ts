@@ -1,4 +1,4 @@
-import { DateTime, Order, Schema } from 'effect';
+import { DateTime, Option, Order, Schema } from 'effect';
 
 import { SellerVatRegimeDeclarationRevisionRefSchema } from '../../shared/domain/tax-kernel/seller-vat-regime.ts';
 import type {
@@ -78,6 +78,17 @@ export const liveLaterRevisions = (
       ),
   );
 };
+
+/** The first instant after `instant` at which an already declared revision takes over; absent when none is scheduled. */
+export const nextSellerVatRegimeChange = (
+  revisions: readonly SellerVatRegimeDeclarationRevision[],
+  instant: DateTime.Utc,
+): Option.Option<DateTime.Utc> =>
+  Option.fromUndefinedOr(
+    liveLaterRevisions(revisions, instant)
+      .map(({ effectiveFrom }) => effectiveFrom)
+      .toSorted(DateTime.Order)[0],
+  );
 
 export interface SellerVatRegimeDeclarationRequest {
   readonly confirmReplacesScheduled: boolean;

@@ -1229,6 +1229,38 @@ export const mediaLinks = coreSchema.table(
   ],
 );
 
+/**
+ * A Tenant's explicit, revocable grant that one confirmed Media Asset may be read by anyone (D27, #1722, #1730).
+ * `publicId` is the only thing an anonymous reader names; a revoked id is never given out again.
+ */
+export const mediaPublicGrants = coreSchema.table(
+  'media_public_grants',
+  {
+    publicId: uuid('public_id').primaryKey(),
+    tenantId: tenantId(),
+    mediaAssetId: mediaAssetId(),
+    /** The Storefront Application of the grant; empty publishes the image for every application of the Tenant. */
+    storefrontApplicationId: uuid('storefront_application_id'),
+    grantedByPrincipalId: optionalPrincipalId('granted_by_principal_id'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).defaultNow().notNull(),
+    revokedByPrincipalId: optionalPrincipalId('revoked_by_principal_id'),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('core_media_public_grants_current_uk')
+      .on(table.tenantId, table.mediaAssetId)
+      .where(sql`${table.revokedAt} is null and ${table.storefrontApplicationId} is null`),
+    uniqueIndex('core_media_public_grants_current_application_uk')
+      .on(table.tenantId, table.mediaAssetId, table.storefrontApplicationId)
+      .where(sql`${table.revokedAt} is null and ${table.storefrontApplicationId} is not null`),
+    foreignKey({
+      columns: [table.tenantId, table.mediaAssetId],
+      foreignColumns: [mediaAssets.tenantId, mediaAssets.mediaAssetId],
+      name: 'core_media_public_grants_tenant_asset_fk',
+    }).onDelete('restrict'),
+  ],
+);
+
 export const evidenceReferences = coreSchema.table(
   'evidence_references',
   {
@@ -3221,6 +3253,7 @@ export const CORE_TABLE_INVENTORY = [
   'media_assets',
   'media_asset_renditions',
   'media_links',
+  'media_public_grants',
   'evidence_references',
   'search_index_entries',
   'search_projection_generations',
@@ -3278,6 +3311,7 @@ export const coreDatabaseSchema = {
   mediaAssets,
   mediaLinks,
   oauthConnectionGrants,
+  mediaPublicGrants,
   outboxAttempts,
   outboxDeliveries,
   outboxDeliveryResolutions,
@@ -3367,6 +3401,7 @@ export const CORE_TABLES = [
   mediaAssets,
   mediaAssetRenditions,
   mediaLinks,
+  mediaPublicGrants,
   evidenceReferences,
   searchIndexEntries,
   searchDerivedRepairJobs,

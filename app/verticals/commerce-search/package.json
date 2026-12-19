@@ -13,6 +13,8 @@
     "./api/search-configuration-capabilities-client": "./src/api/search-configuration-capabilities-client.ts",
     "./api/search-configuration-current": "./shared/apis/search-configuration-current.ts",
     "./api/search-configuration-current-client": "./src/api/search-configuration-current-client.ts",
+    "./api/search-configuration-readiness": "./shared/apis/search-configuration-readiness.ts",
+    "./api/search-configuration-readiness-client": "./src/api/search-configuration-readiness-client.ts",
     "./api/search-configuration-revisions": "./shared/apis/search-configuration-revisions.ts",
     "./api/search-configuration-revisions-client": "./src/api/search-configuration-revisions-client.ts",
     "./api/search-projection-status": "./shared/apis/search-projection-status.ts",

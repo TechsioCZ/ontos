@@ -20,7 +20,11 @@ import {
 } from '@app/core-runtime/access/enforcement';
 import type {
   AccessDecisionService,
+  OtherReadGates,
+  ReleasedSearchGates,
   ReleasedSearchPathsService,
+  ReleasedSearchUnit,
+  ReleasedSearchUnitGates,
   TestGateAnswer,
 } from '@app/core-runtime/access/enforcement';
 import type {
@@ -484,14 +488,101 @@ const onlyActive = (...active: readonly string[]): ModuleStates => {
   };
 };
 
-/** The release seam of a scenario; without releases of its own, no other read ever gated anything. */
+/**
+ * The release seam of a scenario; without releases of its own, no other read ever gated anything. A
+ * scenario may replace the page read itself, to answer what a broken one would.
+ */
 type ReleaseDouble = Pick<ReleasedSearchPathsService, 'governed'> &
-  Partial<Pick<ReleasedSearchPathsService, 'otherReadGates'>>;
+  Partial<Pick<ReleasedSearchPathsService, 'gatesOf' | 'otherReadGates'>>;
 
-const currentFieldPaths: ReleasedSearchPathsService = {
+const NO_OTHER_READS: OtherReadGates = { everyField: false, paths: [] };
+
+const currentFieldPaths: ReleaseDouble = {
   governed: (_parent, groups) => Effect.succeed(groups),
-  otherReadGates: () => Effect.succeed({ everyField: false, paths: [] }),
+  otherReadGates: () => Effect.succeed(NO_OTHER_READS),
 };
+
+/** What a world counted of the release history: one per statement the production seam would send. */
+interface ReleaseCounts {
+  releaseReads: number;
+}
+
+/** The other-read gates of a scenario's double, or the none its absent answer stands for. */
+const otherReadsOf = (double: ReleaseDouble) => double.otherReadGates ?? (() => Effect.succeed(NO_OTHER_READS));
+
+/** A unit's own governed read: its groups, or the refusal of a publication whose paths cannot be read. */
+const governedOrUnknown = (double: ReleaseDouble, { groups, unit }: ReleasedSearchUnit) =>
+  double.governed(unit.parentKey, groups).pipe(
+    Effect.map((governed) => ({ governed, kind: 'governed' as const })),
+    Effect.catchIf(
+      (error) => error.unknownFieldMapping === true,
+      (refusal) => Effect.succeed({ kind: 'unknown' as const, refusal }),
+    ),
+  );
+
+/**
+ * The page read over a scenario's own per-unit answers, as the production seam reads: ONE statement of
+ * the page's own gates, then ONE of the other reads of the units whose own history could be read. Any
+ * other failure refuses the whole page; a unit the read was not asked about is refused, never open.
+ */
+const pageOfReleases = (counts: ReleaseCounts, double: ReleaseDouble) =>
+  Effect.fnUntraced(function* readPage(units: readonly ReleasedSearchUnit[]) {
+    counts.releaseReads += units.length === 0 ? 0 : 1;
+    const own = yield* Effect.forEach(
+      units,
+      (asked) => governedOrUnknown(double, asked).pipe(Effect.map((answer) => [asked, answer] as const)),
+      { concurrency: 1 },
+    );
+    const known = own.flatMap(([asked, answer]) =>
+      answer.kind === 'governed' ? [[asked, answer.governed] as const] : [],
+    );
+    counts.releaseReads += known.length === 0 ? 0 : 1;
+    const gates = new Map(
+      yield* Effect.forEach(
+        known,
+        ([asked, governed]) =>
+          otherReadsOf(double)(asked.unit).pipe(
+            Effect.map((otherReads): readonly [ReleasedSearchUnit, ReleasedSearchUnitGates] => [
+              asked,
+              { governed, otherReads },
+            ]),
+          ),
+        { concurrency: 1 },
+      ),
+    );
+    const unknown = new Map(
+      own.flatMap(([asked, answer]) => (answer.kind === 'unknown' ? [[asked, answer.refusal] as const] : [])),
+    );
+    const answerOf: ReleasedSearchGates = (asked) => {
+      const answer = gates.get(asked);
+      return answer === undefined
+        ? Effect.fail(unknown.get(asked) ?? accessDecisionUnavailable('The page read was not asked about this unit'))
+        : Effect.succeed(answer);
+    };
+    return answerOf;
+  });
+
+/** The release seam over a scenario's own per-unit answers, counting the statements the production seam sends. */
+const releaseSeam = (
+  counts: ReleaseCounts,
+  doubleOf: () => ReleaseDouble = () => currentFieldPaths,
+): ReleasedSearchPathsService => ({
+  gatesOf: (units, transaction) =>
+    Effect.suspend(() => {
+      const double = doubleOf();
+      return double.gatesOf === undefined ? pageOfReleases(counts, double)(units) : double.gatesOf(units, transaction);
+    }),
+  governed: (parent, groups, transaction) =>
+    Effect.suspend(() => {
+      counts.releaseReads += 1;
+      return doubleOf().governed(parent, groups, transaction);
+    }),
+  otherReadGates: (unit, _transaction) =>
+    Effect.suspend(() => {
+      counts.releaseReads += 1;
+      return otherReadsOf(doubleOf())(unit);
+    }),
+});
 
 /** What a scenario replaces in the recording world: the gate, the catalog, the module states or Core's page. */
 interface WorldOptions {
@@ -517,7 +608,7 @@ const recordingWorld = (
     moduleStates = allActive,
     queryReferencePage = store.queryReferencePage,
   } = options;
-  const counts = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
+  const counts = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0, releaseReads: 0 };
   const gate = makeTestAccessDecision({ answers });
   const { listMany } = options.access ?? gate;
   const access: Pick<AccessDecisionService, 'listMany'> = {
@@ -545,7 +636,7 @@ const recordingWorld = (
         }),
     },
     release: ontosSearchRelease,
-    releasedFieldPaths: { ...currentFieldPaths, ...options.releasedFieldPaths },
+    releasedFieldPaths: releaseSeam(counts, () => options.releasedFieldPaths ?? currentFieldPaths),
   });
   const pages = makeOntosSearchPages({ forTenant: () => Effect.succeed(corpus) });
   const search = {
@@ -606,7 +697,13 @@ it.effect('staff search returns only caller-visible Party and Catalog hits in on
     expect(hitIds(response.results)).toEqual(['party-mine', 'product-visible']);
     expect(response.total).toBe(2);
     expect(response.results.every(({ ref }) => ref.tenantId === tenantId)).toBe(true);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(world.counts).toEqual({
+      accessDecisions: 1,
+      moduleStateStatements: 1,
+      pageStatements: 1,
+      // ONE statement pair for the page's release history, whatever the unit count.
+      releaseReads: 2,
+    });
     // The one batched decision asked every searchable unit's own list read, in the selected company.
     expect(
       world.gate.askedLists.map(({ carrier }) => carrier.accessDeclaration?.key ?? '').toSorted(compareCoreSearchText),
@@ -622,6 +719,34 @@ it.effect('staff search returns only caller-visible Party and Catalog hits in on
     expect(response.reports).toEqual([]);
     expect(response.partial).toBe(false);
     expect(ontosSearchReadResult(response).evidence).toEqual({ resultCount: 2 });
+  }),
+);
+
+it.effect('one admission reads the release history once for its whole page, never once per unit', () =>
+  Effect.gen(function* oneReleaseReadPerPage() {
+    const store = yield* staffCorpus;
+    const unitsAsked = (world: ReturnType<typeof recordingWorld>) =>
+      new Set(world.gate.askedLists.map(({ carrier }) => carrier.accessDeclaration?.key ?? '')).size;
+    const twoUnits = recordingWorld(store, allowedLists);
+    yield* discover(twoUnits, scope, QUERY);
+    const threeUnits = recordingWorld(store, allowedLists, { catalog: tenantScopedCatalog });
+    yield* discover(threeUnits, scope, QUERY);
+    // The second catalog indexes one more unit, and asks the gate about more distinct list reads.
+    expect(unitsAsked(threeUnits)).toBeGreaterThan(unitsAsked(twoUnits));
+    // Yet each admission reads the release history in the same TWO statements: own gates, other reads.
+    expect([twoUnits.counts.releaseReads, threeUnits.counts.releaseReads]).toEqual([2, 2]);
+    expect(twoUnits.counts).toEqual({
+      accessDecisions: 1,
+      moduleStateStatements: 1,
+      pageStatements: 1,
+      releaseReads: 2,
+    });
+    expect(threeUnits.counts).toEqual({
+      accessDecisions: 1,
+      moduleStateStatements: 1,
+      pageStatements: 1,
+      releaseReads: 2,
+    });
   }),
 );
 
@@ -675,7 +800,7 @@ it.effect('a caller predicate the unit cannot evaluate is reported, not widened'
       },
     ]);
     expect(response.partial).toBe(true);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1, releaseReads: 2 });
   }),
 );
 
@@ -689,7 +814,7 @@ it.effect('without a selected company a company-required unit is neither asked, 
 
     expect(response).toEqual({ partial: false, reports: [], results: [], total: 0 });
     expect(world.gate.askedLists).toEqual([]);
-    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0 });
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0, releaseReads: 2 });
   }),
 );
 
@@ -702,7 +827,7 @@ it.effect('a blank query and a Party-only filter cost nothing', () =>
     expect(blank).toEqual({ partial: false, reports: [], results: [], total: 0 });
     const refused = yield* world.search.search({ now, scope }, { query: QUERY, role: 'CUSTOMER' }).pipe(Effect.flip);
     expect(refusalCode(refused)).toBe('filter');
-    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 });
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0, releaseReads: 0 });
   }),
 );
 
@@ -737,7 +862,12 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
     const companyResponse = yield* discover(companyWorld, scope, QUERY);
     expect(hitIds(companyResponse.results)).toEqual(['content-tenant', 'party-mine', 'product-visible']);
     expect(companyResponse.total).toBe(3);
-    expect(companyWorld.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(companyWorld.counts).toEqual({
+      accessDecisions: 1,
+      moduleStateStatements: 1,
+      pageStatements: 1,
+      releaseReads: 2,
+    });
     // A refused tenant-wide decision shows no entry without a company.
     const deniedWorld = recordingWorld(
       store,
@@ -748,7 +878,7 @@ it.effect('a tenant-scoped unit is searched under its tenant-wide decision, with
   }),
 );
 
-const NO_COST = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0 };
+const NO_COST = { accessDecisions: 0, moduleStateStatements: 0, pageStatements: 0, releaseReads: 0 };
 
 it.effect('explicit filters are refused unread, while filter-like query text is searched', () =>
   Effect.gen(function* explicitFiltersOnly() {
@@ -764,7 +894,12 @@ it.effect('explicit filters are refused unread, while filter-like query text is 
     for (const query of queries) {
       expect((yield* discover(world, scope, `kancelar ${query}`)).results).toEqual([]);
     }
-    expect(world.counts).toEqual({ accessDecisions: 5, moduleStateStatements: 5, pageStatements: 5 });
+    expect(world.counts).toEqual({
+      accessDecisions: 5,
+      moduleStateStatements: 5,
+      pageStatements: 5,
+      releaseReads: 10,
+    });
   }),
 );
 
@@ -774,7 +909,12 @@ it.effect('an access answer Core Access cannot give makes the discovery unavaila
     const world = recordingWorld(store, { ...allowedLists, [CATALOG_LIST]: { outcome: 'UNAVAILABLE' } });
     const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
     expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 0 });
+    expect(world.counts).toEqual({
+      accessDecisions: 1,
+      moduleStateStatements: 1,
+      pageStatements: 0,
+      releaseReads: 2,
+    });
   }),
 );
 
@@ -863,7 +1003,32 @@ it.effect('a release lookup failure makes discovery unavailable without querying
     });
     const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
     expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(failure).toMatchObject({ cause: { kind: 'AccessDecisionUnavailable' } });
     expect(world.counts.pageStatements).toBe(0);
+  }),
+);
+
+/** A page read that answers only the unit of this list read, as a read missing another unit's rows would. */
+const answeredOnly =
+  (parentKey: string): ReleasedSearchGates =>
+  ({ groups, unit }) =>
+    unit.parentKey === parentKey
+      ? Effect.succeed({ governed: groups, otherReads: NO_OTHER_READS })
+      : Effect.fail(accessDecisionUnavailable('The release rows do not match the questions they answer'));
+
+it.effect('a page read that cannot answer one unit refuses the discovery as a failed read does', () =>
+  Effect.gen(function* unansweredUnit() {
+    const world = recordingWorld(yield* staffCorpus, allowedLists, {
+      releasedFieldPaths: {
+        ...currentFieldPaths,
+        gatesOf: () => Effect.succeed(answeredOnly(CATALOG_LIST)),
+      },
+    });
+    const failure = yield* discover(world, scope, QUERY).pipe(Effect.flip);
+    // Never a unit searched without its gates, nor one silently withheld: the same refusal, before any page.
+    expect(Schema.is(ShellProviderUnavailableError)(failure)).toBe(true);
+    expect(failure).toMatchObject({ cause: { kind: 'AccessDecisionUnavailable' } });
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0, releaseReads: 0 });
   }),
 );
 
@@ -876,7 +1041,7 @@ it.effect('a module without a tenant state record is hidden, not an authorizatio
     const response = yield* discover(world, scope, QUERY);
     expect(response.results).toEqual([]);
     expect(response.total).toBe(0);
-    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0 });
+    expect(world.counts).toEqual({ accessDecisions: 0, moduleStateStatements: 1, pageStatements: 0, releaseReads: 0 });
   }),
 );
 
@@ -912,7 +1077,7 @@ it.effect('interrupting a discovery cancels its in-flight Core page', () =>
     yield* Fiber.interrupt(fiber);
     expect(yield* Deferred.isDone(cancelled)).toBe(true);
     expect(Exit.hasInterrupts(yield* Fiber.join(fiber).pipe(Effect.exit))).toBe(true);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1, releaseReads: 2 });
   }),
 );
 
@@ -1320,7 +1485,12 @@ it.effect(
         `${CONTENT}:exact-lookup-only`,
       ]);
       expect(reported.partial).toBe(true);
-      expect(companyOnly.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+      expect(companyOnly.counts).toEqual({
+        accessDecisions: 1,
+        moduleStateStatements: 1,
+        pageStatements: 1,
+        releaseReads: 2,
+      });
       // Denied in both contexts: no report and no partial answer.
       const denied = recordingWorld(store, {}, { access: scopedGate(party, party), catalog: optionalExactCatalog });
       const unreported = yield* discover(denied, scope, QUERY);
@@ -1502,7 +1672,7 @@ it.effect('a typeahead prefix suggests only caller-visible hits in one decision 
     const answer = yield* world.search.suggest({ now, scope }, 'kanc');
 
     expect(hitIds(answer.suggestions)).toEqual(['party-mine', 'product-visible']);
-    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1 });
+    expect(world.counts).toEqual({ accessDecisions: 1, moduleStateStatements: 1, pageStatements: 1, releaseReads: 2 });
     expect(ontosSearchSuggestionsReadResult(answer).evidence).toEqual({ resultCount: 2 });
   }),
 );
@@ -1749,6 +1919,8 @@ interface FastWorldState {
   generation: number;
   /** Core pages and suggestions read, warm or cold. */
   pages: number;
+  /** Release statements the admission sent: two per page, whatever the unit count. */
+  releaseReads: number;
   /** Warm evidence settlements attempted, refused ones included. */
   settles: number;
 }
@@ -1764,7 +1936,15 @@ const fastWorld = (
   catalog: OntosSearchAdmissionDependencies['catalog'] = installedCatalog,
 ) => {
   const evidence: StaffSearchEvidenceRow[] = [];
-  const state: FastWorldState = { answers: allowedLists, decisions: 0, evidence, generation: 1, pages: 0, settles: 0 };
+  const state: FastWorldState = {
+    answers: allowedLists,
+    decisions: 0,
+    evidence,
+    generation: 1,
+    pages: 0,
+    releaseReads: 0,
+    settles: 0,
+  };
   let release: ReleaseDouble = currentFieldPaths;
   let publication = 0;
   const digest = () => `${state.generation}:${publication}`;
@@ -1780,10 +1960,7 @@ const fastWorld = (
     catalog,
     moduleStates: allActive,
     release: ontosSearchRelease,
-    releasedFieldPaths: {
-      ...currentFieldPaths,
-      governed: (parent, groups) => release.governed(parent, groups),
-    },
+    releasedFieldPaths: releaseSeam(state, () => release),
   });
   const pages = makeOntosSearchPages({
     forTenant: () =>
@@ -1892,8 +2069,9 @@ it.effect('a warm search answers what the cold read answers, without asking the 
     expect(world.state.decisions).toBe(1);
     const warm = yield* world.search({ query: QUERY });
     const warmSuggestions = yield* world.search({ purpose: 'suggestions', query: 'kanc' });
-    // Kept: the warm searches asked the engine nothing and wrote one evidence row each.
+    // Kept: the warm searches asked the engine nothing, read no release and wrote one evidence row each.
     expect(world.state.decisions).toBe(1);
+    expect(world.state.releaseReads).toBe(2);
     expect(world.state.evidence.map(({ resultCount }) => resultCount)).toEqual([
       resultsOf(warm).length,
       resultsOf(warmSuggestions).length,

@@ -33,6 +33,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'catalog-media-content': () => import('./src/api/catalog-media-content-client.ts'),
       'catalog-media-current': () => import('./src/api/catalog-media-current-client.ts'),
       'catalog-product-inventory': () => import('@app/catalog-selection-contracts/catalog-product-inventory/client'),
+      'catalog-publication-source': () => import('@app/catalog-selection-contracts/catalog-publication-source/client'),
       'catalog-retail-search-pricing': () =>
         import('@app/catalog-selection-contracts/catalog-retail-search-pricing/client'),
       'catalog-search-currentness': () => import('@app/catalog-selection-contracts/catalog-search-currentness/client'),
@@ -42,6 +43,7 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'catalog-source-product-page': () => import('./src/api/catalog-source-product-page-client.ts'),
       'catalog-source-products': () => import('./src/api/catalog-source-products-client.ts'),
       'catalog-source-resolution': () => import('./src/api/catalog-source-resolution-client.ts'),
+      'catalog-tax-category': () => import('@app/catalog-selection-contracts/catalog-tax-category/client'),
       'change-local-override-recovery': () => import('./src/api/change-local-override-recovery-client.ts'),
       'change-product-manufacturer-recovery': () => import('./src/api/change-product-manufacturer-recovery-client.ts'),
       'change-product-relationship-recovery': () => import('./src/api/change-product-relationship-recovery-client.ts'),
@@ -165,6 +167,9 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'selection-stock-meaning': () => import('@app/catalog-customer-product-contracts/selection-stock-meaning/client'),
       'set-composition-current': () => import('./src/api/set-composition-current-client.ts'),
       'set-composition-history': () => import('./src/api/set-composition-history-client.ts'),
+      'set-package-option-name-recovery': () => import('./src/api/set-package-option-name-recovery-client.ts'),
+      'set-package-option-tax-category-recovery': () =>
+        import('./src/api/set-package-option-tax-category-recovery-client.ts'),
       'set-product-attribute-values-recovery': () =>
         import('./src/api/set-product-attribute-values-recovery-client.ts'),
       'set-product-brand-recovery': () => import('./src/api/set-product-brand-recovery-client.ts'),

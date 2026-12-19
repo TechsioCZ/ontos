@@ -17,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Deferred, Effect, Fiber, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -31,10 +31,17 @@ import {
   commerceSearchCapabilityStates,
 } from '../../src/capabilities/registry.ts';
 import { buildRequestedLanes, chooseLane } from '../../src/projection/lane-build/build.ts';
-import type { ClaimedLane, LaneBuildPorts, LaneClaim, LaneTarget } from '../../src/projection/lane-build/build.ts';
+import type {
+  ClaimedLane,
+  LaneBuildPorts,
+  LaneClaim,
+  LanePromotion,
+  LaneTarget,
+} from '../../src/projection/lane-build/build.ts';
+import { BUSINESS_DEFAULTS_VERSION } from '../../src/configuration/policy/defaults.ts';
 import { FacetMappingOptionsSchema } from '../../src/facets/evidence.ts';
-import { decodeLaneWork } from '../../src/projection/lane-build/descriptor.ts';
-import type { LaneDescriptor, LaneWork } from '../../src/projection/lane-build/descriptor.ts';
+import { decodeLaneWork, laneMerchandisingHorizons } from '../../src/projection/lane-build/descriptor.ts';
+import type { LaneDescriptor, LaneWork, LaneWorkLane } from '../../src/projection/lane-build/descriptor.ts';
 import { deliveryLaneBuildPorts } from '../../src/projection/lane-build/live.ts';
 import type { CounterpartyDiscoverySources } from '../../src/projection/owner-sources/counterparty.ts';
 import { catchUpStep, reconcileStep, recoverStep } from '../../src/projection/lane-build/maintenance.ts';
@@ -158,6 +165,7 @@ const fakePorts = (
     readonly claim?: (target: LaneTarget) => LaneClaim;
     readonly failSlice?: string;
     readonly outcome?: 'ABANDONED' | 'ACTIVATED' | 'DEFERRED';
+    readonly promotion?: LanePromotion;
   },
 ): LaneBuildPorts<InstanceType<typeof CoreSearchProjectionUnavailable>> => ({
   build: (claim: ClaimedLane) =>
@@ -200,7 +208,7 @@ const fakePorts = (
   promote: (promoted) =>
     Effect.sync(() => {
       options.calls.push(['promote', promoted.laneId]);
-      return true;
+      return options.promotion ?? 'SERVING';
     }),
   readWork: Effect.succeed(work),
 });
@@ -402,6 +410,106 @@ it.effect('nothing is started after the turn deadline', () =>
   }),
 );
 
+/** The sealed lane of the enrolled slice, not promoted yet. */
+const sealedPlannedLane = fixtureSlices(lane({ laneId: plannedLaneId, state: 'VERIFIED' })).pipe(
+  Effect.flatMap(({ serving }) => {
+    const [sealed] = serving.lanes;
+    return sealed === undefined ? Effect.die('The fixture has a lane') : Effect.succeed(sealed);
+  }),
+);
+
+/*
+ * A group unit that does not serve yet holds a lane's promotion back (D26 section 4), but never the runner: the turn
+ * is not pending (no short wake), a REBUILD whose lane is sealed is finished, and the promotion is tried again at the
+ * seller's ordinary wakes, which also retry the group build, until the unit serves.
+ */
+it.effect('a lane that waits for its group units leaves the turn idle, finishes its REBUILD and promotes later', () =>
+  Effect.gen(function* waitsForGroupUnits() {
+    const { planned, work } = yield* fixtureSlices();
+    const acknowledged: string[] = [];
+    const calls: Call[] = [];
+    const rebuild = {
+      ...deadline,
+      completeRebuild: (ids: readonly string[]) =>
+        Effect.sync(() => {
+          acknowledged.push(...ids);
+        }),
+      requests: [request('REBUILD')],
+    };
+    expect(
+      yield* buildRequestedLanes(fakePorts({ ...work, slices: [planned] }, { calls, promotion: 'WAITING' }), rebuild),
+    ).toEqual({ pending: false });
+    expect(calls).toEqual([
+      ['describe', plannedSliceId],
+      ['claim', `${plannedSliceId}:true`],
+      ['build', plannedSliceId],
+      ['promote', plannedLaneId],
+    ]);
+    expect(acknowledged).toEqual([requestId]);
+
+    // Each later wake retries only the promotion of the sealed lane: no new build, no short wake.
+    const sealed = { ...work, slices: [{ ...planned, lanes: [yield* sealedPlannedLane] }] };
+    const waiting: Call[] = [];
+    const idle = { ...deadline, requests: [] };
+    expect(yield* buildRequestedLanes(fakePorts(sealed, { calls: waiting, promotion: 'WAITING' }), idle)).toEqual({
+      pending: false,
+    });
+    const retry = [
+      ['describe', plannedSliceId],
+      ['claim', `${plannedSliceId}:false`],
+      ['promote', plannedLaneId],
+    ];
+    expect(waiting).toEqual(retry);
+    const served: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(sealed, { calls: served }), idle)).toEqual({ pending: false });
+    expect(served).toEqual(retry);
+  }),
+);
+
+it.effect('a sealed successor of a serving slice is retried at every idle wake until its group units serve', () =>
+  Effect.gen(function* retriesSuccessor() {
+    const fixture = workJson(lane({ profileFingerprint: 'previous' }));
+    const [, servingSlice] = fixture.slices;
+    const work = yield* decodeLaneWork({
+      ...fixture,
+      slices: [
+        {
+          ...servingSlice,
+          lanes: [lane({ profileFingerprint: 'previous' }), lane({ laneId: plannedLaneId, state: 'VERIFIED' })],
+        },
+      ],
+    });
+    const idle = { ...deadline, requests: [] };
+    const retry = [
+      ['describe', servingSliceId],
+      ['claim', `${servingSliceId}:false`],
+      ['promote', plannedLaneId],
+    ];
+    const waiting: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(work, { calls: waiting, promotion: 'WAITING' }), idle)).toEqual({
+      pending: false,
+    });
+    expect(waiting).toEqual(retry);
+    const served: Call[] = [];
+    expect(yield* buildRequestedLanes(fakePorts(work, { calls: served }), idle)).toEqual({ pending: false });
+    expect(served).toEqual(retry);
+  }),
+);
+
+it.effect('a promotion refused for another reason keeps the turn pending, as before', () =>
+  Effect.gen(function* refusedPromotion() {
+    const { planned, work } = yield* fixtureSlices();
+    const calls: Call[] = [];
+    expect(
+      yield* buildRequestedLanes(fakePorts({ ...work, slices: [planned] }, { calls, promotion: 'REFUSED' }), {
+        ...deadline,
+        requests: [],
+      }),
+    ).toEqual({ pending: true });
+    expect(calls.at(-1)).toEqual(['promote', plannedLaneId]);
+  }),
+);
+
 it.effect('chooses the lane of exactly the active descriptor', () =>
   Effect.gen(function* choosesTheLane() {
     const { planned, serving } = yield* fixtureSlices();
@@ -446,13 +554,60 @@ const catalogPage = (sourceEpoch: string) =>
 const nameOf = (sql: string) =>
   Object.values(runRoutines).find((routine) => new RegExp(`\\b${routine.name}\\b`, 'u').test(sql))?.name ?? 'unknown';
 
+const RunStatusSchema = Schema.Literals(['ABANDONED', 'ACTIVATED', 'RUNNING']);
+const decodeBuildCoverage = Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema);
+const ReleaseDeadlineParameterSchema = Schema.Struct({
+  value: Schema.Struct({ releaseDeadline: Schema.String }),
+});
+
+interface BuildRunState {
+  runStatus: typeof RunStatusSchema.Type;
+}
+
+const answerBuildRunState = (
+  name: string,
+  params: readonly unknown[],
+  state: BuildRunState,
+): readonly object[] | undefined => {
+  if (name === runRoutines.readClaimStatus.name) {
+    return [{ claimStatus: state.runStatus }];
+  }
+  if (name === runRoutines.readRunRecord.name) {
+    return [{ current: true, laneId: servingLaneId, records: {}, recoveryEpoch: '0', status: state.runStatus }];
+  }
+  if (
+    name === runRoutines.writeRunRecord.name ||
+    name === runRoutines.recordRunPage.name ||
+    name === runRoutines.stageLaneSuccessor.name ||
+    name === runRoutines.sealLane.name
+  ) {
+    return [{ applied: true }];
+  }
+  if (name === runRoutines.finishRun.name) {
+    state.runStatus = Schema.decodeUnknownSync(RunStatusSchema)(params[4]);
+    return [{ applied: true }];
+  }
+  return undefined;
+};
+
 /** A seller transaction whose routines answer from an in-memory lane table of the enrolled slice. */
-const sqlFixture = (verified?: { current: boolean; readonly lane: ReturnType<typeof lane> }) => {
+const sqlFixture = (
+  verified?: { current: boolean; readonly lane: ReturnType<typeof lane> },
+  options?: { readonly work?: () => Schema.Json },
+) => {
   const dialect = new PgDialect();
   const routines: { readonly name: string; readonly params: readonly unknown[] }[] = [];
   let stored: Schema.Json[] = verified === undefined ? [] : [verified.lane];
+  const buildRun: BuildRunState = { runStatus: 'RUNNING' };
   const answer = (name: string, params: readonly unknown[]): readonly object[] => {
+    const buildAnswer = answerBuildRunState(name, params, buildRun);
+    if (buildAnswer !== undefined) {
+      return buildAnswer;
+    }
     if (name === runRoutines.readLaneWork.name) {
+      if (options?.work !== undefined) {
+        return [{ work: options.work() }];
+      }
       const work = workJson();
       return [{ work: { ...work, slices: work.slices.slice(0, 1).map((slice) => ({ ...slice, lanes: stored })) } }];
     }
@@ -567,6 +722,7 @@ it.effect('the idle layout check compares the active Core generation with the ef
                   return Effect.succeed(state);
                 },
               }),
+            forRetirement: () => Effect.die('unused'),
           },
         },
         { deadlineMs: 60_000, runnerId: 'runner', withLease },
@@ -583,6 +739,13 @@ it.effect('the idle layout check compares the active Core generation with the ef
     expect(yield* portsFor({ ...legacy, facetDictionaryBinding }).needsDocumentRebuild(work, serving)).toBe(false);
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
+
+/** A host that installs neither group owner: no Category or Content unit is ever wanted. */
+const withoutGroupOwners = {
+  ...commerceSearchCapabilityStates,
+  'catalog.category-public': { kind: 'not_installed' },
+  'content.publication': { kind: 'not_installed' },
+} as const;
 
 const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
   Effect.gen(function* makeClaimPorts() {
@@ -601,12 +764,292 @@ const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
         },
         runState: { forScope: makeRunState },
         seller: { legalEntityId: seller, tenantId },
-        stores: { forRegistration: () => Effect.die('unused') },
+        stores: { forRegistration: () => Effect.die('unused'), forRetirement: () => Effect.die('unused') },
       },
       { deadlineMs: 60_000, runnerId: 'runner', withLease },
     );
     return { ports, routines };
   });
+
+it.effect('the lane release horizons carry the earliest future merchandising edge of its storefront and language', () =>
+  Effect.gen(function* laneHorizons() {
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    } as const;
+    const rule = (id: string, extra: Readonly<Record<string, Schema.Json>> = {}) => ({
+      amount: 10,
+      id,
+      kind: 'BOOST',
+      priority: 0,
+      revision: '1',
+      selector: { kind: 'PRODUCT', ref: productRef },
+      ...extra,
+    });
+    const work = yield* decodeLaneWork({
+      activeGeneration: 1,
+      configuration: {
+        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+        merchandising: {
+          layers: [
+            {
+              kind: 'TENANT',
+              rules: [
+                rule('tenant-end', { endsAt: 4000 }),
+                rule('tenant-start', { startsAt: 5000 }),
+                rule('tenant-past', { endsAt: 500 }),
+                rule('tenant-always'),
+              ],
+            },
+            {
+              kind: 'STOREFRONT',
+              rules: [
+                rule('shop-start', { startsAt: 3000 }),
+                rule('shop-other-language', {
+                  condition: { languageTag: 'en', manuallyAuthoredText: 'vrtacka' },
+                  startsAt: 2500,
+                }),
+                rule('shop-past-condition', {
+                  condition: { languageTag: 'cs-CZ', manuallyAuthoredText: 'vrtacka' },
+                  endsAt: 600,
+                  startsAt: 100,
+                }),
+              ],
+              storefrontAppId: 'cz-shop',
+            },
+            { kind: 'STOREFRONT', rules: [rule('other-shop', { startsAt: 2000 })], storefrontAppId: 'other-shop' },
+          ],
+          schemaVersion: 1,
+        },
+        options: { layers: [], schemaVersion: 1 },
+        revisionId: 'revision-1',
+      },
+      slices: [],
+    });
+    const horizons = yield* laneMerchandisingHorizons({
+      now: 1000,
+      slice: { languageTag: tuple.languageTag, storefrontAppId: tuple.storefrontAppId },
+      tenantId,
+      work,
+    });
+    expect(horizons.map((edge) => DateTime.toEpochMillis(edge))).toEqual([3000, 4000, 5000]);
+  }),
+);
+
+const releaseDeadlineMs = 1_800_000_000_000;
+const merchandisingBuildNowMs = 1_700_000_000_000;
+const merchandisingGenerationKey = '00000000-0000-4000-8000-0000000000c1';
+const merchandisingRunId = '00000000-0000-4000-8000-0000000000d1';
+
+const merchandisingBuildWork = (activeGeneration: number) => ({
+  activeGeneration,
+  configuration: {
+    businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+    merchandising: {
+      layers: [
+        {
+          kind: 'STOREFRONT',
+          rules: [
+            {
+              amount: 10,
+              endsAt: releaseDeadlineMs,
+              id: 'storefront-end',
+              kind: 'BOOST',
+              priority: 0,
+              revision: '1',
+              selector: {
+                kind: 'PRODUCT',
+                ref: {
+                  moduleId: 'commerce.catalog',
+                  resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  resourceType: 'commerce.catalog.product',
+                  tenantId,
+                },
+              },
+            },
+          ],
+          storefrontAppId: tuple.storefrontAppId,
+        },
+      ],
+      schemaVersion: 1,
+    },
+    options: { layers: [], schemaVersion: 1 },
+    revisionId: 'revision-1',
+  },
+  slices: [
+    {
+      ...tuple,
+      channel: 'B2C',
+      counterpartyId: null,
+      lanes: [
+        {
+          attributeRoleBindings: {},
+          catalogBasis: null,
+          coreActiveRevision: null,
+          coreInvalidationRevision: null,
+          coverageDigest: null,
+          coverageSetId: null,
+          laneId: plannedLaneId,
+          profileFingerprint: 'fingerprint',
+          run: { generationKey: merchandisingGenerationKey, rebuildVersion: '1', runId: merchandisingRunId },
+          sealRevision: '0',
+          sliceBasisKey: null,
+          state: 'REQUESTED',
+          validFromMs: null,
+          validUntilMs: null,
+        },
+      ],
+      servingLaneId: null,
+      sliceId: plannedSliceId,
+      state: 'PLANNED',
+    },
+  ],
+});
+
+const merchandisingBuildFixture = (work: () => Schema.Json) =>
+  Effect.gen(function* fixture() {
+    const capabilities = yield* CommerceSearchCapabilities;
+    const worker = attestOutboxWorkerHandlerContext({
+      ...context,
+      consumerModuleKey: 'commerce.search',
+      legalEntityScope: 'required',
+    });
+    const basis = {
+      incarnation: plannedSliceId,
+      inventoryEpoch: '1',
+      locale: tuple.languageTag,
+      schemaVersion: '1',
+      sourceEpoch: '1',
+      tenantId,
+    } as const;
+    const catalogAnswer = Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+      _tag: 'PAGE',
+      basis,
+      interval: { _tag: 'ROOT' },
+      position: { _tag: 'SUFFIX_EXHAUSTED' },
+      rows: [],
+    });
+    const seal = {
+      catalogBasis: catalogSearchBasisStamp(basis),
+      classificationBasis: 'classification-1',
+      digest: `v1-${'a'.repeat(64)}`,
+      policyEpoch: 'policy-1',
+      setId: merchandisingRunId,
+      sliceBasisKey: 'slice-1',
+      validFrom: '1970-01-01T00:00:00.000Z',
+      validUntil: '2099-01-01T00:00:00.000Z',
+    };
+    const { routines, withLease } = sqlFixture(undefined, { work });
+    const ports = deliveryLaneBuildPorts(
+      {
+        capabilities,
+        companies: noCompanies,
+        context: worker,
+        leaseDurationMs: 300_000,
+        owners: {
+          catalog: () => Effect.succeed(catalogAnswer),
+          coverage: (coverageRequest) => {
+            if (coverageRequest.step === 'BEGIN') {
+              return Effect.succeed(
+                decodeBuildCoverage({
+                  buildId: coverageRequest.buildId,
+                  outcome: 'STARTED',
+                  sliceBasisKey: 'slice-1',
+                  step: 'BEGIN',
+                }),
+              );
+            }
+            if (coverageRequest.step === 'PAGE') {
+              return Effect.succeed(
+                decodeBuildCoverage({
+                  buildId: coverageRequest.buildId,
+                  includedProductRefs: [],
+                  outcome: 'STAGED',
+                  pageOrdinal: coverageRequest.pageOrdinal,
+                  step: 'PAGE',
+                }),
+              );
+            }
+            if (coverageRequest.step === 'SEAL') {
+              return Effect.succeed(decodeBuildCoverage({ outcome: 'SEALED', seal, step: 'SEAL' }));
+            }
+            if (coverageRequest.step === 'STATUS') {
+              return Effect.succeed(decodeBuildCoverage({ outcome: 'CURRENT', seal, step: 'STATUS' }));
+            }
+            return Effect.die(`Unexpected coverage step ${coverageRequest.step}`);
+          },
+          sliceBasis: () => Effect.die('unused'),
+        },
+        runState: { forScope: makeRunState },
+        seller: { legalEntityId: seller, tenantId },
+        stores: {
+          forRegistration: (registration) => Effect.succeed(makeInMemoryCoreSearchProjectionStore([registration])),
+          forRetirement: () => Effect.die('unused'),
+        },
+      },
+      { deadlineMs: merchandisingBuildNowMs + 60_000, runnerId: 'runner', withLease },
+    );
+    const decodedWork = yield* decodeLaneWork(work());
+    const [slice] = decodedWork.slices;
+    if (slice === undefined) {
+      return yield* Effect.die('The build work has a slice');
+    }
+    const [buildLane] = slice.lanes;
+    if (buildLane === undefined) {
+      return yield* Effect.die('The build work has a lane');
+    }
+    const run = Option.getOrUndefined(buildLane.run);
+    if (run === undefined) {
+      return yield* Effect.die('The build lane has a run');
+    }
+    const claimed = {
+      kind: 'BUILD',
+      lane: buildLane,
+      run,
+      sliceId: plannedSliceId,
+      sliceState: 'PLANNED',
+    } satisfies ClaimedLane;
+    return { claimed, descriptor: yield* ports.describe(decodedWork, slice), ports, routines };
+  });
+
+it.effect('the lane build stages and publishes the scheduled merchandising release deadline', () =>
+  Effect.gen(function* stagesAndPublishesDeadline() {
+    yield* TestClock.setTime(merchandisingBuildNowMs);
+    const work = merchandisingBuildWork(1);
+    const { claimed, descriptor: buildDescriptor, ports, routines } = yield* merchandisingBuildFixture(() => work);
+    expect(yield* ports.build(claimed, buildDescriptor)).toBe('ACTIVATED');
+    const staged = routines.filter(({ name }) => name === runRoutines.stageLaneSuccessor.name);
+    expect(staged).toHaveLength(1);
+    const publication = routines.filter(
+      ({ name, params }) => name === runRoutines.writeRunRecord.name && params[4] === 'publication',
+    );
+    expect(publication).toHaveLength(1);
+    const expected = DateTime.formatIso(DateTime.makeUnsafe(releaseDeadlineMs));
+    const stagedParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(staged[0]?.params[3]);
+    const publicationParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(publication[0]?.params[6]);
+    expect(stagedParameter.value.releaseDeadline).toBe(expected);
+    expect(publicationParameter.value.releaseDeadline).toBe(expected);
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+);
+
+it.effect('the lane build fails as unavailable when the active configuration generation moves', () =>
+  Effect.gen(function* failsMovedGeneration() {
+    yield* TestClock.setTime(merchandisingBuildNowMs);
+    let work = merchandisingBuildWork(1);
+    const { claimed, descriptor: buildDescriptor, ports } = yield* merchandisingBuildFixture(() => work);
+    work = merchandisingBuildWork(2);
+    expect(yield* Effect.flip(ports.build(claimed, buildDescriptor))).toMatchObject({
+      cause: {
+        code: 'core_search_projection_unavailable',
+        reason: 'The active configuration moved during the lane build',
+      },
+      code: 'core_search_projection_unavailable',
+      reason: 'Discovery lane build failed',
+    });
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+);
 
 it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
   Effect.gen(function* claimsAFreshRun() {
@@ -649,13 +1092,59 @@ it.effect('a seal that expires at promotion leads to a fresh claim, not repeated
     const candidate = first.kind === 'PROMOTE' ? first.lane : yield* Effect.die(`Expected PROMOTE, got ${first.kind}`);
     expect(candidate.laneId).toBe(plannedLaneId);
     verified.current = false;
-    expect(yield* ports.promote(candidate, descriptor)).toBe(false);
+    expect(yield* ports.promote(candidate, descriptor)).toBe('REFUSED');
     const second = yield* ports.claim(target, descriptor);
     const replacement = second.kind === 'BUILD' ? second.lane : yield* Effect.die(`Expected BUILD, got ${second.kind}`);
     expect(replacement.laneId).not.toBe(plannedLaneId);
     expect(replacement.state).toBe('REQUESTED');
     expect(replacement.sealRevision).toBe('0');
     expect(routines.at(-1)?.params[2]).toBe(replacement.laneId);
+    // This host answers no Category or Content group, so no group unit is wanted: only the seal refused the lane.
+  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withoutGroupOwners))),
+);
+
+/*
+ * Point 2 of the C12 review: a lane can wait for its group units longer than its seal is valid. The claim at each
+ * wake decides with the database clock: a sealed lane whose seal or release deadline passed is retired and built
+ * afresh (`request_lane`), never promoted; the fresh lane waits again and serves once the units serve.
+ */
+it.effect('a lane whose seal expires while it waits for its group units is rebuilt, then serves once they serve', () =>
+  Effect.gen(function* expiresWhileWaiting() {
+    const verified = { current: true, lane: lane({ laneId: plannedLaneId, state: 'VERIFIED' }) };
+    const { ports, routines } = yield* claimPorts(verified);
+    const built: string[] = [];
+    const promoted: string[] = [];
+    const waiting: LaneBuildPorts<InstanceType<typeof CoreSearchProjectionUnavailable>> = {
+      ...ports,
+      build: (claim) =>
+        Effect.sync(() => {
+          built.push(claim.lane.laneId);
+          return 'ACTIVATED' as const;
+        }),
+      describe: () => Effect.succeed(descriptor),
+    };
+    const idle = { ...deadline, requests: [] };
+    // Sealed and current: the promotion waits for the Category and Content units, nothing is built again.
+    expect(yield* buildRequestedLanes(waiting, idle)).toEqual({ pending: false });
+    expect(built).toEqual([]);
+    expect(routines.map(({ name }) => name)).toContain(runRoutines.readGroupUnits.name);
+    // The seal passed during the wait: the claim retires the lane and builds a fresh one, which waits again.
+    verified.current = false;
+    expect(yield* buildRequestedLanes(waiting, idle)).toEqual({ pending: false });
+    const [fresh] = built;
+    expect(built).toHaveLength(1);
+    expect(fresh).not.toBe(plannedLaneId);
+    // The units serve: the next wake promotes the fresh lane.
+    const serving = {
+      ...waiting,
+      promote: (candidate: LaneWorkLane) =>
+        Effect.sync((): LanePromotion => {
+          promoted.push(candidate.laneId);
+          return 'SERVING';
+        }),
+    };
+    expect(yield* buildRequestedLanes(serving, idle)).toEqual({ pending: false });
+    expect(promoted).toEqual([fresh]);
   }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
 );
 
@@ -832,6 +1321,7 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
                   : [];
               }),
           }),
+        forRetirement: () => Effect.die('unused'),
       },
     },
     () => Effect.void,

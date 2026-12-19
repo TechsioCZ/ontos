@@ -1,4 +1,8 @@
-import { ConfigProvider, Deferred, Effect, Fiber, Layer, Logger, Schema } from 'effect';
+import { fileURLToPath } from 'node:url';
+import { NodeServices } from '@effect/platform-node';
+import { FileSystem, ConfigProvider, Deferred, Effect, Fiber, Layer, Logger, Schema } from 'effect';
+import { scanAccessCatalogSource } from '../authorization-catalog.mts';
+import { withOwnerLocalImportSources } from '../stage-access-catalog.mts';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -110,4 +114,48 @@ it.effect('returns only sanitized unknown evidence when a readiness dependency f
     const result = yield* withApplicationCompositionReadinessDeadline(Effect.fail(failure));
     expect(result).toEqual({ advisoryOnly: true, reason: 'diagnostic-unavailable', status: 'unknown' });
   }),
+);
+
+const ACTIONS_WITHOUT_ROLE_GRANT = {
+  'commerce.channel-publication.admit-owner-refresh':
+    'verticals/channel-publication/src/actions/admit-owner-refresh.action.ts',
+  'commerce.channel-publication.admit-scheduled-refresh':
+    'verticals/channel-publication/src/actions/admit-scheduled-refresh.action.ts',
+  'commerce.channel-publication.issue-revision': 'verticals/channel-publication/src/actions/issue-revision.action.ts',
+  'commerce.channel-publication.record-invalidation':
+    'verticals/channel-publication/src/actions/record-invalidation.action.ts',
+  'commerce.channel-publication.withdraw-target': 'verticals/channel-publication/src/actions/withdraw-target.action.ts',
+  'commerce.customer-context.relay-counterparty-invitation-communication':
+    'verticals/commerce-customer-context/src/actions/relay-counterparty-invitation-communication.action.ts',
+  'commerce.customer-context.relay-portal-auth-communication-request':
+    'verticals/commerce-customer-context/src/actions/relay-portal-auth-communication-request.action.ts',
+  'integration.symmy.admit-symmy-job': 'verticals/symmy-integration/src/actions/admit-symmy-job.action.ts',
+  'integration.symmy.admit-symmy-sync': 'verticals/symmy-integration/src/actions/admit-symmy-sync.action.ts',
+};
+
+/**
+ * Why no role can run them: a role is made of the capabilities that declarations name, and each of these
+ * actions declares a workload instead. The access gate refuses a person on a workload carrier with
+ * `deny.workload_only`, whatever roles that person holds (`access-enforcement-gate.test.ts`).
+ */
+const expectWorkloadOnlyActions = Effect.gen(function* readsWorkloadOnlyCarriers() {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const appRoot = fileURLToPath(new URL('../../', import.meta.url));
+  for (const [actionKey, file] of Object.entries(ACTIONS_WITHOUT_ROLE_GRANT)) {
+    const source = yield* fileSystem.readFileString(`${appRoot}${file}`);
+    const sources = yield* withOwnerLocalImportSources(appRoot, [{ file, source }]);
+    const moduleSources = new Map(sources.map((read) => [read.file, read.source] as const));
+    const { carriers } = scanAccessCatalogSource(source, file, moduleSources);
+    expect(
+      carriers.map(({ accessDeclaration, accessWorkload, entrypoint }) => ({
+        declaresCapability: accessDeclaration !== null,
+        declaresWorkload: accessWorkload !== null,
+        entrypointKey: entrypoint.entrypointKey,
+      })),
+    ).toEqual([{ declaresCapability: false, declaresWorkload: true, entrypointKey: actionKey }]);
+  }
+});
+
+it.effect('admits the published workload-only actions without a role grant', () =>
+  expectWorkloadOnlyActions.pipe(Effect.provide(NodeServices.layer)),
 );

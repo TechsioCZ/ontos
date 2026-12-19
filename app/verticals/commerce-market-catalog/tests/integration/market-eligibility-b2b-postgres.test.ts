@@ -18,7 +18,7 @@ import { installOperationalScope } from '../../../../packages/core-runtime/src/d
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { readVerifiedGatewayCompositionRevision } from '../../../../packages/core-runtime/src/auth/system-principal-context-provenance.ts';
 import { EligibleMarketTuplesRequestSchema } from '../../shared/apis/eligible-market-tuples.ts';
-import { ResolveCommerceMarketRequestSchema } from '../../shared/apis/resolve-commerce-market.ts';
+import { ResolveCommerceMarketRequestSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import { discoverEligibleMarketTuples, resolveCommerceMarket } from '../../src/domain/market-resolution.ts';
 import {
   marketCatalogCompletenessGenerations,

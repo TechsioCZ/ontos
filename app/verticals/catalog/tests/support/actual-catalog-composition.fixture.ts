@@ -171,8 +171,8 @@ export const observeCatalogSourceShellFederation = Effect.fn('ActualCatalogCompo
   },
 );
 
-/** Actual owner SOURCE identity and observed MF bytes; no deployed backend/browser receipt is claimed. */
-export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogComposition.make')(function* make(
+/** The Catalog's published contract as its current source declares it, under its delivery unit's identity. */
+export const readCatalogSourceContract = Effect.fn('ActualCatalogComposition.readContract')(function* readContract(
   appRoot: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -203,6 +203,15 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
     }
   }
   const contract = yield* sourceContract(owner.moduleFederation.name, declaredExposes);
+  return { contract, declaredExposes, owner: owner.moduleFederation, topology };
+});
+
+/** Actual owner SOURCE identity and observed MF bytes; no deployed backend/browser receipt is claimed. */
+export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogComposition.make')(function* make(
+  appRoot: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const { contract, declaredExposes, owner } = yield* readCatalogSourceContract(appRoot);
   const contractDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosModuleDeploymentContractSchema))(
     contract,
   );
@@ -227,7 +236,7 @@ export const deriveActualCatalogCompositionSnapshot = Effect.fn('ActualCatalogCo
       ? fs.readFileString(catalogManifestPath)
       : Schema.encodeEffect(Schema.fromJsonString(federationSchema))({
           exposes: [...declaredExposes].map((path) => ({ path })),
-          name: owner.moduleFederation.name,
+          name: owner.name,
           shared: [],
         }),
     shell: observedBuildPair

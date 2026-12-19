@@ -143,12 +143,14 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       return yield* unavailable();
     }
     const key = cacheKey([tenantId, String(generation), storefrontAppId, languageTag, capabilitiesRevision]);
-    const cache = selector.kind === activeSelector.kind ? yield* EffectiveConfigurationCache : undefined;
-    if (cache !== undefined) {
-      const cached = (yield* Ref.get(cache)).get(key);
-      if (cached !== undefined) {
-        return cached;
-      }
+    const cache = yield* EffectiveConfigurationCache;
+    const cached = (yield* Ref.get(cache)).get(key);
+    // A revision selector names the generation's active revision exactly when it names the revision this entry was
+    // resolved for: the release recheck asks for the revision the serving lane was read under, and a revision's
+    // sections never change once written. Any other revision under the same head is resolved on its own and never
+    // stored, so reading a proposal cannot answer the active configuration.
+    if (cached !== undefined && (selector.kind === activeSelector.kind || cached.revisionId === selector.revisionId)) {
+      return cached;
     }
     const selectedRevision = Option.getOrUndefined(
       yield* selectRevision(selector, generation, repository, unavailable),
@@ -210,7 +212,7 @@ export const readEffectiveConfiguration = Effect.fn('CommerceSearch.readEffectiv
       basis: configurationBasis(assembled),
       lexiconRevision: coreSearchStableDigest(assembled.lexicon),
     };
-    if (cache !== undefined) {
+    if (selector.kind === activeSelector.kind) {
       yield* Ref.update(cache, (current) => {
         const next = new Map([...current, [key, configuration]]);
         const oldest = next.keys().next();
