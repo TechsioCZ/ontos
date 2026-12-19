@@ -7,7 +7,7 @@ which contract, what proof binds it, which of its fields a shopper may see, how 
 does when the owner cannot answer, which test proves the handoff, and who owns each remaining gap. How the protocol
 works is described in [OVERVIEW.md](OVERVIEW.md).
 
-The rows were checked against `ontos/main@acff46538dc15e94defa74ad1ab10437ebf24ee8` (main SHA at the time of this revision). The sources are:
+The rows of the new matrix (Approved types and supporting owners) and of Gaps were checked against `feat/search-delivery-1599@acff46538dc15e94defa74ad1ab10437ebf24ee8`; this code is not yet on `main` (merge-base `3501eef8d2`). Other sections were last checked at `c1fdde9c11` and are unverified where they changed since. The sources are:
 
 - registered workload calls: `scripts/registered-workload-callers.mts`;
 - build reads: `verticals/commerce-search/src/projection/owner-sources/` and, for the Category and Content group

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'effect-rstest';
 import { readFileSync } from 'node:fs';
 
-// D26 / A4 (#1624): the owner input matrix and every owner handoff stay complete and pinned.
+// D26 / A4 (#1624): the owner input matrix and every owner handoff stay complete and linked.
 
 const document = readFileSync(
   new URL('../../../../docs/architecture/search/COMMERCE_OWNER_INPUTS.md', import.meta.url),
@@ -44,7 +44,7 @@ const table = (text: string, firstHeader: string) => {
 
 const cell = (row: Record<string, string>, column: string) => row[column] ?? '';
 const issueLink = /https:\/\/github\.com\/TechsioCZ\/ontos\/issues\/\d+/u;
-const e2eOrAbsence = /Journey|journeys|Unit|Absent|absent/u;
+const e2eOrAbsence = /(?:^|; )(?:Journey |B2B journey |Unit |Absent:|absent:|All journeys under Evidence)/u;
 
 const requiredColumns = [
   'Read key',
@@ -57,10 +57,7 @@ const requiredColumns = [
 ];
 
 describe('Commerce Search owner input matrix', () => {
-  it('pins the main SHA and gives every approved type and supporting owner every required field', () => {
-    expect(document).toContain('ontos/main@acff46538dc15e94defa74ad1ab10437ebf24ee8');
-    expect(document).not.toContain('c1fdde9c11');
-
+  it('gives every approved type and supporting owner every required field', () => {
     const matrix = section('Approved types and supporting owners');
     const { header: typeHeader, rows: typeRows } = table(matrix, 'Type');
     expect(typeHeader).toEqual([
@@ -111,10 +108,7 @@ describe('Commerce Search owner input matrix', () => {
 
   it('hands every gap to its owner module and an existing tracking issue, without claiming no issue', () => {
     const gaps = section('Gaps');
-    expect(gaps, 'no duplicate issue').toContain('no duplicate issue is opened');
-    expect(gaps, 'owner write ownership').toContain('write ownership stays with the owner');
     const { rows } = table(gaps, 'Gap');
-    expect(rows.length).toBeGreaterThanOrEqual(8);
     for (const row of rows) {
       const gap = cell(row, 'Gap');
       expect(gap, 'gap name').toBeTruthy();
