@@ -22,6 +22,7 @@ import { FetchHttpClient } from 'effect/http';
 import { runToken } from '../search-local/seed-data.mts';
 import { runBusinessProof } from './business.mts';
 import { runConfigurationProof } from './configuration.mts';
+import { runConfigurationAccessProof } from './configuration-access.mts';
 import { loadConfig } from './config.mts';
 import { runGuestRecords } from './guest-records.mts';
 import { loadLogTarget, openZcliLogRead } from './dev-logs.mts';
@@ -182,6 +183,14 @@ const measuredProof = (
       runId,
       timeout: Duration.seconds(options.freshnessTimeoutSeconds),
       token,
+    });
+    // Right after the lifecycle restored the storefront: the refused writes are judged against the draft head it left.
+    yield* runConfigurationAccessProof({
+      actor: staff.pipe(Option.map(({ actor }) => actor)),
+      config,
+      ownerRevision: staff.pipe(Option.map(({ ownerRevision }) => ownerRevision)),
+      runId,
+      signedIn: input.signedIn,
     });
     // Filters, paging and disclosure change Catalog and Assortment, so they too run after the timings.
     enter('storefront');

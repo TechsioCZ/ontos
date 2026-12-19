@@ -167,6 +167,23 @@ mise exec -- node ./scripts/search-dev-proof/cli.mts --out "$proof/run.json" \
    failure or interruption: it saves the original layer again, validates it and rolls back to the original
    activation, then requires the original effective options, fingerprint, draft head and live answer. The Guest
    reads use the release-pinned bearer of the other storefront reads.
+   - **Configuration permissions and Full access follow** (`configuration-access.mts`, #1771), right after the
+     lifecycle. demo-owner reads every page of Novinky (`POST /shell/access/changes/list`) and asks
+     `POST /shell/access/explain` about itself for each split Search configuration key: the four Storefront keys
+     (`commerce.search.storefront-search-configuration-draft.save`, `…-lexicon-draft.save`,
+     `…-merchandising-draft.save` and `commerce.search.storefront-search-configuration.validate`) on the Storefront
+     Client's storefront, and the four Tenant keys (`commerce.search.tenant-search-…`) in the Tenant. Each must be
+     ALLOWED through an unchanged Full access role ("Plný přístup", provenance `template`) that the key's release
+     item lists in `automaticRoleIds`, not in `automaticPendingRoleIds`, with no Adoption of it in the item's history.
+     A key no release item brought (the tenant got it at bootstrap) or withheld role metadata is BLOCKED.
+     demo-owner's explanation of demo-sales must be DENIED for all eight keys by a published declaration
+     (`deny.declaration_missing` FAILs; an ALLOWED key BLOCKs the refusal checks). demo-sales then saves a Storefront
+     draft and validates the active revision through Commerce Search's own Action clients: each must answer HTTP 403
+     `action_permission_denied`. The save names the draft version after the head, so a save that a broken permission
+     check let through is still refused as stale and writes nothing. demo-owner must then read the same draft
+     version and no revision after it. demo-norole's `access_blocked` session must get no Commerce Search gateway
+     context (`POST /auth/gateway-context`: HTTP 401 `GatewayAuthenticationRequiredProblem`), so it reaches no owner
+     Action. demo-owner's own save, validation and activation are the lifecycle's checks above.
 
 8. **Filters, paging and disclosure** (`filters.mts`), after the configuration lifecycle, as demo-owner on the
    Storefront Client's storefront. `catalog-run.mts` creates three Products with one run word (`alfa<token>eb`) and a
