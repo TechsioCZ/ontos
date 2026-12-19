@@ -76,6 +76,21 @@ describe('D24 Guest Content publication lifecycle', () => {
       }
     }),
   );
+  it.effect('asks Search only after the runner applied each Content change, and never on a moved Product lane', () =>
+    Effect.gen(function* settlement() {
+      const input = yield* binding;
+      const journey = publicationJourney(input);
+      yield* journey.run;
+      expect(journey.settledBefore).toStrictEqual(['before', 'current', 'after'].map((stage) => `${stage}:full`));
+      const unreached = publicationJourney(input, undefined, undefined, Effect.fail(new Error('units behind')));
+      const refused = yield* Effect.flip(unreached.run);
+      expect(String(refused)).toContain('did not reach the Content group units: units behind');
+      expect(unreached.events).toStrictEqual([]);
+      const moved = publicationJourney(input, undefined, undefined, Effect.succeed(revision()));
+      expect(String(yield* Effect.flip(moved.run))).toContain('moved the Czech Product lane');
+      expect(moved.events).toStrictEqual([]);
+    }),
+  );
   it.effect('requires exact empty groups before selection, in English, for the draft and after withdrawal', () =>
     Effect.gen(function* empty() {
       const input = yield* binding;

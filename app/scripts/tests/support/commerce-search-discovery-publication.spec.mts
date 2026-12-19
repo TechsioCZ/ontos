@@ -70,8 +70,16 @@ export const publicationJourney = (
   binding: Binding,
   change: (stage: string, reply: Reply, id: string) => Reply | 'offline' = (_, reply) => reply,
   fail?: 'select' | 'withdraw',
+  settle: Effect.Effect<string, unknown> = Effect.succeed(binding.projectionRevision),
 ) => {
   const events: string[] = [];
+  // The stage each runner settlement came before: the journey asks Search only after the units took the change.
+  const settledBefore: (string | undefined)[] = [];
+  const observed = Effect.suspend(() => {
+    const next = steps[events.length];
+    settledBefore.push(Schema.is(Schema.String)(next) ? next : next?.stage);
+    return settle;
+  });
   const transition = (stage: 'select' | 'withdraw') =>
     Effect.suspend(() => {
       expect(steps[events.length]).toBe(stage);
@@ -141,7 +149,13 @@ export const publicationJourney = (
     ...seed,
     select: transition('select').pipe(Effect.as({ draftRevisionId, withdraw: transition('withdraw') })),
   };
-  const run = verifyDiscoveryPublication({ ...binding, bearer: Redacted.make(token), d24BaseUrl, publication }).pipe(
+  const run = verifyDiscoveryPublication({
+    ...binding,
+    bearer: Redacted.make(token),
+    d24BaseUrl,
+    publication,
+    settle: observed,
+  }).pipe(
     Effect.provideService(HttpClient.HttpClient, client),
     Effect.tap(() =>
       Effect.sync(() => {
@@ -149,6 +163,6 @@ export const publicationJourney = (
       }),
     ),
   );
-  return { events, run };
+  return { events, run, settledBefore };
 };
 export const runPublication = (binding: Binding) => publicationJourney(binding).run;
