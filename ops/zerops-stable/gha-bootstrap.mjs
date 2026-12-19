@@ -10,6 +10,7 @@
 //     node ops/zerops-stable/gha-bootstrap.mjs accounts --config DEV.json [--apply]
 //   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs owner-keys --config DEV.json [--apply]
 //   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs access-release --config DEV.json [--apply]
+//   ZEROPS_TOKEN=… node ops/zerops-stable/gha-bootstrap.mjs access-history --config DEV.json --catalogs DIR [--apply]
 //   ZEROPS_TOKEN=… STABLE_BOOTSTRAP_JSON=… \
 //     node ops/zerops-stable/gha-bootstrap.mjs commerce-portal --config DEV.json --apply
 //
@@ -40,6 +41,10 @@
 //   a promotion (#2249). authorization-catalog-publish.mts publishes the build's catalog when its declarations differ
 //   and records each tenant's Novinky; untouched full-access roles follow it. Then erp-editor-grants.mts writes the
 //   shop operators' ERP editor roles again against the published release. Without --apply both only check.
+// access-history (DEV, after access-release; over `ssh app`): for each DIR/NNNN.json, oldest first,
+//   authorization-catalog-publish.mts --historical-declarations records the field paths of releases published before
+//   releases carried them, so a role pinned on such a release keeps its field-group reads. A catalog that reproduces
+//   no release is skipped. The phase fails while a release stays without paths. Without --apply it only checks.
 // commerce-portal (every install of a running project, after the app install): each storefront tenant's Commerce
 //   portal as after-app leaves it (commercePortal). It replaces the token-only portal principal of earlier releases.
 //   It reads only the bundle's spec and accounts, so a reduced DEV topology accepts the full STABLE bundle.
@@ -57,7 +62,7 @@
 // to the Zerops secret store; a rerun reads them back from there.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -870,6 +875,77 @@ export const publishAccessRelease = async ({ apply, config, deps, log }) => {
   return { applied: apply };
 };
 
+/**
+ * The historical field path recording on the app container: one run per sales-stable release catalog. The catalog goes
+ * in through a quoted heredoc, not an argument (an argument cannot exceed 128 KiB). The remote script prints only the
+ * summary line, or 'no release reproduced' when the file matched no release; it never prints the per-path lines or the
+ * file itself, so nothing reaches the logs but the summary.
+ */
+export const accessHistoryScript = (catalogText, apply) =>
+  [
+    'set -eu',
+    'umask 077',
+    `cd ${REMOTE_APP_ROOT}`,
+    'export NODE_ENV=production ULTRAMODERN_DEPLOYMENT_ENVIRONMENT=stage',
+    `export ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL=${REMOTE_COMPOSITION_URL}`,
+    // Finite commands own their pools, as the app host runs its one-shot children (finiteProcessEnvironment).
+    'export ONTOS_DATABASE_POOL_SHARED=false',
+    'private="$(mktemp -d /tmp/ontos-stable-bootstrap.XXXXXX)"',
+    'trap \'rm -rf "$private"\' EXIT',
+    'base64 -d >"$private/catalog.json" <<\'CATALOG\'',
+    ...base64(catalogText).match(/.{1,76}/gu),
+    'CATALOG',
+    'status=0',
+    `node scripts/authorization-catalog-publish.mts --historical-declarations "$private/catalog.json"${apply ? '' : ' --check'} >"$private/out.txt" 2>&1 || status=$?`,
+    'if [ "$status" -eq 0 ]; then grep -E \'^(Recorded|Would record) [0-9]+ field path\' "$private/out.txt"; exit 0; fi',
+    'if grep -q access_catalog_release_declarations_refused "$private/out.txt"; then echo \'no release reproduced\'; exit 0; fi',
+    'grep \'^Access catalog publication failed: \' "$private/out.txt" >&2 || echo \'the historical field path recording failed\' >&2',
+    'exit "$status"',
+  ].join('\n');
+
+/**
+ * Records (or checks) the historical field paths from each sales-stable release catalog, one app-container run per
+ * catalog that reproduces a release still without paths. The union across files is what counts: check mode records
+ * nothing, so every run reports the same lacking set, and a release is covered once any file matched it. Fails while a
+ * release still has no field paths after every catalog was read.
+ */
+export const recordAccessHistory = async ({ apply, catalogs, config, deps, log }) => {
+  if (catalogs.length === 0) fail('no release catalog to read');
+  const services = await deps.assertServices(config);
+  if (services.app.status !== 'ACTIVE') fail('the app must be active before historical field paths are recorded');
+  log(`access history: ${apply ? 'record' : 'check'} ${catalogs.length} release catalog(s)`);
+  const matched = new Set();
+  let lacking;
+  const matchedFiles = [];
+  for (const { name, text } of catalogs) {
+    const out = String(deps.remote(accessHistoryScript(text, apply)) ?? '').trim();
+    if (out === 'no release reproduced') {
+      log(`${name}: reproduces no release without field paths`);
+      continue;
+    }
+    const m = /^(?:Recorded|Would record) \d+ field path\(s\) for release\(s\) (.*)\. Releases still without paths: (.*)\.$/u.exec(out);
+    if (m === null) fail(`${name}: the historical recording printed no summary`);
+    const releases = m[1].split(', ').filter(Boolean);
+    const still = m[2] === 'none' ? [] : m[2].split(', ');
+    for (const id of releases) matched.add(id);
+    lacking = new Set([...releases, ...still]);
+    matchedFiles.push(name);
+    log(`${name}: ${out}`);
+  }
+  const remaining = lacking === undefined ? [] : [...lacking].filter((id) => !matched.has(id));
+  if (lacking === undefined) log('access history: no catalog reproduced a release without field paths');
+  else log(`access history: releases still without field paths: ${remaining.join(', ') || 'none'}`);
+  if (remaining.length > 0) fail(`releases still without field paths: ${remaining.join(', ')}`);
+  return { applied: apply, files: catalogs.length, matchedFiles, releasesWithoutPaths: remaining };
+};
+
+/** The release catalogs of DIR: its NNNN.json files in name order (oldest first). */
+export const readCatalogs = (directory) =>
+  readdirSync(directory)
+    .filter((name) => /^\d{4}\.json$/u.test(name))
+    .sort()
+    .map((name) => ({ name, text: readFileSync(path.join(directory, name), 'utf8') }));
+
 /** Waits until the public Shell answers its session endpoint again (after an app restart). */
 export const waitForShell = async (origin, { fetchImpl = fetch, timeoutMs = 15 * 60_000, pollMs = 10_000 } = {}) => {
   const deadline = Date.now() + timeoutMs;
@@ -1250,18 +1326,19 @@ export const reconcileAccounts = async ({ activations = [], shares = [], apply, 
 };
 
 const USAGE =
-  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|owner-keys|access-release|commerce-portal --config DEV.json [--apply]';
-const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'owner-keys', 'access-release', 'commerce-portal'];
+  'Usage: gha-bootstrap.mjs before-app|after-app --config STABLE.json --tag TAG [--apply] | accounts|accounts-access|owner-keys|access-release|commerce-portal --config DEV.json [--apply] | access-history --config DEV.json --catalogs DIR [--apply]';
+const UNTAGGED_PHASES = ['accounts', 'accounts-access', 'owner-keys', 'access-release', 'access-history', 'commerce-portal'];
 
 export const main = async (argv, { env = process.env, log = (line) => process.stderr.write(`${line}\n`) } = {}) => {
   const [phase, ...rest] = argv;
   if (!['before-app', 'after-app', ...UNTAGGED_PHASES].includes(phase)) fail(USAGE);
   const { values } = parseArgs({
     args: rest,
-    options: { apply: { default: false, type: 'boolean' }, config: { type: 'string' }, tag: { type: 'string' } },
+    options: { apply: { default: false, type: 'boolean' }, catalogs: { type: 'string' }, config: { type: 'string' }, tag: { type: 'string' } },
     strict: true,
   });
   if (!values.config || UNTAGGED_PHASES.includes(phase) === Boolean(values.tag)) fail(USAGE);
+  if ((phase === 'access-history') !== Boolean(values.catalogs)) fail(USAGE);
   if (!env.ZEROPS_TOKEN) fail('ZEROPS_TOKEN is required');
   const config = await loadStableConfig(values.config);
   const client = createZeropsClient({ token: env.ZEROPS_TOKEN });
@@ -1277,6 +1354,15 @@ export const main = async (argv, { env = process.env, log = (line) => process.st
   }
   if (phase === 'access-release') {
     return publishAccessRelease({ apply: values.apply, config, deps: { assertServices, remote: (script) => runRemote(script) }, log });
+  }
+  if (phase === 'access-history') {
+    return recordAccessHistory({
+      apply: values.apply,
+      catalogs: readCatalogs(values.catalogs),
+      config,
+      deps: { assertServices, remote: (script) => runRemote(script, { capture: true }) },
+      log,
+    });
   }
   if (phase.startsWith('accounts')) {
     const accounts = mergeExtraAccounts(parseBundleAccounts(env.STABLE_BOOTSTRAP_JSON, { config }), env.DEV_EXTRA_ACCOUNTS_JSON);
