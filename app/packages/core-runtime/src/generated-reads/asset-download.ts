@@ -40,7 +40,7 @@ export { AssetDownloadAuthorizationSchema, AssetDownloadRequestSchema } from '..
  * Besides a person with the capability it admits one document owner workload (#1791), which Core admits by its
  * binding alone, with no engine decision. That branch therefore also needs the request to name a document of the same
  * tenant that this exact asset has an active link to, and the asset's own company selected (none for a company-less
- * asset); anything else is the absent answer. A person's download is their own capability alone and reads no link.
+ * asset); anything else is the absent answer. A person opening a linked asset also needs the document owner's Read.
  *
  * A disposed asset (ADR-0042) is `MediaContentErased` for every caller this Read would otherwise have answered, so
  * nobody the asset is absent for learns that it was disposed of.
@@ -135,6 +135,8 @@ export const assetDownloadRead = defineRead<
         if (!linked || asset.legalEntityId !== (context.scope.legalEntityId ?? null)) {
           return yield* readFailureOf(mediaAssetNotFound());
         }
+      } else {
+        yield* context.services.links.requireDocumentReader(mediaAssetId).pipe(Effect.mapError(readFailureOf));
       }
       if (asset.contentDisposalRequestedAt !== null) {
         return yield* mediaContentErased();

@@ -195,7 +195,7 @@ const required = <Value>(value: Value | undefined, what: string): Effect.Effect<
 // The people of a tenant
 // ---------------------------------------------------------------------------------------------
 
-const rosterOf = (tenantId: string, label: string) =>
+const rosterOf = (tenantId: string, label: string, installDeployedModules: boolean) =>
   Effect.gen(function* makeRoster() {
     const crypto = yield* SecureRandom.SecureRandom;
     const actors = new Map<string, E2eActor>();
@@ -222,6 +222,7 @@ const rosterOf = (tenantId: string, label: string) =>
       tenant: {
         defaultLocale: 'cs',
         displayName: `E2E ${label} tenant`,
+        installDeployedModules,
         legalEntity: {
           legalEntityId: yield* crypto.uuidV4(),
           legalName: `E2E ${label} s.r.o.`,
@@ -933,8 +934,10 @@ export const withMediaE2eWorld = <Value, Failure>(
 
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
-      const roster = yield* rosterOf(tenantId, 'own');
-      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign');
+      // Publishing the owner's capabilities alone does not activate its module for a tenant.
+      const installDeployedModules = installed.contracts.length > 0;
+      const roster = yield* rosterOf(tenantId, 'own', installDeployedModules);
+      const foreignRoster = yield* rosterOf(foreignTenantId, 'foreign', installDeployedModules);
       // Publish the whole fixture composition for both tenants. The workspace artifact also lists
       // unrelated deployments whose roles would otherwise be projected on every media command.
       const moduleKeys = new Set(

@@ -132,6 +132,15 @@ const versionRefOf = (response: HttpClientResponse.HttpClientResponse): string |
 const statOf = (byteSize: number, versionRef: string | undefined): ObjectStat =>
   versionRef === undefined ? { byteSize } : { byteSize, versionRef };
 
+/** Only the standard HeadObject algorithm is evidence, never user metadata, a key id or an unknown value. */
+const headStatOf = (byteSize: number, response: HttpClientResponse.HttpClientResponse): ObjectStat => {
+  const stat = statOf(byteSize, versionRefOf(response));
+  const algorithm = headerOf(response, 'x-amz-server-side-encryption');
+  return response.status === 200 && (algorithm === 'AES256' || algorithm === 'aws:kms' || algorithm === 'aws:kms:dsse')
+    ? { ...stat, advertisesAtRestEncryption: true }
+    : stat;
+};
+
 const parseLength = (value: string | undefined): number | undefined =>
   value !== undefined && CONTENT_LENGTH.test(value) ? Number(value) : undefined;
 
@@ -375,7 +384,7 @@ const stat = Effect.fn('S3ObjectStorage.stat')(function* stat(wiring: Wiring, ke
         const length = parseLength(headerOf(ok, 'content-length'));
         return length === undefined
           ? Effect.fail(serverError('head: the provider answered without a length'))
-          : Effect.succeed(statOf(length, versionRefOf(ok)));
+          : Effect.succeed(headStatOf(length, ok));
       }),
     ),
   );

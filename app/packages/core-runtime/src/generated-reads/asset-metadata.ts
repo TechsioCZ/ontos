@@ -4,6 +4,7 @@ import { mediaDisposalRepositoryFromTransaction } from '../media/disposal-reposi
 import type { MediaAssetNotFound, MediaUnavailable } from '../media/errors.ts';
 import { resolveMediaAssetRef, mediaAssetTarget } from '../media/identity.ts';
 import { MediaAssetMetadataSchema, toMediaAssetMetadata } from '../media/public-contract.ts';
+import { mediaDocumentLinksFromTransaction } from '../media/owner-link.ts';
 import { mediaAssetRepositoryFromTransaction } from '../media/repository.ts';
 import { MediaRestoreHold } from '../media/restore-hold.ts';
 import { defineSystemModuleEntrypoint } from '../modules/module-entrypoint.ts';
@@ -49,6 +50,7 @@ export const assetMetadataRead = defineRead<
   'core.media',
   {
     readonly disposals: ReturnType<typeof mediaDisposalRepositoryFromTransaction>;
+    readonly links: ReturnType<typeof mediaDocumentLinksFromTransaction>;
     readonly repository: ReturnType<typeof mediaAssetRepositoryFromTransaction>;
   },
   ReadHandlerNotFound | ReadHandlerUnavailable,
@@ -93,6 +95,7 @@ export const assetMetadataRead = defineRead<
         Effect.mapError(readFailureOf),
       );
       const asset = yield* Effect.mapError(context.services.repository.find(mediaAssetId), readFailureOf);
+      yield* context.services.links.requireDocumentReader(mediaAssetId).pipe(Effect.mapError(readFailureOf));
       // Asked only after the asset read admitted the caller's company, and only for a disposed asset.
       const disposal =
         asset.contentDisposalRequestedAt === null
@@ -107,6 +110,7 @@ export const assetMetadataRead = defineRead<
   (transaction) =>
     Effect.succeed({
       disposals: mediaDisposalRepositoryFromTransaction(transaction),
+      links: mediaDocumentLinksFromTransaction(transaction),
       repository: mediaAssetRepositoryFromTransaction(transaction),
     }),
 );
