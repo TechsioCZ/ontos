@@ -278,3 +278,42 @@ AKROS and N1 entries of `ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS`
 ([Workload setup](STOREFRONT_ADDRESS_CONSUMER_API.md#workload-setup); until then their Search hits answer their link
 as unavailable), and run `akros-staff-scope` and the `symmy-demo-*-authority` scripts in verify mode, then adopt the
 Novinky of the reviewed demo Roles as each Tenant owner.
+
+### 19 December 2026: the Commerce Search pull request head (#1599) on demo's toolchain
+
+`origin/feat/search-delivery-1599` at `109b902e9c` merged into the demo candidate at `fdb73acd1b` (merge `6402e87501`, merge base
+`7a923f4b9d`, 25 textual conflicts, each named in the merge message) through one demo-only commit `1bdcc081bf` on top of
+`109b902e9c`. The demo trunk `21a8f8c98e` and the DEV operations branch `d26/demo-ops` were merged into the candidate first.
+
+**What `1bdcc081bf` holds back.** Main's toolchain upgrade `9a849f0977` (UltraModern 3.17.0-ultramodern.1, effect 4.2.1,
+`@effect/tsgo` 0.78.0, tsrs 7.1.0-rc.3, TypeScript 7.1.2, oxlint 1.97, oxfmt 0.83, pnpm 12.30.1) and the two main
+commits that depend on its pipe style: `319a0cf899` (Codesmith writes staff writers and Action schemas in the pipe
+style) and `ab546fe23c` (the native SQL proof admits the pipe-style pool sampler). `1bdcc081bf` reverts the three, returns
+the 36 committed staff writers to the form the restored generator writes, keeps `party-registry-currentness-contracts`
+on effect 4.1.4 and carries `7a923f4b9d`'s lockfile, so this merge kept demo's lockfile and regenerated it on pnpm
+12.21.0 (V8). Commerce Search, its contracts, Core search, the Storefront API, its contracts and
+`storefront-reference` stay byte-identical to `109b902e9c` except their `package.json`. For this merge only, the version
+values V10, V18 and V19 would take from main are not taken. `1bdcc081bf` never goes toward main.
+
+**The next forward merge undoes `1bdcc081bf` first.** After this merge `109b902e9c`, `9a849f0977`, `319a0cf899` and `ab546fe23c` are
+ancestors of demo, so `plan.mts` lists no toolchain intent and step 8's ancestor check passes without the upgrade.
+The next main-to-demo merge starts on its candidate with `git revert --no-edit 1bdcc081bf`, resolves that revert (the
+lockfile by V8), and only then merges main; V10, V18 and V19 then apply as written. Demo-only code is linted by the
+newer analyzer for the first time in that merge.
+
+**DEV against the pull request.** In the scope above, every file where demo differs from `109b902e9c` is one demo had already
+changed since `7a923f4b9d` (its own Search delivery, the AKROS and N1 edge routes, the article image route) or a
+conflict resolution the merge message names; demo's oxfmt may format the merged files differently. Demo's
+`storefront-reference` takes the UI kit from demo's catalog (0.73.0), the pull request pins 0.67.0.
+
+**Six files repaired inside the merge.** The merged tree did not type-check on demo until six test and proof-tool
+files were adapted; no product source and no assertion changed.
+`core-runtime/tests/integration/access-compiler-decision.test.ts`: demo's test port answers company ownership only
+for an entity-scoped port. `core-runtime/tests/integration/core-media-bootstrap-existing-tenants.test.ts`: the
+stage services also list `DatabaseIdentityEnrollmentContext`. `scripts/search-dev-proof/sentinel-sweep.mts`: the
+Guest reader opens with demo's pin (edge build marker and the owner's Shell composition revision).
+`scripts/search-dev-proof/staff.mts`: the sign-in and sign-out labels name the account email, because demo's proof
+account has no key. `commerce-customer-context/tests/unit/profile-actions-contract.test.ts`: the reconciliation
+notices case provides demo's `ProfileReconciliationOwnerVerifier`.
+`commerce-search/tests/integration/storefront-grant-gate-postgres.test.ts`: both cases provide
+`DatabaseIdentityEnrollmentContext` with an empty enrolment.
