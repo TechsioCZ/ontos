@@ -6,7 +6,6 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make as makeDrizzle } from 'drizzle-orm/effect-postgres';
-import { migrate } from 'drizzle-orm/effect-postgres/migrator';
 import { Array as Arr, Context, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -25,6 +24,7 @@ import type {
 } from '../../src/search/structured/contracts.ts';
 import { CoreSearchStructuredStore } from '../../src/search/structured/contracts.ts';
 import { makeCoreSearchStructuredStoreLive } from '../../src/search/structured/live.ts';
+import { createTemplateDatabase } from '../support/access-scenarios/database.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
 import {
   SEARCH_GATE_TENANT_ID,
@@ -168,15 +168,8 @@ const makePlanStorage = Effect.gen(function* planStorage() {
   );
   const adminConnectionString = replacedDatabase(identities.admin.connectionString, database);
   const admin = yield* makeTestPgClient(adminConnectionString);
-  const migrations = yield* makeTestDatabaseFromClient(admin, coreRelations);
-  // The migrator reads the folder synchronously; a failure to read it is a defect of the suite.
-  yield* Effect.suspend(() =>
-    migrate(migrations, {
-      migrationsFolder: new URL('../../drizzle/', import.meta.url).pathname,
-      migrationsSchema: 'drizzle',
-      migrationsTable: '__drizzle_migrations_core',
-    }),
-  );
+  // The reviewed selection applies one lineage of each demo/main twin migration, with the login roles and grants.
+  yield* createTemplateDatabase(admin);
   yield* Effect.forEach(
     [
       ...SHARED_RUNTIME_CORE_GRANTS,
