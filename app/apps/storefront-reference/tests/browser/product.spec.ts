@@ -307,14 +307,20 @@ test('on a phone-sized touch screen an option applies in place without an Apply 
   const page = await context.newPage();
   const { releaseSlowAnswer } = await serve(page);
   await page.goto(`${ORIGIN}${OPTIONS_PATH}?variant=variant-2`);
+  // The script has taken the page over once the quantity stepper it alone renders is there.
+  await expect(page.getByRole('button', { name: 'Zvýšit množství' })).toBeVisible();
   await page.evaluate(() => {
     document.body.dataset['marker'] = 'kept';
   });
   releaseSlowAnswer();
   const small = variant(page, '10 cm');
   await small.focus();
-  await page.evaluate(() => globalThis.scrollTo(0, 300));
-  const scrolled = await page.evaluate(() => globalThis.scrollY);
+  // Keep the tapped option in view while scrolled away from the top, so the tap itself does not scroll the page.
+  const scrolled = await small.evaluate((element) => {
+    const top = element.getBoundingClientRect().top + globalThis.scrollY;
+    globalThis.scrollTo(0, Math.max(0, Math.floor(top / 2)));
+    return globalThis.scrollY;
+  });
   expect(scrolled).toBeGreaterThan(0);
   await small.tap();
   await expect(page.getByText('90')).toBeVisible();
