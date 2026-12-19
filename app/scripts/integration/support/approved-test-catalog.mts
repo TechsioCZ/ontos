@@ -10,6 +10,9 @@ import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer } from 'effect';
 
+import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../../packages/core-runtime/src/db/database-identities.ts';
+
 import { AccessChangesStoreLive } from '../../../packages/core-runtime/src/access/changes/persistence/drizzle-store.ts';
 import { AccessChangesStore } from '../../../packages/core-runtime/src/access/changes/persistence/store.ts';
 
@@ -35,8 +38,11 @@ export const ensureApprovedTestCatalog = Effect.fn('OwnerFixture.ensureApprovedT
         publishedAt: yield* DateTime.nowAsDate,
       }),
     );
-    const database = Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
-      Layer.provide(Layer.succeed(PgClient.PgClient, admin)),
+    const database = Layer.merge(
+      Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
+        Layer.provide(Layer.succeed(PgClient.PgClient, admin)),
+      ),
+      Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
     );
     const publisher = AccessChangesStoreLive.pipe(Layer.provide(database));
     const store = Context.get(yield* Layer.build(publisher), AccessChangesStore);
