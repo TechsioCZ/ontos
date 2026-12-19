@@ -99,6 +99,25 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       }
     };
     walk(root);
+    // HTML formatting whitespace at a block boundary is not part of its first or last run.
+    const [first] = parts;
+    if (first?.type === 'text') {
+      const value = first.text.trimStart();
+      if (value === '') {
+        parts.shift();
+      } else {
+        parts[0] = { ...first, text: value };
+      }
+    }
+    const last = parts.at(-1);
+    if (last?.type === 'text') {
+      const value = last.text.trimEnd();
+      if (value === '') {
+        parts.pop();
+      } else {
+        parts[parts.length - 1] = { ...last, text: value };
+      }
+    }
     return parts;
   };
   const blocks: ContentBlock[] = [];
