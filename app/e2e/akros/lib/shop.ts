@@ -127,12 +127,11 @@ export class Shop {
   }
 
   /**
-   * Types into the category's filter field. The field is the only text box in the page's main area (the header search
-   * is a combobox). Typing is what a shopper does; Enter submits the current form-based filter and does nothing to a
-   * live one, so the same steps drive both.
+   * Types into the category's filter field: the search box named "Název nebo SKU" in the page's main area (the header
+   * search is a combobox). Typing is what a shopper does; the filter answers live, and Enter applies it at once.
    */
   async typeCategoryFilter(text: string): Promise<void> {
-    const field = this.ctx.screen.getByRole('main').getByRole('textbox');
+    const field = this.ctx.screen.getByRole('main').getByRole('searchbox', { name: 'Název nebo SKU' });
     await field.click();
     await field.fill('');
     await field.pressSequentially(text, { delay: 30 });
