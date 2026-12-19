@@ -244,7 +244,8 @@ const cellSetIssues = (catalog: CatalogSnapshot, cells: readonly Cell[]): readon
       issues.push(`capability ${cell.capabilityKey} is not part of release ${catalog.id}, so it cannot be granted yet`);
       continue;
     }
-    // O7 amended by owner decision (Petr, 19 Dec 2026, #1771): a tenant-context role is assigned only in the Tenant context, so its explicit targets name records decided there and never a company's.
+    // A tenant-context role is assigned only in the Tenant context, so its explicit targets name
+    // records decided there and never a company's (O7).
     const declaration = undeclaredCellIssue(entry.value, cell);
     if (declaration !== null) {
       issues.push(declaration);
