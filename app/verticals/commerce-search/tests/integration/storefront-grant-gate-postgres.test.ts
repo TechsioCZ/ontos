@@ -274,6 +274,11 @@ const searchGateScenario = Effect.fn('StorefrontGrantGate.scenario')(function* s
   return { decisionsOf, grant, reconcile, revisionCount, saveStorefront, saveTenant };
 });
 
+const searchNodeLayer = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layerSecureRandom),
+);
+
 it.live(
   'a tenant-context Storefront grant passes the gate only for its Storefront and refuses a foreign and a missing one alike',
   () =>
@@ -320,12 +325,51 @@ it.live(
           ]),
         );
       }),
-    ).pipe(
-      Effect.provide(
-        NodeChildProcessSpawner.layer.pipe(
-          Layer.provideMerge(NodeServices.layer),
-          Layer.provideMerge(NodeCrypto.layerSecureRandom),
-        ),
-      ),
-    ),
+    ).pipe(Effect.provide(searchNodeLayer)),
+);
+
+it.live('a scope-wide Search grant still reaches every Storefront and the Tenant layer', () =>
+  Effect.scoped(
+    Effect.gen(function* scopeWideSearchGrant() {
+      const [broadId, restrictedId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
+      const scenario = yield* searchGateScenario([broadId, restrictedId]);
+      yield* scenario.grant(broadId, [storefrontKey, tenantKey], { _tag: 'all' });
+      yield* scenario.grant(restrictedId, [storefrontKey], {
+        _tag: 'targets',
+        recordKeys: [RecordKeySchema.make('shop-a')],
+      });
+      yield* scenario.reconcile;
+
+      const tenantLayer = yield* scenario.saveTenant(broadId);
+      expect(Result.isSuccess(tenantLayer)).toBe(true);
+      const shopB = yield* scenario.saveStorefront(broadId, 'shop-b');
+      expect(Result.isSuccess(shopB)).toBe(true);
+      const stored = yield* scenario.revisionCount;
+      expect(stored).toBeGreaterThan(0);
+
+      const before = (yield* scenario.decisionsOf(restrictedId)).length;
+      const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b');
+      const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
+      const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing');
+      const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
+      assert(Result.isFailure(foreign) && Result.isFailure(missing));
+      expect(Schema.is(ActionPermissionDenied)(foreign.failure)).toBe(true);
+      expect(missing.failure).toEqual(foreign.failure);
+      expect(afterForeign - before).toBeGreaterThan(0);
+      expect(afterMissing - afterForeign).toBe(afterForeign - before);
+      expect(yield* scenario.revisionCount).toBe(stored);
+
+      const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing');
+      expect(Result.isFailure(shopMissing) && Schema.is(ActionPermissionDenied)(shopMissing.failure)).toBe(false);
+
+      expect(yield* scenario.decisionsOf(broadId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-b' }),
+          expect.objectContaining({ capabilityKey: storefrontKey, outcome: 'ALLOWED', target: 'shop-missing' }),
+          expect.objectContaining({ capabilityKey: tenantKey, outcome: 'ALLOWED' }),
+        ]),
+      );
+      expect((yield* scenario.decisionsOf(broadId)).some((row) => row.outcome === 'DENIED')).toBe(false);
+    }),
+  ).pipe(Effect.provide(searchNodeLayer)),
 );
