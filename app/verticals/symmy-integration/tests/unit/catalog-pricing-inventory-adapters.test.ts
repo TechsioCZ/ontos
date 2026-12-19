@@ -607,7 +607,10 @@ interface ReviseProblem {
 /** The Pricing owner reads and refusals the batch route adds: the current definition of a price and a REVISE refusal. */
 const pricingOwnerMock = (
   request: Request,
-  options: { readonly definitionGroup: typeof priceGroupA; readonly reviseProblem: ReviseProblem | undefined },
+  options: {
+    readonly definitionGroup: typeof priceGroupA | 'UNAVAILABLE';
+    readonly reviseProblem: ReviseProblem | undefined;
+  },
 ): { readonly event: string; readonly response: Response } | undefined => {
   const { definitionGroup, reviseProblem } = options;
   if (request.url.includes('/reads/price-group-catalog-head')) {
@@ -620,6 +623,17 @@ const pricingOwnerMock = (
         { ...reviseProblem, detail: 'Internal owner refusal', title: 'Refused', type: 'https://ontos.dev/problems/x' },
         { headers: { 'content-type': 'application/problem+json' }, status: reviseProblem.status },
       ),
+    };
+  }
+  if (definitionGroup === 'UNAVAILABLE' && request.url.includes('/reads/price-definition')) {
+    return {
+      event: 'owner-price-definition-read',
+      response: Response.json({
+        outcome: 'PRICE_DEFINITION_UNAVAILABLE',
+        priceRef,
+        reason: 'Internal storage not verifiable',
+        retryable: true,
+      }),
     };
   }
   return request.url.includes('/reads/price-definition')
@@ -783,7 +797,7 @@ const harness = (
   },
   groupReceipt?: typeof PriceGroupResultLookupResponseSchema.Encoded,
   variantBindingReceipt?: { readonly changed?: boolean },
-  definitionGroup = priceGroupA,
+  definitionGroup: typeof priceGroupA | 'UNAVAILABLE' = priceGroupA,
   reviseProblem?: ReviseProblem,
   readinessWire?: ReadinessWire,
   importRejection?: string,
@@ -1978,6 +1992,29 @@ describe('Symmy native public owner adapter transport', () => {
       );
     },
   );
+  it.effect('fails a kept Price to be retried when Pricing cannot answer for its current definition', () => {
+    const h = harness(
+      false,
+      priceKeepEffect(),
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'UNAVAILABLE',
+    );
+    return h.provide(
+      Effect.gen(function* test() {
+        const adapter = yield* h.adapter;
+        const exit = yield* Effect.exit(
+          adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' }),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(h.events).toEqual(['owner-price-definition-read']);
+      }),
+    );
+  });
   it.effect('does not answer a kept Price while new effects may not execute', () => {
     const h = harness(false, priceKeepEffect());
     return h.provide(

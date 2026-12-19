@@ -2470,8 +2470,10 @@ const requestedPriceGroup = (requestIntent: SymmyCatalogPricingInventoryIntent) 
     Match.orElse(() => Option.none()),
   );
 
-/** The price list the owner holds the price in now, or none when the price is not current in any list. */
-/** The price list a price is current in and the Current Revision it holds there, read from Pricing now. */
+/**
+ * The price list a price is current in and the Current Revision it holds there, read from Pricing now, or none when
+ * the price is not current in any list. An answer Pricing declares retryable is a failed read, not an absent price.
+ */
 const readCurrentPrice = Effect.fn('SymmyOwnerAdapters.readCurrentPrice')(function* readCurrent(
   input: SymmyEffectAdapterInput,
   priceRef: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'PriceRevise' }>['payload']['priceRef'],
@@ -2494,6 +2496,9 @@ const readCurrentPrice = Effect.fn('SymmyOwnerAdapters.readCurrentPrice')(functi
     wire.requestCorrelation,
     wire.options,
   ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  if (result.outcome === 'PRICE_DEFINITION_UNAVAILABLE') {
+    return yield* symmyJobWorkerUnavailable();
+  }
   return Match.value(result).pipe(
     Match.when({ outcome: 'PRICE_DEFINITION_CURRENT' }, ({ definition }) => {
       const selector = definition.identityKey.priceGroupSelector;
