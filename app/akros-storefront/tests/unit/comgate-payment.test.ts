@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { Match } from "effect";
 import { describe, expect, it } from "vitest";
 import type { ComgateConfig } from "@/ontos/config";
 import {
@@ -8,7 +9,12 @@ import {
   verifyComgatePush,
   verifyComgateStatus,
 } from "@/ontos/comgate";
-import type { ComgateStatusFound } from "@/ontos/comgate";
+import type {
+  ComgateCreateAnswer,
+  ComgateLookup,
+  ComgateStatusFound,
+  ComgateVerdict,
+} from "@/ontos/comgate";
 import { serveHttp } from "../support/http";
 
 const config: ComgateConfig = { merchant: "123456", secret: "shop-secret-value", test: true };
@@ -42,6 +48,31 @@ const statusFound = (overrides: Partial<ComgateStatusFound> = {}): ComgateStatus
   transId,
   ...overrides,
 });
+
+const verdictOf = (verdict: ComgateVerdict) =>
+  Match.value(verdict).pipe(
+    Match.tag("OUTCOME", ({ outcome }) => ({ outcome })),
+    Match.tag("MISMATCH", ({ reason }) => ({ reason })),
+    Match.exhaustive,
+  );
+
+const createAnswerOf = (answer: ComgateCreateAnswer) =>
+  Match.value(answer).pipe(
+    Match.tag("CREATED", ({ redirect, transId: createdTransId }) => ({
+      kind: "CREATED",
+      redirect,
+      transId: createdTransId,
+    })),
+    Match.tag("REFUSED", ({ code, message }) => ({ code, kind: "REFUSED", message })),
+    Match.exhaustive,
+  );
+
+const lookupOf = (lookup: ComgateLookup) =>
+  Match.value(lookup).pipe(
+    Match.tag("FOUND", ({ payment }) => ({ kind: "FOUND", payment })),
+    Match.tag("PROVIDER_ERROR", ({ code }) => ({ code, kind: "PROVIDER_ERROR" })),
+    Match.exhaustive,
+  );
 
 describe("Comgate status mapping", () => {
   it.each([
@@ -132,36 +163,38 @@ describe("Comgate status verification for one order", () => {
   const expected = { currency: "CZK" as const, orderNumber, totalMinor, transId };
 
   it("records PAID only for the order's transaction, reference, merchant, mode and amount", () => {
-    expect(verifyComgateStatus(statusFound(), expected, config)).toEqual({
-      _tag: "OUTCOME",
+    expect(verdictOf(verifyComgateStatus(statusFound(), expected, config))).toEqual({
       outcome: "PAID",
     });
   });
 
   it("refuses PAID for a different amount, currency, order or transaction", () => {
-    expect(verifyComgateStatus(statusFound({ price: "100" }), expected, config)).toEqual({
-      _tag: "MISMATCH",
+    expect(verdictOf(verifyComgateStatus(statusFound({ price: "100" }), expected, config))).toEqual(
+      {
+        reason: "AMOUNT",
+      },
+    );
+    expect(verdictOf(verifyComgateStatus(statusFound({ curr: "EUR" }), expected, config))).toEqual({
       reason: "AMOUNT",
     });
-    expect(verifyComgateStatus(statusFound({ curr: "EUR" }), expected, config)).toEqual({
-      _tag: "MISMATCH",
-      reason: "AMOUNT",
-    });
-    expect(verifyComgateStatus(statusFound({ refId: "OBJ-2026-0043" }), expected, config)).toEqual({
-      _tag: "MISMATCH",
+    expect(
+      verdictOf(verifyComgateStatus(statusFound({ refId: "OBJ-2026-0043" }), expected, config)),
+    ).toEqual({
       reason: "ORDER",
     });
-    expect(verifyComgateStatus(statusFound({ transId: "ZZ99-ZZ99" }), expected, config)).toEqual({
-      _tag: "MISMATCH",
+    expect(
+      verdictOf(verifyComgateStatus(statusFound({ transId: "ZZ99-ZZ99" }), expected, config)),
+    ).toEqual({
       reason: "TRANSACTION",
     });
   });
 
   it("does not check the amount of a status that is not PAID", () => {
     expect(
-      verifyComgateStatus(statusFound({ price: "100", status: "CANCELLED" }), expected, config),
+      verdictOf(
+        verifyComgateStatus(statusFound({ price: "100", status: "CANCELLED" }), expected, config),
+      ),
     ).toEqual({
-      _tag: "OUTCOME",
       outcome: "CANCELLED",
     });
   });
@@ -193,8 +226,8 @@ describe("Comgate server-to-server calls", () => {
     );
     try {
       const answer = await createComgatePayment(config, createInput, network.origin);
-      expect(answer).toEqual({
-        _tag: "CREATED",
+      expect(createAnswerOf(answer)).toEqual({
+        kind: "CREATED",
         redirect: "https://payments.comgate.cz/client/instructions/index?id=AB12-CD34-EF56",
         transId,
       });
@@ -224,7 +257,11 @@ describe("Comgate server-to-server calls", () => {
     );
     try {
       const answer = await createComgatePayment(config, createInput, network.origin);
-      expect(answer).toEqual({ _tag: "REFUSED", code: 1100, message: "Unknown merchant" });
+      expect(createAnswerOf(answer)).toEqual({
+        code: 1100,
+        kind: "REFUSED",
+        message: "Unknown merchant",
+      });
     } finally {
       await network.close();
     }
@@ -245,8 +282,8 @@ describe("Comgate server-to-server calls", () => {
     );
     try {
       const lookup = await readComgateStatus(config, transId, network.origin);
-      expect(lookup).toMatchObject({
-        _tag: "FOUND",
+      expect(lookupOf(lookup)).toMatchObject({
+        kind: "FOUND",
         payment: { refId: orderNumber, status: "PAID" },
       });
       const [sent] = network.requests;
@@ -262,9 +299,10 @@ describe("Comgate server-to-server calls", () => {
       Response.json({ code: 1400, message: "Payment not found" }),
     );
     try {
-      await expect(readComgateStatus(config, transId, network.origin)).resolves.toEqual({
-        _tag: "PROVIDER_ERROR",
+      const lookup = await readComgateStatus(config, transId, network.origin);
+      expect(lookupOf(lookup)).toEqual({
         code: 1400,
+        kind: "PROVIDER_ERROR",
       });
     } finally {
       await network.close();
