@@ -173,8 +173,9 @@ const createFixture = (apiOnly = false): Effect.Effect<string, unknown> =>
       root,
       'topology/authorization-catalog.json',
       json({
+        declaredWorkloadKeys: [],
         modules: [MODULE_ID, DOCUMENTS_MODULE_ID].map((moduleId) => ({ descriptors: [], moduleId })),
-        schemaVersion: 1,
+        schemaVersion: 2,
       }),
     );
     yield* write(

@@ -2,7 +2,7 @@ import {
   individualFieldPaths,
   isPendingFieldGroup,
   pendingFieldDecision,
-} from '../access/enforcement/released-field-paths.ts';
+} from '../access/enforcement/released-field-group-paths.ts';
 import { Effect, Option, Schema } from 'effect';
 
 import type { AccessDeclaration, AccessFieldGroup } from '../authorization/access-declaration.ts';
