@@ -1,9 +1,10 @@
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { NodeCrypto } from '@effect/platform-node';
 import {
   OperationContextUnavailable,
   ReadHandlerUnavailable,
   ReadPermissionDenied,
   TrustedPrincipalContextSchema,
+  extractVerticalRuntimeSafeDescriptors,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import type { OperationalScope, TrustedPrincipalContext } from '@app/core-runtime';
@@ -15,12 +16,15 @@ import {
 } from '@app/pricing-contracts/current-pricing-decision';
 import type { CurrentPricingDecisionRequest } from '@app/pricing-contracts/current-pricing-decision';
 import { PricingCommercialTotalSafeProjectionSchema } from '@app/pricing-contracts/domain/commercial-total';
-import { DateTime, Effect, Exit, Layer, Schema } from 'effect';
+import { DateTime, Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { refuseInsideDatabaseTransaction } from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
-import { makeCurrentPricingComposition } from '../support/current-pricing-composition.ts';
+import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
+import { catalogRegistration } from '../../../catalog/vertical.registration.ts';
+import { commerceCustomerContextRegistration } from '../../../commerce-customer-context/vertical.registration.ts';
+import { commerceMarketCatalogRegistration } from '../../../commerce-market-catalog/vertical.registration.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { currentPricingDecisionRequirements } from '../../src/integrations/pricing-operation-requirements.ts';
 
@@ -219,7 +223,7 @@ const retailProfileRequest = (input: CurrentPricingDecisionRequest, profileId: s
     });
   })();
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))('Current Pricing Decision governed read', (suite) => {
+it.layer(NodeCrypto.layer)('Current Pricing Decision governed read', (suite) => {
   suite.effect('passes the exact request to the evaluator and returns only the customer-safe projection', () =>
     Effect.gen(function* preservesTypedOutcome() {
       const input = yield* request;
@@ -536,7 +540,18 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))('Current Pricing 
       Effect.gen(function* preparesThenFinishes() {
         const input = yield* request;
         const legalEntityId = input.decision.commercialScope.sellingLegalEntityId;
-        const composition = yield* makeCurrentPricingComposition();
+        // The actual owners Pricing depends on, composed in-process: no child process, no Git, no file walk.
+        const composition = yield* makeOwnerApplicationCompositionFixture({
+          additionalOwners: [
+            catalogRegistration,
+            commerceCustomerContextRegistration,
+            commerceMarketCatalogRegistration,
+          ].map((registration) => ({
+            appId: registration.moduleId.replaceAll('.', '-'),
+            descriptors: extractVerticalRuntimeSafeDescriptors(registration),
+          })),
+          ownerRegistration: pricingRegistration,
+        });
         const compositionRevision = composition.snapshot.composition.revision;
         const scope = {
           ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
