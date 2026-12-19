@@ -197,6 +197,10 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
   const first = yield* tenancy;
 
   const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+  // Scoped access writes install a Tenant scope, which on demo only an enrolled runtime login may do.
+  const runtimeExecutor = yield* testCoreDatabase.pipe(
+    Effect.provideService(PgClient.PgClient, yield* PgClient.make({ url: runtimeConnectionString })),
+  );
   const {
     bindingReaderId,
     clientId: retailClientId,
@@ -296,7 +300,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       tenantId: TenantIdSchema.make(tenantId),
       workloadKey: WorkloadKeySchema.make(workloadKey),
     });
-    const bindingDatabase = { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor };
+    const bindingDatabase = { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor: runtimeExecutor };
     yield* writeWorkloadBindings(bindingDatabase, scope, {
       bindings: [
         ...requesterBindings.map((key) => binding(requester.principalId, key)),
@@ -550,12 +554,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
       }),
     },
     retail,
-    runtime: yield* testCoreDatabase.pipe(
-      Effect.provideService(
-        PgClient.PgClient,
-        yield* PgClient.make({ url: Redacted.make(database.connections.runtime.connectionString) }),
-      ),
-    ),
+    runtime: runtimeExecutor,
     searchAddressReader,
     second,
     signPreviewStaff: () =>
