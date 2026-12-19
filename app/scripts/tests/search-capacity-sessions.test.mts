@@ -61,7 +61,18 @@ const shell = (
         ),
       ),
       Match.when('GET /shell-super-app-api/shell/composition', () =>
-        reply(Response.json({ compositionRevision, navigation: [], state: 'available', unavailableDeployments: [] })),
+        reply(
+          Response.json({
+            compositionRevision,
+            deniedAppIds: [],
+            gatewayAudiences: [],
+            homeComponents: [],
+            integrationComponents: [],
+            navigation: [],
+            state: 'available',
+            unavailableDeployments: [],
+          }),
+        ),
       ),
       Match.when('POST /shell-super-app-api/auth/sign-out', () => {
         signedOut.push(request.headers['cookie']);

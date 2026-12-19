@@ -7,7 +7,12 @@ import { liveSearchLocale, storefrontQuestions } from '../bench/search-foundatio
 import { decodeCapacityQuestion } from '../bench/search-foundation/manifest.mts';
 
 const target = { origin: new URL('https://store.example.test'), timeout: Duration.seconds(5) };
-const product = { matches: [], name: 'Alfa', productId: '4bf122d7-7ad3-423e-baf3-95debd414aa5' };
+const product = {
+  link: { state: 'available', url: '/produkt/alfa' },
+  matches: [],
+  name: 'Alfa',
+  productId: '4bf122d7-7ad3-423e-baf3-95debd414aa5',
+};
 const discover = (http: HttpClient.HttpClient, locale = liveSearchLocale) =>
   Effect.flatMap(Ref.make(Redacted.make('test-token')), (token) =>
     storefrontQuestions({ categories: 1, locale, products: 1, seed: 1599 }, target, http, token),
@@ -27,6 +32,7 @@ it.effect('uses the provisioned DEV language for all three classes and never rew
               : {
                   categories: { state: 'disabled' },
                   content: { state: 'disabled' },
+                  groupOrder: ['PRODUCTS', 'CATEGORIES', 'CONTENT'],
                   products: { items: [product] },
                   state: 'results',
                 },
