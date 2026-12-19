@@ -397,3 +397,43 @@ it("expands the public reference and explains an unavailable slot", async () => 
   expect(article.querySelector("section")?.textContent).toBe("MontážUtáhnout");
   expect(article.textContent).toContain("Tato část článku není dostupná.");
 });
+
+it("places a published category reference only in the current company's live tree", async () => {
+  const { categoryReferenceId } =
+    await import("@app/merchandise-storefront-contracts/category-reference");
+  const { getConfig } = await import("@/ontos/config");
+  const { fixtureCategories } = await import("../support/catalog-fixture");
+  const catalog = await import("@/ontos/catalog-server");
+  const tree = vi
+    .spyOn(catalog, "getCategoryTree")
+    .mockResolvedValue([{ ...fixtureCategories[0], id: "290", slug: "din-933" }]);
+  const category = (company: string, text: string) => ({
+    link: {
+      target: {
+        productCategoryRef: {
+          moduleId: "commerce.catalog",
+          resourceId: categoryReferenceId(company, "290"),
+          resourceType: "commerce.catalog.product-category",
+          tenantId: "a9de836a-96c4-446b-9473-310186b906bb",
+        },
+        type: "productCategory",
+        verification: "NOT_VERIFIED_BY_CONTENT",
+      },
+      text,
+    },
+    type: "link",
+  });
+  try {
+    const article = await renderBlocks({
+      spans: [
+        category(getConfig().legalEntityId, "Šrouby"),
+        category("d4f137d5-d089-4345-b7de-72a2d8a3ed10", "Jiná firma"),
+      ],
+      type: "paragraph",
+    });
+    expect(article.querySelector('a[href="/cs/kategorie/din-933"]')?.textContent).toBe("Šrouby");
+    expect(article.textContent).toContain("Jiná firma");
+  } finally {
+    tree.mockRestore();
+  }
+});

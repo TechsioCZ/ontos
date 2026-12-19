@@ -1,3 +1,4 @@
+import { categoryReferenceId } from '../../packages/merchandise-storefront-contracts/src/category-reference.ts';
 import { Effect, Schema, Option } from 'effect';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../verticals/merchandise/shared/apis/records.ts';
 import { ContentLinkTargetSchema } from '../../packages/content-contracts/src/document/inline.ts';
@@ -5,7 +6,7 @@ import type { ContentLinkTarget } from '../../packages/content-contracts/src/doc
 import type { SeedClient } from './seed-client.mts';
 import { DemoSeedError } from './seed-client.mts';
 
-export const blogCatalog = (client: SeedClient, tenantId: string) =>
+export const blogCatalog = (client: SeedClient, tenantId: string, legalEntityId: string) =>
   Effect.gen(function* catalog() {
     const targets = new Map<string, ContentLinkTarget>();
     const ambiguous = new Set<string>();
@@ -52,7 +53,7 @@ export const blogCatalog = (client: SeedClient, tenantId: string) =>
       }
       ({ revision } = page);
       for (const category of page.categories ?? []) {
-        index(category.slug, category.id, true);
+        index(category.slug, categoryReferenceId(legalEntityId, category.id), true);
       }
       for (const product of page.products) {
         index(product.slug, product.id, false);

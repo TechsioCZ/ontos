@@ -1,3 +1,7 @@
+import { categoryReferenceId } from "@app/merchandise-storefront-contracts/category-reference";
+import { cache } from "react";
+import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
+import { getConfig } from "@/ontos/config";
 import type { ReactNode } from "react";
 
 import StoreLink from "@/components/store-link";
@@ -9,10 +13,38 @@ type LinkSpan = Extract<Span, { type: "link" }>;
 
 const HEADINGS = { 2: "h2", 3: "h3", 4: "h4" } as const;
 
-/**
- * Where a link of an article goes on this shop: another article, or a usable external address. A link the storefront
- * cannot place (a Product, Variant or category by its Catalog id, a refused address, other Content) stays plain text.
- */
+// Resolve only records visible in this market; slugs may have changed since publication.
+const categoryPaths = cache(async () => {
+  const { legalEntityId } = getConfig();
+  const tree = await getCategoryTree();
+  return new Map(
+    tree.map(({ id, slug }) => [categoryReferenceId(legalEntityId, id), `/kategorie/${slug}`]),
+  );
+});
+
+const productPath = cache(async (id: string) => {
+  const { model } = await getCatalogPage({ pageSize: 1, productIds: [id] });
+  const product = model.getProductById(id);
+  return product && `/produkt/${product.slug}`;
+});
+
+const CatalogLink = async ({ link }: LinkSpan) => {
+  const { target } = link;
+  let path: string | undefined;
+  try {
+    if (target.type === "productCategory") {
+      const paths = await categoryPaths();
+      path = paths.get(target.productCategoryRef.resourceId);
+    } else if (target.type === "product") {
+      path = await productPath(target.productRef.resourceId);
+    }
+  } catch {
+    // A catalog outage must not take the article down.
+    return link.text;
+  }
+  return path === undefined ? link.text : <StoreLink href={path}>{link.text}</StoreLink>;
+};
+
 const linkHref = ({ link }: LinkSpan): { external: boolean; href: string } | undefined => {
   const { target } = link;
   if (target.type === "external" && target.usable) {
@@ -31,6 +63,9 @@ const SpanText = ({ span }: { span: Span }) => {
       return <strong>{span.text}</strong>;
     }
     return span.emphasis === "emphasis" ? <em>{span.text}</em> : span.text;
+  }
+  if (span.link.target.type === "productCategory" || span.link.target.type === "product") {
+    return <CatalogLink {...span} />;
   }
   const href = linkHref(span);
   if (href === undefined) {

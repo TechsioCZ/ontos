@@ -647,8 +647,9 @@ node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory
 The text pass does not upload covers and refuses to remove a media placement from an existing revision.
 The dry run is offline. It checks every document and reports unresolved links without consulting the catalog.
 The write defaults are DEV AKROS; specify `--origin`, `--tenant`, `--company` and `--email` together for another target.
-The staff login needs catalog read and Content editor rights. The importer resolves exact unique SKU/slug matches with
-UUID resource identities only. Unresolved links are reported as plain text. Reruns reuse Czech `blog-<slug>` selections
+The staff login needs catalog read and Content editor rights. The importer resolves unique exact product slugs/SKUs and category slugs.
+Merchandise maps company-local category keys to stable UUIDs; the shop resolves these against its current tree.
+Home, contact and search results have no typed destination and remain plain text. Reruns reuse Czech `blog-<slug>` selections
 or interrupted `AKROS blog: <slug>` items, save changed revisions over the current head and publish them. Source pages
 have no publication dates. The author and biography are attribution, not article paragraphs.
 

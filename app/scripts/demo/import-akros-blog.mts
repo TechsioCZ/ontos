@@ -287,7 +287,9 @@ const command = Command.make(
           options.email,
           password,
         );
-        const catalog = yield* blogCatalog(client, tenantId).pipe(Effect.ensuring(client.signOut.pipe(Effect.ignore)));
+        const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
+          Effect.ensuring(client.signOut.pipe(Effect.ignore)),
+        );
         for (const [slug, target] of catalog) {
           if (!targets.has(slug)) {
             targets.set(slug, target);
