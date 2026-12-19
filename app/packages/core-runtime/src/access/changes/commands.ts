@@ -1543,7 +1543,10 @@ export const makeAccessChangesCommands = (
     const pending: AdoptionPreviewItem[] = [];
     for (const item of state.items) {
       if (item.status === 'pending') {
-        pending.push({ itemId: AccessChangeItemIdSchema.make(item.id), roleIds: item.suggestedRoleIds });
+        pending.push({
+          itemId: AccessChangeItemIdSchema.make(item.id),
+          roleIds: withoutFollowers(item, state.roles).suggestedRoleIds,
+        });
       }
     }
     return withOptional(
