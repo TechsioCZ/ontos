@@ -104,7 +104,7 @@ import type {
   StorefrontPaymentMethod,
   ProfileCutting,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { amountRuleOf, lineGrossMinor, nextOrderNumber, orderTotals } from '../../shared/domain/order-totals.ts';
+import { nextOrderNumber, orderLineGrossesMinor, orderTotals } from '../../shared/domain/order-totals.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
   akrosCutAvailability,
@@ -2716,10 +2716,13 @@ const availabilityMessage = {
   UNKNOWN: 'Dostupnost nyní nelze ověřit',
 } satisfies Readonly<Record<Availability, string>>;
 
-const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): StorefrontOrderResult['lines'] =>
-  order.lines.map((line) => {
+const storefrontLines = (
+  order: Pick<Order, 'lines' | 'pricesIncludeVat' | 'shipping'>,
+): StorefrontOrderResult['lines'] => {
+  const grosses = orderLineGrossesMinor(order);
+  return order.lines.map((line, index) => {
     const result = {
-      lineTotalMinor: lineGrossMinor(line, amountRuleOf(order)),
+      lineTotalMinor: grosses[index] ?? 0,
       name: line.productName,
       productId: line.productId,
       quantity: normalizeQuantity(line.quantity),
@@ -2729,6 +2732,7 @@ const storefrontLines = (order: Pick<Order, 'lines' | 'pricesIncludeVat'>): Stor
     };
     return line.cut === undefined ? result : { ...result, cut: line.cut };
   });
+};
 const storefrontResultOf = (
   order: Order,
   outcome: 'PLACED' | 'REPLAYED' | 'PAYMENT_STARTED',
@@ -3890,7 +3894,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const payment = checkedStorefrontPayment(value, market, input, issues);
   const draftTotals = orderTotals({ lines, payment, shipping });
-  const draftLines = storefrontLines({ lines, pricesIncludeVat: false });
+  const draftLines = storefrontLines({ lines, pricesIncludeVat: false, shipping });
   // Fulfillment reserves cuts first. An ordinary movement then invalidates any remaining count for that variant.
   const plannedDebits = debits.toSorted(
     (left, right) => Number(right.wholeBarCount !== undefined) - Number(left.wholeBarCount !== undefined),

@@ -12,6 +12,10 @@
  *    therefore differ from goods gross + shipping tariff + fee by a rounding unit.
  * 6. A gross unit price ({@link grossUnitPriceMinor}) is shown to shoppers for information only. It is never multiplied
  *    by a quantity to produce an amount.
+ * 7. The rows (goods lines, shipping, fee) add up to the same total. A row's own half-up VAT is not the amount it
+ *    carries: the VAT of a rate is rule 4's, the shipping row keeps its tariff gross (its VAT is the VAT contained in
+ *    it) and the goods lines at its rate share the rest, largest fraction first ({@link orderRowsOf}). Every surface
+ *    (shop, back office, e-mail, ERP export) shows these rows, so Σ rows = total.
  *
  * Example (customer acceptance T05): 2 003 × 1,00 Kč and 105 × 2,00 Kč at 21 % → goods net 2 213,00, VAT 464,73,
  * gross 2 677,73 Kč; with PPL 129 Kč (106,61 net) the order is 2 319,61 net + 487,12 VAT = 2 806,73 Kč.
@@ -199,6 +203,102 @@ export const orderAmountsOf = (order: PricedOrder): OrderTotalsSummary => {
     vatMinor: amounts.vatMinor,
     vatSummary: amounts.vatRates,
   };
+};
+
+/** One document row's amounts: its net, its share of the VAT of its rate, and their sum. */
+export interface RowAmounts {
+  readonly netMinor: number;
+  readonly totalMinor: number;
+  readonly vatMinor: number;
+}
+
+/** The rows of a net-first order, in the order of `lines`; Σ `totalMinor` of every row = the order's gross total. */
+export interface OrderRows {
+  readonly lines: readonly RowAmounts[];
+  /** Present when the order has a payment; a fee carries no VAT. */
+  readonly payment?: RowAmounts | undefined;
+  readonly shipping?: RowAmounts | undefined;
+}
+
+const rowOf = (netMinor: number, vatMinor: number): RowAmounts => ({
+  netMinor,
+  totalMinor: netMinor + vatMinor,
+  vatMinor,
+});
+
+/**
+ * Apportions one rate's VAT over the goods lines at that rate, largest remainder first. Each line starts at the VAT of
+ * its net rounded down; the difference to the rate's VAT goes one minor unit at a time to the lines with the largest
+ * fractions (or is taken from those with the smallest, never below 0). `left` is what no line could take.
+ */
+const apportionVat = (targetMinor: number, nets: readonly number[], vatRate: number) => {
+  const exact = nets.map((net) => net * vatRate);
+  const vat = exact.map((value) => Math.floor(value / 100));
+  const fraction = exact.map((value, index) => value - (vat[index] ?? 0) * 100);
+  const byFraction = nets.map((_, index) => index).toSorted((a, b) => (fraction[b] ?? 0) - (fraction[a] ?? 0) || a - b);
+  let left = targetMinor - vat.reduce((total, value) => total + value, 0);
+  while (left > 0 && byFraction.length > 0) {
+    for (const index of byFraction) {
+      if (left > 0) {
+        vat[index] = (vat[index] ?? 0) + 1;
+        left -= 1;
+      }
+    }
+  }
+  for (const index of byFraction.toReversed()) {
+    if (left < 0 && (vat[index] ?? 0) > 0) {
+      vat[index] = (vat[index] ?? 0) - 1;
+      left += 1;
+    }
+  }
+  return { left, vat };
+};
+
+/**
+ * The rows of a net-first order, so that the rows add up to the order exactly (rule 7 in the module header). The VAT of
+ * each rate is {@link orderAmounts}'s; the shipping row keeps its tariff gross, so its VAT is the VAT contained in the
+ * tariff, and the goods lines at its rate share the rest ({@link apportionVat}). Only when a rate has no goods line that
+ * can give or take the difference does the shipping row carry it, and its gross then differs from the tariff by 0,01.
+ *
+ * Example (the AKROS e2e order OBJ-2026-0084): 3 × 2,55 Kč net and PPL 129 Kč. VAT once per rate over 114,26 is 23,99.
+ * The shipping row is 106,61 + 22,39 = 129,00, the line 7,65 + 1,60 = 9,25: together 138,25 Kč, the total. The line's own
+ * half-up VAT (1,61) would make the rows 138,26 Kč.
+ */
+export const orderRowsOf = (order: PricedOrder): OrderRows => {
+  const nets = order.lines.map(orderLineNetMinor);
+  const shippingNet = order.shipping === undefined ? undefined : shippingNetMinor(order.shipping);
+  const lineVat = nets.map(() => 0);
+  let shippingVat = order.shipping === undefined ? 0 : order.shipping.priceMinor - (shippingNet ?? 0);
+  for (const rate of orderAmountsOf(order).vatSummary) {
+    const members = order.lines.flatMap((line, index) => (line.vatRate === rate.vatRate ? [index] : []));
+    const shippingHere = order.shipping !== undefined && order.shipping.vatRate === rate.vatRate;
+    const { left, vat } = apportionVat(
+      rate.vatMinor - (shippingHere ? shippingVat : 0),
+      members.map((index) => nets[index] ?? 0),
+      rate.vatRate,
+    );
+    for (const [member, index] of members.entries()) {
+      lineVat[index] = vat[member] ?? 0;
+    }
+    shippingVat += shippingHere ? left : 0;
+  }
+  return {
+    lines: nets.map((net, index) => rowOf(net, lineVat[index] ?? 0)),
+    payment: order.payment === undefined ? undefined : rowOf(order.payment.priceMinor, 0),
+    shipping: shippingNet === undefined ? undefined : rowOf(shippingNet, shippingVat),
+  };
+};
+
+/**
+ * Each line's gross as every surface shows it: net first, the line's net plus its row VAT from {@link orderRowsOf}, so
+ * the line grosses, the shipping row and the fee add up to the order's total; an order stored by an earlier rule shows
+ * its stored line grosses ({@link lineGrossMinor}).
+ */
+export const orderLineGrossesMinor = (order: PricedOrder & { readonly pricesIncludeVat?: boolean | undefined }) => {
+  const rule = amountRuleOf(order);
+  return rule === 'NET_FIRST'
+    ? orderRowsOf(order).lines.map((row) => row.totalMinor)
+    : order.lines.map((line) => lineGrossMinor(line, rule));
 };
 
 /** Order totals as an order stores them: `totalMinor` is the gross total, `totalVatMinor` its VAT. */

@@ -32,9 +32,9 @@ import type {
 import {
   amountRuleOf,
   goodsGrossMinor,
-  lineGrossMinor,
   netOfGrossMinor,
   orderAmountsOf,
+  orderLineGrossesMinor,
   orderLineNetMinor,
 } from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
@@ -948,6 +948,8 @@ export const OrderDetailContent = ({
     order.opportunityId === undefined ? '' : `?opportunityId=${encodeURIComponent(order.opportunityId)}`;
   const opportunityHref = `/${language}/prodej/prilezitosti${opportunitySearch}`;
   const gross = order.pricesIncludeVat === true;
+  // Net first: each line's net plus its share of the order's VAT, so the lines, shipping and fee add up to the total.
+  const lineGrosses = orderLineGrossesMinor(order);
   // Staff who could edit this order otherwise learn why they cannot: the ERP holds it now.
   const importedByErp = isImportedByErp(order.erpImport) ? order.erpImport : undefined;
   const refusedLines = refusedLinesOf(order);
@@ -1063,7 +1065,7 @@ export const OrderDetailContent = ({
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {order.lines.map((line) => {
+            {order.lines.map((line, index) => {
               const refusal = refusalOfSku(refusedLines, line.sku);
               return (
                 <Table.Row
@@ -1110,7 +1112,7 @@ export const OrderDetailContent = ({
                     {taxLabels.line(line.taxClassificationCode, line.vatRate)}
                   </Table.Cell>
                   <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                    {formatMoney(lineGrossMinor(line, amountRuleOf(order)), orderCurrency(order))}
+                    {formatMoney(lineGrosses[index] ?? 0, orderCurrency(order))}
                   </Table.Cell>
                 </Table.Row>
               );

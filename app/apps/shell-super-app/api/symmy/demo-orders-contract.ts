@@ -5,6 +5,7 @@ import {
   netOfGrossMinor,
   orderAmountsOf,
   orderLineNetMinor,
+  orderRowsOf,
   shippingNetMinor,
 } from '@app/shared-contracts/order-line-amounts';
 import type { AmountRule } from '@app/shared-contracts/order-line-amounts';
@@ -169,10 +170,14 @@ export const SymmyDemoOrderSchema = Schema.Struct({
       variantId: Schema.optionalKey(
         line.fields.variantId.schema.annotate({ description: 'The OntOS variant id, kept only for the link back.' }),
       ),
-      /** The line's gross (net + its own VAT; information only, the order's VAT is `vatSummary`). */
+      /** The line's gross: its net plus its `totalVatMinor`. */
       totalMinor: amount,
       /** The line's net: quantity × net unit price, rounded once. */
       totalNetMinor: amount,
+      /**
+       * `NET_FIRST`: the line's share of its rate's `vatSummary` VAT. The lines, the shipping row (`shipping.vatMinor`)
+       * and the fee row add up to `totalMinor` exactly. It can differ by 0,01 from the half-up VAT of the line's own net.
+       */
       totalVatMinor: amount,
     }),
   ),
@@ -183,6 +188,11 @@ export const SymmyDemoOrderSchema = Schema.Struct({
       ...orderFields.shipping.schema.fields,
       /** The net in the gross tariff: `priceMinor / (1 + vatRate / 100)`, rounded half-up. The ERP shipping row's net. */
       netMinor: amount,
+      /**
+       * `NET_FIRST` orders only: the VAT of the shipping row. The row keeps its tariff, so `netMinor` + `vatMinor` =
+       * `priceMinor`, except when no goods line at its rate can take a rounding unit of the rate's VAT.
+       */
+      vatMinor: Schema.optionalKey(amount),
     }),
   ),
   totalNetMinor: amount,
@@ -276,8 +286,11 @@ export const symmyDemoOrdersResultMatches = (
 
 type ExportLine = DemoOrderExportResponse['orders'][number]['lines'][number];
 
-/** A line's amounts by its order's rule; a line stored with a gross unit price is that gross and the net in it. */
-const exportLineAmounts = (item: ExportLine, rule: AmountRule) => {
+/**
+ * A line's amounts of an order stored by an earlier rule; a line stored with a gross unit price is that gross and the net
+ * in it. Stored amounts are facts: they are shown, never recomputed.
+ */
+const storedLineAmounts = (item: ExportLine, rule: AmountRule) => {
   const totalMinor = lineGrossMinor(item, rule);
   const totalNetMinor =
     rule === 'GROSS_FIRST_STORED' ? netOfGrossMinor(totalMinor, item.vatRate) : orderLineNetMinor(item);
@@ -295,20 +308,37 @@ export const mapSymmyDemoOrder = (
 ): typeof SymmyDemoOrderSchema.Type => {
   const { createdAt, lines, pricesIncludeVat, shipping, updatedAt, ...stored } = order;
   const amountRule = amountRuleOf(order);
+  const netFirst = amountRule === 'NET_FIRST';
+  const rows = netFirst ? orderRowsOf(order) : undefined;
   const exported = {
     ...stored,
     amountRule,
     createdAt,
     currencyCode: order.market?.currency ?? 'CZK',
     customerId: order.partyId,
-    lines: lines.map((item) => ({ ...item, ...exportLineAmounts(item, amountRule) })),
+    lines: lines.map((item, index) => {
+      const row = rows?.lines[index];
+      return {
+        ...item,
+        ...(row === undefined
+          ? storedLineAmounts(item, amountRule)
+          : { totalMinor: row.totalMinor, totalNetMinor: row.netMinor, totalVatMinor: row.vatMinor }),
+      };
+    }),
     pricesIncludeVat: pricesIncludeVat === true,
     totalNetMinor: order.totalMinor - order.totalVatMinor,
     updatedAt,
   };
+  const shippingRow = rows?.shipping;
   const shipped =
     shipping === undefined
       ? exported
-      : { ...exported, shipping: { ...shipping, netMinor: shippingNetMinor(shipping) } };
-  return amountRule === 'NET_FIRST' ? { ...shipped, vatSummary: orderAmountsOf(order).vatSummary } : shipped;
+      : {
+          ...exported,
+          shipping:
+            shippingRow === undefined
+              ? { ...shipping, netMinor: shippingNetMinor(shipping) }
+              : { ...shipping, netMinor: shippingNetMinor(shipping), vatMinor: shippingRow.vatMinor },
+        };
+  return netFirst ? { ...shipped, vatSummary: orderAmountsOf(order).vatSummary } : shipped;
 };

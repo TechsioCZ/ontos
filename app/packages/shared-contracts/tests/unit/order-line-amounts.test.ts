@@ -8,6 +8,8 @@ import {
   netOfGrossMinor,
   orderAmounts,
   orderAmountsOf,
+  orderLineGrossesMinor,
+  orderRowsOf,
   orderTotals,
 } from '@app/shared-contracts/order-line-amounts';
 
@@ -209,4 +211,128 @@ it('the net in a gross tariff inverts the shown gross exactly', () => {
     expect(netOfGrossMinor(grossUnitPriceMinor(net, 21), 21)).toBe(net);
     expect(netOfGrossMinor(grossUnitPriceMinor(net, 12), 12)).toBe(net);
   }
+});
+
+/** A small deterministic generator (a linear congruential one), so a failing order is reproduced from its seed. */
+const generator = (seed: number) => {
+  let state = seed;
+  const next = () => {
+    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+    return state / 4_294_967_296;
+  };
+  const between = (low: number, high: number) => low + Math.floor(next() * (high - low + 1));
+  return { between, pick: <T>(values: readonly [T, ...T[]]): T => values[between(0, values.length - 1)] ?? values[0] };
+};
+
+/**
+ * OBJ-2026-0084 on STABLE, the AKROS e2e guest order: 3 × 2,55 Kč net (10093300020005) and PPL 129 Kč, stored total
+ * 138,25 Kč (13 825) with VAT 23,99 (2 399). The ERP connector refused it: its rows summed to 138,26 Kč. The rows were
+ * the line at its own half-up VAT (7,65 + 1,61 = 9,26) and the shipping tariff (129,00): 138,26. VAT once per rate over
+ * 114,26 net is 23,99, so the rows have to carry 1,60 + 22,39.
+ */
+it('OBJ-2026-0084: 3 × 2,55 Kč and PPL 129 Kč: the rows add up to the total, not 0,01 above it', () => {
+  const line = { quantity: 3, unitPriceMinor: 255, vatRate: 21 };
+  const order = { lines: [line], pricesIncludeVat: false, shipping: PPL };
+  expect(orderAmountsOf(order)).toEqual({
+    goodsGrossMinor: 926,
+    netMinor: 11_426,
+    totalMinor: 13_825,
+    vatMinor: 2399,
+    vatSummary: [{ netMinor: 11_426, vatMinor: 2399, vatRate: 21 }],
+  });
+  // The rows as they were exported: each at its own half-up VAT.
+  expect(lineGrossMinor(line, 'NET_FIRST') + PPL.priceMinor).toBe(13_826);
+  const rows = orderRowsOf(order);
+  expect(rows.lines).toEqual([{ netMinor: 765, totalMinor: 925, vatMinor: 160 }]);
+  expect(rows.shipping).toEqual({ netMinor: 10_661, totalMinor: 12_900, vatMinor: 2239 });
+  expect(rows.payment).toBeUndefined();
+  expect(orderLineGrossesMinor(order)).toEqual([925]);
+});
+
+interface GeneratedOrder {
+  readonly lines: readonly { readonly quantity: number; readonly unitPriceMinor: number; readonly vatRate: number }[];
+  readonly payment?: { readonly priceMinor: number };
+  readonly pricesIncludeVat: boolean;
+  readonly shipping?: { readonly priceMinor: number; readonly vatRate: number };
+}
+
+const randomOrder = (random: ReturnType<typeof generator>): GeneratedOrder => ({
+  lines: Array.from({ length: random.between(1, 4) }, () => ({
+    // Whole pieces and metre quantities; unit nets with two decimals from 0,01 Kč to 2 999,99 Kč.
+    quantity: random.pick([random.between(1, 40), random.between(1, 5000) / 1000, random.between(1, 3000)]),
+    unitPriceMinor: random.pick([random.between(1, 30), random.between(1, 299_999)]),
+    vatRate: random.pick([12, 21]),
+  })),
+  payment: random.pick([{ priceMinor: 0 }, { priceMinor: random.between(1, 500) }]),
+  pricesIncludeVat: false,
+  shipping: random.pick([PPL, CESKA_POSTA, { priceMinor: random.between(1, 30_000), vatRate: random.pick([12, 21]) }]),
+});
+
+/** An order's rows, flat: lines, then the shipping row, then the fee. */
+const allRows = (rows: ReturnType<typeof orderRowsOf>) => [
+  ...rows.lines,
+  ...(rows.shipping === undefined ? [] : [rows.shipping]),
+  ...(rows.payment === undefined ? [] : [rows.payment]),
+];
+
+it('every surface’s rows add up to the order: Σ rows = total, Σ row VAT per rate = the VAT summary, 600 generated orders', () => {
+  const random = generator(20_261_219);
+  let apportioned = 0;
+  for (let index = 0; index < 600; index += 1) {
+    const generated = randomOrder(random);
+    const { payment: _payment, ...withoutPayment } = generated;
+    const { shipping: _shipping, ...withoutShipping } = generated;
+    const order: GeneratedOrder = random.pick([generated, withoutShipping, withoutPayment]);
+    const at = `order ${index}: ${JSON.stringify(order)}`;
+    const amounts = orderAmountsOf(order);
+    const rows = orderRowsOf(order);
+    const flat = allRows(rows);
+
+    // The order: total = Σ row nets + Σ VAT summary, whatever the stored shape.
+    const netOfRows = flat.reduce((total, row) => total + row.netMinor, 0);
+    expect(amounts.netMinor, at).toBe(netOfRows);
+    expect(amounts.totalMinor, at).toBe(netOfRows + amounts.vatSummary.reduce((total, row) => total + row.vatMinor, 0));
+    expect(orderTotals(order), at).toEqual({ totalMinor: amounts.totalMinor, totalVatMinor: amounts.vatMinor });
+
+    // The rows: each is its net plus its VAT; together they are the order, and per rate its VAT.
+    for (const row of flat) {
+      expect(row.totalMinor, at).toBe(row.netMinor + row.vatMinor);
+    }
+    expect(
+      flat.reduce((total, row) => total + row.totalMinor, 0),
+      at,
+    ).toBe(amounts.totalMinor);
+    expect(
+      flat.reduce((total, row) => total + row.vatMinor, 0),
+      at,
+    ).toBe(amounts.vatMinor);
+    for (const rate of amounts.vatSummary) {
+      const goodsVat = order.lines.reduce(
+        (total, line, position) => total + (line.vatRate === rate.vatRate ? (rows.lines[position]?.vatMinor ?? 0) : 0),
+        0,
+      );
+      const shippingVat = order.shipping?.vatRate === rate.vatRate ? (rows.shipping?.vatMinor ?? 0) : 0;
+      expect(goodsVat + shippingVat, `VAT of ${rate.vatRate} % in ${at}`).toBe(rate.vatMinor);
+    }
+    expect(orderLineGrossesMinor(order), at).toEqual(rows.lines.map((row) => row.totalMinor));
+
+    // A line is never negative and never more than a rounding unit or two from its own VAT.
+    for (const [position, line] of order.lines.entries()) {
+      const own = vatHalfUp(rows.lines[position]?.netMinor ?? 0, line.vatRate);
+      const carried = rows.lines[position]?.vatMinor ?? 0;
+      expect(carried, at).toBeGreaterThanOrEqual(0);
+      expect(Math.abs(carried - own), at).toBeLessThanOrEqual(2);
+      apportioned += carried === own ? 0 : 1;
+    }
+
+    // The shipping row keeps its tariff, as long as some goods line at its rate can take the rounding unit.
+    const sharing = order.lines.some(
+      (line, position) => line.vatRate === order.shipping?.vatRate && (rows.lines[position]?.netMinor ?? 0) >= 500,
+    );
+    if (order.shipping !== undefined && sharing) {
+      expect(rows.shipping?.totalMinor, at).toBe(order.shipping.priceMinor);
+    }
+  }
+  // The generator reaches the case the rows exist for.
+  expect(apportioned).toBeGreaterThan(20);
 });

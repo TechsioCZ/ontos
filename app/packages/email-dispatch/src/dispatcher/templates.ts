@@ -1,4 +1,4 @@
-import { amountRuleOf, lineGrossMinor as orderLineGrossMinor } from '@app/shared-contracts/order-line-amounts';
+import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type { AgendaNotificationInput, AkrosOrderInput, RentReminderInput } from './contract.ts';
 import { EmailDeliveryEventSchema, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
@@ -41,9 +41,9 @@ export const formatOrderMoney =
       currencySymbols[order.market?.currency ?? 'CZK']
     }`;
 
-/** A line's gross as the order shows it (net first; an order stored gross first shows its stored line gross). */
-export const lineGrossMinor = (order: AkrosOrderInput, line: AkrosOrderInput['lines'][number]): number =>
-  orderLineGrossMinor(line, amountRuleOf(order));
+/** The lines' grosses as the order shows them: the lines, the shipping tariff and the fee add up to the order's total. */
+export const lineGrossesMinor = (order: AkrosOrderInput): readonly number[] =>
+  orderLineGrossesMinor({ lines: order.lines, pricesIncludeVat: order.pricesIncludeVat, shipping: order.shipping });
 
 const layout = (
   language: string,
@@ -119,11 +119,12 @@ export const akrosOrderEmail = (
   );
   const { numberLocale } = copy;
   const money = formatOrderMoney(order, numberLocale);
-  const lines = order.lines.map((line) => {
+  const lineGrosses = lineGrossesMinor(order);
+  const lines = order.lines.map((line, index) => {
     const hasVariant = line.variantName !== undefined && line.variantName !== '';
     return {
       name: hasVariant ? `${line.productName} – ${line.variantName}` : line.productName,
-      price: money(lineGrossMinor(order, line)),
+      price: money(lineGrosses[index] ?? 0),
       quantity:
         line.cut === undefined
           ? line.quantity.toLocaleString(numberLocale)
@@ -136,7 +137,7 @@ export const akrosOrderEmail = (
       : [`${copy.shipping} – ${shippingName}: ${money(shipping.priceMinor)} ${copy.inclVat}`];
   const paymentLine = payment === undefined ? [] : [`${copy.payment}: ${copy.paymentMethods[payment.method]}`];
   // The stored totals: VAT is computed once per rate over all the order's nets (shipping included), so the recap is
-  // net + VAT = total; line grosses and the shipping tariff are information and can differ from it by a rounding unit.
+  // net + VAT = total, and the line grosses, the shipping tariff and the fee add up to the same total.
   const totals = [
     `${copy.totalExclVat}: ${money(order.totalMinor - order.totalVatMinor)}`,
     `${copy.vat}: ${money(order.totalVatMinor)}`,

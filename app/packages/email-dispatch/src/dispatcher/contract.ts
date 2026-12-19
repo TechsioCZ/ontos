@@ -241,6 +241,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
     Schema.Struct({
       method: AkrosOrderShippingMethodSchema,
       priceMinor: Schema.Finite,
+      vatRate: Schema.Finite,
     }),
   ),
   status: Schema.String,

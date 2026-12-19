@@ -218,8 +218,11 @@ a line's \`totalNetMinor\` is quantity × net unit price, rounded once. \`shippi
 shipping carries it. A payment fee is a net at 0 % VAT. VAT is computed once per rate on the sum of every net of the
 document at that rate, goods and shipping together, rounded half-up: what ABRA computes for a document with net
 prices. \`vatSummary\` is that VAT recap, one row per rate (\`netMinor\`, \`vatMinor\`, \`vatRate\`), ascending by rate;
-its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`, so the gross total can differ from goods gross
-plus tariff by 0,01. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
+its rows add up to \`totalNetMinor\`, \`totalVatMinor\` and \`totalMinor\`. The export rows add up to the same total: every
+line's \`totalMinor\` (its \`totalNetMinor\` plus its \`totalVatMinor\`) plus the shipping row (\`shipping.netMinor\` plus
+\`shipping.vatMinor\`, which is \`shipping.priceMinor\`) plus a payment fee equals \`totalMinor\`. A line's \`totalVatMinor\` is
+its share of its rate's \`vatSummary\` VAT, so it can differ by 0,01 from the half-up VAT of the line's own net; do not
+recompute row VAT per row. Example: 2 003 × 1,00 + 105 × 2,00 Kč at 21 % with PPL 129 Kč give \`shipping.netMinor\` 10661,
 \`vatSummary\` [{ netMinor: 231961, vatMinor: 48712, vatRate: 21 }] and \`totalMinor\` 280673.
 \`GROSS_FIRST_STORED\` (gross unit prices) and \`NET_PER_LINE_STORED\` orders were stored before 2026-12-17: their
 stored totals are the only amounts and they have no \`vatSummary\`.

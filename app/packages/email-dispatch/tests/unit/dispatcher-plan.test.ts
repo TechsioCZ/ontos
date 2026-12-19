@@ -49,7 +49,7 @@ const baseOrder: AkrosOrderInput = {
   ],
   number: 'OBJ-2026-0030',
   pricesIncludeVat: true,
-  shipping: { method: 'OSOBNI_ODBER', priceMinor: 0 },
+  shipping: { method: 'OSOBNI_ODBER', priceMinor: 0, vatRate: 21 },
   status: 'DELIVERED',
   totalMinor: 54_000,
   totalVatMinor: 9372,
@@ -232,7 +232,7 @@ describe('ŠroubShop order e-mail planning', () => {
   test('a carrier order is „předána dopravci“ with the method named by its code', () => {
     const order: AkrosOrderInput = {
       ...baseOrder,
-      shipping: { method: 'PPL', priceMinor: 12_900 },
+      shipping: { method: 'PPL', priceMinor: 12_900, vatRate: 21 },
     };
     const shipped = planAkrosOrderEmails(order, planOptions).find((e) => e.event === 'SHIPPED');
     expect(shipped?.subject).toBe('ŠroubShop – objednávka OBJ-2026-0030 byla předána dopravci');

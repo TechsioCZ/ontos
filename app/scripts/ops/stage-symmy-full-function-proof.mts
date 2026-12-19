@@ -1733,7 +1733,13 @@ const exportedAmountsHold = (order: ExportedOrder): boolean => {
     return consistent && order.vatSummary === undefined;
   }
   const amounts = orderAmountsOf(order);
+  // The rows an integrator sums (lines, the shipping row, the fee) are the order's total, not 0,01 above it.
+  const rowsMinor =
+    order.lines.reduce((total, line) => total + line.totalMinor, 0) +
+    (order.shipping === undefined ? 0 : order.shipping.netMinor + (order.shipping.vatMinor ?? Number.NaN)) +
+    (order.payment?.priceMinor ?? 0);
   return (
+    rowsMinor === order.totalMinor &&
     order.totalMinor === amounts.totalMinor &&
     order.totalVatMinor === amounts.vatMinor &&
     isDeepStrictEqual(order.vatSummary, amounts.vatSummary) &&

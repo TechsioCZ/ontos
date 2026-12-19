@@ -3,6 +3,7 @@ import { Effect, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
 import { OrderSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { orderAmountsOf } from '@app/shared-contracts/order-line-amounts';
 import {
   DemoOrderExportOrderSchema,
   DemoOrderExportRequestSchema,
@@ -109,7 +110,7 @@ it('preserves AKROS billing company, delivery, shipping and the editable note in
   assert.deepEqual(detail.order.deliveryRecipient, stored.deliveryRecipient);
   assert.deepEqual(detail.order.deliveryAddress, stored.deliveryAddress);
   // 12,10 Kč at 21 % contains 10,00 Kč net.
-  assert.deepEqual(detail.order.shipping, { ...stored.shipping, netMinor: 1000 });
+  assert.deepEqual(detail.order.shipping, { ...stored.shipping, method: 'PPL' as const, netMinor: 1000 });
   assert.equal(detail.order.note, note);
   assert.deepEqual(detail.order.payment, payment);
 });
@@ -177,6 +178,120 @@ it('exports a net-first order so an integrator can rebuild it: net unit prices, 
   const earlier = mapSymmyDemoOrder(decodeOrder(stored));
   assert.equal(earlier.amountRule, 'NET_PER_LINE_STORED');
   assert.equal(earlier.vatSummary, undefined);
+});
+
+/**
+ * OBJ-2026-0084 (the AKROS e2e guest order, 3 × 2,55 Kč net and PPL 129 Kč, total 138,25 Kč): the ERP connector summed
+ * its rows to 138,26 Kč and refused it. The export's rows are now 7,65 + 1,60 and 106,61 + 22,39.
+ */
+it('OBJ-2026-0084: the exported rows add up to the order total, so the ERP connector accepts it', () => {
+  const order = mapSymmyDemoOrder(
+    decodeOrder({
+      ...stored,
+      lines: [{ ...stored.lines[0], quantity: 3, sku: '10093300020005', unitPriceMinor: 255 }],
+      number: 'OBJ-2026-0084',
+      pricesIncludeVat: false,
+      shipping: { label: 'PPL – doručení na adresu', method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+      totalMinor: 13_825,
+      totalVatMinor: 2399,
+    }),
+  );
+  assert.deepEqual(
+    order.lines.map(({ totalMinor, totalNetMinor, totalVatMinor }) => ({ totalMinor, totalNetMinor, totalVatMinor })),
+    [{ totalMinor: 925, totalNetMinor: 765, totalVatMinor: 160 }],
+  );
+  assert.equal(order.shipping?.netMinor, 10_661);
+  assert.equal(order.shipping?.vatMinor, 2239);
+  assert.deepEqual(order.vatSummary, [{ netMinor: 11_426, vatMinor: 2399, vatRate: 21 }]);
+  assert.equal(925 + 10_661 + 2239, order.totalMinor);
+});
+
+/** A deterministic generator (a linear congruential one): a failing order is reproduced from its seed. */
+const generated = (seed: number) => {
+  let state = seed;
+  const next = () => {
+    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+    return state / 4_294_967_296;
+  };
+  const between = (low: number, high: number) => low + Math.floor(next() * (high - low + 1));
+  return { between, pick: <T>(values: readonly [T, ...T[]]): T => values[between(0, values.length - 1)] ?? values[0] };
+};
+
+const czech = { currency: 'CZK', exchangeRate: '1', marketCode: 'CZ', marketId: otherId, roundingMinor: 1 };
+const euro = { currency: 'EUR', exchangeRate: '0.04', marketCode: 'EU', marketId: otherId, roundingMinor: 1 };
+const ppl = (priceMinor: number, vatRate: number) => ({ label: 'PPL', method: 'PPL', priceMinor, vatRate });
+
+it('for every net-first order, CZK and EUR, with and without shipping, the exported rows reproduce totalMinor', () => {
+  const random = generated(20_261_219);
+  const { shipping: _stored, ...withoutShipping } = stored;
+  for (let index = 0; index < 300; index += 1) {
+    const lines = Array.from({ length: random.between(1, 4) }, (_, at) => ({
+      ...stored.lines[0],
+      productId: `persisted-product-${at}`,
+      quantity: random.pick([random.between(1, 40), random.between(1, 3000)]),
+      sku: `ABRA-SKU-${at}`,
+      unitPriceMinor: random.pick([random.between(1, 30), random.between(1, 299_999)]),
+      vatRate: random.pick([12, 21]),
+    }));
+    const shipping = random.pick([null, ppl(12_900, 21), ppl(random.between(1, 30_000), random.pick([12, 21]))]);
+    const fee = random.pick([0, 0, random.between(1, 500)]);
+    const payment = { label: 'Platba', method: 'BANK_TRANSFER_ADVANCE', priceMinor: fee, status: 'UNPAID' };
+    const totals = orderAmountsOf({ lines, payment, shipping: shipping ?? undefined });
+    const document = {
+      ...withoutShipping,
+      lines,
+      market: random.pick([czech, euro]),
+      payment,
+      pricesIncludeVat: false,
+      totalMinor: totals.totalMinor,
+      totalVatMinor: totals.vatMinor,
+    };
+    const order = mapSymmyDemoOrder(decodeOrder(shipping === null ? document : { ...document, shipping }));
+    const at = `order ${index}: ${JSON.stringify({ fee, lines, shipping })}`;
+    const shippingRow =
+      order.shipping?.vatMinor === undefined
+        ? []
+        : [
+            {
+              totalMinor: order.shipping.netMinor + order.shipping.vatMinor,
+              totalNetMinor: order.shipping.netMinor,
+              totalVatMinor: order.shipping.vatMinor,
+            },
+          ];
+    const rows = [
+      ...order.lines.map(({ totalMinor, totalNetMinor, totalVatMinor }) => ({
+        totalMinor,
+        totalNetMinor,
+        totalVatMinor,
+      })),
+      ...shippingRow,
+      { totalMinor: fee, totalNetMinor: fee, totalVatMinor: 0 },
+    ];
+    const sum = (pick: (row: (typeof rows)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
+    for (const row of rows) {
+      assert.equal(row.totalMinor, row.totalNetMinor + row.totalVatMinor, at);
+    }
+    // totalMinor = Σ row nets + Σ vatSummary, and the rows carry the same amounts.
+    const summaryVat = (order.vatSummary ?? []).reduce((total, row) => total + row.vatMinor, 0);
+    assert.equal(order.totalMinor, sum((row) => row.totalNetMinor) + summaryVat, at);
+    assert.equal(
+      sum((row) => row.totalMinor),
+      order.totalMinor,
+      at,
+    );
+    assert.equal(
+      sum((row) => row.totalVatMinor),
+      order.totalVatMinor,
+      at,
+    );
+    assert.equal(
+      sum((row) => row.totalNetMinor),
+      order.totalNetMinor,
+      at,
+    );
+    assert.equal(order.shipping === undefined, shipping === null, at);
+    assert.equal(order.currencyCode, document.market.currency, at);
+  }
 });
 
 it('does not infer billing company data from a legacy note', () => {
