@@ -171,7 +171,7 @@ const audiences = {
 type Audience = keyof typeof audiences;
 const titleOf = (ref: ProductRef) => (ref.resourceId === privateProduct.resourceId ? 'Table private' : 'Table public');
 
-const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
+const activate = Effect.fnUntraced(function* activate(aPrivate: boolean, guestOnly: boolean) {
   const { options } = discoveryDefaultsV1;
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
@@ -193,7 +193,13 @@ const activate = Effect.fnUntraced(function* activate(aPrivate: boolean) {
   // Core keeps one registration per lane: each audience's lane is its own in-memory projection.
   for (const [audience, { laneId, products: sealed }] of Object.entries(audiences)) {
     // Without A's private Product, A's lane holds exactly what B's and the Guest's hold.
-    const products = audience === 'A' && !aPrivate ? [publicProduct] : sealed;
+    // A Guest-only Product is in the Guest lane while neither company's seal includes it.
+    let products: readonly ProductRef[] = sealed;
+    if (audience === 'A' && !aPrivate) {
+      products = [publicProduct];
+    } else if (audience === 'guest' && guestOnly) {
+      products = [publicProduct, privateProduct];
+    }
     const registrations = [
       {
         ...discoveryReadRegistration({
@@ -451,10 +457,13 @@ const readsOf = (names: readonly string[]) => {
   return counted;
 };
 
-const fixture = Effect.fnUntraced(function* fixture({ aPrivate = true }: { readonly aPrivate?: boolean } = {}) {
+const fixture = Effect.fnUntraced(function* fixture({
+  aPrivate = true,
+  guestOnly = false,
+}: { readonly aPrivate?: boolean; readonly guestOnly?: boolean } = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
-  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate);
+  const { pinOf, profileFingerprint, projectionStore, stores } = yield* activate(aPrivate, guestOnly);
   const validFrom = DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 }));
   const validUntil = DateTime.toDateUtc(DateTime.add(now, { minutes: 1 }));
   const entryOf = (audience: Audience, movedSeal: boolean, configurationGeneration: number) => {
@@ -827,6 +836,34 @@ it.effect("gives company B's buyer and a Guest no hit, suggestion, facet value o
     expect(
       attempt.verified.every(({ counterpartyId, proof }) => counterpartyId === companyB && proof === proofs.B),
     ).toBe(true);
+  }),
+);
+
+it.effect('never lets a Guest positive entry authorize a company without explicit Assortment equivalence', () =>
+  Effect.gen(function* guestToB2b() {
+    const attempt = (yield* fixture({ aPrivate: false, guestOnly: true }))();
+    const guest = yield* attempt.listing({ ...listingRequest, pageSize: 2 });
+    expect(guest).toMatchObject({
+      facets: { groups: [{ values: [{ count: 2, value: category }] }], state: 'ready' },
+      products: { total: { kind: 'exact', value: 2 } },
+    });
+    expect(productIds(guest)).toEqual([publicProduct.resourceId, privateProduct.resourceId]);
+    // The same Tenant's Guest lane holds the private Product, but neither company reuses it:
+    // each company is served only by its own seal, without the hit, suggestion, facet value or count.
+    for (const company of ['A', 'B'] as const) {
+      const listed = yield* attempt.listing({ ...listingRequest, ...buyer(company), pageSize: 2 });
+      expect(listed).toMatchObject({
+        facets: { groups: [{ values: [{ count: 1, value: category }] }], state: 'ready' },
+        products: { hits: [{ identity: { productRef: publicProduct } }], total: { kind: 'exact', value: 1 } },
+      });
+      expect(productIds(listed)).toEqual([publicProduct.resourceId]);
+      expect(productIds(yield* attempt.search({ ...searchRequest, ...buyer(company) }))).toEqual([
+        publicProduct.resourceId,
+      ]);
+      expect(productIds(yield* attempt.suggest({ ...searchRequest, ...buyer(company) }))).toEqual([
+        publicProduct.resourceId,
+      ]);
+    }
   }),
 );
 
