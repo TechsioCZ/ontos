@@ -177,10 +177,11 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
         add({ spans: words, type: 'paragraph' });
       }
     } else if (/^h[1-6]$/u.test(name)) {
-      for (const anchor of find(n, 'a')) {
-        warnings.add(`plain text heading: ${attr(anchor, 'href')}`);
-      }
-      if (label(n)) {
+      // Content headings are text-only. Keep linked titles navigable as one inline block.
+      const title = spans(n);
+      if (title.some((part) => part.type === 'link')) {
+        add({ spans: title, type: 'paragraph' });
+      } else if (label(n)) {
         add({ level: headingLevel(name), text: label(n), type: 'heading' });
       }
     } else if (name === 'ul' || name === 'ol') {

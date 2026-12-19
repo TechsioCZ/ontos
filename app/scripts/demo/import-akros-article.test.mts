@@ -65,7 +65,7 @@ it.effect('retains the FAQ nested in malformed source heading tags', () =>
   }),
 );
 
-it.effect('keeps ordinary first rows and maps only known local links even inside cells', () =>
+it.effect('keeps ordinary first rows and maps only known local links inside cells and linked titles', () =>
   Effect.gen(function* linkedTable() {
     const target = {
       contentRef: {
@@ -79,9 +79,13 @@ it.effect('keeps ordinary first rows and maps only known local links even inside
     } as const;
     const html = fixture('jak-cist-materialovy').replace(
       '</article>',
-      '<table><tr><td><strong>Dokument</strong></td><td><a href="/atest?ref=blog">Atest</a></td></tr></table></article>',
+      '<h3><a href="/atest">Atesty</a></h3><table><tr><td><strong>Dokument</strong></td><td><a href="/atest?ref=blog">Atest</a></td></tr></table></article>',
     );
     const { document } = yield* convertArticle(html, 'dokument', new Map([['atest', target]]), asset);
+    expect(document.blocks.at(-2)).toMatchObject({
+      spans: [{ link: { target, text: 'Atesty' }, type: 'link' }],
+      type: 'paragraph',
+    });
     const table = document.blocks.find((b) => b.type === 'comparisonTable');
     expect(table?.firstRowIsHeader).toBeUndefined();
     expect(table?.rows[0]?.cells['c0']?.[0]).toMatchObject({ emphasis: 'strong', text: 'Dokument' });
