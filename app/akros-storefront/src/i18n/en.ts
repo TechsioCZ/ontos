@@ -887,7 +887,6 @@ export const en: Dictionary = {
     priceTo: (symbol: string) => `Price up to (${symbol})`,
     query: "Name or SKU",
     queryPlaceholder: "Search in category",
-    submit: "Filter",
     unitPriceNote: "Unit price incl. VAT; for variants, the lowest “from” price.",
   },
   footer: {

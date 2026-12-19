@@ -885,7 +885,6 @@ export const cs = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Název nebo SKU",
     queryPlaceholder: "Hledat v kategorii",
-    submit: "Filtrovat",
     unitPriceNote: "Cena za jednotku s DPH, u variant nejnižší cena „od“.",
   },
   footer: {

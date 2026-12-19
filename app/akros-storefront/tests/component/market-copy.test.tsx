@@ -99,16 +99,18 @@ describe("market copy outside the product cards", () => {
   it("keeps search without the removed category controls", () => {
     const { container } = render(
       <MarketProvider market={enMarket}>
-        <CategoryFilters
-          count={0}
-          filters={parseCategoryFilters({
-            availability: "in-stock",
-            max: "10",
-            min: "20",
-            q: "DIN",
-          })}
-          pathname="/kategorie/vrut"
-        />
+        <NextRouter>
+          <CategoryFilters
+            count={0}
+            filters={parseCategoryFilters({
+              availability: "in-stock",
+              max: "10",
+              min: "20",
+              q: "DIN",
+            })}
+            pathname="/kategorie/vrut"
+          />
+        </NextRouter>
       </MarketProvider>,
     );
     expect(container.querySelector<HTMLInputElement>('input[name="q"]')?.value).toBe("DIN");
@@ -117,6 +119,13 @@ describe("market copy outside the product cards", () => {
       container.querySelector('[name="min"], [name="max"], [name="availability"], [name="sort"]'),
     ).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: /filter/iu })).toBeNull();
+    expect(screen.getByTestId("category-result-count").getAttribute("aria-live")).toBe("polite");
+    expect(screen.getByTestId("category-search-input")).toBe(
+      container.querySelector('input[name="q"]'),
+    );
+    expect(screen.getByTestId("category-product-list")).toBeTruthy();
+    expect(screen.getByTestId("category-clear-filters").textContent).toBe("Clear filters");
   });
 
   it("shows the English product actions", () => {

@@ -887,7 +887,6 @@ export const sk: Dictionary = {
     priceTo: (symbol: string) => `Cena do (${symbol})`,
     query: "Názov alebo SKU",
     queryPlaceholder: "Hľadať v kategórii",
-    submit: "Filtrovať",
     unitPriceNote: "Cena za jednotku s DPH, pri variantoch najnižšia cena „od“.",
   },
   footer: {

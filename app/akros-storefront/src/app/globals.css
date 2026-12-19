@@ -369,6 +369,75 @@ body {
   text-underline-offset: 3px;
 }
 
+/* Category search: the header search's field without a card around it, the count as page meta text. */
+.sf-category-filters {
+  display: grid;
+  gap: var(--dimension-8);
+  min-width: 0;
+  margin-block-end: var(--dimension-24);
+}
+
+.sf-category-filters form {
+  max-width: var(--dimension-container-lg);
+}
+
+.sf-category-filters__control {
+  position: relative;
+}
+
+.sf-category-filters__icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: var(--dimension-12);
+  z-index: 11;
+  translate: 0 -50%;
+  pointer-events: none;
+  color: var(--color-fg-secondary);
+}
+
+.sf-category-filters__control input {
+  padding-inline-start: var(--dimension-40);
+}
+
+.sf-category-filters__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--dimension-4) var(--dimension-16);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-sm);
+}
+
+.sf-category-filters__meta p {
+  margin: 0;
+}
+
+.sf-category-filters__count[data-pending] {
+  opacity: 0.6;
+}
+
+.sf-category-filters__clear {
+  margin-inline-start: auto;
+}
+
+.sf-category-results {
+  display: grid;
+  gap: var(--sf-section-gap);
+  min-width: 0;
+  transition: opacity 150ms ease;
+}
+
+/* A new list is loading: the old one stays readable but is visibly on its way out. */
+.sf-category-results[data-pending] {
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-category-results {
+    transition: none;
+  }
+}
+
 .sf-empty-state {
   margin: 0;
   border: 1px solid var(--color-border-primary);

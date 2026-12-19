@@ -74,24 +74,9 @@ const PaginationSkeleton = () => (
 );
 
 const CategoryFiltersSkeleton = () => (
-  <div className="mb-6 grid min-w-0 gap-4 rounded-sm border-(length:--border-sm) border-base-dark bg-base p-4">
-    <div className="grid min-w-0 items-end gap-4 sm:grid-cols-2">
-      <div className="grid gap-2">
-        <Bar className="h-4 w-28" />
-        <Bar className="h-(--dimension-44) w-full" />
-      </div>
-      <div className="grid gap-2">
-        <Bar className="h-4 w-20" />
-        <Bar className="h-(--dimension-44) w-full" />
-      </div>
-    </div>
-    <div className="flex flex-wrap items-center justify-between gap-4 border-t border-base-dark pt-4">
-      <Bar className="h-4 w-64 max-w-[70%]" />
-      <div className="flex flex-wrap items-center gap-4">
-        <Bar className="h-5 w-24" />
-        <Bar className="h-(--dimension-40) w-28" />
-      </div>
-    </div>
+  <div className="mb-6 grid min-w-0 gap-2">
+    <Bar className="h-(--dimension-44) w-full max-w-lg" />
+    <Bar className="h-4 w-64 max-w-[70%]" />
   </div>
 );
 

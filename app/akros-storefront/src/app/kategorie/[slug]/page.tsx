@@ -120,31 +120,27 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
         {hasVisualChildCategories && <CategoryGrid categories={childCategories} dictionary={cs} />}
       </section>
 
-      <CategoryFilters
-        count={itemCount}
-        filters={filters}
-        key={JSON.stringify(filters)}
-        pathname={`/kategorie/${category.slug}`}
-      />
-      {itemCount > 0 && products.length > 0 ? (
-        <section
-          aria-label={`Produkty: ${category.name}`}
-          className="sf-section sf-product-listing-section"
-        >
-          <ProductGrid products={products.map(toProductSummary)} />
-          <CatalogPagination
-            currentPage={currentPage}
-            itemCount={itemCount}
-            pageSize={productsPerPage}
-            pathname={`/kategorie/${category.slug}`}
-            searchParams={categoryFilterParams(filters)}
-          />
-        </section>
-      ) : (
-        <p className="sf-empty-state">
-          {filtersActive ? cs.catalog.noFilteredProducts : cs.catalog.emptyCategory}
-        </p>
-      )}
+      <CategoryFilters count={itemCount} filters={filters} pathname={`/kategorie/${category.slug}`}>
+        {itemCount > 0 && products.length > 0 ? (
+          <section
+            aria-label={`Produkty: ${category.name}`}
+            className="sf-section sf-product-listing-section"
+          >
+            <ProductGrid products={products.map(toProductSummary)} />
+            <CatalogPagination
+              currentPage={currentPage}
+              itemCount={itemCount}
+              pageSize={productsPerPage}
+              pathname={`/kategorie/${category.slug}`}
+              searchParams={categoryFilterParams(filters)}
+            />
+          </section>
+        ) : (
+          <p className="sf-empty-state">
+            {filtersActive ? cs.catalog.noFilteredProducts : cs.catalog.emptyCategory}
+          </p>
+        )}
+      </CategoryFilters>
 
       {longDescription.length > 0 && (
         <section aria-label={category.name} className="sf-section sf-category-description">
