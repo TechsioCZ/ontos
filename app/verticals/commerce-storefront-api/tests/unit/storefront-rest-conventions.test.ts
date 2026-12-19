@@ -141,11 +141,11 @@ const known = new Set(routes.map(({ id }) => id));
 const idsExist = (ids: readonly string[]) => ids.filter((id) => !known.has(id));
 
 describe('the Storefront API definition the conventions are read from', () => {
-  it('states every endpoint fully, with 51 operations whose answers all decode', () => {
+  it('states every endpoint fully, with decodable answers for every operation', () => {
     expect(gaps).toStrictEqual([]);
-    expect(routes).toHaveLength(54);
+    expect(routes).toHaveLength(55);
     const countOf = (method: string) => routes.filter(({ endpoint }) => endpoint.method === method).length;
-    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 27, 2, 9, 7]);
+    expect(['DELETE', 'GET', 'PATCH', 'POST', 'PUT'].map(countOf)).toStrictEqual([9, 28, 2, 9, 7]);
     expect(routes.every(({ successes }) => successes.size > 0)).toBe(true);
   });
 });
@@ -282,7 +282,7 @@ describe('every change requires an Idempotency-Key, which is a 428', () => {
 
 describe('a read declares no ACTION_ code', () => {
   it('states no ACTION_ error code on any GET, and never a Replayed or revision refusal', () => {
-    expect(reads).toHaveLength(27);
+    expect(reads).toHaveLength(28);
     expect(reads.flatMap((route) => [...route.codes].filter((code) => code.startsWith('ACTION_')))).toStrictEqual([]);
     expect(reads.filter((route) => declaresHeader(route, 'idempotent-replayed')).map(({ id }) => id)).toStrictEqual([]);
   });
@@ -462,6 +462,7 @@ describe('nouns and selectors (T3-26)', () => {
   // Singular segments: singletons of their parent, and the two Variant facts. Every other static segment is plural.
   const singular = [
     'acceptance',
+    'article-image',
     'availability',
     'billing',
     'context',
@@ -574,7 +575,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
 
   it('declares Ontos-Customer-Session as required on every customer route, which the edge route table decides', () => {
     const publicRoutes = routes.filter((route) => ['publicAction', 'publicRead'].includes(edgeFormOf(route) ?? ''));
-    expect(publicRoutes).toHaveLength(16);
+    expect(publicRoutes).toHaveLength(17);
     expect(idsOf(requiring(storefrontHeaderNames.customerSession))).toStrictEqual(
       idsOf(routes.filter((route) => !publicRoutes.includes(route))),
     );
@@ -596,7 +597,7 @@ describe('the document states the request headers and the Bearer security (T2-4,
           parameters.filter(({ in: place }) => place === 'header').map(({ schema }) => JSON.stringify(schema)),
         ),
     );
-    expect(headerSchemas).toHaveLength(327);
+    expect(headerSchemas).toHaveLength(330);
     expect(headerSchemas.filter((schema) => schema.includes('$ref'))).toStrictEqual([]);
   });
 
