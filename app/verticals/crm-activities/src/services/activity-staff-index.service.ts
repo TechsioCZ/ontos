@@ -3,7 +3,11 @@ import type {
   CoreSearchStaffWriteFailure,
   CoreSearchStaffWriters,
 } from '@app/core-runtime/search/foundation/contracts';
-import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import {
+  staffOwnerFirstBuildSweep,
+  staffVersionFromZeroBasedRevision,
+  withStaffWriterOf,
+} from '@app/core-runtime/search/foundation/staff-first-build';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Match, Schema } from 'effect';
 
@@ -55,7 +59,7 @@ export const activityStaffIndexEntry = (
     related: { party: activity.partyRef?.resourceId ?? activity.counterpartyRef?.resourceId },
     resourceId: recordKey,
     title: activity.summary,
-    version: String(revision),
+    version: staffVersionFromZeroBasedRevision(revision),
   };
   return entry;
 };
@@ -138,7 +142,13 @@ export const writeActivityStaffEntries = (
         }),
         Effect.forEach(
           removed,
-          (resourceId) => tombstoneActivityStaffIndexEntry(resourceId, String(revision), legalEntityId, scope),
+          (resourceId) =>
+            tombstoneActivityStaffIndexEntry(
+              resourceId,
+              staffVersionFromZeroBasedRevision(revision),
+              legalEntityId,
+              scope,
+            ),
           { concurrency: 1, discard: true },
         ),
       ],

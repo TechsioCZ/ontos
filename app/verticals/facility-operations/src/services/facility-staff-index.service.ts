@@ -1,7 +1,11 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { CoreSearchStaffWriter } from '@app/core-runtime/search/foundation/staff-writer';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
+import {
+  staffOwnerFirstBuildSweep,
+  staffVersionFromZeroBasedRevision,
+  withStaffWriterOf,
+} from '@app/core-runtime/search/foundation/staff-first-build';
 import { Effect, Option } from 'effect';
 import type { Schema } from 'effect';
 
@@ -109,7 +113,7 @@ export const assetStaffIndexEntry = (asset: Asset, legalEntityId: string, revisi
     listAccess: { recordKey: resourceId },
     resourceId,
     title: `${asset.name} (${asset.inventoryNumber})`,
-    version: String(revision),
+    version: staffVersionFromZeroBasedRevision(revision),
   };
 };
 
@@ -133,7 +137,7 @@ export const deviceStaffIndexEntry = (
     listAccess: { recordKey: resourceId },
     resourceId,
     title: device.name,
-    version: String(revision),
+    version: staffVersionFromZeroBasedRevision(revision),
   };
 };
 
@@ -155,7 +159,7 @@ export const documentStaffIndexEntry = (
     listAccess: { recordKey: resourceId },
     resourceId,
     title: document.title,
-    version: String(revision),
+    version: staffVersionFromZeroBasedRevision(revision),
   };
 };
 
@@ -175,7 +179,7 @@ export const meterStaffIndexEntry = (meter: Meter, legalEntityId: string, revisi
     listAccess: { recordKey: resourceId },
     resourceId,
     title: `Měřidlo ${meter.serialNumber} (${MEDIUM_TEXT[meter.medium]})`,
-    version: String(revision),
+    version: staffVersionFromZeroBasedRevision(revision),
   };
 };
 
@@ -281,7 +285,7 @@ const unitWrites = <State, Record extends { readonly id: string }>(
     concurrency: 1,
   }).pipe(
     Effect.map(([before, after]) => {
-      const version = String(change.revision);
+      const version = staffVersionFromZeroBasedRevision(change.revision);
       const previous = new Map(before.map((record) => [record.id, fingerprint(unit, record)]));
       const kept = new Set(after.map(({ id }) => id));
       const tombstone = (id: string) =>
