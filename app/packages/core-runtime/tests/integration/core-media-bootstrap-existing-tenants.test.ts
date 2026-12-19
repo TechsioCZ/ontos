@@ -2109,7 +2109,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
               }),
             ),
           );
-          expect(refused.code).toBe('access_changes_projection_refused');
+          // The agent-holder guard refuses this edit under the role lock, before the projection check (O48a).
+          expect(refused.code).toBe('access_changes_write_refused');
           expect(
             (yield* store.loadTenantChanges(tenant.scope)).roles.find(({ role }) => role.id === agentRoleId)?.revision
               .id,
@@ -3102,7 +3103,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('a later release 
 
           const unavailable = stage.offlineCommands;
           const failed = yield* Effect.flip(unavailable.adopt(tenant.scope, request));
-          expect(failed.code).toBe('access_changes_command_unavailable');
+          // The decision is recorded first, so an outage of its projection says the change is saved and pending.
+          expect(failed.code).toBe('access_changes_command_saved_projection_pending');
           const committed = yield* viewOf(stage, tenant);
           expect(committed.decisions).toHaveLength(1);
           expect(yield* gateOutcome(stage, tenant, NOTE_ADD)).not.toBe('ALLOWED');
