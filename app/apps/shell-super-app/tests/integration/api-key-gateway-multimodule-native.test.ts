@@ -256,6 +256,7 @@ it.live(
           SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
         });
         yield* grantTestTenantRoleAccess({
+          adminConnectionString: Redacted.make(ownedDatabase.connections.admin.connectionString),
           holders: [
             {
               capabilityKeys: ['party.registry.party.read', 'commerce.customer-context.customer-profile.read'],

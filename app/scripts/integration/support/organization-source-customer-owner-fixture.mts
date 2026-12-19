@@ -170,6 +170,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       tenantId,
     });
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [
         {
           capabilityKeys: [

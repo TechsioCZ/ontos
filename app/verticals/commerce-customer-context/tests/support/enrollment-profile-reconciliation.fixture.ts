@@ -163,6 +163,7 @@ export const makeEnrollmentProfileReconciliationFixture = Effect.fn('EnrollmentP
     // starts without one. A narrow read role for the fixture's human reader publishes it; the Storefront workload
     // that binds is given no role.
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(connections.admin.connectionString),
       holders: [
         {
           capabilityKeys: ['commerce.customer-context.counterparty-commerce-access.list'],

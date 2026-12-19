@@ -41,6 +41,7 @@ export const prepareManualMembershipNativeFixture = Effect.fn('SymmyC14Membershi
       SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
     });
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(fixture.isolated.connections.admin.connectionString),
       holders: [
         {
           capabilityKeys: [

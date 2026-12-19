@@ -510,7 +510,11 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
         );
       }
       const spiceDb = yield* loadSpiceDbConfig();
-      const target = { spiceDb, writerConnectionString: Redacted.make(fixture.connections.runtime.connectionString) };
+      const target = {
+        adminConnectionString: Redacted.make(fixture.connections.admin.connectionString),
+        spiceDb,
+        writerConnectionString: Redacted.make(fixture.connections.runtime.connectionString),
+      };
       for (const holder of holders) {
         yield* grantTestTenantRoleAccess({
           ...target,

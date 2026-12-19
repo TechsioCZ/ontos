@@ -24,6 +24,7 @@ const refused = (outcome: string) =>
  */
 export const nameGroupDefinitionRouteReader = Effect.fn('SymmyC14Group.nameDefinitionRouteReader')(
   function* nameGroupDefinitionRouteReader(input: {
+    readonly adminConnectionString: Redacted.Redacted;
     readonly administratorPrincipalId: string;
     readonly commerceBaseUrl: string;
     readonly compositionRevision: string;
@@ -40,6 +41,7 @@ export const nameGroupDefinitionRouteReader = Effect.fn('SymmyC14Group.nameDefin
       SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
     });
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: input.adminConnectionString,
       holders: [
         {
           capabilityKeys: ['commerce.customer-context.customer-source-route.configure'],

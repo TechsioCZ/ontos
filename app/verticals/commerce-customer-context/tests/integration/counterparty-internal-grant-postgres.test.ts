@@ -121,6 +121,7 @@ it.live(
         );
         // Publish the portal role catalog in this isolated database without granting the administrator extra rights.
         yield* grantTestTenantRoleAccess({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           holders: [
             {
               capabilityKeys: ['commerce.customer-context.counterparty-commerce-access.list'],

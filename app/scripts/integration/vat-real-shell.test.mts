@@ -246,6 +246,7 @@ const makeShellFixture = Effect.fn('VatRealShell.shellFixture')(function* makeSh
     (fixture) => fixture.close().pipe(Effect.orDie),
   );
   const access = {
+    adminConnectionString: Redacted.make(connections.admin.connectionString),
     legalEntityIds: [core.legalEntityId] as const,
     spiceDb: yield* liveFixtureSpiceDb(core.permissionEnvironment),
     writerConnectionString: Redacted.make(connections.runtime.connectionString),

@@ -757,6 +757,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
     // denied staff member only another Inventory read; the storefront client is bound to the storefront workload
     // for the operator's company, the second client holds no binding.
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(connections.admin.connectionString),
       holders: [
         { capabilityKeys: [READ_KEY ?? ''], principalId: fixture.reader.principalId },
         {

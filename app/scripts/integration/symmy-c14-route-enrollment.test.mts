@@ -257,6 +257,7 @@ it.live(
         // the staff session the Shell issued for that human: a replay with the same key answers the same enrollment.
         // Demo line: the role rows are written through the clone's runtime login, as every demo caller writes them.
         yield* grantTestTenantRoleAccess({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           holders: [{ capabilityKeys: [enrollmentCapability], principalId: issuer.principalId }],
           legalEntityIds: [legalEntityId],
           spiceDb: yield* liveFixtureSpiceDb(

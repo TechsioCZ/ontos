@@ -383,6 +383,7 @@ it.live(
         const spiceDb = yield* loadSpiceDbConfig();
         for (const human of humans) {
           yield* grantTestTenantRoleAccess({
+            adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
             assignmentScope: 'companies',
             holders: [{ capabilityKeys: human.name === 'granted' ? [capability] : [], principalId: human.principalId }],
             legalEntityIds: [legalEntityId],

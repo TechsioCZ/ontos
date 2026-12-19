@@ -341,6 +341,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
   });
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     holders: [
       {
         capabilityKeys: [
@@ -558,6 +559,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   }
   // The Shell reads each code's current definition as the API-key integration principal before it admits.
   yield* nameGroupDefinitionRouteReader({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     administratorPrincipalId: integration.issuerPrincipalId,
     commerceBaseUrl: `${backends[groupAppId]}commerce-customer-context-api`,
     compositionRevision: snapshot.composition.revision,

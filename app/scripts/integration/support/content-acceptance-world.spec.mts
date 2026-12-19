@@ -321,6 +321,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   });
   const spiceDb = yield* liveFixtureSpiceDb(spiceConfig);
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: adminUrl,
     holders: [{ capabilityKeys: EDITOR_CAPABILITIES, principalId: editor.principalId }],
     legalEntityIds: [legalEntityId],
     spiceDb,
@@ -328,6 +329,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     writerConnectionString: runtimeWriterUrl,
   });
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: adminUrl,
     holders: [{ capabilityKeys: EDITOR_CAPABILITIES, principalId: outsider.principalId }],
     legalEntityIds: [outsideLegalEntityId],
     spiceDb,
@@ -335,6 +337,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     writerConnectionString: runtimeWriterUrl,
   });
   const editorRoles = yield* makeTestTenantRoleAccess({
+    adminConnectionString: adminUrl,
     legalEntityIds: [legalEntityId],
     principalId: editor.principalId,
     spiceDb,
@@ -715,6 +718,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
       values(${company},${tenantId},'D23 second company','CZ','D23-A2','active')`;
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: adminUrl,
       holders: [{ capabilityKeys: ['commerce.content.media.read'], principalId: editor.principalId }],
       legalEntityIds: [company],
       spiceDb,

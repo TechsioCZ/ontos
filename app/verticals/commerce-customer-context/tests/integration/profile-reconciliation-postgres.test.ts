@@ -247,6 +247,7 @@ it.live(
         const customer = { ...fixture.reader, legalEntityId };
         // Writing a Core role publishes the release every portal role is pinned to.
         yield* grantTestTenantRoleAccess({
+          adminConnectionString: Redacted.make(connections.admin),
           holders: [
             {
               capabilityKeys: ['commerce.customer-context.profile-reconciliation.resolve'],

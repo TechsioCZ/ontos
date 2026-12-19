@@ -825,6 +825,7 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
   // The owner's rights: the seed's four tax rights, as a role of the tenant, effective once Tax is installed; and the
   // Merchandise records read the built unit's own gate decides in step 7.
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: Redacted.make(database.admin),
     holders: [
       {
         capabilityKeys: [...Object.values(taxBaselineRights), recordsCarrier.accessDeclaration.key],
@@ -963,9 +964,9 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
 
   // 4. The baseline seed as the owner: dry-run, apply with the reviewed fingerprint, verify.
   const planned = yield* seed('dry-run');
-  expect(planned.plan.writes.length).toBe(3);
+  expect(planned.plan.writes).toHaveLength(3);
   const seeded = yield* seed('apply', Option.some(planned.fingerprint));
-  expect(seeded.outcomes.length).toBe(3);
+  expect(seeded.outcomes).toHaveLength(3);
   expect((yield* seed('verify')).plan.writes).toEqual([]);
 
   // 5. One staff read syncs Merchandise with Tax by itself: with no fresh answer it asks Tax (waiting a few seconds at

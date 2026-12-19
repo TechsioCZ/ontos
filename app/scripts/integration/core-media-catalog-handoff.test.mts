@@ -338,6 +338,7 @@ it.live(
           ),
           tenantId,
           // Demo line: the role rows are written through the clone's runtime login, as every demo caller writes them.
+          adminConnectionString: Redacted.make(database.connections.admin.connectionString),
           writerConnectionString: Redacted.make(database.connections.runtime.connectionString),
         });
 

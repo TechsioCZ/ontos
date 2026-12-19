@@ -177,6 +177,7 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
     (resource) => resource.close().pipe(Effect.orDie),
   );
   yield* grantTestTenantOwnerAccess({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     legalEntityIds: [fixture.legalEntityId],
     memberPrincipalIds: [fixture.legalEntityOnly.principalId],
     owner: fixture.manager,

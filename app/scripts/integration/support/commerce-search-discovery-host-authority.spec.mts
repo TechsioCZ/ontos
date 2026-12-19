@@ -239,6 +239,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
     const principalId = requester.issuerPrincipalId;
     yield* provisionFixtureStaffSearch({ principalId, runtimeConnectionString, snapshot, tenantId });
     const roleTarget = {
+      adminConnectionString,
       legalEntityIds: [legalEntityId],
       spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
       tenantId,
@@ -439,6 +440,7 @@ export const makeDiscoveryAuthority = Effect.fn('Discovery.authority')(function*
         buyerC: yield* seedDiscoveryPortalPerson(admin, company),
       };
       yield* grantTestTenantRoleAccess({
+        adminConnectionString,
         assignmentScope: 'companies',
         holders: [
           { capabilityKeys: companyPortalCapabilities, principalId: people.administrator.principalId },

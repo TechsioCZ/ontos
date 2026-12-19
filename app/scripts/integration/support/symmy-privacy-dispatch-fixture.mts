@@ -144,6 +144,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
   const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
   const grantHuman = (includeRetention: boolean) =>
     grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [
         {
           capabilityKeys: includeRetention ? [receiptCapability, retentionCapability] : [receiptCapability],
@@ -156,6 +157,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
       writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
     });
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     assignmentScope: 'companies',
     holders: [{ capabilityKeys: [...humanCapabilities, retentionCapability], principalId: human.principalId }],
     legalEntityIds: [legalEntityId],

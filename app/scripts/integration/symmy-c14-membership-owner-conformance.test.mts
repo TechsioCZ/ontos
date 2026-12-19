@@ -223,6 +223,7 @@ it.live(
         const commerce = fixture.ownerRuntimes.get('commerce-customer-context');
         assert.isDefined(commerce);
         yield* nameGroupDefinitionRouteReader({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           administratorPrincipalId: integration.issuerPrincipalId,
           commerceBaseUrl: `http://127.0.0.1:${commerce.port}/commerce-customer-context-api`,
           compositionRevision: fixture.snapshot.composition.revision,

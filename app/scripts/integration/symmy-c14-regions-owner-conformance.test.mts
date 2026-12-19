@@ -142,6 +142,7 @@ it.live(
           SPICEDB_PRESHARED_KEY: Config.Redacted('SPICEDB_PRESHARED_KEY'),
         });
         yield* grantTestTenantRoleAccess({
+          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           holders: [
             {
               capabilityKeys: [

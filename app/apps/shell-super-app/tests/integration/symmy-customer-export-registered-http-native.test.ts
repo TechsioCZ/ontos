@@ -180,6 +180,7 @@ it.live(
         tenantId,
       });
       yield* grantTestTenantOwnerAccess({
+        adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
         legalEntityIds: [companyId, otherCompanyId],
         memberPrincipalIds: [integration.issuerPrincipalId],
         owner: setup.actionFixture.manager,
@@ -190,6 +191,7 @@ it.live(
       // authorize in the tenant context even when their session names a company; grant only
       // the canonical fixture writes and live owner-proof reads there, not the owner's full role.
       yield* grantTestTenantRoleAccess({
+        adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
         holders: [
           {
             capabilityKeys: [

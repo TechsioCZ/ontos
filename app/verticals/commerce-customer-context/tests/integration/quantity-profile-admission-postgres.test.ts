@@ -864,6 +864,7 @@ const startQuantityPublicReceiver = Effect.fn('QuantityProfileAdmissionTests.pub
 ) {
   // The receiver decides with the production gate, so the Tenant holds the v2 access it reads.
   yield* grantTestTenantOwnerAccess({
+    adminConnectionString: Redacted.make(owner.isolated.connections.admin.connectionString),
     legalEntityIds: [
       owner.fixture.legalEntityId,
       ...(owner.fixture.secondaryLegalEntity === undefined ? [] : [owner.fixture.secondaryLegalEntity.legalEntityId]),

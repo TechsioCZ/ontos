@@ -269,6 +269,7 @@ const makeCrmShellFixture = Effect.fn('CrmIntakeWorkloadNative.makeShellFixture'
     tenantId: core.tenantId,
   });
   const accessTarget = {
+    adminConnectionString: Redacted.make(connections.admin.connectionString),
     legalEntityIds: [core.legalEntityId, secondLegalEntityId] as const,
     spiceDb: yield* liveFixtureSpiceDb(core.permissionEnvironment),
     writerConnectionString: Redacted.make(connections.runtime.connectionString),

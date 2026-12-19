@@ -976,6 +976,7 @@ const io = <Value>(stage: string, operation: () => Promise<Value>) =>
  * nothing: Core admits a module call by the carrier's `accessActor`, never by a grant.
  */
 const seedNativeTenantAccess = Effect.fn('PreproposalNative.seedTenantAccess')(function* seedNativeTenantAccess(input: {
+  readonly adminConnectionString: string;
   readonly core: NativeCoreFixture;
   readonly permissionEnvironment: NativePermissionEnvironment;
   readonly secondHuman: NativeCoreFixture['manager'];
@@ -985,6 +986,7 @@ const seedNativeTenantAccess = Effect.fn('PreproposalNative.seedTenantAccess')(f
     Effect.mapError(() => safeFailure('access-seed-permissions')),
   );
   return yield* grantTestTenantOwnerAccess({
+    adminConnectionString: Redacted.make(input.adminConnectionString),
     legalEntityIds: [input.core.legalEntityId],
     memberPrincipalIds: [input.secondHuman.principalId],
     owner: input.core.manager,
@@ -2566,6 +2568,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       'distinct-second-human-of-the-tenant',
     );
     yield* seedNativeTenantAccess({
+      adminConnectionString: owned.connections.admin.connectionString,
       core,
       permissionEnvironment,
       secondHuman,

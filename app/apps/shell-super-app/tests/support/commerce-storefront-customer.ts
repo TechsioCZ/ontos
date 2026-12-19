@@ -444,6 +444,7 @@ export const grantPortalCapabilities = Effect.fn(function* grantPortalCapabiliti
   },
 ) {
   yield* grantTestTenantRoleAccess({
+    adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
     assignmentScope: 'companies',
     holders: [
       {

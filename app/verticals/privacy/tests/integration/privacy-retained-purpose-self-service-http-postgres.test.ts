@@ -1535,6 +1535,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
   });
   // Commerce decides with the production gate, so the manager owns the Tenant's v2 access.
   const accessTarget = {
+    adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
     spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
     writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
   };
@@ -2932,9 +2933,9 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
         retailProfileId: existingProfile.profileRef.resourceId,
       },
     });
-    expect(
-      Redacted.value(changedPresentation.presentationReceipt) === Redacted.value(presentation.presentationReceipt),
-    ).toBe(false);
+    expect(Redacted.value(changedPresentation.presentationReceipt)).not.toBe(
+      Redacted.value(presentation.presentationReceipt),
+    );
     const changedPayload = yield* executeAcknowledgePrivacyNoticeWithAuthorization(
       { acknowledged: true, presentationReceipt: changedPresentation.presentationReceipt },
       ...(yield* privacyTransport('account', acknowledgementKey)),

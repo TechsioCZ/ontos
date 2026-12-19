@@ -108,6 +108,7 @@ export const makeOrganizationProfileIcoOwnerFixture = Effect.fn('OrganizationPro
       tenantId,
     });
     yield* grantTestTenantRoleAccess({
+      adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
       holders: [{ capabilityKeys: humanCapabilities, principalId: human.principalId }],
       legalEntityIds: [legalEntityId],
       spiceDb: yield* loadSpiceDbConfig({ envPath: '/dev/null' }),
