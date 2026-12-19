@@ -1,9 +1,9 @@
-import { Context, Effect, Layer } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 
 import type { MorphologyLexicon } from '../../structured/model.ts';
 import { StructuredMorphologyLexicons } from '../../structured/model.ts';
 import { LexicalAnalyzerUnavailable } from '../analyzer-unavailable.ts';
-import { MorphologyDictionary } from '../contracts.ts';
+import { MorphologyDictionary, MorphologyIdentitySchema } from '../contracts.ts';
 import type { MorphologyDictionaryPort, MorphologyIdentity } from '../contracts.ts';
 import { CS_LEXICON_DATA_V1 } from './cs-data-v1.ts';
 import { CS_LEXICON_DATA_V2 } from './cs-data-v2.ts';
@@ -24,6 +24,25 @@ export const CS_LEXICON_DATA_VERSIONS: readonly [CsLexiconData, ...CsLexiconData
   CS_LEXICON_DATA_V1,
   CS_LEXICON_DATA_V2,
 ];
+
+/**
+ * The identity of a data version this build ships, named from its module header without decoding
+ * the lookup tables, so reporting a scope's analyzer never reads a dictionary. `undefined` for a
+ * version this build does not ship.
+ */
+export const shippedCsMorphologyIdentity = (dataVersion: string): MorphologyIdentity | undefined => {
+  const data = CS_LEXICON_DATA_VERSIONS.findLast((candidate) => candidate.dataVersion === dataVersion);
+  if (data === undefined) {
+    return undefined;
+  }
+  const identity = {
+    analyzerId: CS_MORPHOLOGY_ANALYZER_ID,
+    analyzerVersion: CS_MORPHOLOGY_ANALYZER_VERSION,
+    dictionaryId: CS_MORPHOLOGY_DICTIONARY_ID,
+    dictionaryVersion: data.dataVersion,
+  };
+  return Schema.is(MorphologyIdentitySchema)(identity) ? identity : undefined;
+};
 
 type LoadedCsLexicon =
   | { readonly kind: 'loaded'; readonly lexicon: CsLexicon }

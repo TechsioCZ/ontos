@@ -13,7 +13,8 @@ import { CoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseIdentityConnections } from '../../src/db/config.ts';
 import { coreRelations } from '../../src/db/schema.ts';
 import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
-import { CzechMorphologyDictionaryLive } from '../../src/search/lexical/morphology/live.ts';
+import { CS_LEXICON_DATA_V1 } from '../../src/search/lexical/morphology/cs-data-v1.ts';
+import { czechMorphologyDictionaryLayer } from '../../src/search/lexical/morphology/live.ts';
 import { makeCoreSearchProjectionStoreLive } from '../../src/search/persistence.ts';
 import { CoreSearchProjectionStore } from '../../src/search/projection-store.ts';
 import type {
@@ -236,7 +237,7 @@ const seedSlice = (corpus: SearchWorstCaseCorpus) =>
   Effect.gen(function* seedPublicSlice() {
     const { runtime } = yield* PlanStorage;
     const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
-    const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+    const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
     const store = Context.get(
       yield* Layer.build(
         makeCoreSearchProjectionStoreLive([searchGateSliceRegistration]).pipe(
@@ -578,7 +579,7 @@ const runCase = (request: CoreSearchStructuredPageRequestInput) =>
     const { runtime } = yield* PlanStorage;
     const captured: CapturedStatement[] = [];
     const executor = yield* capturingDatabase(runtime, captured);
-    const morphology = yield* Layer.build(CzechMorphologyDictionaryLive);
+    const morphology = yield* Layer.build(czechMorphologyDictionaryLayer([CS_LEXICON_DATA_V1]));
     const store = Context.get(
       yield* Layer.build(
         makeCoreSearchStructuredStoreLive([searchGateSliceRegistration]).pipe(
