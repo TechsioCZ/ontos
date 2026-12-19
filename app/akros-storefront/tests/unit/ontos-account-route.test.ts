@@ -8,6 +8,7 @@ import { ERROR_BYTES, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET, POST } from "@/app/api/ontos/account/route";
+import { POST as acceptInvitation } from "@/app/api/ontos/account/invitation/route";
 import { POST as postAddress } from "@/app/api/ontos/account/addresses/route";
 import { readCheckoutAddressBook } from "@/ontos/address-book";
 import { GET as verifyEmail } from "@/app/commerce-customer-context-api/api/portal-auth/verify-email/route";
@@ -1081,5 +1082,69 @@ describe("checkout address book transport", () => {
       postalAddress,
       purposes: ["BILLING"],
     });
+  });
+});
+
+describe("company invitation", () => {
+  const invitationId = "f1cd7525-680f-4a37-8c35-d07af211a122";
+  const proof = { claimProof: randomBytes(32).toString("hex"), proofReference: "reference" };
+  const claim = (
+    cookie = "commerce-portal.session_token=customer; staff.session=other",
+    from = origin,
+  ) =>
+    callRoute(
+      acceptInvitation,
+      new Request(`${origin}/api/ontos/account/invitation`, {
+        body: Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject))({
+          ...proof,
+          counterpartyId: requestId,
+          invitationId,
+          requestId,
+        }),
+        headers: { "content-type": "application/json", cookie, origin: from },
+        method: "POST",
+      }),
+    );
+  it("binds acceptance only to the portal session and link, never to a submitted company", async () => {
+    ownerAnswer = () =>
+      Response.json({
+        counterpartyId: sellingLegalEntityId,
+        invitationId,
+        permissions: ["counterparty.profile.read"],
+        scope: "COUNTERPARTY",
+      });
+    const answer = await claim();
+    expect(answer.status).toBe(204);
+    expect(await answer.text()).toBe("");
+    expect(await routeCallOf(requestAt(issuerRequests))).toMatchObject({
+      body: proof,
+      cookie: "commerce-portal.session_token=customer",
+      idempotencyKey: requestId,
+      origin,
+      route: `PUT /invitations/${invitationId}/acceptance`,
+    });
+  });
+  it("does not submit a proof for a guest or foreign origin", async () => {
+    const guest = await claim("staff.session=other");
+    expect(guest.status).toBe(401);
+    const foreign = await claim(undefined, "https://elsewhere.test");
+    expect(foreign.status).toBe(403);
+    expect(ownerRequests).toHaveLength(0);
+  });
+  it("keeps recipient refusals private and rejects a success for a different invitation", async () => {
+    ownerAnswer = () =>
+      Response.json({ code: "INVITATION_RECIPIENT_MISMATCH", ...proof }, { status: 403 });
+    const refused = await claim();
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toBe("");
+    ownerAnswer = () =>
+      Response.json({
+        counterpartyId: sellingLegalEntityId,
+        invitationId: requestId,
+        permissions: [],
+        scope: "COUNTERPARTY",
+      });
+    const mismatch = await claim();
+    expect(mismatch.status).toBe(503);
   });
 });

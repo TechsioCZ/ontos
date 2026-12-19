@@ -65,7 +65,7 @@ const submitAccount = async (
   return { ...Result.getOrElse(decodeAccountResponse(await response.json()), noReply), ok: true };
 };
 
-export const LoginForm = () => {
+export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
   const router = useRouter();
   const storeHref = useStoreHref();
   const copy = useDictionary().auth;
@@ -92,8 +92,12 @@ export const LoginForm = () => {
         }
         form.reset();
         refreshHeaderSession();
-        router.push(storeHref("/dokonceni-registrace"));
-        router.refresh();
+        if (onSignedIn) {
+          onSignedIn();
+        } else {
+          router.push(storeHref("/dokonceni-registrace"));
+          router.refresh();
+        }
       } else {
         setErrorMessage(copy.loginNotConfirmed);
       }
