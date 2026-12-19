@@ -2471,7 +2471,8 @@ const requestedPriceGroup = (requestIntent: SymmyCatalogPricingInventoryIntent) 
   );
 
 /** The price list the owner holds the price in now, or none when the price is not current in any list. */
-const readCurrentPriceGroup = Effect.fn('SymmyOwnerAdapters.readCurrentPriceGroup')(function* readCurrentGroup(
+/** The price list a price is current in and the Current Revision it holds there, read from Pricing now. */
+const readCurrentPrice = Effect.fn('SymmyOwnerAdapters.readCurrentPrice')(function* readCurrent(
   input: SymmyEffectAdapterInput,
   priceRef: Extract<SymmyCatalogPricingInventoryIntent, { readonly _tag: 'PriceRevise' }>['payload']['priceRef'],
   contract: AdapterContract,
@@ -2496,7 +2497,9 @@ const readCurrentPriceGroup = Effect.fn('SymmyOwnerAdapters.readCurrentPriceGrou
   return Match.value(result).pipe(
     Match.when({ outcome: 'PRICE_DEFINITION_CURRENT' }, ({ definition }) => {
       const selector = definition.identityKey.priceGroupSelector;
-      return selector.kind === 'PRICE_GROUP' ? Option.some(selector.priceGroupRef) : Option.none();
+      return selector.kind === 'PRICE_GROUP'
+        ? Option.some({ priceGroupRef: selector.priceGroupRef, revisionId: definition.revision.revisionId })
+        : Option.none();
     }),
     Match.orElse(() => Option.none()),
   );
@@ -2590,8 +2593,8 @@ const verifyBatchPriceGroup = Effect.fn('SymmyOwnerAdapters.verifyBatchPriceGrou
     Match.orElse(() => Option.none()),
   );
   if (Option.isSome(revised)) {
-    const current = yield* readCurrentPriceGroup(input, revised.value, contract, crypto);
-    if (Option.isNone(current) || !sameRef(current.value, requested.value)) {
+    const current = yield* readCurrentPrice(input, revised.value, contract, crypto);
+    if (Option.isNone(current) || !sameRef(current.value.priceGroupRef, requested.value)) {
       return false;
     }
   }
@@ -2938,6 +2941,7 @@ const preDispatchStage = Schema.Literals([
   'group-dependency',
   'provisioning-validation',
   'intent-validation',
+  'kept-validation',
   'batch-price-group',
   'price-list-dependency',
   'target-validation',
@@ -2948,25 +2952,49 @@ const preDispatchStage = Schema.Literals([
   'record-owner-request',
 ]);
 
-/** A list or a price nothing is written to is answered here, on the revision adapter it is planned for. */
-const keptOutcome = (
+/**
+ * A list or a price nothing is written to is answered here, on the revision adapter it is planned for. A kept price
+ * was compared with the revision the request was admitted on, so it is unchanged only while Pricing still holds that
+ * revision as current in the same list; a price another request moved meanwhile is a conflict, as a revision
+ * fenced on the outdated one would be.
+ */
+const keptOutcome = Effect.fn('SymmyOwnerAdapters.keptOutcome')(function* kept(
   input: SymmyEffectAdapterInput,
   intent: SymmyCatalogPricingInventoryIntent,
   contract: AdapterContract,
-): Option.Option<SymmyExecutionOutcome> =>
-  Match.value(intent).pipe(
+  crypto: SecureRandom.SecureRandom['Service'],
+) {
+  const none = Effect.succeed(Option.none<SymmyExecutionOutcome>());
+  if (!input.canExecuteNewEffects) {
+    return yield* none;
+  }
+  return yield* Match.value(intent).pipe(
     Match.tag('PriceGroupKeep', ({ verdict }) =>
-      contract.tag === 'PriceGroupRevise' && input.canExecuteNewEffects
-        ? Option.some(safeOutcome(input, verdict === 'UNCHANGED' ? 'accepted_no_change' : 'conflict'))
-        : Option.none(),
+      contract.tag === 'PriceGroupRevise'
+        ? Effect.succeed(Option.some(safeOutcome(input, verdict === 'UNCHANGED' ? 'accepted_no_change' : 'conflict')))
+        : none,
     ),
-    Match.tag('PriceKeep', () =>
-      contract.tag === 'PriceRevise' && input.canExecuteNewEffects
-        ? Option.some(safeOutcome(input, 'accepted_no_change'))
-        : Option.none(),
+    Match.tag('PriceKeep', ({ priceGroupRef, priceRef, revisionId }) =>
+      contract.tag === 'PriceRevise'
+        ? readCurrentPrice(input, priceRef, contract, crypto).pipe(
+            Effect.map((current) =>
+              Option.some(
+                safeOutcome(
+                  input,
+                  Option.isSome(current) &&
+                    current.value.revisionId === revisionId &&
+                    sameRef(current.value.priceGroupRef, priceGroupRef)
+                    ? 'accepted_no_change'
+                    : 'conflict',
+                ),
+              ),
+            ),
+          )
+        : none,
     ),
-    Match.orElse(() => Option.none()),
+    Match.orElse(() => none),
   );
+});
 
 const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRandom['Service']): SymmyEffectAdapter => ({
   execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
@@ -2992,7 +3020,7 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
     const input = yield* observe('group-dependency', resolveGroupDependency(productInput, contract, crypto));
     yield* observe('provisioning-validation', validateProvisioningResolution(input));
     const intent = yield* observe('intent-validation', checkedIntent(input));
-    const kept = keptOutcome(input, intent, contract);
+    const kept = yield* observe('kept-validation', keptOutcome(input, intent, contract, crypto));
     if (Option.isSome(kept)) {
       return kept.value;
     }

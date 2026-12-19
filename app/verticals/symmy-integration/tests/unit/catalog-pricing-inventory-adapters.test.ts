@@ -371,19 +371,21 @@ const priceReviseEffect = (group?: typeof priceGroupA) => {
     },
   });
 };
-const priceKeepEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
-  ...priceReviseEffect(priceGroupA),
-  intent: {
-    _tag: 'PriceKeep',
-    mapping: definePriceIntent.payload.sourceAssertion.mapping,
-    priceGroupRef: priceGroupA,
-    priceRef,
-    sourceRecord: {
-      sourceRecordRef: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceRecordRef,
-      sourceSystem: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceSystem,
+const priceKeepEffect = (revisionId: string = priceRevision.revisionId) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...priceReviseEffect(priceGroupA),
+    intent: {
+      _tag: 'PriceKeep',
+      mapping: definePriceIntent.payload.sourceAssertion.mapping,
+      priceGroupRef: priceGroupA,
+      priceRef,
+      revisionId,
+      sourceRecord: {
+        sourceRecordRef: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceRecordRef,
+        sourceSystem: definePriceIntent.payload.sourceAssertion.sourceRecord.sourceSystem,
+      },
     },
-  },
-});
+  });
 const priceGroupCreateIntent = Schema.decodeUnknownSync(SymmyCatalogPricingInventoryIntentSchema)({
   _tag: 'PriceGroupCreate',
   payload: {
@@ -1943,19 +1945,53 @@ describe('Symmy native public owner adapter transport', () => {
     );
   });
   it.effect.each([
-    { canExecuteNewEffects: true, reason: 'answers it as no change' },
-    { canExecuteNewEffects: false, reason: 'does not answer it while new effects may not execute' },
-  ])('calls no owner for a kept Price and $reason', ({ canExecuteNewEffects }) => {
-    const h = harness(false, priceKeepEffect);
+    { definitionGroup: priceGroupA, expected: 'accepted_no_change', reason: 'is still the current one' },
+    {
+      definitionGroup: priceGroupA,
+      expected: 'conflict',
+      reason: 'was replaced since admission',
+      revisionId: '10000000-0000-4000-8000-000000000069',
+    },
+    { definitionGroup: priceGroupB, expected: 'conflict', reason: 'is current in another list' },
+  ])(
+    'answers a kept Price $expected when the revision it was compared on $reason',
+    ({ definitionGroup, expected, revisionId }) => {
+      const h = harness(
+        false,
+        priceKeepEffect(revisionId),
+        productId,
+        priceGroupA,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        definitionGroup,
+      );
+      return h.provide(
+        Effect.gen(function* test() {
+          const adapter = yield* h.adapter;
+          const outcome = yield* adapter.execute({ ...h.input, legalEntityId, routeKey: 'priceListPricesBatch' });
+          expect(outcome.status).toBe(expected);
+          // The only owner call is the read of the current definition: nothing is written for a kept price.
+          expect(h.events).toEqual(['owner-price-definition-read']);
+        }),
+      );
+    },
+  );
+  it.effect('does not answer a kept Price while new effects may not execute', () => {
+    const h = harness(false, priceKeepEffect());
     return h.provide(
       Effect.gen(function* test() {
         const adapter = yield* h.adapter;
         const exit = yield* Effect.exit(
-          adapter.execute({ ...h.input, canExecuteNewEffects, legalEntityId, routeKey: 'priceListPricesBatch' }),
+          adapter.execute({
+            ...h.input,
+            canExecuteNewEffects: false,
+            legalEntityId,
+            routeKey: 'priceListPricesBatch',
+          }),
         );
-        expect(Exit.isSuccess(exit) ? exit.value.status : 'refused').toBe(
-          canExecuteNewEffects ? 'accepted_no_change' : 'refused',
-        );
+        expect(Exit.isSuccess(exit)).toBe(false);
         expect(h.requests).toHaveLength(0);
       }),
     );

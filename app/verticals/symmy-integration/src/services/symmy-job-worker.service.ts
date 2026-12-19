@@ -61,6 +61,12 @@ const maximumPriceWaitMs = 86_400_000;
  * it cover the last started effect and the settlement.
  */
 export const SYMMY_JOB_DELIVERY_BUDGET_MS = 20_000;
+/**
+ * How long a delivery that ran out of its budget rests before the next one continues the job. Core measures the
+ * deferral again when it settles the delivery and counts one that is no longer in the future as a failed attempt,
+ * so the rest has to outlast the settlement.
+ */
+const continuationDelayMs = 5000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
 const sameOperation = (left: SymmyEffectAdapter['operation'], right: SymmyEffectAdapter['operation']) =>
   left.moduleId === right.moduleId &&
@@ -838,7 +844,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     const now = yield* Clock.currentTimeMillis;
     const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
     const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
-    const continueWake = final.outOfTime ? now + 1000 : Infinity;
+    const continueWake = final.outOfTime ? now + continuationDelayMs : Infinity;
     return yield* new OutboxWorkerDeferred({
       wakeAtMs: Math.min(retryWake, priceWake, continueWake, now + maximumPriceWaitMs),
     });

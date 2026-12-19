@@ -231,6 +231,7 @@ const customerIntakeOperations = [
 ];
 const catalogSourceProducts = read('commerce.catalog.api.catalog-source-products');
 const priceGroupAssociations = read('pricing.price-group-catalog.api.price-group-source-associations');
+const priceDefinitionRead = read('commerce.pricing.api.price-definition');
 /** The Customer Group operations the synchronous admission and the membership adapter call; no plan builder names them. */
 const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => ({
   entrypointKey,
@@ -245,13 +246,14 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *   source lookup the adapters make before and after a Catalog write (`readCatalogSourceProduct`,
  *   `verifyExistingCatalogTarget`) and the Shell makes with the integration principal for what Catalog holds for
  *   each product before it admits (`readSymmyProductCatalogFacts`); the association read the Shell makes
- *   for a price that names a price group (`readSymmyProductPriceGroupFacts`). A products route enrolled without the
+ *   for a price that names a price group (`readSymmyProductPriceGroupFacts`); the current definition read that
+ *   proves a price sent unchanged is still current (`keptOutcome`). A products route enrolled without the
  *   Catalog source lookup replays what it admitted and admits nothing new until it is enrolled again.
  * - priceListsBatchUpsert: the Price Group create, definition revision, Price define and revise
  *   `buildSymmyPriceListPlan` looks up; the catalog head read before a create (`readCatalogHead`), the association
  *   read that resolves a created list (`readCreatedPriceGroup`) and the reads of `verifyBatchPriceGroup`.
  * - priceListPricesBatch: the define and revise `buildSymmyPriceBatchPlan` looks up; the current definition and
- *   association reads of `verifyBatchPriceGroup`.
+ *   association reads of `verifyBatchPriceGroup` and `keptOutcome`.
  *   Both price routes take only ERP keys, so an operator also has to configure `priceSource.defaults` (channel,
  *   market and unit basis), the principal's productsBatch route (its Catalog source resolves a `sku` to a variant)
  *   and its priceLists route (with `ONTOS_SYMMY_PRICE_READ_SOURCES`), through which the Shell reads an existing
@@ -411,7 +413,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         executor(reviseOperation, {
           entityKind: 'PRICE',
           integrationReads: revisionReads,
-          reads: [read('commerce.pricing.api.price-definition'), priceGroupAssociations],
+          reads: [priceDefinitionRead, priceGroupAssociations],
         }),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey, true),
       ],
@@ -448,7 +450,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         executor(reviseOperation, {
           entityKind: 'PRICE',
           integrationReads: revisionReads,
-          reads: [read('commerce.pricing.api.price-definition'), priceGroupAssociations],
+          reads: [priceDefinitionRead, priceGroupAssociations],
         }),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey, true),
       ],
@@ -484,7 +486,11 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         executor(priceOperation, { entityKind: 'PRICE' }),
         // A route that enrolls it changes the price of a list it already holds; its current price is read through
         // the principal's priceLists route.
-        executor(reviseOperation, { entityKind: 'PRICE', integrationReads: revisionReads }),
+        executor(reviseOperation, {
+          entityKind: 'PRICE',
+          integrationReads: revisionReads,
+          reads: [priceDefinitionRead],
+        }),
         shellRead(catalogModule, catalogSourceProducts.entrypointKey, true),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey),
       ],

@@ -253,13 +253,15 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
     verdict: Schema.Literals(['CONFLICT', 'UNCHANGED']),
   }),
   /**
-   * A price its list already holds at the amount sent, so no owner is called: Pricing would write a new revision
-   * for the same value on every import.
+   * A price its list already holds at the amount sent, so nothing is written: Pricing would write a new revision
+   * for the same value on every import. `revisionId` is the Current Revision the amounts were compared on; the price
+   * is kept only while that revision is still current when the effect runs.
    */
   Schema.TaggedStruct('PriceKeep', {
     mapping: DefinePricePayloadSchema.fields.sourceAssertion.fields.mapping,
     priceGroupRef: SymmyPriceGroupRefSchema,
     priceRef: RevisePricePayloadSchema.members[0].fields.priceRef,
+    revisionId: RevisePricePayloadSchema.members[0].fields.expectedCurrent.fields.revisionId,
     sourceRecord: Schema.Struct({
       sourceRecordRef: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceRecordRef,
       sourceSystem: DefinePricePayloadSchema.fields.sourceAssertion.fields.sourceRecord.fields.sourceSystem,

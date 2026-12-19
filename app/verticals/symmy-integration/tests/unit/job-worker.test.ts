@@ -1146,7 +1146,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const worker = yield* fixture.makeWorker();
       const deferred = yield* Effect.flip(worker.execute({ jobId }, context));
       expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
-      expect(deferred).toMatchObject({ wakeAtMs: SYMMY_JOB_DELIVERY_BUDGET_MS + 1000 });
+      expect(deferred).toMatchObject({ wakeAtMs: SYMMY_JOB_DELIVERY_BUDGET_MS + 5000 });
       expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'planned']);
       yield* worker.execute({ jobId }, context);
       expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);

@@ -75,15 +75,9 @@ const readPriceListGroup = Effect.fn('SymmyPriceListCustomers.priceGroup')(funct
   }
   yield* requireRouteRead(scope, priceGroupModule, associationsRead);
   const assertion = yield* acquireSymmyReadAssertion(admission, priceGroupCatalogAudience);
-  const { associations } = yield* executePriceGroupSourceAssociationsWithAuthorization(
-    {
-      issuer: scope.issuerId,
-      limit: 2,
-      namespace: scope.sourceNamespace,
-      offset: 0,
-      recordKey: code,
-      routeId: scope.sourceRouteId ?? scope.routeId,
-    },
+  const routeId = scope.sourceRouteId ?? scope.routeId;
+  const { associations, count } = yield* executePriceGroupSourceAssociationsWithAuthorization(
+    { issuer: scope.issuerId, limit: 2, namespace: scope.sourceNamespace, offset: 0, recordKey: code, routeId },
     `Bearer ${Redacted.value(assertion.assertion)}`,
     yield* newRequestIdentifier,
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
@@ -92,8 +86,15 @@ const readPriceListGroup = Effect.fn('SymmyPriceListCustomers.priceGroup')(funct
   if (association === undefined) {
     return yield* Effect.fail(symmyOwnerReadForbidden);
   }
-  // One record key names one group of one source. Anything else is not an answer to act on.
-  return another === undefined && association.sourceCorrelation.recordKey === code
+  // One record key names one group of this route's own source, in this tenant. Anything else is not an answer to
+  // act on.
+  return another === undefined &&
+    count === 1 &&
+    association.sourceCorrelation.recordKey === code &&
+    association.sourceCorrelation.issuer === scope.issuerId &&
+    association.sourceCorrelation.namespace === scope.sourceNamespace &&
+    association.sourceCorrelation.routeId === routeId &&
+    association.priceGroupRef.tenantId === routeScope.tenantId
     ? association.priceGroupRef
     : yield* unavailable();
 });

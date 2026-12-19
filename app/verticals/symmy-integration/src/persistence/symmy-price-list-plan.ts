@@ -321,6 +321,7 @@ export const buildSymmyPriceRevision = Effect.fn('SymmyPricePlan.revise')(functi
         mapping: priceSource.mapping,
         priceGroupRef: current.priceGroupRef,
         priceRef: current.priceRef,
+        revisionId: current.revisionId,
         sourceRecord: { sourceRecordRef: current.sourceRecordRef, sourceSystem },
       }
     : {
