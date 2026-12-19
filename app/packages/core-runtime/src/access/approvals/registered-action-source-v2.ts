@@ -135,6 +135,7 @@ export const requirePublishedActionCommandV2 = (input: {
     { declaration: command.declaration, moduleId: command.owningModuleKey, published: true },
     ...command.fieldGroups.map((declaration) => ({
       declaration,
+      fields: declaration.fields,
       moduleId: command.owningModuleKey,
       parentKey: command.declaration.key,
       published: true,
@@ -145,6 +146,7 @@ export const requirePublishedActionCommandV2 = (input: {
           { declaration: read.declaration, moduleId: command.owningModuleKey, published: true },
           ...read.fieldGroups.map((declaration) => ({
             declaration,
+            fields: declaration.fields,
             moduleId: command.owningModuleKey,
             parentKey: read.declaration.key,
             published: true,

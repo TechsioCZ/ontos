@@ -229,6 +229,7 @@ const fixture = (missing?: MissingAuthority) =>
         { declaration: command.declaration, moduleId: ownerKey, published: true },
         ...command.fieldGroups.map((declaration) => ({
           declaration,
+          fields: declaration.fields,
           moduleId: ownerKey,
           parentKey: command.declaration.key,
           published: true,
@@ -236,6 +237,7 @@ const fixture = (missing?: MissingAuthority) =>
         { declaration: governingRead.declaration, moduleId: ownerKey, published: true },
         ...governingRead.fieldGroups.map((declaration) => ({
           declaration,
+          fields: declaration.fields,
           moduleId: ownerKey,
           parentKey: governingRead.declaration.key,
           published: true,
