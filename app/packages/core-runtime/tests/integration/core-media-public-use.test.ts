@@ -385,7 +385,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('core media public use
       const whileHeld = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
         effect.pipe(Effect.provideService(MediaRestoreHold, held));
 
-      expect(failureTagOf(yield* Effect.exit(whileHeld(world.rename(image, 'rename-held'))))).toBe('MediaUnavailable');
+      expect(failureTagOf(yield* world.rename(image, 'rename-held').pipe(whileHeld, Effect.exit))).toBe(
+        'MediaUnavailable',
+      );
       yield* whileHeld(world.revoke(image, 'revoke-under-hold'));
 
       // Lifting the hold serves nothing: the grant is gone again.
