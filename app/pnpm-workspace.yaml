@@ -5,6 +5,15 @@ catalog:
   '@app/work-tasks': workspace:*
   '@lucas-barake/effect-form': 1.1.1
   '@techsio/ui-kit': 0.73.0
+  '@tiptap/core': 3.35.3
+  '@tiptap/extension-bold': 3.35.3
+  '@tiptap/extension-heading': 3.35.3
+  '@tiptap/extension-italic': 3.35.3
+  '@tiptap/extension-link': 3.35.3
+  '@tiptap/extension-list': 3.35.3
+  '@tiptap/pm': 3.35.3
+  '@tiptap/react': 3.35.3
+  '@tiptap/starter-kit': 3.35.3
 catalogMode: strict
 
 catalogs:

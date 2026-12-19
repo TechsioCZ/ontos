@@ -404,6 +404,18 @@ const typeInto = (selector: string, value: string) =>
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+const pasteText = (index: number, value: string) =>
+  Effect.gen(function* paste() {
+    yield* waitUntil(() => document.querySelectorAll('[contenteditable="true"]').length === 2);
+    yield* acted(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', value);
+      document
+        .querySelectorAll('[contenteditable="true"]')
+        .item(index)
+        ?.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData }));
+    });
+  });
 const rowOf = (title: string) => {
   const row = [...document.querySelectorAll('tbody tr')].find((candidate) => candidate.textContent?.includes(title));
   if (row === undefined) {
@@ -504,7 +516,7 @@ it.live('saving an empty article shows the Czech validation and sends no Action'
     expect(sent()).toEqual([]);
     yield* typeInto('#article-title', 'Nový článek o šroubech');
     yield* typeInto('#article-slug', 'Špatná adresa');
-    yield* typeInto('#article-perex', 'Perex.');
+    yield* pasteText(0, 'Perex.');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     expect(text()).toContain('Adresa smí obsahovat jen malá písmena, číslice a pomlčky');
     expect(text()).not.toContain('Zadejte název článku.');
@@ -512,18 +524,17 @@ it.live('saving an empty article shows the Czech validation and sends no Action'
   }).pipe(Effect.provide(network)),
 );
 
-it.live('saving a new article creates the Content, its Tenant variant, the revision and the blog selection', () =>
+it.live('saving a new article creates the Content, its Tenant variant, the revision but not the blog selection', () =>
   Effect.gen(function* saves() {
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek o šroubech');
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
-    yield* typeInto('#article-perex', 'Krátký úvod článku.');
-    yield* acted(() => buttons(editor('body.addParagraph'))[0]?.click());
-    yield* typeInto('#article-block-paragraph-1', 'Text prvního odstavce.');
+    yield* pasteText(0, 'Krátký úvod článku.');
+    yield* pasteText(1, 'Text prvního odstavce.');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => text().includes(editor('actions.saved')));
-    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision', 'change-selection']);
+    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision']);
     expect(payloadOf('create-content')).toEqual({ internalName: 'Nový článek o šroubech', kind: 'ARTICLE' });
     expect(payloadOf('create-variant')).toEqual({ contentId: NEW_ARTICLE, language: 'cs', scope: TENANT });
     expect(payloadOf('save-revision')).toMatchObject({
@@ -537,23 +548,19 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       },
       variantId: NEW_VARIANT,
     });
-    expect(payloadOf('change-selection')).toMatchObject({
-      choice: 'VARIANT',
-      expectedVersion: 0,
-      language: 'cs',
-      target: TENANT,
-      use: { useKey: 'blog-novy-clanek-o-roubech' },
-      variantId: NEW_VARIANT,
-    });
   }).pipe(Effect.provide(network)),
 );
 
-it.live('publishing from the editor saves first and then publishes the saved revision', () =>
+it.live('publishing requires an explicit save and publishes exactly that revision', () =>
   Effect.gen(function* savesThenPublishes() {
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek');
     yield* typeInto('#article-slug', 'novy-clanek');
-    yield* typeInto('#article-perex', 'Perex nového článku.');
+    yield* pasteText(0, 'Perex nového článku.');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes(editor('actions.saved')));
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => text().includes(editor('actions.published')));
@@ -561,9 +568,13 @@ it.live('publishing from the editor saves first and then publishes the saved rev
       'create-content',
       'create-variant',
       'save-revision',
-      'change-selection',
       'publish-revision',
+      'change-selection',
     ]);
+    expect(payloadOf('change-selection')).toMatchObject({
+      use: { useKey: 'blog-novy-clanek' },
+      variantId: NEW_VARIANT,
+    });
     expect(payloadOf('publish-revision')).toEqual({
       contentId: NEW_ARTICLE,
       expectedPublicationVersion: 0,
@@ -581,9 +592,7 @@ it.live('an existing published article opens with its text and unpublishes throu
       () => document.querySelector<HTMLInputElement>('#article-title')?.value === 'Jak vybrat správný šroub',
     );
     expect(document.querySelector<HTMLInputElement>('#article-slug')?.value).toBe('jak-vybrat-sroub');
-    expect(document.querySelector<HTMLTextAreaElement>('#article-perex')?.value).toBe(
-      'Perex: Jak vybrat správný šroub',
-    );
+    yield* waitUntil(() => text().includes('Perex: Jak vybrat správný šroub'));
     expect(text()).toContain('/blog/jak-vybrat-sroub');
     yield* acted(() => buttons(editor('actions.unpublish'))[0]?.click());
     yield* networkIdle;

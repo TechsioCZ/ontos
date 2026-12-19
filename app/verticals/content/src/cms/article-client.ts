@@ -1,3 +1,4 @@
+import { ContentDocumentSchema } from '@app/content-contracts/document';
 import type { ContentDocument } from '@app/content-contracts/document';
 import { executeContentHistory } from '@app/content-contracts/content-history/client';
 import { executeContentManagementDetail } from '@app/content-contracts/content-management-detail/client';
@@ -432,11 +433,14 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
   input: SaveArticleDraftInput,
 ) {
   const { draft, language, workspace } = input;
+  const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema, { onExcessProperty: 'error' })(
+    documentFromDraft(draft),
+  ).pipe(Effect.mapError((cause) => ({ cause, status: 422 })));
   const title = draft.title.trim();
   const content = yield* ensureContent(workspace, title);
   const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
   const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
-  const variant = yield* saveRevision(content.contentId, created, documentFromDraft(draft));
+  const variant = yield* saveRevision(content.contentId, created, document);
   const savedAt = yield* DateTime.now;
   return {
     savedAt,

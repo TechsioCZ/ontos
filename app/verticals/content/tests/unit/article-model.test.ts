@@ -18,11 +18,15 @@ import type { ArticleDraft, ArticleSelectionState, ArticleVariantState } from '.
 const valid: ArticleDraft = {
   ...emptyArticleDraft(),
   body: [
-    { id: 'h', kind: 'heading', level: 2, original: null, text: 'Nerez A2, nebo A4?' },
-    { id: 'p', kind: 'paragraph', original: null, text: 'A2 stačí pro běžné venkovní prostředí.' },
-    { id: 'l', items: ['Pergoly: A2', '', 'Bazény: A4'], kind: 'bulletList', original: null },
+    { blockId: 'h', level: 2, text: 'Nerez A2, nebo A4?', type: 'heading' },
+    { blockId: 'p', spans: [{ text: 'A2 stačí pro běžné venkovní prostředí.', type: 'text' }], type: 'paragraph' },
+    {
+      blockId: 'l',
+      items: [[{ text: 'Pergoly: A2', type: 'text' }], [{ text: 'Bazény: A4', type: 'text' }]],
+      type: 'bulletList',
+    },
   ],
-  perex: 'Jak vybrat šroub ven.',
+  perex: { blockId: 'perex', spans: [{ text: 'Jak vybrat šroub ven.', type: 'text' }], type: 'paragraph' },
   slug: 'srouby-ven',
   title: 'Šrouby pro venkovní použití',
 };
@@ -66,8 +70,8 @@ describe('article draft validation', () => {
     const draft: ArticleDraft = {
       ...valid,
       body: [
-        { id: 'h', kind: 'heading', level: 3, original: null, text: '  ' },
-        { id: 'l', items: [' ', ''], kind: 'bulletList', original: null },
+        { blockId: 'h', level: 3, text: '  ', type: 'heading' },
+        { blockId: 'l', items: [[]], type: 'bulletList' },
       ],
     };
     expect(articleDraftIssues(draft)).toEqual([
@@ -85,11 +89,7 @@ describe('article document', () => {
     expect(document.blocks[0]).toMatchObject({ spans: [{ text: 'Jak vybrat šroub ven.', type: 'text' }] });
     expect(document.blocks[1]).toMatchObject({ level: 2, text: 'Nerez A2, nebo A4?' });
     expect(document.blocks[3]).toMatchObject({
-      items: [
-        [{ text: 'Pergoly: A2', type: 'text' }],
-        [{ text: '', type: 'text' }],
-        [{ text: 'Bazény: A4', type: 'text' }],
-      ],
+      items: [[{ text: 'Pergoly: A2', type: 'text' }], [{ text: 'Bazény: A4', type: 'text' }]],
     });
     expect(document.seo).toEqual({
       entries: [
@@ -107,7 +107,7 @@ describe('article document', () => {
   it('reads a saved document back into the same draft fields', () => {
     const read = draftFromDocument(documentFromDraft({ ...valid, seoTitle: 'Titulek' }));
     expect(read).toMatchObject({ perex: valid.perex, seoTitle: 'Titulek', title: valid.title });
-    expect(read.body.map((block) => block.kind)).toEqual(['heading', 'paragraph', 'bulletList']);
+    expect(read.body.map((block) => block.type)).toEqual(['heading', 'paragraph', 'bulletList']);
   });
 
   it('keeps the links of text the staff did not change', () => {
@@ -125,11 +125,6 @@ describe('article document', () => {
     });
     const read = draftFromDocument(document);
     expect(documentFromDraft(read).blocks[1]).toMatchObject({ spans: linked.spans });
-    const edited = {
-      ...read,
-      body: read.body.map((block) => (block.kind === 'paragraph' ? { ...block, text: 'Jinak' } : block)),
-    };
-    expect(documentFromDraft(edited).blocks[1]).toMatchObject({ spans: [{ text: 'Jinak', type: 'text' }] });
   });
 });
 
