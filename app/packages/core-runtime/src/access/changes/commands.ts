@@ -507,7 +507,8 @@ export const adoptionDeltaOf = (
 
 /**
  * The unchanged Full access role follows every release by itself (ADR-0030, accepted amendment of 19 December
- * 2026, #2249), so no item offers it, including one recorded before that rule.
+ * 2026, #2249), so reading and deciding leave it out of every item, including one recorded before that rule.
+ * Stored suggestions still name it (items.ts), so once a person changes it, it is offered again.
  */
 const withoutFollowers = (item: AccessChangeItem, roles: readonly RoleWithRevision[]): AccessChangeItem => {
   const followers = new Set(roles.flatMap((role) => (followsFullAccess(role) ? [role.role.id] : [])));

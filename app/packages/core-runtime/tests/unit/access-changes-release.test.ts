@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../../src/access/bootstrap/full-access-role.ts';
 import { diffCatalogSnapshots } from '../../src/access/changes/catalog-diff.ts';
-import { itemDecisionFactsOf } from '../../src/access/changes/commands.ts';
+import { itemDecisionFactsOf, withChosenRoles } from '../../src/access/changes/commands.ts';
 import { suggestRoleIds } from '../../src/access/changes/items.ts';
 import type { RoleWithRevision } from '../../src/access/changes/role-edits.ts';
 import { isAccessChangeKind } from '../../src/access/model.ts';
@@ -121,7 +121,7 @@ it('suggests a new capability to the roles that hold the whole catalog and to it
   expect(draft && suggestRoleIds(draft, roles, entries, new Set([emptyRole.role.id]))).toEqual([emptyRole.role.id]);
 });
 
-it('never suggests the unchanged Full access role for a new capability', () => {
+it("stores the unchanged Full access role in a new capability's suggestion and leaves it out only while it follows", () => {
   const added = entry({ group: 'parties', key: KEY });
   const foreign = entry({ group: 'parties', key: 'other.party.view', moduleKey: 'other' });
   const [draft] = succeeded(diffCatalogSnapshots(snapshot([foreign], 1), snapshot([foreign, added], 2)));
@@ -131,24 +131,44 @@ it('never suggests the unchanged Full access role for a new capability', () => {
   );
   const manual = roleState({ cells: [cell(foreign.key)], roleId: ROLE });
   const whole = new Set([manual.role.id, fullAccess.role.id]);
-  expect(draft && suggestRoleIds(draft, [manual, fullAccess], entries, whole)).toEqual([manual.role.id]);
+  const stored = draft && suggestRoleIds(draft, [manual, fullAccess], entries, whole);
+  expect(new Set(stored)).toEqual(new Set([manual.role.id, fullAccess.role.id]));
+  const item = changeItem({ capabilityKey: added.key, suggestedRoleIds: stored ?? [] });
+  const read = withChosenRoles([item], undefined, [manual, fullAccess]);
+  expect(Result.isSuccess(read) ? read.success[0]?.suggestedRoleIds : undefined).toEqual([manual.role.id]);
   const edited: RoleWithRevision = {
     ...fullAccess,
     revision: { ...fullAccess.revision, provenance: 'customer_changed' },
   };
-  expect(draft && suggestRoleIds(draft, [edited], entries, whole)).toEqual([edited.role.id]);
+  const after = withChosenRoles([item], undefined, [manual, edited]);
+  expect(new Set(Result.isSuccess(after) ? after.success[0]?.suggestedRoleIds : [])).toEqual(
+    new Set([manual.role.id, edited.role.id]),
+  );
 });
 
-it('never suggests the unchanged Full access role for a renamed capability it held', () => {
+it('stores the unchanged Full access role in a rename it held, so a person who changes it before the follow can still carry it over', () => {
   const renamed = entry({ key: KEY, lineage: { renamedFrom: [OTHER_KEY] } });
   const [draft] = succeeded(diffCatalogSnapshots(snapshot([entry({ key: OTHER_KEY })], 1), snapshot([renamed], 2)));
   const fullAccess = followingFullAccess(
     roleState({ cells: [cell(OTHER_KEY)], revisionId: fixedId(42), roleId: OTHER_ROLE }),
   );
   const manual = roleState({ cells: [cell(OTHER_KEY)], roleId: ROLE });
-  expect(draft && suggestRoleIds(draft, [manual, fullAccess], new Map([[renamed.key, renamed]]))).toEqual([
-    manual.role.id,
-  ]);
+  const stored = draft && suggestRoleIds(draft, [manual, fullAccess], new Map([[renamed.key, renamed]]));
+  expect(new Set(stored)).toEqual(new Set([manual.role.id, fullAccess.role.id]));
+  const item = changeItem({
+    capabilityKey: KEY,
+    kind: 'renamed',
+    lineageFrom: [OTHER_KEY],
+    suggestedRoleIds: stored ?? [],
+  });
+  const read = withChosenRoles([item], undefined, [manual, fullAccess]);
+  expect(Result.isSuccess(read) ? read.success[0]?.suggestedRoleIds : undefined).toEqual([manual.role.id]);
+  const edited: RoleWithRevision = {
+    ...fullAccess,
+    revision: { ...fullAccess.revision, provenance: 'customer_changed' },
+  };
+  const after = withChosenRoles([item], [{ itemId: item.id, roleIds: [edited.role.id] }], [manual, edited]);
+  expect(Result.isSuccess(after) ? after.success[0]?.suggestedRoleIds : undefined).toEqual([edited.role.id]);
 });
 
 const PREVIOUS_KINDS = ['new', 'renamed', 'split', 'removed', 'risk_changed'] as const;

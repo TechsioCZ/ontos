@@ -16,7 +16,6 @@ import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
 import type { AdoptionPreview } from './preview.ts';
 import { previewAdoption } from './preview.ts';
-import { followsFullAccess } from './release-roles.ts';
 import type { RoleWithRevision } from './role-edits.ts';
 
 /** A Novinky item before it has an identity: the change, its risk and the roles it suggests. */
@@ -89,9 +88,11 @@ const holdsAny = (cells: readonly Cell[], keys: ReadonlySet<CapabilityKey>): boo
 /**
  * Suggested roles are derived, never granted: a continuity change suggests every holder of its
  * predecessor, and a new capability suggests the roles that already follow its editor row and the roles
- * that still hold the whole catalog. The unchanged Full access role is never suggested: the release step
- * follows it (ADR-0030, accepted amendment of 19 December 2026, #2249). A role named for "Full access"
- * but changed by a person, or created empty, is an ordinary role. A `risk_changed` successor of a rename
+ * that still hold the whole catalog. The unchanged Full access role is stored like any holder,
+ * so a person who changes it before the release step follows it keeps every offer it held; reading and deciding
+ * leave it out while it still follows releases (`withoutFollowers` in commands.ts; ADR-0030, accepted amendment
+ * of 19 December 2026, #2249). A role named for "Full access" but changed by a person, or created empty,
+ * is an ordinary role. A `risk_changed` successor of a rename
  * names no lineage of its own, so its predecessor keys are read from the entry: the roles that hold the
  * old key are exactly the ones the change reaches.
  */
@@ -104,12 +105,10 @@ export const suggestRoleIds = (
   const lineageKeys = new Set<CapabilityKey>(
     draft.lineageFrom.length === 0 ? [draft.capabilityKey, ...lineageParents(draft.entry)] : draft.lineageFrom,
   );
-  const suggested = roles.filter(
-    ({ revision, role }) =>
-      !followsFullAccess({ revision, role }) &&
-      (draft.kind === 'new'
-        ? wholeCatalogRoleIds.has(role.id) || reachesPlacement(revision.cells, draft.entry, entries)
-        : holdsAny(revision.cells, lineageKeys)),
+  const suggested = roles.filter(({ revision, role }) =>
+    draft.kind === 'new'
+      ? wholeCatalogRoleIds.has(role.id) || reachesPlacement(revision.cells, draft.entry, entries)
+      : holdsAny(revision.cells, lineageKeys),
   );
   return suggested.map(({ role }) => role.id).toSorted(compareText);
 };
