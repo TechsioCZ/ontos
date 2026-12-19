@@ -62,8 +62,10 @@ import type { SearchWorstCaseCorpus, SearchWorstCaseProduct } from '../support/s
  *   sequentially, and its shared blocks per page row do not grow with the population;
  * - a listing counts its population once: one count of `result`, run once, which a filtered
  *   listing's total and its lifted category count share through the `size` relation;
- * - a sparse full search reaches its candidates through the routine, and the routine's own
- *   statement reads the full-vector GIN index.
+ * - a sparse full search reaches its candidates through the routine, and the full-vector GIN
+ *   index serves the routine's statement, checked with sequential scans disabled. Whether the
+ *   planner prefers that index is a cost choice that depends on the heap size; it is logged as
+ *   `page/candidates`, not asserted.
  *
  * CI is this file's first run: it needs PostgreSQL, which the lane machine does not run.
  */
@@ -423,13 +425,18 @@ const AUTO_EXPLAIN_SETTINGS = [
   "set local auto_explain.log_format = 'json'",
   'set local client_min_messages = notice',
 ] as const;
+/**
+ * With sequential scans disabled, the planner takes an index path whenever one serves the
+ * statement, and still scans sequentially when none does.
+ */
+const INDEX_PATH_SETTINGS = ['set local enable_seqscan = off'] as const;
 const DURATION = /^duration: (?<ms>\d+(?:\.\d+)?) ms/u;
 
 /**
  * The plans of the candidate routine's own statement while `statement` runs, through `auto_explain`
  * with nested statements, as the runtime role in a read-only snapshot under the tenant.
  */
-const candidatePlans = (statement: CapturedStatement) =>
+const candidatePlans = (statement: CapturedStatement, settings: readonly string[] = []) =>
   Effect.scoped(
     Effect.gen(function* nestedCandidatePlans() {
       const { adminConnectionString, runtimeUser } = yield* PlanStorage;
@@ -437,6 +444,7 @@ const candidatePlans = (statement: CapturedStatement) =>
       yield* query("load 'auto_explain'");
       yield* query('begin isolation level repeatable read read only');
       yield* Effect.forEach(AUTO_EXPLAIN_SETTINGS, (setting) => query(setting), { concurrency: 1, discard: true });
+      yield* Effect.forEach(settings, (setting) => query(setting), { concurrency: 1, discard: true });
       yield* query("select set_config('role', $1::text, true)", [runtimeUser]);
       yield* query("select set_config('ontos.tenant_id', $1, true), set_config('ontos.legal_entity_id', '', true)", [
         SEARCH_GATE_TENANT_ID,
@@ -679,8 +687,10 @@ const measureCorpus = (products: number) =>
       if (measured.key === LISTING_FILTERED) {
         expect(sizeReadersOf(pageExplained.plan)).toBeGreaterThanOrEqual(2);
       }
-      // A sparse full search finds its one Product through the candidate routine, whose own
-      // statement reads the full-vector GIN index.
+      // A sparse full search finds its one Product through the candidate routine, and the
+      // full-vector GIN index serves the routine's statement (checked with sequential scans
+      // disabled). Whether the planner prefers that index is a cost choice that depends on the
+      // heap size; it is logged as page/candidates, not asserted.
       if (measured.key === SPARSE) {
         expect(page.total).toBe(1);
         expect(
@@ -689,8 +699,10 @@ const measureCorpus = (products: number) =>
           ),
         ).toBe(true);
         expect(nested.length).toBeGreaterThan(0);
-        expect(nested.map(({ plan }) => indexesOf(plan).includes(LEX_GIN))).toEqual(nested.map(() => true));
-        expect(nested.map(({ plan }) => seqScansOf(plan).has(ENTRIES))).toEqual(nested.map(() => false));
+        const served = yield* candidatePlans(pageStatement, INDEX_PATH_SETTINGS);
+        expect(served.length).toBeGreaterThan(0);
+        expect(served.map(({ plan }) => indexesOf(plan).includes(LEX_GIN))).toEqual(served.map(() => true));
+        expect(served.map(({ plan }) => seqScansOf(plan).has(ENTRIES))).toEqual(served.map(() => false));
       }
     }
     return measurements;
