@@ -1,0 +1,31 @@
+import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { headers } from "next/headers";
+
+export type Channel = "B2C" | "B2B";
+const scope = new AsyncLocalStorage<Channel>();
+const hostname = (host: string) =>
+  host.trim().toLowerCase().replace(/:\d+$/u, "").replace(/\.$/u, "");
+
+/** Only the Host routed to this service selects a channel, never a forwarded or custom header. */
+export const channelFor = (host: string): Channel => {
+  const name = hostname(host);
+  return name !== "" &&
+    process.env.AKROS_B2B_HOSTS?.split(",").some((entry) => hostname(entry) === name) === true
+    ? "B2B"
+    : "B2C";
+};
+
+/** Proxy and detached cache renewals carry the original channel, not a request or its cookies. */
+export const inChannel = <A>(channel: Channel, work: () => A): A => scope.run(channel, work);
+export const requestChannel = async (): Promise<Channel> => {
+  const channel = scope.getStore();
+  if (channel !== undefined) {
+    return channel;
+  }
+  if (process.env.AKROS_B2B_HOSTS === undefined) {
+    return "B2C";
+  }
+  const incoming = await headers();
+  return channelFor(incoming.get("host") ?? "");
+};

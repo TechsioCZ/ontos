@@ -1,3 +1,4 @@
+import { inChannel, requestChannel } from "./channel";
 import { Effect, Option, Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { storefrontRuntime } from "./runtime";
@@ -123,7 +124,7 @@ export const readCatalog = async (
   operation: Operation,
 ) => {
   // Merchandise applies the company's saved listing policy for this e-shop.
-  const query = { ...storefrontCatalog, storefrontAppId: getConfig().appId };
+  const query = { ...storefrontCatalog, storefrontAppId: getConfig(await requestChannel()).appId };
   const body = await storefrontRead(
     "/merchandise/records",
     {
@@ -190,15 +191,16 @@ const loadRevision = async (operation: Operation): Promise<number> => {
 };
 // One revision per operation, so every shared answer of one render belongs to the same revision.
 const revisions = new WeakMap<Operation, Promise<number>>();
-const revisionRead = createFreshReader<number>();
+const revisionReads = { B2B: createFreshReader<number>(), B2C: createFreshReader<number>() };
 const catalogRevision = async (operation: Operation): Promise<number> => {
   const held = revisions.get(operation);
   if (held !== undefined) {
     return await held;
   }
-  const revision = revisionRead.read(
+  const channel = await requestChannel();
+  const revision = revisionReads[channel].read(
     { ...REVISION_TIMING, waitMs: waitMsOf(operation) },
-    loadRevision,
+    async (detached) => await inChannel(channel, async () => await loadRevision(detached)),
     operation,
   );
   revisions.set(operation, revision);

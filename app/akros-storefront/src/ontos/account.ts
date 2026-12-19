@@ -65,6 +65,7 @@ const portalRoutes = {
   profileChange: { change: true, method: "PUT", path: "/portal-account/profile" },
   signIn: { change: true, method: "POST", path: "/portal-sessions" },
   signOut: { change: true, method: "DELETE", path: "/portal-sessions/current" },
+  subjects: { change: false, method: "GET", path: "/me" },
   verification: { change: true, method: "POST", path: "/email-verifications" },
   verificationRequest: { change: true, method: "POST", path: "/email-verification-requests" },
 } as const satisfies Record<

@@ -1,6 +1,8 @@
+import { requestChannel } from "./channel";
+import type { Channel } from "./channel";
 import "server-only";
 // Storefront market resolution (owner: commerce.market-catalog; offer/currency: merchandise).
-//   1. `current-market-catalog {at}` (once per operation): associations of this storefront (configured app id), channel B2C,
+//   1. `current-market-catalog {at}` (once per operation): associations of this storefront (configured app id), selected channel,
 //      effective now, sold by the configured legal entity → the market whose primary locale (supportedLocales[0]) is the path.
 //   2. The market's own definition decides: ACTIVE and effective now = live market, SUSPENDED or outside its validity =
 //      „dočasně nedostupný“, a locale without an association = unknown (404). (`resolve-commerce-market` needs a
@@ -28,7 +30,6 @@ const sharedDirectory = createSharedReader<MarketDirectory>();
 const sharedOffer = createSharedReader<MarketOffer>();
 
 const NOT_ACTIVE = "not-active";
-const CHANNEL = "B2C";
 
 // Owner references intentionally retain additional fields and partially populated records.
 const ownerRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
@@ -43,7 +44,7 @@ const recordOf = <Input>(value: Input): OwnerRecord => (isOwnerRecord(value) ? v
 const text = <Input>(value: Input): string =>
   Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(value), () => "");
 
-/** One market this storefront is associated with (B2C, effective now), as the market catalog describes it. */
+/** One market this storefront is associated with (selected channel, effective now), as the market catalog describes it. */
 export interface StorefrontMarketEntry {
   /**
    * The countries the market sells to (ISO 3166-1 alpha-2): its COUNTRY jurisdictions and the member countries of its
@@ -91,6 +92,7 @@ export interface ActiveMarket {
 /** Which storefront this instance is in the market catalog (`getConfig()`: app id and selling legal entity). */
 export interface StorefrontIdentity {
   appId: string;
+  channel?: Channel;
   legalEntityId: string;
 }
 
@@ -139,13 +141,13 @@ const marketsById = (entries: OwnerRecord[]) => {
 
 /**
  * Markets of this storefront from a `current-market-catalog` response: active associations of
- * `identity.appId`, channel B2C, effective at `now`, sold by `identity.legalEntityId`; retired markets are excluded.
+ * `identity.appId`, selected channel, effective at `now`, sold by `identity.legalEntityId`; retired markets are excluded.
  * Two markets with the same path locale: an ACTIVE one wins, then the lower market code.
  */
 export const storefrontMarkets = <Input>(
   catalog: Input,
   now: number,
-  { appId, legalEntityId }: StorefrontIdentity,
+  { appId, channel = "B2C", legalEntityId }: StorefrontIdentity,
 ): StorefrontMarketEntry[] => {
   const body = recordOf(catalog);
   const markets = marketsById(rows(body.markets));
@@ -158,7 +160,7 @@ export const storefrontMarkets = <Input>(
     if (
       market === undefined ||
       text(storefront.appId) !== appId ||
-      association.channel !== CHANNEL ||
+      association.channel !== channel ||
       text(seller.resourceId) !== legalEntityId ||
       !effectiveAt(association.effectivePeriod, now) ||
       (market.lifecycle !== "ACTIVE" && market.lifecycle !== "SUSPENDED") ||
@@ -270,8 +272,9 @@ export const marketOfferOf = <Input>(body: Input, marketId: string): MarketOffer
 /** Read the directory at this operation's instant; a denial is never proof of an empty installation. */
 const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDirectory> => {
   const now = Date.now();
-  const { appId, legalEntityId } = getConfig();
-  const identity: StorefrontIdentity = { appId, legalEntityId };
+  const channel = await requestChannel();
+  const { appId, legalEntityId } = getConfig(channel);
+  const identity: StorefrontIdentity = { appId, channel, legalEntityId };
   // Only the owner's empty catalog proves a pre-market installation; any refusal is surfaced, never widened.
   const body = await storefrontRead(
     "/catalog-reads/market-catalog",
@@ -280,7 +283,7 @@ const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDir
   );
   return {
     entries: storefrontMarkets(body, now, identity).filter(({ locale }) => supportsMarket(locale)),
-    unmarketed: !hasMarketData(body, identity),
+    unmarketed: channel === "B2C" && !hasMarketData(body, identity),
   };
 };
 

@@ -1,3 +1,4 @@
+import { requestChannel } from "./channel";
 import "server-only";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
@@ -196,7 +197,7 @@ export const createFreshReader = <A>() => {
     const now = Date.now();
     current.demandAt = now;
     if (timing.owners !== undefined) {
-      startLiveChanges();
+      startLiveChanges(await requestChannel());
     }
     void poll(current, timing, epoch);
     const young = (startedAt: number) => holds(timing, startedAt, now);

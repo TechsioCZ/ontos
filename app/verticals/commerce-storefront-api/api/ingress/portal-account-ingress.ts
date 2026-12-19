@@ -228,7 +228,7 @@ export const portalAccountChannelIngressLive = HttpApiBuilder.group(
   'portal-account',
   (handlers) =>
     handlers
-      .handle('session', publicRead({ channels: ['B2C'], routeKey: 'portal-account.session' }, readSession))
+      .handle('session', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'portal-account.session' }, readSession))
       .handle(
         'enrollment',
         publicRead(
@@ -251,7 +251,7 @@ export const portalAccountChannelIngressLive = HttpApiBuilder.group(
         ),
       )
       .handle('addresses', publicRead({ channels: ['B2C'], routeKey: 'portal-account.addresses' }, readAddresses))
-      .handle('prices', publicRead({ channels: ['B2C'], routeKey: 'portal-account.prices' }, askPrices)),
+      .handle('prices', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'portal-account.prices' }, askPrices)),
 ).pipe(
   Layer.provide(storefrontChannelBoundaryLive(portalAccountChannelEntrypoint)),
   Layer.provide(FetchHttpClient.layer),

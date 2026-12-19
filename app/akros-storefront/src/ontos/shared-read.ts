@@ -1,4 +1,5 @@
 import "server-only";
+import { requestChannel, inChannel } from "./channel";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { storefrontRuntime } from "./runtime";
@@ -276,5 +277,13 @@ export const createSharedReader = <A>() => {
     ttlMs: number,
     load: (operation: Operation) => Promise<A>,
     { caller, generation, stale = false, waitMs }: ReadOptions = {},
-  ): Promise<A> => await joined(read(key, ttlMs, load, stale, generation, waitMs), caller);
+  ): Promise<A> => {
+    const channel = await requestChannel();
+    const scoped = async (operation: Operation) =>
+      await inChannel(channel, async () => await load(operation));
+    return await joined(
+      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs),
+      caller,
+    );
+  };
 };

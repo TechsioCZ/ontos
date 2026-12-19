@@ -41551,7 +41551,8 @@
             "portal"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -44245,7 +44246,8 @@
             "portal"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -44641,7 +44643,8 @@
             "portal"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {
@@ -44954,7 +44957,8 @@
             "portal"
           ],
           "channels": [
-            "B2C"
+            "B2C",
+            "B2B"
           ]
         },
         "x-ontos-availability": {

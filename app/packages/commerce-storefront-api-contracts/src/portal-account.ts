@@ -190,13 +190,14 @@ const portalAccountEndpoints = [
 ] as const;
 
 const read = (entry: {
+  readonly b2b?: boolean;
   readonly errorCodes?: readonly StorefrontProblemCode[];
   readonly operation: string;
   readonly purpose: string;
   readonly row: string;
 }) =>
   publicRead({
-    audience: portalShopper,
+    audience: entry.b2b === true ? { actors: ['portal'], channels: ['B2C', 'B2B'] } : portalShopper,
     errorCodes: entry.errorCodes ?? portalReadCodes,
     negative: [portalRoutesTest('ID-03', 'RD-08')],
     ownerOperations: [entry.operation],
@@ -232,6 +233,7 @@ export const PortalAccountChannelApi = HttpApi.make('PortalAccountChannelApi').a
           row: 'RD-92',
         }),
         prices: read({
+          b2b: true,
           operation: portalOperations.catalogPagePrices,
           purpose:
             'The prices of up to 100 Catalog variants for the signed-in customer: the Price of the customer’s own Price Group where it has one, the no-group Price otherwise. A question: the page is the body of a `POST`, answered `200`.',
@@ -243,6 +245,7 @@ export const PortalAccountChannelApi = HttpApi.make('PortalAccountChannelApi').a
           row: 'RD-93',
         }),
         session: read({
+          b2b: true,
           errorCodes: portalReadCodes.filter((code) => !code.startsWith('CUSTOMER_SESSION_')),
           operation: portalOperations.customerAccount,
           purpose:

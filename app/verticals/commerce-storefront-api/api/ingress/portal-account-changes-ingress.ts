@@ -183,8 +183,11 @@ export const portalAccountChangesChannelIngressLive = HttpApiBuilder.group(
   'portal-account-changes',
   (handlers) =>
     handlers
-      .handle('sign-in', publicAction({ channels: ['B2C'], routeKey: 'portal-account-changes.sign-in' }, signIn))
-      .handle('sign-out', publicAction({ channels: ['B2C'], routeKey: 'portal-account-changes.sign-out' }, signOut))
+      .handle('sign-in', publicAction({ channels: ['B2C', 'B2B'], routeKey: 'portal-account-changes.sign-in' }, signIn))
+      .handle(
+        'sign-out',
+        publicAction({ channels: ['B2C', 'B2B'], routeKey: 'portal-account-changes.sign-out' }, signOut),
+      )
       .handle(
         'enrollment-resumption',
         publicAction(

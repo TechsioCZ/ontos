@@ -1,4 +1,5 @@
 import "server-only";
+import type { Channel } from "./channel";
 import { Console, Effect, Predicate } from "effect";
 import { getConfig } from "./config";
 import { forgetToken, storefrontAccessToken } from "./gateway";
@@ -144,9 +145,9 @@ const pause = async (ms: number) => {
 };
 
 /** One stream until it ends: resolves when the hub closes it, rejects when it cannot be opened or goes silent. */
-export const followLiveChanges = async (owners: readonly string[]) => {
+export const followLiveChanges = async (owners: readonly string[], channel: Channel = "B2C") => {
   const { shellUrl } = getConfig();
-  const token = await storefrontAccessToken();
+  const token = await storefrontAccessToken(channel);
   const abort = new AbortController();
   let silence = setTimeout(() => abort.abort(), SILENCE_MS);
   try {
@@ -157,7 +158,7 @@ export const followLiveChanges = async (owners: readonly string[]) => {
       headers: {
         accept: "text/event-stream",
         authorization: `Bearer ${token}`,
-        "ontos-channel": "B2C",
+        "ontos-channel": channel,
       },
       redirect: "manual",
       signal: abort.signal,
@@ -194,12 +195,12 @@ export const followLiveChanges = async (owners: readonly string[]) => {
 };
 
 /** Opens the process's stream once (Next server only; a storefront without its client credentials has none). */
-export const startLiveChanges = () => {
+export const startLiveChanges = (channel: Channel = "B2C") => {
   if (
     feed.running ||
     process.env.NEXT_RUNTIME !== "nodejs" ||
     process.env.NEXT_PHASE === "phase-production-build" ||
-    getConfig().clientId === undefined
+    getConfig(channel).clientId === undefined
   ) {
     return;
   }
@@ -211,7 +212,7 @@ export const startLiveChanges = () => {
       let problem: unknown;
       try {
         // Only the owners this storefront shares answers of.
-        await followLiveChanges(MERCHANDISE_OWNERS);
+        await followLiveChanges(MERCHANDISE_OWNERS, channel);
       } catch (error) {
         problem = error;
       }

@@ -1,4 +1,5 @@
 import "server-only";
+import { requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import { grossUnitPriceMinor } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
@@ -35,7 +36,6 @@ export interface CustomerGroupPriceClaim {
   readonly priceGroupId: string;
 }
 
-const VARIABLE = "ONTOS_STOREFRONT_ERP_OFFERS";
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu;
 /** Pricing answers at most 100 variants per page. */
 const PAGE = 100;
@@ -61,7 +61,7 @@ const scopeEntriesSchema = Schema.Union([
 
 const scopes = new Map<string, PriceScope | undefined>();
 /** This company's entry of the JSON object keyed by Legal Entity id; a malformed entry fails loudly. */
-const priceScope = (): PriceScope | undefined => {
+const priceScope = (VARIABLE: string): PriceScope | undefined => {
   const raw = process.env[VARIABLE]?.trim() ?? "";
   if (scopes.has(raw)) {
     return scopes.get(raw);
@@ -514,8 +514,15 @@ export const createCustomerPriceReader =
     if (!page.products.some((product) => product.catalogProductId !== undefined)) {
       return page;
     }
-    const scope = priceScope();
-    if (scope === undefined || currencyOf(page.market) !== scope.currencyCode) {
+    const channel = await requestChannel();
+    const scope = priceScope(
+      channel === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
+    );
+    if (
+      scope === undefined ||
+      scope.channelId !== channel ||
+      currencyOf(page.market) !== scope.currencyCode
+    ) {
       return page;
     }
     const products = await withVariantRecords(page.products, operation, account);

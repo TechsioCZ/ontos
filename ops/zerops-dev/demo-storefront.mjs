@@ -107,8 +107,8 @@ export const demoId = (tenantId, key) => {
 };
 
 /**
- * Runs in the app workspace over the public Shell, as the owner, with governed reads and Actions only: the ACTIVE B2C
- * Storefront application, its Czech B2C market and their association. Each step reads first and writes only what is
+ * Runs in the app workspace over the public Shell, as the owner, with governed reads and Actions only: the ACTIVE
+ * Storefront application, its Czech market and their association. Each step reads first and writes only what is
  * missing. stdin: the input with the password; stdout: one JSON line with the application and market ids.
  */
 export const STOREFRONT_LAUNCHER = `
@@ -124,7 +124,8 @@ for await (const chunk of process.stdin) chunks.push(chunk);
 const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 const enc = Schema.toEncoded;
 const effectiveFrom = '2026-01-01T00:00:00.000Z';
-const provenance = { kind: 'CONFIGURATION_ACTION', reference: 'ontos-dev-demo-storefront:v1' };
+const channel = input.channel;
+const provenance = { kind: 'CONFIGURATION_ACTION', reference: input.storefrontAppId + ':v1' };
 const sellerRef = { moduleId: 'core.identity', resourceId: input.legalEntityId, resourceType: 'core.identity.legal-entity', tenantId: input.tenantId };
 const marketRef = { moduleId: 'commerce.market-catalog', resourceId: input.marketId, resourceType: 'commerce.market-catalog.market', tenantId: input.tenantId };
 const program = Effect.gen(function* () {
@@ -139,36 +140,55 @@ const program = Effect.gen(function* () {
   if (!(yield* applications()).applications.some(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId)) {
     report.push('registered ' + input.storefrontAppId);
     yield* client.call('storefront-registry', '/storefront-registry/actions/register-storefront-application', enc(RegisterStorefrontApplicationPayloadSchema), {
-      allowedChannels: ['B2C'], allowedOrigins: [], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
+      allowedChannels: [channel], allowedOrigins: input.origin ? [input.origin] : [], effectiveInterval: { effectiveFrom }, lifecycle: 'ACTIVE', reason: input.reason, storefrontAppId: input.storefrontAppId,
     }, enc(RegisterStorefrontApplicationResultSchema), true);
   }
   const application = (yield* applications()).applications.find(({ storefrontAppId }) => storefrontAppId === input.storefrontAppId);
-  if (application === undefined || application.lifecycle !== 'ACTIVE' || !application.allowedChannels.includes('B2C')) {
-    return yield* new DemoSeedError({ reason: input.storefrontAppId + ' is not an ACTIVE B2C application' });
+  if (application === undefined || application.lifecycle !== 'ACTIVE' || !application.allowedChannels.includes(channel) || (input.origin && (application.allowedOrigins.join() !== input.origin || application.allowedChannels.length !== 1))) {
+    return yield* new DemoSeedError({ reason: input.storefrontAppId + ' is not an ACTIVE ' + channel + ' application with its own origin' });
   }
   let markets = yield* catalog();
   if (!markets.markets.some(({ marketRef: ref }) => ref.resourceId === input.marketId)) {
     report.push('created market ' + input.marketCode);
     yield* client.call('commerce-market-catalog', '/commerce-market-catalog/actions/create-market', enc(CreateMarketPayloadSchema), {
-      channels: ['B2C'], effectivePeriod: { startsAt: effectiveFrom }, jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }], lifecycle: 'ACTIVE',
-      marketCode: input.marketCode, marketId: input.marketId, purpose: 'Vyhledávání v e-shopu OntOS Demo', reason: input.reason,
+      channels: [channel], effectivePeriod: { startsAt: effectiveFrom }, jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }], lifecycle: 'ACTIVE',
+      marketCode: input.marketCode, marketId: input.marketId, purpose: input.purpose ?? 'Vyhledávání v e-shopu OntOS Demo', reason: input.reason,
       sellingLegalEntityRef: sellerRef, supportedLocales: ['cs'],
     }, enc(CreateMarketResultSchema), true);
     markets = yield* catalog();
   }
   const definition = markets.markets.find(({ marketRef: ref }) => ref.resourceId === input.marketId);
-  if (definition === undefined) return yield* new DemoSeedError({ reason: 'market ' + input.marketCode + ' is not current' });
-  if (!markets.associations.some(({ marketRef: ref, storefrontRef }) => ref.resourceId === input.marketId && storefrontRef.appId === input.storefrontAppId)) {
+  if (definition === undefined || definition.marketCode !== input.marketCode || definition.lifecycle !== 'ACTIVE' || definition.sellingLegalEntityRef.resourceId !== input.legalEntityId || !definition.channels.includes(channel) || definition.supportedLocales[0] !== 'cs') return yield* new DemoSeedError({ reason: 'market ' + input.marketCode + ' is not current' });
+  const associated = (view) => view.associations.some((entry) => entry.marketRef.resourceId === input.marketId && entry.storefrontRef.appId === input.storefrontAppId && entry.channel === channel && entry.sellingLegalEntityRef.resourceId === input.legalEntityId);
+  if (!associated(markets)) {
     report.push('associated ' + input.marketCode + ' with ' + input.storefrontAppId);
     // A new Market joins its company scope through the containment worker; the association waits for it.
     yield* client.call('commerce-market-catalog', '/commerce-market-catalog/actions/associate-storefront', enc(AssociateStorefrontPayloadSchema), {
-      associationId: input.associationId, channel: 'B2C', effectivePeriod: { startsAt: effectiveFrom },
+      associationId: input.associationId, channel, effectivePeriod: { startsAt: effectiveFrom },
       expectedMarketDefinitionRevisionRef: definition.definitionRevisionRef, marketRef, provenance,
       reason: input.reason, sellingLegalEntityRef: sellerRef,
       storefrontRef: { appId: input.storefrontAppId, tenantId: input.tenantId },
     }, enc(StorefrontAssociationResultSchema), true).pipe(
       Effect.retry({ schedule: Schedule.spaced(Duration.seconds(3)), times: 40, while: (failure) => Schema.is(DemoSeedError)(failure) && / HTTP 403 /u.test(failure.reason) }),
     );
+  }
+  if (!associated(yield* catalog())) return yield* new DemoSeedError({ reason: 'No active ' + channel + ' association for ' + input.marketCode });
+  if (channel === 'B2B') {
+    const { RecordsRequestSchema, RecordsResponseSchema } = yield* Effect.promise(() => import('./verticals/merchandise/shared/apis/records.ts'));
+    const { ManageMarketsPayloadSchema, ManageMarketsResultSchema } = yield* Effect.promise(() => import('./verticals/merchandise/shared/actions/manage-markets.ts'));
+    const records = () => client.call('merchandise', '/reads/records', enc(RecordsRequestSchema), { view: { limit: 0, markets: true, summary: true } }, enc(RecordsResponseSchema));
+    const offer = (view) => view.markets?.find((item) => item.marketId === input.marketId);
+    const before = yield* records();
+    if (!offer(before)) {
+      const command = {
+        _tag: 'ConfigureMarket', currency: 'CZK', exchangeRate: '1', expectedRevision: 0,
+        marketCode: input.marketCode, marketId: input.marketId, offerMode: 'WHOLE_CATALOGUE', roundingMinor: 1,
+      };
+      yield* client.call('merchandise', '/merchandise/actions/manage-markets', enc(ManageMarketsPayloadSchema), { command, expectedRevision: before.revision }, enc(ManageMarketsResultSchema), true);
+      report.push('configured CZK offer');
+    }
+    const current = offer(yield* records());
+    if (current?.currency !== 'CZK' || current.marketCode !== input.marketCode) return yield* new DemoSeedError({ reason: 'Expected a CZK offer for ' + input.marketCode });
   }
   return { marketId: input.marketId, report, storefrontApplicationId: application.storefrontApplicationRef.resourceId };
 });
@@ -182,7 +202,7 @@ if (Exit.isSuccess(exit)) {
 }
 `;
 
-const runStorefrontLauncher = (input) => {
+export const runStorefrontLauncher = (input) => {
   const result = spawnSync(process.execPath, ['--input-type=module', '--no-warnings', '-e', STOREFRONT_LAUNCHER], {
     cwd: APP_ROOT,
     encoding: 'utf8',
@@ -261,6 +281,7 @@ export const storefrontClient = async ({ config, demo, log, output, recipient, r
   const origin = config.origins.shell;
   const marketId = demoId(demo.tenantId, `market:${DEMO_MARKET_CODE}`);
   const storefront = runStorefrontLauncher({
+    channel: 'B2C',
     associationId: demoId(demo.tenantId, `association:${DEMO_MARKET_CODE}:${DEMO_STOREFRONT_APP_ID}`),
     email: demo.owner.email,
     legalEntityId: demo.legalEntityId,
