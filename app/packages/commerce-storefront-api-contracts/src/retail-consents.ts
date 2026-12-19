@@ -19,7 +19,8 @@ import { StorefrontSelectorSchema } from './retail-address.ts';
 export const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 export const PRIVACY_OWN_CONSENTS = 'privacy.core.api.own-consents';
 
-const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
+export const STOREFRONT_CONSENT_ID_MAX_LENGTH = 300;
+const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(STOREFRONT_CONSENT_ID_MAX_LENGTH));
 const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 /** Privacy's reference of one recorded decision. */
 const decisionId = Schema.toEncoded(text.pipe(Schema.brand('ConsentDecisionId')));

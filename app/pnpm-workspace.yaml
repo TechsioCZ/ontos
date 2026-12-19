@@ -150,3 +150,6 @@ patchedDependencies:
   # the `Visitor` class never resets its shared `{ enter, exit }` cache, so every visit function and its closure
   # live for the whole process; repository proofs that build visitors per file exhaust the heap.
   oxc-parser@0.147.0: patches/oxc-parser@0.147.0.patch
+  # upstream: https://github.com/ultramodernjs/ultramodern.js/tree/main/packages/server/bff-effect
+  # Forward routerConfig until defineEffectBff exposes HttpRouter.toWebHandler's option.
+  '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.18': patches/@bleedingdev__modern-js-bff-effect@3.11.3-ultramodern.18.patch

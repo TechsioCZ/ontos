@@ -27,6 +27,7 @@ const ESHOP_ROLE = id(901);
 const EXPEDICE_ROLE = id(902);
 const ROUTING_ROLE = id(903);
 const REGISTRY_ROLE = id(904);
+const ARTICLE_IMAGE_READ = 'commerce.content.article-image.read';
 const REGISTRY_READ = 'commerce.storefront-registry.storefront-applications.read';
 const ADMINISTRATION_READ = 'commerce.market-catalog.market-administration.read';
 const at = '2026-11-19T12:00:00.000Z';
@@ -103,6 +104,9 @@ const catalog = [
   entry(REGISTRY_READ, 'read', 'sensitive'),
   entry(ADMINISTRATION_READ, 'read', 'sensitive'),
   entry('commerce.content.articles.view'),
+  entry('commerce.content.article-editor.view'),
+  entry(ARTICLE_IMAGE_READ, 'read', 'sensitive'),
+  entry('commerce.content.revision.preview', 'read', 'sensitive'),
   entry('commerce.content.publication.publish', 'action', 'sensitive'),
   entry('commerce.content.external-domain.change', 'action', 'sensitive'),
   entry('core.access.people.manage', 'admin', 'critical'),
@@ -713,11 +717,17 @@ it.effect('the tenant role may carry the Content blog editor, but never the exte
       fakeShell({
         roles: reviewedRoles.map((role) => (role.id === REGISTRY_ROLE ? tenantRole(REGISTRY_ROLE, keys) : role)),
       });
-    const editor = withRegistry([
+    const textOnly = [
       REGISTRY_READ,
       'commerce.content.articles.view',
+      'commerce.content.article-editor.view',
+      'commerce.content.revision.preview',
       'commerce.content.publication.publish',
-    ]);
+    ];
+    const incomplete = withRegistry(textOnly);
+    expect((yield* failureOf(incomplete, true)).reason).toContain(ARTICLE_IMAGE_READ);
+    expect(incomplete.writes).toEqual([]);
+    const editor = withRegistry([...textOnly, ARTICLE_IMAGE_READ]);
     expect((yield* runWith(editor, true)).blockers).toEqual([]);
     expect(editor.people.get(id(11))?.assignments.map(({ roleId }) => roleId)).toContain(REGISTRY_ROLE);
     const domains = withRegistry([REGISTRY_READ, 'commerce.content.external-domain.change']);

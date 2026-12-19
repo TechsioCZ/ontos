@@ -36,6 +36,7 @@ import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
+import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { answerChanged, answerRemoved } from '../../api/ingress/change-semantics.ts';
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
@@ -61,6 +62,7 @@ import {
   clearPreferencePayload,
   setPreferencePayload,
 } from '../../api/ingress/retail-payment-term-preference-ingress.ts';
+import { decodeJson, json, makeWire } from './storefront-wire-edge.ts';
 
 /*
  * The Content routes answer only what the storefront's public visibility shows, and the two change routes forward one
@@ -397,6 +399,41 @@ const variantRead = (routeVariantId: string) => (channel: StorefrontChannelReque
   );
 
 describe('Content routes', () => {
+  it.live('routes a full-length use key and lets the schema reject the next character', () =>
+    Effect.gen(function* useKeyBoundary() {
+      const useKey = 'a'.repeat(120);
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) => {
+        if (pathname === publishedRead) {
+          return Response.json(publishedOf({ use: { useKey } }));
+        }
+        return pathname === productListing
+          ? json(200, {
+              channel: 'B2C',
+              disclosableProductIds: [shownProduct],
+              marketId: tenantId,
+              outcome: 'EVALUATED',
+            })
+          : undefined;
+      });
+      const get = (key: string) =>
+        wire.send({
+          channel: 'B2C',
+          headers: { 'ontos-customer-session': null },
+          method: 'GET',
+          path: `/contents/${key}?language=cs-CZ`,
+        });
+      const accepted = yield* get(useKey);
+      expect(accepted.status).toBe(200);
+      expect(decodeJson(accepted.text)).toMatchObject({ useKey });
+      const refused = yield* get(`${useKey}a`);
+      expect(refused.status).toBe(400);
+      expect(decodeJson(refused.text)).toMatchObject({ code: 'REQUEST_INVALID' });
+      expect(wire.calls.filter(({ pathname }) => pathname === publishedRead).map(({ body }) => body)).toEqual([
+        { context: {}, language: 'cs-CZ', use: { useKey } },
+      ]);
+    }),
+  );
+
   it.effect('reads the Tenant context only and withholds what Assortment does not disclose', () =>
     Effect.gen(function* readText() {
       const { calls, result } = yield* run(read, {

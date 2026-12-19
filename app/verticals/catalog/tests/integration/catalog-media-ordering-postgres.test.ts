@@ -46,6 +46,7 @@ import {
   Redacted,
   Result,
   Schema,
+  Scope,
   Stream,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -529,34 +530,34 @@ const makeCatalogComposition = Effect.fn('MediaOrderingNative.makeCatalogComposi
     validUntil: DateTime.makeUnsafe(observedAt + observedFor),
   });
 });
+const observeMediaOrderingOwnerBuild = Effect.gen(function* observeMediaOrderingOwnerBuild() {
+  yield* requireMediaOrderingCondition(
+    (yield* Config.String('APP_ENV_PATH')) === '/dev/null',
+    'closed-parent-environment',
+  );
+  const ownerSourceDocument = yield* Effect.scoped(describeOwnerSource());
+  const source = yield* decodeOwnerSource(ownerSourceDocument);
+  const bundle = yield* bundleReceiver(source.buildIdentity);
+  yield* Effect.scoped(describeReceiver(bundle, source));
+  return { bundle, ownerSourceDocument };
+});
 /**
- * Only the verified document and receiver bundle are shared. Each case owns its database,
- * migrations, composition, live operation fixture and receiver process.
+ * Bundle and verify on first use, inside the native case's budget rather than Rstest's short
+ * beforeAll hook. The suite scope owns the artifact even after that case releases its database
+ * and receiver. Later cases await the same verified build, never a partially written bundle.
  */
-class MediaOrderingOwnerBuild extends Context.Service<
-  MediaOrderingOwnerBuild,
-  {
-    readonly bundle: Effect.Success<ReturnType<typeof bundleReceiver>>;
-    readonly ownerSourceDocument: string;
-  }
->()('@app/catalog/tests/integration/MediaOrderingOwnerBuild') {}
-const MediaOrderingOwnerBuildLive = Layer.effect(
-  MediaOrderingOwnerBuild,
-  Effect.gen(function* observeMediaOrderingOwnerBuild() {
-    yield* requireMediaOrderingCondition(
-      (yield* Config.String('APP_ENV_PATH')) === '/dev/null',
-      'closed-parent-environment',
-    );
-    const ownerSourceDocument = yield* describeOwnerSource();
-    const source = yield* decodeOwnerSource(ownerSourceDocument);
-    const bundle = yield* bundleReceiver(source.buildIdentity);
-    yield* describeReceiver(bundle, source);
-    return { bundle, ownerSourceDocument };
-  }),
-);
+const makeOwnerBuild = Effect.gen(function* makeOwnerBuild() {
+  const suiteScope = yield* Effect.scope;
+  return yield* Effect.cached(observeMediaOrderingOwnerBuild.pipe(Scope.provide(suiteScope)));
+});
+class MediaOrderingOwnerBuild extends Context.Service<MediaOrderingOwnerBuild, Effect.Success<typeof makeOwnerBuild>>()(
+  '@app/catalog/tests/integration/MediaOrderingOwnerBuild',
+) {}
+const MediaOrderingOwnerBuildLive = Layer.effect(MediaOrderingOwnerBuild, makeOwnerBuild);
 const mediaOrderingSuiteServices = MediaOrderingOwnerBuildLive.pipe(Layer.provideMerge(services));
 const makeNative = Effect.fn('MediaOrderingNative.make')(function* makeNative() {
-  const { bundle, ownerSourceDocument } = yield* MediaOrderingOwnerBuild;
+  const ownerBuild = yield* MediaOrderingOwnerBuild;
+  const { bundle, ownerSourceDocument } = yield* ownerBuild;
   const source = yield* decodeOwnerSource(ownerSourceDocument);
   const composition = yield* makeCatalogComposition(source);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({

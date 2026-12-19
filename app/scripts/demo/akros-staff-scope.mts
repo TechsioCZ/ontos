@@ -526,6 +526,16 @@ export const reviewedRole = Effect.fn('AkrosStaffScope.reviewedRole')(function* 
     );
   }
   if (
+    holder === ESHOP_REGISTRY &&
+    slots.has('commerce.content.article-editor.view run') &&
+    !slots.has('commerce.content.article-image.read run')
+  ) {
+    return yield* stop(
+      'unsafe_permissions',
+      `role ${role.id}: the article editor needs commerce.content.article-image.read`,
+    );
+  }
+  if (
     holder === ESHOP &&
     !role.cells.some(({ capabilityKey }) => capabilityKey === REVIEWED_ROLE_CONTENTS.eshop.capabilities[0])
   ) {
