@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { suggestionGroupsOf } from '../../src/search/suggestion-groups.ts';
+import { suggestionGroupsOf, suggestionsMessageOf } from '../../src/search/suggestion-groups.ts';
 import { labelsOf } from '../../src/storefront/labels.ts';
 
 const labels = labelsOf('cs-CZ');
@@ -33,4 +33,15 @@ it('keeps all six items, their links and exact choices in the answered group ord
 it('has no groups for disabled or empty queries', () => {
   expect(suggestionGroupsOf({ state: 'disabled' }, labels)).toEqual([]);
   expect(suggestionGroupsOf({ state: 'empty_query' }, labels)).toEqual([]);
+});
+it('reports no suggestions only for an answered search with no items', () => {
+  expect(suggestionsMessageOf(undefined, labels)).toBeUndefined();
+  expect(suggestionsMessageOf({ state: 'disabled' }, labels)).toBeUndefined();
+  expect(suggestionsMessageOf({ state: 'empty_query' }, labels)).toBeUndefined();
+  expect(suggestionsMessageOf({ groups: [{ group: 'PRODUCTS', items: [] }], state: 'suggestions' }, labels)).toBe(
+    labels.search.box.noSuggestions,
+  );
+  expect(
+    suggestionsMessageOf({ groups: [{ group: 'PRODUCTS', items: [product] }], state: 'suggestions' }, labels),
+  ).toBeUndefined();
 });

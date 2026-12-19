@@ -45,3 +45,7 @@ export const suggestionGroupsOf = (
         label: labels.search.groups[group],
       }))
     : [];
+export const suggestionsMessageOf = (answer: StorefrontSearchSuggestionsResponse | undefined, labels: Labels) =>
+  answer?.state === 'suggestions' && answer.groups.every(({ items }) => items.length === 0)
+    ? labels.search.box.noSuggestions
+    : undefined;

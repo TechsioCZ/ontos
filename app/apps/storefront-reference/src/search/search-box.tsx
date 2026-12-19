@@ -8,7 +8,7 @@ import type { Labels } from '../storefront/labels.ts';
 import { useHydrated } from '../storefront/use-hydrated.ts';
 import { SEARCH_PATH } from './search-wire.ts';
 import type { SearchAudience, SearchIdentity } from './search-wire.ts';
-import { suggestionGroupsOf } from './suggestion-groups.ts';
+import { suggestionGroupsOf, suggestionsMessageOf } from './suggestion-groups.ts';
 import type { SuggestionData } from './suggestion-groups.ts';
 import { useSearchAnswer } from './use-search-answer.ts';
 
@@ -37,11 +37,12 @@ export const SearchBoxFallback = ({ labels, language }: Words) => {
 export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Words) => {
   const [text, setText] = useState('');
   const identity: SearchIdentity | undefined =
-    text === '' ? undefined : { audience, question: { kind: 'suggestions', language, query: text } };
+    text.trim() === '' ? undefined : { audience, question: { kind: 'suggestions', language, query: text } };
   const panel = useSearchAnswer(identity, '150 millis');
   const answer = panel.phase === 'SHOWN' ? panel.answer : undefined;
-  const groups =
-    answer?.outcome === 'ANSWER' && answer.kind === 'suggestions' ? suggestionGroupsOf(answer.answer, labels) : [];
+  const suggestions = answer?.outcome === 'ANSWER' && answer.kind === 'suggestions' ? answer.answer : undefined;
+  const groups = suggestions === undefined ? [] : suggestionGroupsOf(suggestions, labels);
+  const noResultsMessage = suggestionsMessageOf(suggestions, labels);
   const { box, exact, link } = labels.search;
   const refusal = answer?.outcome === 'REFUSED' ? box.unavailable : undefined;
   return (
@@ -62,7 +63,7 @@ export const SuggestionCombobox = ({ audience, labels, language }: BoxProps & Wo
           loadingMessage={box.pending}
           mode="navigation"
           navigate={({ href }) => globalThis.location.assign(href)}
-          noResultsMessage={box.noSuggestions}
+          {...(noResultsMessage === undefined ? {} : { noResultsMessage })}
           onInputValueChange={setText}
           placeholder={box.placeholder}
           portalled={false}
