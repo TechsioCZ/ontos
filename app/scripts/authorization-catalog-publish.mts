@@ -13,12 +13,13 @@ import type {
   AccessReleaseReport,
   HistoricalFieldPathReport,
 } from '@app/core-runtime/access/changes/release-publication';
-import { CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import {
   ActiveApplicationCompositionConfigLive,
   ActiveApplicationCompositionService,
   ActiveApplicationCompositionSnapshotSchema,
   DatabaseConfig,
+  DatabaseConfigLive,
   loadCheckedActiveApplicationComposition,
   parseDatabaseConfig,
 } from '@app/core-runtime';
@@ -54,6 +55,10 @@ import { followPublishedRelease } from './release-full-access.mts';
  * It publishes the successor release when the build's declarations differ and records each tenant's
  * pending Novinky items, then follows unchanged full-access roles and applies declared retirements. Running it again repairs an interrupted run and changes
  * nothing else. No request can publish a release.
+ *
+ * Only the administrative identity (`DATABASE_ADMIN_URL`) writes a release. Each tenant's intent is read under that
+ * tenant's scope, which only an enrolled runtime identity installs, so the command also needs the shared runtime login
+ * (`DATABASE_URL`); `--historical-declarations` reads no intent and needs only `DATABASE_ADMIN_URL`.
  *
  * `--check` plans the same run without publishing or recording anything and exits non-zero when the build
  * would be published as the next release, leaves declarations unpublished or freezes any tenant,
@@ -110,29 +115,63 @@ const approvedComposition = Effect.fn('AccessCatalogPublication.approvedComposit
   },
 );
 
-/** The publication services over the administrative identity; no request composes them. */
-const operatorStores = Effect.fn('AccessCatalogPublication.operatorStores')(function* operatorStoresEffect(
-  databaseAdminUrl: string,
-) {
-  const configuration = yield* parseDatabaseConfig({ DATABASE_URL: databaseAdminUrl }).pipe(
-    Effect.mapError((error) => publishFailure(error.reason)),
-  );
-  const database = Layer.merge(
-    CoreDatabaseLive.pipe(
-      Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
-      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
-    ),
+/**
+ * One operator pool over one login, in a layer of its own. The two logins of one publication must not share
+ * `CoreDatabaseLive`: a layer is memoized, so both would get the pool built first.
+ */
+const operatorDatabase = <E,>(login: Layer.Layer<DatabaseConfig, E>) =>
+  Layer.merge(
+    Layer.effect(
+      CoreDatabase,
+      Effect.gen(function* operatorDatabaseService() {
+        const configuration = yield* DatabaseConfig;
+        return yield* makeCoreDatabase(configuration, DATABASE_POOLS.operator);
+      }),
+    ).pipe(Layer.provide(login)),
     Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT),
   );
-  return Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive, TenantIntentLoaderLive).pipe(
-    Layer.provide(database),
+
+/** The catalog and Novinky stores over the administrative login, the only writer of a release; they install no scope. */
+const releaseStores = <E,>(administrative: Layer.Layer<DatabaseConfig, E>) =>
+  Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(
+    Layer.provide(operatorDatabase(administrative)),
   );
-});
+
+/**
+ * The publication services; no request composes them. Each tenant's intent is read under that tenant's scope, which
+ * only an enrolled runtime login installs, so the loader reads over the shared runtime login, as
+ * `release-full-access.mts` follows the release; the administrative login never carries a scope.
+ */
+export const publicationServices = <EA, ER>(logins: {
+  readonly administrative: Layer.Layer<DatabaseConfig, EA>;
+  readonly runtime: Layer.Layer<DatabaseConfig, ER>;
+}) =>
+  Layer.merge(
+    releaseStores(logins.administrative),
+    TenantIntentLoaderLive.pipe(Layer.provide(operatorDatabase(logins.runtime))),
+  );
+
+/** The administrative login the operator passed in `DATABASE_ADMIN_URL`. */
+const administrativeLogin = Effect.fn('AccessCatalogPublication.administrativeLogin')(
+  function* administrativeLoginEffect(databaseAdminUrl: string) {
+    const configuration = yield* parseDatabaseConfig({ DATABASE_URL: databaseAdminUrl }).pipe(
+      Effect.mapError((error) => publishFailure(error.reason)),
+    );
+    return Layer.succeed(DatabaseConfig, configuration);
+  },
+);
 
 const catalogFailures = {
   AccessCatalogReleaseError: (error: { readonly code: string; readonly reason: string }) =>
     publishFailure(`${error.code}: ${error.reason}`),
   DatabaseConnectionError: (error: { readonly reason: string }) => publishFailure(error.reason),
+};
+
+/** A publication also opens the shared runtime login. The historical run cannot fail so, and `catchTags` refuses it. */
+const publicationFailures = {
+  ...catalogFailures,
+  DatabaseConfigError: (error: { readonly reason: string }) =>
+    publishFailure(`The shared runtime login (DATABASE_URL) that reads tenant intent is unusable: ${error.reason}`),
 };
 
 const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFieldPaths')(
@@ -144,7 +183,8 @@ const runHistoricalFieldPaths = Effect.fn('AccessCatalogPublication.historicalFi
     const modules = yield* readAccessCatalogArtifact(input.file).pipe(
       Effect.mapError((error) => publishFailure(error.reason)),
     );
-    const stores = yield* operatorStores(input.databaseAdminUrl);
+    const administrative = yield* administrativeLogin(input.databaseAdminUrl);
+    const stores = releaseStores(administrative);
     const report = yield* Deferred.make<HistoricalFieldPathReport>();
     yield* Layer.build(
       Layer.effectDiscard(
@@ -180,7 +220,8 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
     const retired = yield* readAccessCatalogRetirements(input.root).pipe(
       Effect.mapError((error) => publishFailure(error.message)),
     );
-    const stores = yield* operatorStores(input.databaseAdminUrl);
+    const administrative = yield* administrativeLogin(input.databaseAdminUrl);
+    const stores = publicationServices({ administrative, runtime: DatabaseConfigLive });
     const report = yield* Deferred.make<AccessReleaseReport>();
     yield* Layer.build(
       Layer.effectDiscard(
@@ -192,7 +233,7 @@ const runAccessCatalogPublication = Effect.fn('AccessCatalogPublication.run')(
           superseded: input.superseded,
         }).pipe(Effect.flatMap((published) => Deferred.succeed(report, published))),
       ).pipe(Layer.provide(stores)),
-    ).pipe(Effect.catchTags(catalogFailures));
+    ).pipe(Effect.catchTags(publicationFailures));
     return { attempt, result: yield* Deferred.await(report), revision };
   },
   Effect.scoped,

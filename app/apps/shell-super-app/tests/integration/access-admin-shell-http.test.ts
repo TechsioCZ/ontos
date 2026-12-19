@@ -309,7 +309,10 @@ const olderBuild = (catalog: AccessCatalog): AccessCatalog =>
     }),
   }));
 
-/** The promotion step, with the administrative identity and the current build's declarations. */
+/**
+ * The promotion step, with the current build's declarations: the release is written with the administrative identity,
+ * each tenant's intent is read with the runtime one, the only kind that installs a tenant scope.
+ */
 const publishCurrentBuild = Effect.fn('NovinkyProof.publish')(function* publishEffect(accessCase: AccessAdminCase) {
   const configuration = yield* parseDatabaseConfig({
     DATABASE_URL: accessCase.databases.admin.connectionString,
@@ -318,16 +321,17 @@ const publishCurrentBuild = Effect.fn('NovinkyProof.publish')(function* publishE
     Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
     Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
   );
+  const runtime = yield* openRuntimeCoreDatabase(accessCase);
   return yield* publishAccessCatalogRelease({ modules: accessCase.catalog }).pipe(
     Effect.provide(
-      Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive, TenantIntentLoaderLive).pipe(
-        Layer.provide(database),
-        Layer.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT)),
-      ),
+      Layer.merge(
+        Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(Layer.provide(database)),
+        TenantIntentLoaderLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, runtime))),
+      ).pipe(Layer.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT))),
     ),
     Effect.orDie,
   );
-});
+}, Effect.scoped);
 
 const mayRead = (accessCase: AccessAdminCase, declarationKey: string, persona: Persona = 'owner') =>
   accessCase.decide({ declarationKey, persona, scope: 'legal-entity' }).pipe(Effect.map((answer) => answer.outcome));
