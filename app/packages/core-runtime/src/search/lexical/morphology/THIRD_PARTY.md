@@ -2,19 +2,19 @@
 
 ## What is included
 
-No third-party data is included in a shipped data module. `cs-data-v1.ts` still ships alone and
-reports coverage `seed`; the seed text is described below.
+`cs-data-v2.ts` ships Czech word forms derived from Majka "Czech Limited" 2.0 and Czech Wiktionary
+under CC BY-SA 4.0: 52,645 lexemes, data version `2026-12-19.f862df65`, coverage `full`, a
+6,481,779-byte module. `cs-data-v1.ts` (the seed) stays loadable as the superseded version and
+reports coverage `seed`; its text is described below.
 
-The offline converter `scripts/convert-cs-lexicon-sources.mts` and the fixture-built test files
-exist, and `scripts/build-cs-morphology.mts` accepts a licence notice for the data-module header.
-The real import waits on the licence gate below; no Wiktionary dump has been downloaded and no
-`cs-data-v2.ts` has been built.
+The offline converter `scripts/convert-cs-lexicon-sources.mts` and `scripts/build-cs-morphology.mts`
+built `cs-data-v2.ts` from the real sources on 2026-12-19.
 
 The files in `tests/fixtures/cs-lexicon/` (`wiktionary.xml`, `source.tsv`, `supplement.tsv`) and
 `MAJKA_FIXTURE_ENTRIES` in `tests/support/cs-lexicon-fixture.ts` are hand-written test data
 authored in this repository, not taken from Majka or Wiktionary. The first line of `source.tsv`
-and `supplement.tsv` is the header the converter writes for any input and does not mean that
-Majka or Wiktionary data is in the repository.
+and `supplement.tsv` is the header the converter writes for any input and does not mean that the
+fixture files contain Majka or Wiktionary data.
 
 `cs-data-v1.ts` is generated from the seed lexicon authored in this repository for TechsioCZ/ontos
 #1599. The reviewed seed text is `CS_SEED_SOURCE` in `scripts/build-cs-morphology.mts`. It holds
@@ -22,7 +22,7 @@ nine lexemes with their full paradigms: `židle`, `stěna`, `stůl`, `polštář
 `dřevo` (nouns) and `dětský`, `dřevěný` (adjectives). The forms were written by hand from standard
 Czech declension and were not copied from a dictionary, corpus, model or website.
 
-The data reports coverage `seed`. It proves the mechanism and the mandatory fixtures of #1639 and
+Version 1 reports coverage `seed`. It proves the mechanism and the mandatory fixtures of #1639 and
 #1706. It is not Czech vocabulary coverage: any word outside these nine lexemes is an unknown form
 and gets no morphology match. Acceptance rows that need vocabulary coverage are not PASS on this
 data.
@@ -73,18 +73,47 @@ into the data module header by `build-cs-morphology.mts --notice <file>`.
 Conversion rules:
 
 - Majka nouns (`k1`), adjectives (`k2`) and verbs (`k5`) only; eN forms go to column 4;
-- root `!` and `^` compound parts are dropped;
+- every entry starts with the `^` word-start arc, which is not part of the form; the entry
+  separator is `:`;
+- generated compound words (paths that enter the shared second-part automaton that all `-` arcs
+  point to) are skipped;
 - lemmas or forms that are not all lowercase are dropped;
 - seed lemma and part-of-speech pairs are dropped from both sources;
 - Wiktionary contributes only Substantivum (cs) and Adjektivum (cs) tables in the čeština section,
-  and only for lemmas Majka lacks.
+  and only for lemmas Majka lacks;
+- no d2/d3 adjective degree or verb reduction was needed: the module stayed at 6,481,779 bytes,
+  under the 20 MB threshold.
 
-Licence gate: the downloaded `majka-com.w-lt` (SHA-256
-`a876aa313e351c2fa2c842361fbb27755d4e6f8d5d3443bbe4152670e98bb344`, 1,065,180 bytes) contains no
-licence text; CC BY-SA 4.0 is stated only on https://nlp.fi.muni.cz/ma/. The import waits for the
-owner to confirm that the page counts as the licence. The Majka reader is checked only against the
-fixture encoder; on the first real run, compare the printed Majka entry count with the page's
-3,393,080 triplets.
+The real conversion read 3,164,174 Majka entries against the page's 3,393,080
+wordform+lemma+tag triplets (6.7% fewer). They differ because compounds identical to the
+second-part automaton, for example koupelnový and bezdrátový, are not separable; Wiktionary
+supplies such lemmas. The converter log records 38,191 source rows and 14,454 supplement rows,
+with skipped tag 0, pos 16,892, name 85,932, no-forms 1,534 and negated-conflict 0; the builder
+log records 52,645 lexemes at data version `2026-12-19.f862df65`.
+
+Licence decision: the official download page https://nlp.fi.muni.cz/ma/, retrieved 2026-12-19,
+states CC BY-SA 4.0 in the "Czech Limited, version 2.0" section that links `majka-com.w-lt`.
+Page lines 105, 107, 117 and 118 verbatim:
+
+```
+				<li><h3 id='czech'>Czech Limited, version 2.0 (<a href="http://raslan2011.nlp-consulting.net/program/paper05.pdf">tagset reference</a>)</h3>
+    	            <li><a href='majka-com.w-lt'>data</a> for assigning lemmata and tags to analyzed word forms,</li>
+					<li>LICENSE: <a rel="license" href="http://creativecommons.org/licenses/by-sa/4.0/">
+			            <img alt="Creative Commons License" src="http://i.creativecommons.org/l/by-sa/4.0/88x31.png" />Creative Commons Attribution-ShareAlike 4.0 International License</a></li>
+```
+
+That statement on the distributor's own page is the licence of the file. A binary automaton
+carrying no licence text is normal. The downloaded file `majka-com.w-lt` has SHA-256
+`a876aa313e351c2fa2c842361fbb27755d4e6f8d5d3443bbe4152670e98bb344` and 1,065,180 bytes. The gate
+was decided this way on 2026-12-19 by the orchestrator for the owner, under the owner's answer
+that legal approved it.
+
+The Wiktionary dump itself names CC BY-SA 4.0: `cswiktionary-20261201-pages-articles.xml`
+(49,283,265-byte `.bz2`, 349,611,159-byte XML), SHA-256
+`b3b8dc5dcef3ec6e43347443a48a816ddb8774ff283ac93a4c0b771ae8e780e4`. The step 3 note recorded
+that the literal `creativecommons.org/licenses/by-sa/4.0` URL grep returned 0 matches because the
+old project text carries 3.0; the wiki text does state `Creative Commons BY-SA 4.0` for the
+Wikimedia project (line 10143107, `Wikislovník:Pod lípou/Archiv-2023-1`).
 
 ## How data is produced
 
@@ -149,26 +178,28 @@ typed arrays and nothing per form: two bytes per code unit of the folded forms, 
 form and four bytes per form-lexeme pair. Its size is measured on those arrays and reported as
 `coverage.indexBytes`; the seed takes 1,956 bytes. A process holds the current version and every
 superseded version that an active generation still resolves. Data that breaks a limit loads as
-unavailable with reason `cs-lexicon-<code>`, never as matching without morphology.
+unavailable with reason `cs-lexicon-<code>`, never as matching without morphology. The
+full-coverage `cs-data-v2.ts` module text is 6,481,779 bytes.
 
-## Dropping in a licensed dictionary
+## Importing the real sources
 
-Once the source is signed off (see above):
+The steps below were run on 2026-12-19 and produced `cs-data-v2.ts`.
 
-1. Run the converter on the downloaded Majka automaton and Czech Wiktionary dump:
-
-Run from app/packages/core-runtime. Stop if either licence check prints 0.
+1. Download the sources and convert them. Run from app/packages/core-runtime. The `sed` output
+   must name `by-sa/4.0` and link `majka-com.w-lt` in the Czech Limited section; the `shasum` must
+   equal the recorded value; the Wiktionary grep must print the CC BY-SA 4.0 line.
 
 ```
 D=$(mktemp -d /tmp/d26-dict-src.XXXXXX)
+curl -fL --proto '=https' -o "$D/majka.html" https://nlp.fi.muni.cz/ma/
+sed -n 105,119p "$D/majka.html"
 curl -fL --proto '=https' -o "$D/majka-com.w-lt" https://nlp.fi.muni.cz/ma/majka-com.w-lt
 shasum -a 256 "$D/majka-com.w-lt"; ls -l "$D/majka-com.w-lt"
-LC_ALL=C grep -a -c -E 'by-sa/4\.0|Attribution-ShareAlike 4\.0' "$D/majka-com.w-lt"
 curl -fL --proto '=https' -o "$D/cswiktionary-20261201-pages-articles.xml.bz2" https://dumps.wikimedia.org/cswiktionary/20261201/cswiktionary-20261201-pages-articles.xml.bz2
 bunzip2 -k "$D"/*.bz2
-grep -c 'creativecommons.org/licenses/by-sa/4.0' "$D/cswiktionary-20261201-pages-articles.xml"
-node scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-20261201-pages-articles.xml" --downloaded <YYYY-MM-DD> --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
-node scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date <YYYY-MM-DD> --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
+grep -a -n -m1 'Creative Commons BY-SA 4.0' "$D/cswiktionary-20261201-pages-articles.xml" | cut -c1-200
+node --max-old-space-size=4096 scripts/convert-cs-lexicon-sources.mts --majka "$D/majka-com.w-lt" --wiktionary "$D/cswiktionary-20261201-pages-articles.xml" --downloaded 2026-12-19 --source-out "$D/source.tsv" --supplement-out "$D/supplement.tsv" --notice-out "$D/notice.txt"
+node --max-old-space-size=4096 scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/supplement.tsv" --source-date 2026-12-19 --coverage full --slot 2 --notice "$D/notice.txt" --out src/search/lexical/morphology/cs-data-v2.ts
 ```
 
 2. Format the output.
@@ -177,8 +208,8 @@ node scripts/build-cs-morphology.mts --source "$D/source.tsv" --supplement "$D/s
 The new data version changes the analyzer identity, so every Czech scope gets a new structured
 profile fingerprint and its active generation is rebuilt, while the previous version keeps
 serving the generation in service. Remove the previous module once no active generation uses it.
-The unit tests run this path with a generated synthetic lexicon of more than 5,000 folded forms;
-no real dictionary is shipped.
+The unit tests also run this path with a generated synthetic lexicon of more than 5,000 folded
+forms.
 
 ## Data version
 
