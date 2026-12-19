@@ -234,10 +234,27 @@ beforeEach(async () => {
               paymentAvailable: onlinePayment,
               paymentMethods: onlinePayment
                 ? [
-                    { id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" },
-                    { id: "ONLINE_GATEWAY", priceMinor: 0, title: "Platba kartou (demo)" },
+                    {
+                      id: "CASH_ON_DELIVERY",
+                      priceMinor: 0,
+                      shippingMethodIds: ["PPL"],
+                      title: "Platba v hotovosti",
+                    },
+                    {
+                      id: "ONLINE_GATEWAY",
+                      priceMinor: 0,
+                      shippingMethodIds: ["PPL"],
+                      title: "Platba kartou (demo)",
+                    },
                   ]
-                : [{ id: "CASH_ON_DELIVERY", priceMinor: 0, title: "Platba v hotovosti" }],
+                : [
+                    {
+                      id: "CASH_ON_DELIVERY",
+                      priceMinor: 0,
+                      shippingMethodIds: ["PPL"],
+                      title: "Platba v hotovosti",
+                    },
+                  ],
               shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
             },
             products: [],

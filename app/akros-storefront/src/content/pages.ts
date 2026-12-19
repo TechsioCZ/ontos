@@ -209,6 +209,8 @@ export const shippingCopy: PerLocale<{
   noPayment: string;
   paymentHeading: string;
   paymentText: string;
+  /** Before the shipping names a payment goes with, when it does not go with every one. */
+  paymentWith: string;
   title: string;
 }> = {
   cs: {
@@ -220,6 +222,7 @@ export const shippingCopy: PerLocale<{
     paymentHeading: "Platba",
     paymentText:
       "Způsob platby vyberete v košíku. Bankovní převod a dobírka se evidují jako neuhrazené do potvrzení úhrady. Platba kartou otevře testovací platební bránu, kde se nezadávají skutečné platební údaje.",
+    paymentWith: "Jen s dopravou:",
     title: "Informace o dopravě a možnostech platby",
   },
   en: {
@@ -232,6 +235,7 @@ export const shippingCopy: PerLocale<{
     paymentHeading: "Payment",
     paymentText:
       "Choose the payment method in the checkout. Bank transfer and cash on delivery are recorded as unpaid until payment is confirmed. Card payment opens a test payment gateway where no real payment details are entered.",
+    paymentWith: "Only with:",
     title: "Delivery and payment information",
   },
   sk: {
@@ -244,6 +248,7 @@ export const shippingCopy: PerLocale<{
     paymentHeading: "Platba",
     paymentText:
       "Spôsob platby vyberiete v košíku. Bankový prevod a dobierka sa evidujú ako neuhradené do potvrdenia úhrady. Platba kartou otvorí testovaciu platobnú bránu, kde sa nezadávajú skutočné platobné údaje.",
+    paymentWith: "Len s dopravou:",
     title: "Informácie o doprave a možnostiach platby",
   },
 };

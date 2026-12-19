@@ -17,6 +17,8 @@ export interface DeliveryMethod {
 export interface PaymentMethod {
   id: string;
   priceMinor: number;
+  /** The shipping methods this payment goes with (cash at the store only with pickup, cash on delivery with a carrier). */
+  shippingMethodIds: readonly string[];
   title: string;
 }
 
@@ -110,8 +112,30 @@ export const createCheckoutDraft = (): CheckoutDraft => ({
 
 export const getDelivery = (draft: CheckoutDraft, methods: readonly DeliveryMethod[]) =>
   methods.find((method) => method.id === draft.deliveryId);
+/** The payments that go with the chosen delivery; none until a delivery is chosen. */
+export const paymentsForDelivery = (draft: CheckoutDraft, methods: readonly PaymentMethod[]) =>
+  methods.filter((method) => method.shippingMethodIds.includes(draft.deliveryId));
+/**
+ * The payments the delivery step lists (all until a delivery is chosen, then the ones that go with it) and the listed
+ * one the draft names ("" when its choice is not listed).
+ */
+export const shownPaymentsOf = (
+  draft: CheckoutDraft,
+  methods: readonly DeliveryMethod[],
+  paymentMethods: readonly PaymentMethod[],
+) => {
+  const payments =
+    getDelivery(draft, methods) === undefined
+      ? paymentMethods
+      : paymentsForDelivery(draft, paymentMethods);
+  const selectedId = payments.some((method) => method.id === draft.paymentMethodId)
+    ? draft.paymentMethodId
+    : "";
+  return { payments, selectedId };
+};
+/** The chosen payment, only while it goes with the chosen delivery: another delivery makes it a choice to make again. */
 export const getPayment = (draft: CheckoutDraft, methods: readonly PaymentMethod[]) =>
-  methods.find((method) => method.id === draft.paymentMethodId);
+  paymentsForDelivery(draft, methods).find((method) => method.id === draft.paymentMethodId);
 export const getDeliveryAddress = (draft: CheckoutDraft) =>
   draft.differentDeliveryAddress ? draft.delivery : draft.billing;
 

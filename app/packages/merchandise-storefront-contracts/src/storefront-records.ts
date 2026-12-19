@@ -167,6 +167,8 @@ export const akrosStorefrontKeyMayRead = (
 export const StorefrontPaymentMethodOptionSchema = Schema.Struct({
   id: StorefrontPaymentMethodSchema,
   priceMinor: MinorAmountSchema,
+  /** The offered shipping methods this payment goes with (`paymentFitsShipping`); an order pairing others is refused. */
+  shippingMethodIds: Schema.Array(ShippingMethodSchema),
   title: Schema.String,
 });
 

@@ -28127,6 +28127,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -28135,6 +28136,20 @@
                                 "minimum": 0,
                                 "maximum": 9007199254740991
                               },
+                              "shippingMethodIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ZASILKOVNA",
+                                    "PPL",
+                                    "DPD",
+                                    "TOPTRANS",
+                                    "CESKA_POSTA",
+                                    "OSOBNI_ODBER"
+                                  ]
+                                }
+                              },
                               "title": {
                                 "type": "string"
                               }
@@ -28142,6 +28157,7 @@
                             "required": [
                               "id",
                               "priceMinor",
+                              "shippingMethodIds",
                               "title"
                             ],
                             "additionalProperties": false
@@ -28758,6 +28774,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -28978,6 +28995,7 @@
                                   "enum": [
                                     "BANK_TRANSFER_ADVANCE",
                                     "CASH_ON_DELIVERY",
+                                    "CASH_AT_STORE",
                                     "ONLINE_GATEWAY"
                                   ]
                                 },
@@ -31770,6 +31788,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -31778,6 +31797,20 @@
                                 "minimum": 0,
                                 "maximum": 9007199254740991
                               },
+                              "shippingMethodIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "ZASILKOVNA",
+                                    "PPL",
+                                    "DPD",
+                                    "TOPTRANS",
+                                    "CESKA_POSTA",
+                                    "OSOBNI_ODBER"
+                                  ]
+                                }
+                              },
                               "title": {
                                 "type": "string"
                               }
@@ -31785,6 +31818,7 @@
                             "required": [
                               "id",
                               "priceMinor",
+                              "shippingMethodIds",
                               "title"
                             ],
                             "additionalProperties": false
@@ -32401,6 +32435,7 @@
                                 "enum": [
                                   "BANK_TRANSFER_ADVANCE",
                                   "CASH_ON_DELIVERY",
+                                  "CASH_AT_STORE",
                                   "ONLINE_GATEWAY"
                                 ]
                               },
@@ -32621,6 +32656,7 @@
                                   "enum": [
                                     "BANK_TRANSFER_ADVANCE",
                                     "CASH_ON_DELIVERY",
+                                    "CASH_AT_STORE",
                                     "ONLINE_GATEWAY"
                                   ]
                                 },
@@ -34737,6 +34773,7 @@
                               "SHIPPING_PRICE_CHANGED",
                               "PAYMENT_PRICE_CHANGED",
                               "PAYMENT_UNAVAILABLE",
+                              "PAYMENT_SHIPPING_MISMATCH",
                               "ORDER_NOT_PAYABLE",
                               "ORDER_ALREADY_PAID",
                               "TOTAL_CHANGED",
@@ -35021,6 +35058,7 @@
                           "enum": [
                             "BANK_TRANSFER_ADVANCE",
                             "CASH_ON_DELIVERY",
+                            "CASH_AT_STORE",
                             "ONLINE_GATEWAY"
                           ]
                         },
@@ -35582,6 +35620,7 @@
                             "enum": [
                               "BANK_TRANSFER_ADVANCE",
                               "CASH_ON_DELIVERY",
+                              "CASH_AT_STORE",
                               "ONLINE_GATEWAY"
                             ]
                           },

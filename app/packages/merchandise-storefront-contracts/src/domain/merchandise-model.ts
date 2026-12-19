@@ -653,18 +653,34 @@ export const shippingMethods = {
   ZASILKOVNA: { grossPriceMinor: 7900, label: 'Zásilkovna – výdejní místo' },
 } satisfies Readonly<Record<ShippingMethod, { readonly grossPriceMinor: number; readonly label: string }>>;
 
-/** Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. */
+/**
+ * Payment methods offered by the storefront. Online gateway is a hosted mock provider in the demo. Cash on delivery is
+ * collected by the carrier; cash at the store is paid at the e-shop's own store when the shopper picks the order up.
+ */
 export const StorefrontPaymentMethodSchema = Schema.Literals([
   'BANK_TRANSFER_ADVANCE',
   'CASH_ON_DELIVERY',
+  'CASH_AT_STORE',
   'ONLINE_GATEWAY',
 ]);
 export type StorefrontPaymentMethod = typeof StorefrontPaymentMethodSchema.Type;
 export const storefrontPaymentMethods = {
   BANK_TRANSFER_ADVANCE: { label: 'Bankovní převod', priceMinor: 0 },
+  CASH_AT_STORE: { label: 'Platba v prodejně při převzetí', priceMinor: 0 },
   CASH_ON_DELIVERY: { label: 'Dobírka (platba při převzetí)', priceMinor: 0 },
   ONLINE_GATEWAY: { label: 'Platba kartou (demo)', priceMinor: 0 },
 } satisfies Readonly<Record<StorefrontPaymentMethod, { readonly label: string; readonly priceMinor: number }>>;
+
+/**
+ * Which shipping a payment goes with: cash at the store only with personal pickup, cash on delivery only with a
+ * carrier (the carrier collects it). Bank transfer and card go with every shipping.
+ */
+export const paymentFitsShipping = (payment: StorefrontPaymentMethod, shipping: ShippingMethod): boolean => {
+  if (payment === 'CASH_AT_STORE') {
+    return shipping === 'OSOBNI_ODBER';
+  }
+  return payment !== 'CASH_ON_DELIVERY' || shipping !== 'OSOBNI_ODBER';
+};
 
 export const OrderPaymentStatusSchema = Schema.Literals(['UNPAID', 'PENDING', 'PAID', 'FAILED', 'CANCELLED']);
 export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
@@ -673,7 +689,7 @@ export type OrderPaymentStatus = typeof OrderPaymentStatusSchema.Type;
 export const ErpDocumentNumberSchema = TextSchema(80);
 
 /**
- * The money the ERP holds for a bank-transfer or cash-on-delivery order, as the integrator last reported it from the
+ * The money the ERP holds for a bank-transfer, cash-on-delivery or cash-at-the-store order, as the integrator last reported it from the
  * ERP's paid amount. It is the only writer of PAID for those methods; the card gateway owns card payments.
  */
 export const OrderPaymentErpSchema = Schema.Struct({
@@ -687,7 +703,7 @@ export const OrderPaymentErpSchema = Schema.Struct({
 export type OrderPaymentErp = typeof OrderPaymentErpSchema.Type;
 
 export const OrderPaymentSchema = Schema.Struct({
-  /** Bank transfer and cash on delivery: what the ERP reported as paid. Absent until it reports a payment. */
+  /** Bank transfer, cash on delivery and cash at the store: what the ERP reported as paid. Absent until it reports a payment. */
   erp: Schema.optionalKey(OrderPaymentErpSchema),
   label: Schema.String,
   method: StorefrontPaymentMethodSchema,

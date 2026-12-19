@@ -154,7 +154,7 @@ const statusChange = (current: OrderStatus, reported: OrderStatus | undefined) =
 
 type PaymentReport = NonNullable<OrderErpStateReport['payment']>;
 
-/** Bank transfer and cash on delivery only, in the order's currency, never a lower amount than one recorded. */
+/** Bank transfer, cash on delivery and cash at the store only, in the order's currency, never a lower amount than one recorded. */
 const offlinePayment = (order: Order, paid: PaymentReport) => {
   const { payment } = order;
   if (payment === undefined) {

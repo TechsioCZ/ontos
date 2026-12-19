@@ -16,6 +16,7 @@ import {
   getPayment,
   selectDelivery,
   selectPayment,
+  shownPaymentsOf,
 } from "@/features/checkout/checkout-state";
 import { formatCheckoutPrice } from "./checkout-format";
 import { useCartQuote } from "@/ontos/cart-revalidation";
@@ -62,6 +63,12 @@ export const DeliveryPaymentStep = () => {
   const quote = useCartQuote();
   const delivery = getDelivery(draft, methods);
   const payment = getPayment(draft, paymentMethods);
+  // Once a delivery is chosen only the payments that go with it are offered (cash at the store with pickup only).
+  const { payments: shownPayments, selectedId: shownPaymentId } = shownPaymentsOf(
+    draft,
+    methods,
+    paymentMethods,
+  );
   // Continue exactly when the shown lists hold the chosen delivery and payment and OntOS confirmed the cart.
   let blockedReason = "";
   if (methodsLoaded && delivery === undefined && methods.length > 0) {
@@ -74,7 +81,7 @@ export const DeliveryPaymentStep = () => {
   const blocked = delivery === undefined || payment === undefined || quote?.canContinue !== true;
   const failure = methodsStatus === "failed" ? methodsError : "";
   const deliveryState = placeholderOf(methods.length, methodsLoaded, methodsStatus, copy);
-  const paymentState = placeholderOf(paymentMethods.length, methodsLoaded, methodsStatus, {
+  const paymentState = placeholderOf(shownPayments.length, methodsLoaded, methodsStatus, {
     empty: copy.paymentEmpty,
     loading: copy.paymentLoading,
   });
@@ -182,11 +189,11 @@ export const DeliveryPaymentStep = () => {
             }}
             required
             size="sm"
-            value={draft.paymentMethodId}
+            value={shownPaymentId}
           >
             <RadioGroupLabel className="sr-only">{copy.paymentMethodLabel}</RadioGroupLabel>
             <RadioGroup.ItemGroup>
-              {paymentMethods.map((method) => (
+              {shownPayments.map((method) => (
                 <RadioGroup.Item
                   data-sf-checkout-method="payment"
                   key={method.id}

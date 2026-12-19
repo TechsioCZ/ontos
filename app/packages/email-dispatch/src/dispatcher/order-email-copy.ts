@@ -67,6 +67,7 @@ const cs: OrderEmailCopy = {
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankovní převod',
+    CASH_AT_STORE: 'Platba v prodejně při převzetí',
     CASH_ON_DELIVERY: 'Dobírka (platba při převzetí)',
     ONLINE_GATEWAY: 'Platba kartou (demo)',
   },
@@ -127,6 +128,7 @@ const sk: OrderEmailCopy = {
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankový prevod',
+    CASH_AT_STORE: 'Platba v predajni pri prevzatí',
     CASH_ON_DELIVERY: 'Dobierka (platba pri prevzatí)',
     ONLINE_GATEWAY: 'Platba kartou (demo)',
   },
@@ -189,6 +191,7 @@ const en: OrderEmailCopy = {
   payment: 'Payment',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bank transfer',
+    CASH_AT_STORE: 'Cash at the store on pickup',
     CASH_ON_DELIVERY: 'Cash on delivery (pay on receipt)',
     ONLINE_GATEWAY: 'Card payment (demo)',
   },

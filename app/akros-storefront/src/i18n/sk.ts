@@ -681,13 +681,14 @@ export const sk: Dictionary = {
     methods: {
       payment: {
         BANK_TRANSFER_ADVANCE: "Bankový prevod",
+        CASH_AT_STORE: "Platba v predajni pri prevzatí",
         CASH_ON_DELIVERY: "Dobierka (platba pri prevzatí)",
         ONLINE_GATEWAY: "Platba kartou (demo)",
       },
       shipping: {
         CESKA_POSTA: "Česká pošta – doručenie na adresu",
         DPD: "DPD – doručenie na adresu",
-        OSOBNI_ODBER: "Osobný odber",
+        OSOBNI_ODBER: "Osobný odber v predajni",
         PPL: "PPL – doručenie na adresu",
         TOPTRANS: "Toptrans – doručenie na adresu (paletová a nadrozmerná zásielka)",
         ZASILKOVNA: "Zásielkovňa – výdajné miesto",
@@ -1265,6 +1266,8 @@ export const sk: Dictionary = {
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: objednajte násobky ${formatCount(step)} ${unit}.`,
       paymentPriceChanged: (price: string) => `Cena platby sa zmenila na ${price}.`,
+      paymentShippingMismatch:
+        "Zvolený spôsob platby nie je možné použiť so zvolenou dopravou. Vyberte, prosím, iný.",
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: cena sa zmenila z ${previous} na ${current}. Potvrďte, prosím, novú cenu.`,
       priceChangedPlain: (label: string) =>

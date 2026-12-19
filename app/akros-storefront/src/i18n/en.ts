@@ -682,13 +682,14 @@ export const en: Dictionary = {
     methods: {
       payment: {
         BANK_TRANSFER_ADVANCE: "Bank transfer",
+        CASH_AT_STORE: "Cash at the store on pickup",
         CASH_ON_DELIVERY: "Cash on delivery (pay on receipt)",
         ONLINE_GATEWAY: "Card payment (demo)",
       },
       shipping: {
         CESKA_POSTA: "Czech Post – delivery to address",
         DPD: "DPD – delivery to address",
-        OSOBNI_ODBER: "Personal pickup",
+        OSOBNI_ODBER: "Personal pickup at the store",
         PPL: "PPL – delivery to address",
         TOPTRANS: "Toptrans – delivery to address (pallet and oversized freight)",
         ZASILKOVNA: "Packeta – pickup point",
@@ -1270,6 +1271,8 @@ export const en: Dictionary = {
       packageQuantity: (label: string, step: number, unit: string) =>
         `${label}: order multiples of ${formatCount(step)} ${unit}.`,
       paymentPriceChanged: (price: string) => `The payment fee changed to ${price}.`,
+      paymentShippingMismatch:
+        "The chosen payment method cannot be used with the chosen delivery. Please choose another one.",
       priceChanged: (label: string, previous: string, current: string) =>
         `${label}: the price changed from ${previous} to ${current}. Please confirm the new price.`,
       priceChangedPlain: (label: string) =>

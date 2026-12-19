@@ -169,7 +169,7 @@ export interface CartQuote {
   totals: QuoteTotals | null;
 }
 
-const shippingMethod = Schema.Literals(["PPL", "DPD", "TOPTRANS"]);
+const shippingMethod = Schema.Literals(["PPL", "DPD", "TOPTRANS", "OSOBNI_ODBER"]);
 const decodeShippingMethod = Schema.decodeUnknownOption(shippingMethod);
 /** The edge's answer to a dry run: the storefront order result. */
 const dryRunVerdict = Schema.Struct({
@@ -231,12 +231,17 @@ interface OwnerQuoteCommand {
   dryRun: true;
   lines: OwnerQuoteLine[];
   marketId?: string;
-  paymentMethod?: "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
+  paymentMethod?: QuotePaymentMethod;
   shippingMethod: string;
 }
-const paymentMethodDecoder = Schema.decodeUnknownOption(
-  Schema.Literals(["BANK_TRANSFER_ADVANCE", "CASH_ON_DELIVERY", "ONLINE_GATEWAY"]),
-);
+const quotePaymentMethod = Schema.Literals([
+  "BANK_TRANSFER_ADVANCE",
+  "CASH_ON_DELIVERY",
+  "CASH_AT_STORE",
+  "ONLINE_GATEWAY",
+]);
+type QuotePaymentMethod = typeof quotePaymentMethod.Type;
+const paymentMethodDecoder = Schema.decodeUnknownOption(quotePaymentMethod);
 
 const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   // Only verified lines are quoted, and a verified line carries the net unit price the owner checks (net first).
@@ -261,7 +266,6 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
 };
 
 /** The owner validates the exact cart and computes totals without storing an order. */
-type QuotePaymentMethod = "BANK_TRANSFER_ADVANCE" | "CASH_ON_DELIVERY" | "ONLINE_GATEWAY";
 
 const ownerDryRun = async (
   cart: CartState,
@@ -287,7 +291,9 @@ const ownerDryRun = async (
   if (marketId !== undefined) {
     command.marketId = marketId;
   }
-  if (paymentMethod !== undefined) {
+  // A payment is quoted only with its chosen shipping: the owner refuses a payment that does not go with it, and the
+  // pickup placeholder above is no shopper's choice.
+  if (paymentMethod !== undefined && method !== undefined) {
     command.paymentMethod = paymentMethod;
   }
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.

@@ -154,6 +154,10 @@ describe('order e-mails in the language of the order Market', () => {
     expect(renderCreated(cod, 'sk')).toContain('Platba: Dobierka (platba pri prevzatí)');
     expect(renderCreated(cod, 'en')).toContain('Payment: Cash on delivery (pay on receipt)');
     expect(renderCreated(card, 'en')).toContain('Payment: Card payment (demo)');
+    const store: AkrosOrderInput = { ...stored, payment: { method: 'CASH_AT_STORE' } };
+    expect(renderCreated(store, 'cs')).toContain('Platba: Platba v prodejně při převzetí');
+    expect(renderCreated(store, 'sk')).toContain('Platba: Platba v predajni pri prevzatí');
+    expect(renderCreated(store, 'en')).toContain('Payment: Cash at the store on pickup');
   });
 });
 

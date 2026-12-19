@@ -1805,6 +1805,61 @@ it.effect('the ERP paid amount pays a bank-transfer order only in full and never
   }),
 );
 
+it.effect('cash at the store goes only with personal pickup and cash on delivery only with a carrier', () =>
+  Effect.gen(function* paymentShippingPairs() {
+    const state = yield* seeded;
+    const refusals = [
+      ['CASH_AT_STORE', 'PPL'],
+      ['CASH_AT_STORE', 'TOPTRANS'],
+      ['CASH_ON_DELIVERY', 'OSOBNI_ODBER'],
+    ] as const;
+    for (const [paymentMethod, shippingMethod] of refusals) {
+      const refused = yield* apply(
+        state,
+        guestOrder({ clientRequestId: `pair-${paymentMethod}-${shippingMethod}`, paymentMethod, shippingMethod }),
+        `pair-${paymentMethod}-${shippingMethod}`,
+      );
+      expect(refused.storefrontOrder).toMatchObject({
+        issues: [{ code: 'PAYMENT_SHIPPING_MISMATCH' }],
+        outcome: 'REJECTED',
+      });
+      expect(refused.state.orders).toHaveLength(0);
+    }
+    const placed = yield* apply(
+      state,
+      guestOrder({
+        clientRequestId: 'cash-at-store-0001',
+        paymentMethod: 'CASH_AT_STORE',
+        shippingMethod: 'OSOBNI_ODBER',
+      }),
+      'cash-at-store',
+    );
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    const order = EffectArray.getUnsafe(placed.state.orders, 0);
+    expect(order.payment).toEqual({
+      label: 'Platba v prodejně při převzetí',
+      method: 'CASH_AT_STORE',
+      priceMinor: 0,
+      status: 'UNPAID',
+    });
+    expect(order.shipping).toMatchObject({ method: 'OSOBNI_ODBER', priceMinor: 0 });
+    // The store takes the cash; ABRA reports it paid like a bank transfer or dobírka.
+    const imported = yield* apply(
+      placed.state,
+      { _tag: 'RecordOrderErpImport', orderId: order.id, result: document(ERP_DOCUMENT.number) },
+      'cash-at-store-import',
+    );
+    const paid = yield* reportState(
+      imported.state,
+      order.id,
+      stateReport('2026-10-19T11:00:00Z', {
+        payment: { currencyCode: 'CZK', documentNumber: 'FV-9/2025', paidMinor: order.totalMinor },
+      }),
+    );
+    expect(paid.erpState).toEqual({ outcome: 'applied', paymentStatus: 'PAID', status: 'NEW' });
+  }),
+);
+
 it.effect('the ERP never records a card payment: the gateway owns it', () =>
   Effect.gen(function* erpCardPayment() {
     const { order, state } = yield* importedOrder('ONLINE_GATEWAY');
