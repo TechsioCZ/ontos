@@ -2,8 +2,9 @@ import { Schema } from 'effect';
 
 import { boundedText } from './text.ts';
 
-export const PAGE_KINDS = ['PAGE', 'SERVICE_PAGE', 'LEGAL_PAGE'] as const;
-export const EDITORIAL_KINDS = ['ARTICLE', ...PAGE_KINDS] as const;
+const specializedPageKinds = ['SERVICE_PAGE', 'LEGAL_PAGE'] as const;
+export const PAGE_KINDS = ['PAGE', ...specializedPageKinds] as const;
+export const EDITORIAL_KINDS = ['PAGE', 'ARTICLE', ...specializedPageKinds] as const;
 export type EditorialKind = (typeof EDITORIAL_KINDS)[number];
 export const isEditorialKind = Schema.is(Schema.Literals(EDITORIAL_KINDS));
 

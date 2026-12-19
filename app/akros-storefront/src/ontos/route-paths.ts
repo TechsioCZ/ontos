@@ -37,6 +37,7 @@ export const ROUTE_PATHS = {
   "/platba": { en: "/payment", sk: "/platba" },
   "/pokladna": { en: "/checkout", sk: "/pokladna" },
   "/potvrzeni-objednavky": { en: "/order-confirmation", sk: "/potvrdenie-objednavky" },
+  "/pozvanka": { en: "/invitation", sk: "/pozvanka" },
   "/prihlaseni": { en: "/login", sk: "/prihlasenie" },
   "/produkt": { en: "/product", sk: "/produkt" },
   "/registrace": { en: "/registration", sk: "/registracia" },
